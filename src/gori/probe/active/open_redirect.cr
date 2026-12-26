@@ -25,8 +25,8 @@ module Gori
       # refuses a value with a scheme and follows anything starting with `/`, and a browser
       # resolves `Location: //host` off-site. More follow two negatives, for the guard the
       # captured value suggests: `/\host` where a path was allowed and `//` was not (a browser reads
-      # the backslash as a slash), `@host` where the application wrote its own origin in front of the
-      # value, and `LookAlike`'s host where one was compared by how it starts, ends or what it
+      # the backslash as a slash) and then `////host`, `@host` where the application wrote its own origin in
+      # front of the value, and `LookAlike`'s host where one was compared by how it starts, ends or what it
       # contains. A parameter that holds a bare host name (`to=example.com`) gets the probe
       # host bare, behind the allowed one, and after its `@`. 1..4 requests per flow.
       #
@@ -55,12 +55,19 @@ module Gori
         # And as what follows the application's own origin (`https://acme.test` + value).
         USERINFO_LITERAL = "@gori-redir-probe.example"
         USERINFO_VALUE   = "%40gori-redir-probe.example"
-        TAG              = "gori-redir" # of `LookAlike.host`
-        # How the evidence names each leg, and the same for a parameter that holds a bare host.
-        LEGS      = {"", " (scheme-relative)", " (look-alike)", " (userinfo)"}
-        HOST_LEGS = {"", " (look-alike)", " (userinfo)"}
-        # What `Param#location` says of such a parameter.
-        BARE_HOST = "query host"
+        # And behind four slashes (`path_value`).
+        SLASHES_LITERAL = "////gori-redir-probe.example"
+        SLASHES_VALUE   = "%2F%2F%2F%2Fgori-redir-probe.example"
+        TAG             = "gori-redir" # of `LookAlike.host`
+        # How the evidence names each leg.
+        # By what `Param#location` says of the parameter: it holds a URL, a bare host, a path the
+        # application writes as it is, or one it puts its own origin in front of.
+        LEGS = {
+          "query"          => ["", " (scheme-relative)", " (look-alike)"],
+          "query host"     => ["", " (look-alike)", " (userinfo)"],
+          "query path"     => ["", " (scheme-relative)", " (backslash)", " (four slashes)"],
+          "query own path" => ["", " (scheme-relative)", " (backslash)", " (userinfo)"],
+        }
 
         REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
@@ -76,7 +83,7 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..4 # absolute probe, then scheme-relative, look-alike and userinfo, each only after a negative
+          1..4 # absolute probe, then two or three spellings the captured value suggests, each only after a negative
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
@@ -86,18 +93,28 @@ module Gori
           # `url=home.php` is spelled like a host as well: only where the redirect went tells.
           bare = bare_host(decode(raw).scrub).try { |host| host if host == to }
           alike = LookAlike.host(bare || url_host(raw) || PROBE_HOST, TAG) || PROBE_HOST
-          values = bare ? [PROBE_HOST, alike, "#{bare}%40#{PROBE_HOST}"] : url_values(raw, alike, own_origin: to == detail.row.host.downcase)
+          values = bare ? [PROBE_HOST, alike, "#{bare}%40#{PROBE_HOST}"] : url_values(raw, alike)
+          kind = bare ? "query host" : "query"
+          if !bare && decode(raw).starts_with?('/')
+            kind = to == detail.row.host.downcase ? "query own path" : "query path"
+            values << path_value(literal?(raw), kind)
+          end
           requests = values.map { |value| rebuild_query(detail.request_head, detail.request_body, path, with_replaced(pairs, idx, value)) }
-          Plan.new(requests[0], [Param.new(bare ? BARE_HOST : "query", name, alike)], key_string(detail, method_up, path, name), requests[1..])
+          Plan.new(requests[0], [Param.new(kind, name, alike)], key_string(detail, method_up, path, name), requests[1..])
         end
 
         # An absolute `Location` on the own host is the origin with the path glued to it, where only `@`
-        # leaves the host, or what resolved the path against it (`new URL(next, origin)`).
-        private def url_values(raw : String, alike : String, own_origin : Bool) : Array(String)
+        # leaves the host, or what resolved the path against it (`new URL(next, origin)`). A path written
+        # as it is passes for one with four slashes in front too: `urlsplit`, `java.net.URI` and Ruby's
+        # `URI` see no host there, and a browser does.
+        private def path_value(literal : Bool, kind : String) : String
+          return literal ? SLASHES_LITERAL : SLASHES_VALUE if kind == "query path"
+          literal ? USERINFO_LITERAL : USERINFO_VALUE
+        end
+
+        private def url_values(raw : String, alike : String) : Array(String)
           literal = literal?(raw)
-          values = [literal ? PROBE_LITERAL : PROBE_VALUE, literal ? RELATIVE_LITERAL : RELATIVE_VALUE, lookalike(raw, alike, literal)]
-          values << (literal ? USERINFO_LITERAL : USERINFO_VALUE) if own_origin && decode(raw).starts_with?('/')
-          values
+          [literal ? PROBE_LITERAL : PROBE_VALUE, literal ? RELATIVE_LITERAL : RELATIVE_VALUE, lookalike(raw, alike, literal)]
         end
 
         # `example.com`, when that is all the value holds.
@@ -146,10 +163,10 @@ module Gori
         # results = [absolute probe, scheme-relative probe?, look-alike probe?]; a leg is absent when
         # one before it already redirected to the probe host (`stop_after?`).
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          leg = results.first(LEGS.size).index { |r| redirects_to(plan, r, detail.row.scheme) } || return [] of Detection
+          leg = results.index { |r| redirects_to(plan, r, detail.row.scheme) } || return [] of Detection
           param = plan.params.first? || return [] of Detection
           name = param.name
-          label = (param.location == BARE_HOST ? HOST_LEGS : LEGS)[leg]
+          label = LEGS[param.location]?.try(&.[leg]?)
           [Detection.new("open_redirect", Category::ACTIVE, detail.row.host, detail.row.url,
             "Open redirect (parameter controls Location)", Store::Severity::High,
             "param `#{name}` redirected to #{redirects_to(plan, results[leg], detail.row.scheme)}#{label}"[0, 120], detail.row.id, leg: leg)]
@@ -291,12 +308,6 @@ module Gori
           URI.decode_www_form(s)
         rescue
           s
-        end
-
-        private def split_target(target : String) : {String, String}
-          qi = target.index('?')
-          return {target, ""} unless qi
-          {target[0...qi], target[(qi + 1)..]}
         end
       end
     end

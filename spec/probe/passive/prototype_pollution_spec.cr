@@ -119,6 +119,17 @@ describe Gori::Probe::Passive::PrototypePollution do
       end
     end
 
+    it "takes a call with one argument for another object's" do
+      with_store do |store|
+        ["_.set(!0)", "_.set(e=>e+1)", "_.merge(r)", "_.set(new Map(a, b))", "_.merge(f(a, b))"]
+          .each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 0}) }
+        ["_.merge(...args)", "_.merge({}, defaults, user)", "_.defaultsDeep(a, f(b))", "_.set(o, k, v)", "_.merge(cfg)(user)", "_.set(k, v)(o)"]
+          .each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 1}) }
+        slow = "_.merge(" + "a(b)" * 16_000
+        Time.measure { js_dets(store, slow) }.should be < 250.milliseconds
+      end
+    end
+
     it "emits ONE detection per label when every shape appears in one script" do
       with_store do |store|
         body = <<-JS

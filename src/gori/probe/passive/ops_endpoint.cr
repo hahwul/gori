@@ -47,7 +47,8 @@ module Gori
       # HAL API whose `_links` are not actuator ids, a cut-short JSON document, a non-2xx page that
       # echoes the path, a raw file a code host serves (`Content-Disposition: attachment` or a
       # `sandbox` CSP), a Prometheus-looking file under plain `text/plain` (a raw view carries no
-      # `version=`), and a default actuator index listing only `health`/`info`.
+      # `version=`) unless its path ends in `/metrics`, and a default actuator index listing only
+      # `health`/`info`.
       #
       # "Complete" is per kind. The JSON kinds need the whole document, so a capture cut by the
       # body cap is refused. Prometheus and the HTML and text kinds are confirmed from their
@@ -55,7 +56,7 @@ module Gori
       # magic alone decides, and only it ignores the download headers: a heap dump is the finding
       # however it is served.
       #
-      # Known misses: an exporter that sends plain `text/plain` with no `version=`, a Prometheus
+      # Known misses: an exporter that sends plain `text/plain` on another path, a Prometheus
       # page that opens on a sample instead of `# HELP`/`# TYPE`, expvar output larger than the
       # body cap, a gzip-wrapped heap dump without `Content-Encoding`, PHP-FPM's `?html`/`?xml`
       # forms, Go's goroutine text dumps, the pprof profiles themselves, and an actuator index
@@ -126,10 +127,17 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
           return unless text = ctx.body_text
-          return unless kind = OpsEndpoint.kind(text, ctx.ct_low)
+          return unless kind = OpsEndpoint.kind(text, ctx.ct_low) || plain_metrics(ctx, text)
           return if kind != HEAP_DUMP && OpsEndpoint.user_file?(resp.headers)
           acc << Detection.new("ops_endpoint_exposed", Category::INFOLEAK, ctx.host, ctx.url,
             TITLE, kind.severity, kind.label, ctx.fid)
+        end
+
+        # An exporter that writes the format itself and sends it as mere text, at the path a scraper
+        # asks for by default.
+        private def plain_metrics(ctx : Context, text : String) : Kind?
+          return nil unless Gori::MediaType.essence(ctx.ct_low) == "text/plain"
+          PROMETHEUS if ctx.req.target.partition('?')[0].ends_with?("/metrics") && OpsEndpoint.prometheus?(text)
         end
 
         # Which endpoint `text` is the output of, judged by its format and `ct_low` (the

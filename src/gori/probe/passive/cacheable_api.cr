@@ -159,12 +159,12 @@ module Gori
         # says so with `Last-Modified` and byte ranges, or with nginx's ETag where its gzip filter
         # took the ranges away. A request that sent `Authorization` keeps the finding, since the
         # server may have checked it before opening the file.
-        private STATIC_JSON = {".json", ".map", ".webmanifest"}
+        private STATIC_JSON = {".json", ".map"}
 
         private def public_document?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           return false if ctx.req.headers.get?("Authorization")
           path = ctx.req.target.partition('?')[0]
-          return true if path.starts_with?("/.well-known/")
+          return true if public_path?(path) || CacheableApi.key_set?(ctx.body_text)
           parts = ctx.cache_control
           return true if parts.includes?("public") && parts.includes?("immutable")
           return false unless STATIC_JSON.any? { |ext| path.ends_with?(ext) }
@@ -173,6 +173,21 @@ module Gori
           resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" ||
             nginx_file_tag?(resp.headers.get?("ETag"), modified)
         end
+
+        # The site's metadata, and a web app's manifest.
+        private def public_path?(path : String) : Bool
+          path.starts_with?("/.well-known/") || path.ends_with?("/manifest.json") || path.ends_with?(".webmanifest")
+        end
+
+        # The public keys an identity provider signs with (`/oauth2/v1/keys`), unless one of them came
+        # with its private half.
+        def self.key_set?(text : String?) : Bool
+          return false unless text && text.bytesize < Context::BODY_CAP
+          key_set.matches?(text) && !private_key.matches?(text)
+        end
+
+        class_getter key_set : Regex { Utf8.tolerant(/\A\s*+\{\s*+"keys"\s*+:\s*+\[\s*+\{[^{}]*?"kty"/) }
+        class_getter private_key : Regex { Utf8.tolerant(/"(?:d|k)"\s*+:/) }
 
         # nginx tags a file `"<modified>-<size>"`, both in hex, weak once the answer is compressed.
         private def nginx_file_tag?(etag : String?, modified : String) : Bool

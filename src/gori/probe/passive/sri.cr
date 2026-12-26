@@ -235,8 +235,7 @@ module Gori
           userinfo = authority.includes?('@')
           authority = authority.split('@', 2)[1] if userinfo
           host = authority.downcase.strip
-          return nil if host.empty?
-          return nil if loopback?(host)
+          return nil if no_host?(host) || loopback?(host)
           # Compare {host, port} against the flow's, and only both together are right. The host
           # has to be split out because `FlowRow#host` never carries a port (host/port are
           # separate columns), so a `host:port` reference compared whole never matched and a
@@ -255,6 +254,11 @@ module Gori
           return nil if {scheme, bare, port} == {ctx.scheme.downcase, ctx.host.downcase, ctx.row.port}
           return nil if ua_negotiated_css?(link, userinfo, bare) || own_site?(bare, ctx.host.downcase)
           safe_host(host)
+        end
+
+        # `"https://"+cdn+"/a.js"` in a script that writes the tag, `https://{{host}}/` in a template.
+        private def no_host?(host : String) : Bool
+          host.empty? || host.matches?(/['"`${}()+<>\s]/)
         end
 
         # A development server's leftover (`http://localhost:35729/livereload.js`), no third party's code.

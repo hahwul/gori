@@ -52,8 +52,14 @@ private def sql_rows(value : String, like = false) : Array(String)
   row = ["alice liddell"]
   return row if value == "alice"
   tail = like ? "%" : ""
-  m = value.match(/\Aalice#{tail}' AND '(\d)#{tail}'='(\d)\z/) || return [] of String
+  m = value.match(/\Aalice#{tail}' and '(\d)#{tail}'='(\d)\z/) || return [] of String
   m[1] == m[2] ? row : [] of String
+end
+
+# `value` without the comments a SQL parser drops, nil when it holds something that parses nowhere.
+private def comment(value : String) : String?
+  bare = value.gsub(/\/\*.*?\*\//, "")
+  bare unless bare.matches?(/['"*\/]/)
 end
 
 describe "Gori::Probe::Active::BooleanBlindSqli" do
@@ -68,13 +74,13 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       sent = plan.followups.map { |b| String.new(b).split(' ', 3)[1].lchop("/s?") }
       sent[0, 6].should eq([
         "id=ab%27%22",
-        "id=ab%27%20AND%20%271%27%3D%272", "id=ab%25%27%20AND%20%271%25%27%3D%272", # ' AND '1'='2 and %' AND '1%'='2
+        "id=ab%27%20and%20%271%27%3D%272", "id=ab%25%27%20and%20%271%25%27%3D%272", # ' AND '1'='2 and %' AND '1%'='2
         "id=ab",
-        "id=ab%27%20AND%20%271%27%3D%271", "id=ab%25%27%20AND%20%271%25%27%3D%271",
+        "id=ab%27%20and%20%271%27%3D%271", "id=ab%25%27%20and%20%271%25%27%3D%271",
       ])
       sent[6, 3].each(&.should(start_with("id=ab&__gori_cache_bust=")))
-      sent[9, 4].should eq(["id=ab%27%20AND%20%273%27%3D%274", "id=ab%27%20AND%20%273%27%3D%273",
-                            "id=ab%27%20AND%20%275%27%3D%276", "id=ab%27%20AND%20%275%27%3D%275"])
+      sent[9, 4].should eq(["id=ab%27%20and%20%273%27%3D%274", "id=ab%27%20and%20%273%27%3D%273",
+                            "id=ab%27%20and%20%275%27%3D%276", "id=ab%27%20and%20%275%27%3D%275"])
       sent.size.should eq(17)
       # The captured request and the quotes are what `sqli_error_based` asks as well.
       plan.shared.should eq(2)
@@ -150,7 +156,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
   it "fires when the false predicate crashes a handler behind a gateway (502)" do
     with_store do |store|
       origin = ProbeSimOrigin.new(->(req : String) {
-        if URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["name"]?.try(&.matches?(/' AND '(?:1'='2|3'='4|5'='6)\z/))
+        if URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["name"]?.try(&.matches?(/' and '(?:1'='2|3'='4|5'='6)\z/))
           {"502 Bad Gateway", "Content-Type: application/json\r\n", %({"message": "Internal server error"})}
         else
           {"200 OK", "Content-Type: text/html\r\n", BASELINE_BODY}
@@ -212,15 +218,15 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       # The quotes, the false leg of every pair, the captured request, the true legs.
       sent[0, 3].should eq(["/s?name=ab%27%22&id=42&at=-1.5", "/s?name=ab&id=42%27%22&at=-1.5", "/s?name=ab&id=42&at=-1.5%27%22"])
       sent[3, 6].should eq([
-        "/s?name=ab%27%20AND%20%271%27%3D%272&id=42&at=-1.5", "/s?name=ab%25%27%20AND%20%271%25%27%3D%272&id=42&at=-1.5",
-        "/s?name=ab&id=42%27%20AND%20%271%27%3D%272&at=-1.5", "/s?name=ab&id=42%20AND%201%3D2&at=-1.5",
-        "/s?name=ab&id=42&at=-1.5%27%20AND%20%271%27%3D%272", "/s?name=ab&id=42&at=-1.5%20AND%201%3D2",
+        "/s?name=ab%27%20and%20%271%27%3D%272&id=42&at=-1.5", "/s?name=ab%25%27%20and%20%271%25%27%3D%272&id=42&at=-1.5",
+        "/s?name=ab&id=42%27%20and%20%271%27%3D%272&at=-1.5", "/s?name=ab&id=42%20and%201%3D2&at=-1.5",
+        "/s?name=ab&id=42&at=-1.5%27%20and%20%271%27%3D%272", "/s?name=ab&id=42&at=-1.5%20and%201%3D2",
       ])
       sent[9].should eq("/s?name=ab&id=42&at=-1.5")
       sent[10, 6].should eq(sent[3, 6].map(&.sub(/(1(?:%25)?(?:%27)?%3D(?:%27)?)2/, "\\11")))
       # Asked twice more with other literals, after the three controls.
-      sent[31, 4].should eq(["/s?name=ab&id=42%20AND%203%3D4&at=-1.5", "/s?name=ab&id=42%20AND%203%3D3&at=-1.5",
-                             "/s?name=ab&id=42%20AND%205%3D6&at=-1.5", "/s?name=ab&id=42%20AND%205%3D5&at=-1.5"])
+      sent[31, 4].should eq(["/s?name=ab&id=42%20and%203%3D4&at=-1.5", "/s?name=ab&id=42%20and%203%3D3&at=-1.5",
+                             "/s?name=ab&id=42%20and%205%3D6&at=-1.5", "/s?name=ab&id=42%20and%205%3D5&at=-1.5"])
       sent.size.should eq(43)
     end
   end
@@ -229,7 +235,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
   it "finds an injection into a number, and names the right parameter" do
     with_store do |store|
       row = ->(id : String) {
-        m = id.match(/\A7(?: AND (\d)=(\d))?\z/)
+        m = id.match(/\A7(?: and (\d)=(\d))?\z/)
         m.nil? ? {"500 Internal Server Error", "", "oops"} : {"200 OK", "", m[1]? == m[2]? ? "Order 7: a desk lamp" : "No such order"}
       }
       query = ProbeSimOrigin.new(->(req : String) { row.call(URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["id"]) })
@@ -253,7 +259,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/orders?id=7")
       origin = ProbeSimOrigin.new(->(req : String) {
         id = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["id"].delete(%('"))
-        m = id.match(/\A7(?: AND (\d)=(\d))?\z/)
+        m = id.match(/\A7(?: and (\d)=(\d))?\z/)
         m.nil? ? {"500 Internal Server Error", "", "oops"} : {"200 OK", "", m[1]? == m[2]? ? "Order 7: a desk lamp" : "No such order"}
       })
       probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence).should eq(["param `id`"])
@@ -269,7 +275,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
           name_of(req).ends_with?(%('")) ? {status, "", "no"} : {"200 OK", "", long_page(sql_rows(name_of(req)))}
         })
         found = probe_run_only("sqli_boolean_based", detail, origin).size
-        {found, origin.wire.any?(&.includes?("%25%27%20AND"))}
+        {found, origin.wire.any?(&.includes?("%25%27%20and"))}
       }
       run.call("503 Service Unavailable").should eq({1, true})
       run.call("429 Too Many Requests").should eq({1, false})
@@ -294,7 +300,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       origin = ProbeSimOrigin.new(->(req : String) {
         q = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["q"]
         # `name LIKE '%…%'`, and true where the query fails.
-        m = q.match(/\Aali%' AND '(\d)%'='(\d)\z/)
+        m = q.match(/\Aali%' and '(\d)%'='(\d)\z/)
         found = q == "ali" || q.count('\'').odd? || (m && m[1] == m[2])
         {"200 OK", "Content-Type: application/json\r\n", %({"exists": #{!!found}})}
       })
@@ -323,7 +329,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       origin = ProbeSimOrigin.new(->(req : String) {
         form = URI::Params.parse(req.partition("\r\n\r\n")[2])
         # `WHERE user = '…' AND pass = '…'`
-        ok = {"user" => "ann", "pass" => "s3cret"}.all? { |key, value| form[key].matches?(/\A#{value}(?:' AND '(\d)'='\1)?\z/) }
+        ok = {"user" => "ann", "pass" => "s3cret"}.all? { |key, value| form[key].matches?(/\A#{value}(?:' and '(\d)'='\1)?\z/) }
         if failures >= 3
           {"429 Too Many Requests", "", "locked"}
         else
@@ -366,10 +372,10 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       # One param × three breakouts: the quotes, three false legs, the second baseline, three true legs,
       # three controls, and every pair twice more to confirm → 23 followups.
       agg.followups.size.should eq(23)
-      String.new(agg.followups[2]).should contain("id=42%20AND%201%3D2")                    #  AND 1=2 (numeric false)
-      String.new(agg.followups[6]).should contain("id=42%20AND%201%3D1")                    #  AND 1=1 (numeric true)
-      String.new(agg.followups[3]).should contain("id=42%25%27%20AND%20%271%25%27%3D%272")  # %' AND '1%'='2
-      String.new(agg.followups[20]).should contain("id=42%25%27%20AND%20%273%25%27%3D%273") # %' AND '3%'='3
+      String.new(agg.followups[2]).should contain("id=42%20and%201%3D2")                    #  AND 1=2 (numeric false)
+      String.new(agg.followups[6]).should contain("id=42%20and%201%3D1")                    #  AND 1=1 (numeric true)
+      String.new(agg.followups[3]).should contain("id=42%25%27%20and%20%271%25%27%3D%272")  # %' AND '1%'='2
+      String.new(agg.followups[20]).should contain("id=42%25%27%20and%20%273%25%27%3D%273") # %' AND '3%'='3
       # Cap: default 3 params, aggressive 10.
       wide = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?" + (0...6).map { |i| "p#{i}=v" }.join("&"))
       rule.plan(wide).not_nil!.params.size.should eq(P::Active::BooleanBlindSqli::MAX_PROBE_PARAMS)
@@ -435,12 +441,33 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       key.call("/s?id=alice").should_not contain("|num")
       # A search box gets the LIKE pair, whatever it holds.
       key.call("/s?q=42&page=1").should eq(key.call("/s?q=alice&page=1"))
-      key.call("/s?sort=name").should_not eq(key.call("/s?sort=1"))
+      key.call("/s?sort=name").should_not eq(key.call("/s?sort=name:desc"))
+      key.call("/s?limit=5").should_not eq(key.call("/s?limit=all"))
     end
   end
 
-  it "requests_per_flow is 2 where nothing moves, and up to 44 with every pair a candidate (default posture)" do
-    rule.requests_per_flow.should eq(2..44)
+  it "requests_per_flow is 2 where nothing moves, and up to 62 with every pair a candidate (default posture)" do
+    rule.requests_per_flow.should eq(2..62)
+  end
+
+  # A filter form submits every field it has.
+  it "spends its parameters on the fields that hold something" do
+    with_store do |store|
+      asked = ->(query : String) {
+        rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?#{query}")).not_nil!.params.map(&.name)
+      }
+      asked.call("min=&max=&brand=&cat=light").should eq(["cat", "min", "max"])
+      asked.call("active=true&sale=false&stock=on&cat=light").should eq(["cat", "active", "sale"])
+      asked.call("ids[]=1&ids[]=2&ids[]=3&cat=light").should eq(["ids[]", "cat", "ids[]"])
+      # The same name in the body is another parameter.
+      both = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/edit?id=7&tab=main", method: "POST",
+        req_body: "id=7&title=a&descr=b", req_headers: "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 20\r\n")
+      rule.plan(both, P::Active::Options.new(allow_unsafe: true)).not_nil!.params.map { |p| "#{p.location} #{p.name}" }
+        .should eq(["query id", "query tab", "form id"])
+      # An empty search box is one all the same, and under the cap nothing is reordered.
+      asked.call("q=&min=&max=&cat=light").should eq(["q", "cat", "min"])
+      asked.call("min=&cat=light").should eq(["min", "cat"])
+    end
   end
 
   # `ORDER BY <column>`, where no predicate can follow.
@@ -449,9 +476,7 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?sort=name")
       origin = ProbeSimOrigin.new(->(req : String) {
         v = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["sort"]
-        m = v.match(/\ACASE WHEN (\d)=(\d) THEN name ELSE NULL END\z/)
-        rows = m && m[1] != m[2] ? ["lamp", "chair", "desk"] : ["chair", "desk", "lamp"]
-        v == "name" || m ? {"200 OK", "", long_page(rows)} : {"500 Internal Server Error", "", "oops"}
+        comment(v) == "name" ? {"200 OK", "", long_page(["chair", "desk", "lamp"])} : {"500 Internal Server Error", "", "oops"}
       })
       probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence).should eq(["param `sort`"])
       # An allowlist answers the default order for whatever it does not know.
@@ -463,18 +488,90 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     end
   end
 
-  # `ORDER BY name desc`: the pair goes behind the direction, not into a LIKE.
+  # What a comment cannot show: a filter that names it, one that takes the quotes out (and so says
+  # nothing in the gate), an error that falls back to the order asked for, and a language without it.
+  it "asks a column, a direction and a size as predicates too" do
+    with_store do |store|
+      rows = ["chair", "desk", "lamp"]
+      truth = ->(v : String, shape : Regex) { v.match(shape).try { |m| m[1] == m[2] } }
+      sorted = ->(v : String, own : String) {
+        ok = v == own ? true : truth.call(v, /\ACASE WHEN (\d)=(\d) THEN #{own} ELSE NULL END\z/)
+        ok.nil? ? nil : long_page(ok ? rows : rows.reverse)
+      }
+      directed = ->(v : String, own : String) {
+        ok = v == own ? true : truth.call(v, /\A#{own},\(CASE WHEN (\d)=(\d) THEN 1 ELSE \(SELECT 1 UNION SELECT 2\) END\)\z/)
+        ok ? long_page(rows) : nil
+      }
+      sized = ->(v : String, own : String) {
+        ok = v == own ? true : truth.call(v, /\A#{own} and (\d)=(\d)\z/)
+        ok.nil? ? nil : long_page(ok ? rows : [] of String)
+      }
+      {
+        {"sort=price", "price", sorted}, {"dir=desc", "desc", directed}, {"sort=name%20desc", "name desc", directed},
+        {"size=42", "42", sized}, {"order=7", "7", sized},
+      }.each do |query, own, run|
+        name = query.partition('=')[0]
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?#{query}")
+        {
+          "block list" => ->(v : String) { v.matches?(/\/\*|['"#;]|--/) ? nil : run.call(v, own) },
+          "no quotes"  => ->(v : String) { v.includes?("/*") ? nil : run.call(v.delete(%('")), own) },
+        }.each do |label, handler|
+          origin = ProbeSimOrigin.new(->(req : String) {
+            page = handler.call(URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])[name])
+            page ? {"200 OK", "", page} : {"400 Bad Request", "", "no"}
+          })
+          probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence).should eq(["param `#{name}`"]), "#{query}, #{label}"
+        end
+      end
+      # `catch { order = "price" }`
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?sort=price")
+      falling = ProbeSimOrigin.new(->(req : String) {
+        v = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["sort"]
+        {"200 OK", "", sorted.call(v, "price") || long_page(rows)}
+      })
+      probe_run_only("sqli_boolean_based", detail, falling).map(&.evidence).should eq(["param `sort`"])
+    end
+  end
+
+  # A page that prints the value and loses its comments to a minifier, `*/2` of the false leg not.
+  it "is not put off by a minifier that takes comments out of the page" do
+    with_store do |store|
+      ["sort=id", "order=desc", "sort=price:desc"].each do |query|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?#{query}")
+        origin = ProbeSimOrigin.new(->(req : String) {
+          v = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])[query.partition('=')[0]]
+          {"200 OK", "", long_page(["chair", "desk", "lamp", "sorted by #{v}"]).gsub(/\/\*.*?\*\//, "")}
+        })
+        probe_run_only("sqli_boolean_based", detail, origin).should be_empty, query
+      end
+    end
+  end
+
+  # `?sort={"price":1}`: Ruby's JSON parser and Json.NET read past `/*1*/` and stop at a `*/2`.
+  it "asks no comment of a JSON document" do
+    with_store do |store|
+      ["sort=%7B%22price%22:1%7D", "sort={%22price%22:1}", "fields=[%22id%22]", "select=%5B%22id%22%5D"].each do |query|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?#{query}")
+        lenient = ProbeSimOrigin.new(->(req : String) {
+          v = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])[query.partition('=')[0]].gsub(/\/\*.*?\*\//, "")
+          (JSON.parse(v) rescue nil) ? {"200 OK", "", long_page(["chair", "desk"])} : {"400 Bad Request", "", "no"}
+        })
+        probe_run_only("sqli_boolean_based", detail, lenient).should be_empty, query
+        lenient.wire.none?(&.includes?("%2F%2A")).should be_true, query
+      end
+    end
+  end
+
+  # `ORDER BY name desc`, whole or put together by the server from the two parts.
   it "finds an injection into a column sent with its direction" do
     with_store do |store|
-      {"sort=name%20desc" => "sort", "order_by=price+ASC" => "order_by"}.each do |query, name|
+      {"sort=name%20desc" => "sort", "order_by=price+ASC" => "order_by", "sort=name:desc" => "sort", "sort=-name" => "sort"}.each do |query, name|
         detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?#{query}")
-        own = URI::Params.parse(query)[name]
+        own = URI::Params.parse(query)[name].split(/[: ]/)
         origin = ProbeSimOrigin.new(->(req : String) {
-          v = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])[name]
-          m = v.lchop(own).match(/\A,\(CASE WHEN (\d)=(\d) THEN 1 ELSE \(SELECT 1 UNION SELECT 2\) END\)\z/)
-          bad = m && m[1] != m[2]
-          return {"500 Internal Server Error", "", "oops"} if bad || !(v == own || m)
-          {"200 OK", "", long_page(["chair", "desk", "lamp"])}
+          v = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])[name].split(/[: ]/)
+          same = comment(v[0]) == own[0] && v[1]? == own[1]?
+          same ? {"200 OK", "", long_page(["chair", "desk", "lamp"])} : {"500 Internal Server Error", "", "oops"}
         })
         probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence).should eq(["param `#{name}`"]), query
         listed = ProbeSimOrigin.new(->(req : String) {
@@ -482,6 +579,35 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
           {"200 OK", "", long_page(known ? ["chair", "desk", "lamp"] : ["lamp", "chair", "desk"])}
         })
         probe_run_only("sqli_boolean_based", detail, listed).should be_empty, query
+      end
+    end
+  end
+
+  # `LIMIT 5` and a list of columns, where neither a quote nor a predicate fits.
+  it "finds an injection into a page size and a list of columns" do
+    with_store do |store|
+      {"limit=5" => "limit", "offset=20" => "offset", "fields=id,name" => "fields", "group_by=city" => "group_by"}.each do |query, name|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?#{query}")
+        own = URI::Params.parse(query)[name]
+        value = ->(req : String) { URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])[name] }
+        origin = ProbeSimOrigin.new(->(req : String) {
+          comment(value.call(req)) == own ? {"200 OK", "", long_page(["chair", "desk", "lamp"])} : {"500 Internal Server Error", "", "oops"}
+        })
+        probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence).should eq(["param `#{name}`"]), query
+        # What reads the value up to its first odd character, or splits it at a slash, runs no SQL.
+        # Nor does one that takes its letters or digits, or minds how long it is and what it is made of.
+        {->(v : String) { v[/\A[\w,]*/] }, ->(v : String) { v.split('/')[0] }, ->(v : String) { v.gsub(/[^a-z,]/, "") },
+         ->(v : String) { v.gsub(/\D/, "")[0, 1]? || "" }, ->(v : String) { v.size > own.size + 6 ? "long" : own },
+         ->(v : String) { v.count("^a-z0-9,") > 5 ? "odd" : own }}.each do |clean|
+          tidy = ProbeSimOrigin.new(->(req : String) {
+            clean.call(value.call(req)) == clean.call(own) ? {"200 OK", "", long_page(["chair", "desk", "lamp"])} : {"400 Bad Request", "", "no"}
+          })
+          probe_run_only("sqli_boolean_based", detail, tidy).should be_empty, query
+        end
+        firewall = ProbeSimOrigin.new(->(req : String) {
+          value.call(req).includes?("/*") ? {"403 Forbidden", "", "blocked"} : {"200 OK", "", long_page(["chair", "desk", "lamp"])}
+        })
+        probe_run_only("sqli_boolean_based", detail, firewall).should be_empty, query
       end
     end
   end
@@ -691,12 +817,11 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
         probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence)
       }
       truth = ->(v : String) { v.match(/(\d)=(\d)/).try { |m| m[1] == m[2] } }
-      # MySQL, PostgreSQL and SQL Server fail on the subquery that has two rows.
       run.call("/l?p=desc", ->(v : String) {
-        v == "desc" || (v.starts_with?("desc,(CASE WHEN ") && truth.call(v)) ? long_page(rows) : "Server error"
+        comment(v) == "desc" ? long_page(rows) : "Server error"
       }).should eq(["param `p`"])
       run.call("/l?p=3,5,8", ->(v : String) {
-        long_page(v == "3,5,8" || (v.starts_with?("3,5,8) AND (") && truth.call(v)) ? rows : [] of String)
+        long_page(v == "3,5,8" || (v.starts_with?("3,5,8) and (") && truth.call(v)) ? rows : [] of String)
       }).should eq(["param `p`"])
       # One that knows its two words, and one that prints what it got.
       run.call("/l?p=desc", ->(v : String) { v == "desc" ? long_page(rows) : "no" }).should be_empty

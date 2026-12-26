@@ -39,6 +39,26 @@ describe Gori::Probe::Passive::SharedCache do
       end
     end
 
+    # What a cache kept although the headers ask it not to.
+    it "flags a session cookie on an answer that came out of a cache" do
+      with_store do |store|
+        hit = "X-Cache: Hit from cloudfront\r\nAge: 812\r\n"
+        found = dets(store, "cacheable_set_cookie", resp_headers: "Set-Cookie: sessionid=abc; Path=/\r\n" + hit)
+        found.map { |d| {d.severity, d.evidence} }.should eq([{Gori::Store::Severity::High, "sessionid (served from cache, Age: 812)"}])
+        found[0].title.should contain("served from a shared cache")
+        {"Set-Cookie: cart=17; Path=/\r\n" + hit,
+         "Set-Cookie: sessionid=abc; Path=/\r\nX-Cache: HIT\r\nAge: 0\r\n",
+         "Set-Cookie: sessionid=abc; Path=/\r\nX-Cache: HIT\r\n",
+         # Put on behind the cache, by code at the edge.
+         "Set-Cookie: sessionid=abc; Path=/\r\nCF-Cache-Status: HIT\r\nAge: 812\r\n",
+         "Set-Cookie: sessionid=abc; Path=/\r\nX-Vercel-Cache: HIT\r\nAge: 812\r\n",
+         "Set-Cookie: sessionid=abc; Path=/\r\nX-NF-Request-ID: 01J\r\nCache-Status: \"Netlify Edge\"; hit\r\nAge: 812\r\n",
+         "Set-Cookie: sessionid=abc; Path=/\r\nX-Served-By: cache-icn1450023-ICN\r\nX-Cache: HIT\r\nAge: 812\r\n",
+         "Set-Cookie: sessionid=; Path=/; Max-Age=0\r\n" + hit,
+        }.each { |headers| {headers, dets(store, "cacheable_set_cookie", resp_headers: headers)}.should eq({headers, [] of Gori::Probe::Detection}) }
+      end
+    end
+
     it "flags s-maxage, and drops to Medium for a non-session cookie" do
       with_store do |store|
         found = dets(store, "cacheable_set_cookie",

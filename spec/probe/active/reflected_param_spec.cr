@@ -131,6 +131,13 @@ describe A::ReflectedParam do
         %(<script nonce="x" type=module>var q = "V"</script>)          => medium,
         %(<script>\n  // query ("V")\nvar a = 1</script>)              => low,
         %(<script>var u = "https://acme.test/"; var q = "V";</script>) => medium,
+        # A script that opened long before the value, or closed since.
+        %(<script>\n#{"a = 1;\n" * 200}var q = "V";</script>)                                                        => medium,
+        %(<script>\n#{"a = 1;\n" * 200}</script>#{"<p>text</p>" * 60}<p>q = "V</p>)                                  => low,
+        %(<script type="application/json">{#{%("a": 1,\n) * 200}"query": "V"}</script>)                              => low,
+        %(<script type="application/json">{#{%("a": 1,\n) * 65}"query": "V"}</script>)                               => low,
+        %(<script id="a" data-x="#{"k" * 300}" type="application/json">{#{%("a": 1,\n) * 200}"query": "V"}</script>) => low,
+        %(<p>#{"text " * 200}</p><p>query: "V"</p>)                                                                  => low,
       }.each { |template, severity| probe_run_only("reflected_param", flow, page.call(template)).map(&.severity).should eq([severity]), template }
       # Only the other quote comes back raw.
       single = ProbeSimOrigin.new(->(req : String) {

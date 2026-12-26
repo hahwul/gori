@@ -25,7 +25,7 @@ describe Gori::Probe::Passive do
 
   it "detects a GitHub fine-grained personal access token in a response body" do
     with_store do |store|
-      body = %({"token":"github_pat_11ABCDEFGHIJKLMNOPQRSTUV_abcdefghijklmno"})
+      body = %({"token":"github_pat_11AKQ7XWZ0r8TbVn3LmYcD_#{PROBE_KEY_TAIL[0, 15]}"})
       dets = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
         content_type: "application/json", body: body)
       probe_codes_of(dets).should contain("secret_in_body")
@@ -535,15 +535,15 @@ describe "Gori::Probe::Passive (FP reduction)" do
         body: "panic: runtime error\n\ngoroutine 1 [running]:\nmain.main()\n\t/app/main.go:10 +0x1d")
       probe_codes_of(go).should contain("error_stack_leak")
       stripe = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "text/html",
-        body: %({"key":"sk_live_ABCDEFGHIJKLMNOPQRSTUVWX"}))
+        body: %({"key":"sk_live_#{PROBE_KEY_TAIL[0, 24]}"}))
       hit = stripe.find(&.code.==("secret_in_body")).not_nil!
       hit.evidence.should eq("Stripe secret key")
       hit.evidence.not_nil!.should_not contain("sk_live")
       sendgrid = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "text/html",
-        body: "SG.abcdefghijklmnop.qrstuvwxyz0123456789")
+        body: "SG.#{PROBE_KEY_TAIL[0, 16]}.#{PROBE_KEY_TAIL[16, 18]}")
       sendgrid.find(&.code.==("secret_in_body")).not_nil!.evidence.should eq("SendGrid API key")
       npm = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "text/html",
-        body: "//registry.npmjs.org/:_authToken=npm_abcdefghijklmnopqrstuvwxyz0123456789")
+        body: "//registry.npmjs.org/:_authToken=npm_#{PROBE_KEY_TAIL}")
       npm.find(&.code.==("secret_in_body")).not_nil!.evidence.should eq("npm access token")
       # a prose mention of "goroutine" (no `[state]:` header) must NOT trip.
       prose = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "text/html",
@@ -556,8 +556,8 @@ describe "Gori::Probe::Passive (FP reduction)" do
     with_store do |store|
       dets = probe_analyze(store, resp_head: "HTTP/1.1 500 Server Error\r\n\r\n", status: 500,
         content_type: "text/html",
-        body: "AKIAABCDEFGHIJKLMNOP ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa " \
-              "sk_live_ABCDEFGHIJKLMNOPQRSTUV npm_abcdefghijklmnopqrstuvwxyz0123456789\n" \
+        body: "#{PROBE_AWS_KEY_ID} ghp_#{PROBE_KEY_TAIL} " \
+              "sk_live_#{PROBE_KEY_TAIL[0, 22]} npm_#{PROBE_KEY_TAIL}\n" \
               "java.lang.NullPointerException: boom\n\ngoroutine 7 [running]:\nmain.main()")
       secrets = dets.select(&.code.==("secret_in_body")).map(&.evidence)
       secrets.should contain("AWS access key id")
@@ -1069,6 +1069,20 @@ describe "Gori::Probe::Passive (new patterns)" do
         code.call("/_next/data/b1/me.json", "Cache-Control: public, max-age=60\r\n", authed).should be_true
         code.call("/api/me", file, authed).should be_true
         code.call("/export.json", file, "Authorization: Bearer x\r\n").should be_true
+        code.call("/manifest.json", "Cache-Control: public, max-age=60\r\n", authed).should be_false
+      end
+    end
+
+    it "does not flag the public keys an identity provider signs with" do
+      with_store do |store|
+        flagged = ->(body : String) do
+          probe_codes_of(probe_analyze(store, target: "/oauth2/v1/keys", content_type: "application/json", body: body,
+            resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: max-age=5184000\r\n\r\n",
+            req_headers: authed)).includes?("cacheable_json")
+        end
+        flagged.call(%({"keys":[{"alg":"RS256","kty":"RSA","n":"AQAB","e":"AQAB"}]})).should be_false
+        flagged.call(%({"keys":[{"kty":"RSA","n":"AQAB","e":"AQAB","d":"c2VjcmV0"}]})).should be_true
+        flagged.call(%({"keys":[{"id":1,"name":"deploy"}]})).should be_true
       end
     end
 

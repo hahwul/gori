@@ -12,22 +12,26 @@ module Gori
       # scraping, brute force). Passive analysis cannot tell a header-keyed limiter apart from any
       # other 429: re-sending the SAME request with a spoofed IP surfaces the header-controllable case.
       #
-      # For one in-scope flow whose captured response was 429, it sends up to five requests:
+      # For one in-scope flow whose captured response was 429, it sends up to six requests:
       #   control  the same request, UNCHANGED
-      #   probe    the same request + the client-IP spoofing header set (ForbiddenBypass's set)
+      #   probe    the same request + the client-IP spoofing header set (ForbiddenBypass's set), and if
+      #            that is limited, once more with a second claimed IP
       #   control  again
-      #   probe    again with the same claimed IP, and if that is limited, with a fresh one
-      # and flags a Medium bypass only when both controls are 429 and both probes were SERVED
-      # (`served?`). The controls make the finding attributable: a window that elapsed since the
+      #   probe    again with the first IP where that was served, and if it is limited now, with the
+      #            second; or with two fresh IPs where the second was served
+      # and flags a Medium bypass only when both controls are 429 and a probe was SERVED (`served?`)
+      # before and after the second. The controls make the finding attributable: a window that elapsed since the
       # capture serves the first one, and the rule stops there.
       #
       # The first control goes out BEFORE the probe, and one served probe is not enough, because of
       # the ordinary limiter that admits one request per interval (nginx `limit_req` with no
       # `burst`) and ignores the header. Whatever is sent first takes the free slot, and what
-      # follows is limited: a probe-then-control pair read that as a bypass every time. The second
+      # follows is limited: a probe-then-control pair read that as a bypass every time. Then the
       # probe asks twice because the two real cases answer differently: a limiter that EXEMPTS
       # loopback serves the same IP again, one that BUCKETS by the claimed IP may already have
-      # spent that bucket and serves only a new one.
+      # spent that bucket and serves only a new one (`VALUES`). A second IP is one more chance for the
+      # free slot to fall on a probe, so there both of the later ones have to be served: a limiter
+      # that ignores the header has no slot for two requests in a row.
       #
       # Still Medium: a limiter that refills between adjacent requests twice in a row looks the
       # same, so this is a lead to confirm. Gated to safe methods (GET/HEAD) so an automatic probe
@@ -41,13 +45,22 @@ module Gori
             Category::ACTIVE)
         end
 
-        # A second claimed IP, for a bucket the first probe has not touched.
-        FRESH_VALUE = "127.0.0.2"
+        # The claimed IPs. Loopback first, which an allowlist names. A bucket for it may be full when
+        # the scan comes from there too, so the second is asked where the first got nothing. Nothing
+        # has touched the buckets of the last two.
+        VALUES = {ForbiddenBypass::BYPASS_VALUE, "127.0.0.2", "127.0.0.3", "127.0.0.4"}
 
-        # control, probe, control, probe again, probe from a fresh IP. A limit that cleared stops at
-        # the first; one that ignores the headers stops at the second.
+        # Where each answer is in `results`.
+        CONTROL       = 0
+        FIRST         = 1 # and the second value
+        CONTROL_AGAIN = 3
+        AGAIN         = 4 # the first two values, where the first was served
+        FRESH         = 6 # the last two, where the second was
+
+        # A limit that cleared stops at the first control; one that ignores the headers stops after the
+        # two values.
         def requests_per_flow : Range(Int32, Int32)
-          1..5
+          1..6
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -63,7 +76,7 @@ module Gori
           return nil if req.malformed?
           return nil unless method_allowed?(req.method.upcase, opts)
           return nil unless detail.row.status == 429
-          probe, fresh = {ForbiddenBypass::BYPASS_VALUE, FRESH_VALUE}.map do |value|
+          first, second, third, fourth = VALUES.map do |value|
             rebuild_with_headers(detail.request_head, detail.request_body,
               *ForbiddenBypass.bypass_edit(opts.aggressive, insert: true, value: value))
           end
@@ -72,30 +85,48 @@ module Gori
           control = rebuild_with_headers(detail.request_head, detail.request_body,
             *ForbiddenBypass.bypass_edit(opts.aggressive, insert: false))
           Plan.new(control, [] of Param, key_string(detail, req.method.upcase, req.target, opts.aggressive),
-            [probe, control, probe, fresh])
+            [first, second, control, first, second, third, fourth])
         end
 
-        # As soon as the last answer rules a bypass out, or the second probe has proved it.
+        # As soon as the last answer rules a bypass out, or a second one has proved it.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           last = results.last? || return true
-          case results.size
-          when 1, 3 then !limited?(last)
-          when 2    then !served?(plan, last)
-          else           served?(plan, last)
+          case results.size - 1
+          when CONTROL, CONTROL_AGAIN then !limited?(last)
+          when FIRST                  then false
+          when FIRST + 1              then served_at(plan, results).nil?
+          when AGAIN                  then served?(plan, last)
+          when AGAIN + 1              then served_at(plan, results) == FIRST
+          when FRESH                  then !served?(plan, last)
+          else                             false
           end
         end
 
-        # results = [control, probe, control, probe again, fresh probe].
+        # The second value where the first was served, and the other way round the first one's repeats.
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          case results.size
+          when FIRST + 1        then served_at(plan, results) == FIRST
+          when AGAIN, AGAIN + 1 then served_at(plan, results) != FIRST
+          else                       false
+          end
+        end
+
+        # Which of the first two values got past the limiter.
+        private def served_at(plan : Plan, results : Array(Repeater::Result)) : Int32?
+          {FIRST, FIRST + 1}.find { |i| results[i]?.try { |r| served?(plan, r) } }
+        end
+
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          return [] of Detection if results.size < 4
+          return [] of Detection if results.size <= AGAIN
           # No usable control ⇒ no attribution. Refuse rather than fall back to the captured status.
-          return [] of Detection unless limited?(results[0]) && limited?(results[2])
-          return [] of Detection unless served?(plan, results[1]) && results[3..].any? { |r| served?(plan, r) }
-          status = probe_status(results[1])
+          return [] of Detection unless limited?(results[CONTROL]) && limited?(results[CONTROL_AGAIN])
+          at = served_at(plan, results) || return [] of Detection
+          again = at == FIRST ? results[AGAIN...FRESH]?.try(&.any? { |r| served?(plan, r) }) : results[FRESH, 2]?.try { |last| last.size == 2 && last.all? { |r| served?(plan, r) } }
+          return [] of Detection unless again
           [Detection.new("ratelimit_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible rate-limit bypass via spoofed client-IP header", Store::Severity::Medium,
-            "429 → #{status} with X-Forwarded-For=#{ForbiddenBypass::BYPASS_VALUE}; control without the headers still 429"[0, 120],
-            detail.row.id, leg: 1)]
+            "429 → #{probe_status(results[at])} with X-Forwarded-For=#{VALUES[at - FIRST]}; control without the headers still 429"[0, 120],
+            detail.row.id, leg: at)]
         rescue
           [] of Detection
         end

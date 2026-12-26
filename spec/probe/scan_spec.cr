@@ -70,7 +70,7 @@ describe Gori::Probe::Scan do
       250.times do |k|
         payload = case k
                   when  20 then "token=#{AWS_KEY_ID}"
-                  when 240 then "token=xoxb-0123456789abcdef"
+                  when 240 then "token=xoxb-#{"4802173659kqxzwv"}"
                   else          "frame#{k}"
                   end
         store.insert_ws_message(fid, "in", 1, payload.to_slice)
@@ -95,7 +95,7 @@ describe Gori::Probe::Scan do
       (cap + 50).times do |k|
         payload = case k
                   when 20, cap + 10 then "token=#{AWS_KEY_ID}"
-                  when cap + 39     then "token=xoxb-0123456789abcdef"
+                  when cap + 39     then "token=xoxb-#{"4802173659kqxzwv"}"
                   else                   "frame#{k}"
                   end
         store.insert_ws_message(fid, "in", 1, payload.to_slice)

@@ -26,10 +26,16 @@ module Gori
                           "xapikey", "xaccesstoken", "xauthtoken", "secretaccesskey"}
         # The token of a link sent by mail, which works once.
         LINK_TOKENS = Set{"resetpasswordtoken", "passwordresettoken", "resettoken", "confirmationtoken",
-                          "invitationtoken", "unlocktoken"}
+                          "invitationtoken", "unlocktoken", "emailtoken", "magictoken", "verificationtoken",
+                          "emailverificationtoken", "activationtoken", "logintoken"}
         # Session identifiers, and the key of an Azure API Management or Azure Maps subscription.
         MED_PARAMS = Set{"session", "sessionid", "sid", "subscriptionkey", "ocpapimsubscriptionkey"} | LINK_TOKENS
         LOW_PARAMS = Set{"sig", "signature"} # signed-URL params (frequently intentional)
+        # Names of the medium tier that also name something else (`auth_key=on`, a feed's number), so
+        # only a value long enough to be a secret counts. The last three are the token of a private
+        # feed, GitLab's CI job and Matomo's API. Not `user_token`: a form's anti-CSRF field.
+        LONG_PARAMS = Set{"authkey", "sessionkey", "ssotoken", "feedtoken", "jobtoken", "tokenauth"}
+        LONG_VALUE  = 16
 
         # All three segments ≥6 chars: the old 1-char-signature tail (`[...]+`) matched dotted
         # non-JWT values like `eyJx.yy.z`. A real signed JWT's signature is far longer.
@@ -42,7 +48,7 @@ module Gori
         # once at load — was a fresh Hash literal allocated on every flow just to iterate it.
         TIERS = [
           {Store::Severity::High, HIGH_PARAMS},
-          {Store::Severity::Medium, MED_PARAMS},
+          {Store::Severity::Medium, MED_PARAMS | LONG_PARAMS},
           {Store::Severity::Low, LOW_PARAMS},
         ]
 
@@ -55,6 +61,8 @@ module Gori
         # each of them stalled the scan for seconds.
         private class Query
           getter pairs : Array({String, String})
+          # Where the URL points, which is not the flow's host for a URL inside a parameter.
+          getter host : String
           # Each pair's name, normalized.
           getter norms : Array(String) { @pairs.map { |(name, _)| SecretInUrl.normalize(name) } }
           # The first value under each normalized name.
@@ -64,7 +72,7 @@ module Gori
           getter? login : Bool { values.each_key.any? { |name| LOGIN_NAMES.includes?(name) } }
           getter? login_id : Bool { login? || values.each_key.any? { |name| LOGIN_IDS.includes?(name) } }
 
-          def initialize(@pairs : Array({String, String}))
+          def initialize(@pairs : Array({String, String}), @host : String)
           end
 
           def named?(*names : String) : Bool
@@ -92,14 +100,24 @@ module Gori
         # and Maps load with it, and `secrets` rates it Low in a body for the same reason).
         class_getter public_google_key : Regex { /\AAIza[0-9A-Za-z_\-]{35}\z/ }
 
+        # `auth_key` as Alibaba's CDN and those that follow it sign the URL of one file:
+        # `<expires>-<random>-<uid>-<md5>`. Worth what a `sig` is.
+        class_getter cdn_signature : Regex { /\A\d{10}-\w{1,64}-\w{1,64}-[0-9a-f]{32}\z/ }
+
         # What this parameter's value is worth, given what its name says (`tier`); nil for a value
         # that opens nothing.
-        private def severity(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
+        private def severity(query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
           name, value = query.norms[idx], query.pairs[idx][1]
-          return if placeholder?(value) || SecretInUrl.public_value?(value) || maps_checksum?(ctx, name, value)
-          return if other_word?(query, name, value) || names_another_thing?(ctx, query, idx)
-          return Store::Severity::Low if meant_for_a_page?(value) || firebase_download?(ctx, query)
+          return if placeholder?(value) || SecretInUrl.public_value?(value) || maps_checksum?(query, name, value)
+          return if other_word?(query, name, value) || names_another_thing?(query, idx) || site_key?(query, name, value)
+          return if LONG_PARAMS.includes?(name) && value.size < LONG_VALUE
+          return Store::Severity::Low if one_file?(query, name, value)
           name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
+        end
+
+        # Whether it opens one file or page and nothing else.
+        private def one_file?(query : Query, name : String, value : String) : Bool
+          meant_for_a_page?(value) || firebase_download?(query) || (name == "authkey" && SecretInUrl.cdn_signature.matches?(value))
         end
 
         private def session_severity(query : Query, name : String, value : String, tier : Store::Severity) : Store::Severity?
@@ -123,15 +141,17 @@ module Gori
         # Symfony form (`_token`), which a search form submits by GET; the order PayPal sends a buyer
         # back with (`?token=5O190127TN364715T&PayerID=…`, `?token=EC-…`); and the search a Shopify
         # result link belongs to (`?_pos=2&_sid=c1f4d0a83&_ss=r`).
-        private def names_another_thing?(ctx : Context, query : Query, idx : Int32) : Bool
+        private def names_another_thing?(query : Query, idx : Int32) : Bool
           raw, value = query.pairs[idx]
           case query.norms[idx]
           when "token"
             return !value.starts_with?("eyJ") if decode(raw) == "_token"
             SecretInUrl.paypal_order.matches?(value) &&
-              (value.starts_with?("EC-") || query.named?("payerid") || ctx.host.downcase.ends_with?("paypal.com"))
+              (value.starts_with?("EC-") || query.named?("payerid") || query.host.downcase.ends_with?("paypal.com"))
           when "sid" then query.named?("pos", "ss")
-          else            false
+            # The signature of a SAML message, which stands beside it to be checked.
+          when "signature" then query.named?("sigalg") && (query.named?("samlrequest") || query.named?("samlresponse"))
+          else                  false
           end
         end
 
@@ -180,15 +200,24 @@ module Gori
         end
 
         # The Maps JavaScript API signs its own calls with a number of up to six digits.
-        private def maps_checksum?(ctx : Context, name : String, value : String) : Bool
+        private def maps_checksum?(query : Query, name : String, value : String) : Bool
           name == "token" && value.size <= 6 && value.each_char.all?(&.ascii_number?) &&
-            ctx.host.compare("maps.googleapis.com", case_insensitive: true) == 0
+            query.host.compare("maps.googleapis.com", case_insensitive: true) == 0
         end
+
+        # Two more a page prints for everyone: the site key of SAP Customer Data Cloud (Gigya), which
+        # its script tag carries, and the checksum an embedded tweet computes from the tweet's id.
+        private def site_key?(query : Query, name : String, value : String) : Bool
+          (name == "apikey" && SecretInUrl.gigya_key.matches?(value)) ||
+            (name == "token" && query.host.compare("cdn.syndication.twimg.com", case_insensitive: true) == 0)
+        end
+
+        class_getter gigya_key : Regex { /\A[34]_[A-Za-z0-9_\-]{40,}\z/ }
 
         # A Firebase Storage download link: its `token` is what makes the link work, like the
         # signature of a signed URL.
-        private def firebase_download?(ctx : Context, query : Query) : Bool
-          ctx.host.compare("firebasestorage.googleapis.com", case_insensitive: true) == 0 &&
+        private def firebase_download?(query : Query) : Bool
+          query.host.compare("firebasestorage.googleapis.com", case_insensitive: true) == 0 &&
             query.values["alt"]? == "media"
         end
 
@@ -211,10 +240,11 @@ module Gori
           pairs = ctx.query_pairs
           best = nil.as({String, Store::Severity}?)
           unless pairs.empty?
-            query = Query.new(pairs)
+            query = Query.new(pairs, ctx.host)
             # A JWT-shaped value under any name is the strongest, lowest-FP signal — flag High.
             best = jwt_param(ctx, query)
-            best = named_param(ctx, query, best) unless best && best[1].high?
+            best = named_param(query, best) unless best && best[1].high?
+            best = inner_param(ctx, pairs) || best unless best && best[1] >= Store::Severity::Medium
           end
           if !(best && best[1].high?) && (label = vendor_key(ctx.req.target))
             emit(acc, ctx, label, Store::Severity::High)
@@ -231,6 +261,32 @@ module Gori
           Secrets.patterns.find { |(pattern, _, gate)| Secrets.leaked?(pattern, gate, target) }.try(&.[1])
         end
 
+        # The credential of a URL that travels inside a parameter: the page address an analytics beacon
+        # reports (`dl=https%3A%2F%2F…%2Freset%3Ftoken%3D…`), or where a redirect goes on to. Judged as
+        # that URL would be, but no higher than Medium, like the copy a Referer makes.
+        private def inner_param(ctx : Context, pairs : Array({String, String})) : {String, Store::Severity}?
+          looked = 0
+          pairs.each do |(name, value)|
+            next unless SecretInUrl.inner_url.matches?(value)
+            break if (looked += 1) > INNER_MAX
+            url = decode(value)
+            at = url.index(/[?#]/) || next
+            host = url[0, at].partition("://")[2].partition('/')[0].partition(':')[0]
+            inner = url[at + 1..].split(/[&#]/, remove_empty: true).map do |pair|
+              n, _, v = pair.partition('=')
+              {n, v}
+            end
+            query = Query.new(inner, host.empty? ? ctx.host : host)
+            found = jwt_param(ctx, query) || named_param(query, nil) || next
+            return {"#{found[0]} in #{name}", Store::Severity::Medium} if found[1] >= Store::Severity::Medium
+          end
+          nil
+        end
+
+        INNER_MAX = 8
+        # An absolute URL or a path, with a query or a fragment behind it.
+        class_getter inner_url : Regex { /\A(?:https?(?::|%3[Aa])|\/|%2[Ff])[^?#%]*+(?:%(?!3[Ff]|23)[^?#%]*+)*+(?:[?#]|%3[Ff]|%23)/ }
+
         private def jwt_param(ctx : Context, query : Query) : {String, Store::Severity}?
           best = nil.as({String, Store::Severity}?)
           query.pairs.each do |(n, v)|
@@ -243,7 +299,7 @@ module Gori
 
         # The parameter with the highest name tier (High > Medium > Low), or `best` when that ranks
         # at least as high.
-        private def named_param(ctx : Context, query : Query,
+        private def named_param(query : Query,
                                 best : {String, Store::Severity}?) : {String, Store::Severity}?
           # Normalize each name ONCE up front: the tier loop used to re-normalize every param
           # for every tier, so a URL with no sensitive name (the common case) ran `normalize` —
@@ -257,7 +313,7 @@ module Gori
           TIERS.each do |(tier, names)|
             query.norms.each_with_index do |nm, idx|
               next unless names.includes?(nm) || (tier.high? && password_param?(nm))
-              next unless sev = severity(ctx, query, idx, tier)
+              next unless sev = severity(query, idx, tier)
               best = {query.pairs[idx][0], sev} if best.nil? || sev > best[1]
             end
             break if best && best[1] >= tier

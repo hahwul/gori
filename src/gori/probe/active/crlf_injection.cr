@@ -115,7 +115,10 @@ module Gori
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           return [] of Detection unless result.ok?
-          injected = Proxy::Codec::Http1.parse_response_head(result.head).headers.get_all(HEADER_NAME)
+          # Read by the line: a filter that drops the CR alone leaves an LF, which ends one as well.
+          injected = String.new(result.head).scrub.lines.select do |line|
+            line.partition(':')[0].rstrip.compare(HEADER_NAME, case_insensitive: true) == 0
+          end
           return [] of Detection if injected.empty?
           # Substring, not equality: a param reflected mid-header (`Location: <value>/dashboard`) makes
           # the split header `Gori-Probe: <canary>/dashboard`, so the canary is a substring, not the

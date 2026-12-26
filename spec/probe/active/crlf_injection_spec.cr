@@ -36,6 +36,23 @@ describe A::CrlfInjection do
     end
   end
 
+  it "sees a header behind an LF alone, and one that a front end wrote in lower case" do
+    with_store do |store|
+      flow = moved_flow(store, "/go?to=/home", "/home", status: 302)
+      answer = ->(change : String -> String) {
+        ProbeSimOrigin.new(->(req : String) {
+          to = URI::Params.parse(req.lines.first.split(' ')[1].partition('?')[2])["to"]
+          {"302 Found", "Location: #{change.call(to)}\r\n", ""}
+        })
+      }
+      {"no CR"      => ->(v : String) { v.delete('\r') },
+       "lower case" => ->(v : String) { v.sub("Gori-Probe:", "gori-probe:") },
+      }.each { |name, change| probe_run_only("crlf_injection", flow, answer.call(change)).size.should eq(1), name }
+      {"neither" => ->(v : String) { v.delete("\r\n") }, "a space" => ->(v : String) { v.gsub(/[\r\n]+/, " ") }}
+        .each { |name, change| probe_run_only("crlf_injection", flow, answer.call(change)).should be_empty, name }
+    end
+  end
+
   it "asks once per top-level directory and redirect host" do
     with_store do |store|
       seen = Set(String).new

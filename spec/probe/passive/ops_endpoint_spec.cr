@@ -306,4 +306,18 @@ describe Ops do
         content_type: PROM_CT, body: PROM)).should contain("ops_endpoint_exposed")
     end
   end
+
+  it "reads metrics sent as plain text at the path a scraper asks for" do
+    with_store do |store|
+      seen = ->(target : String, type : String, body : String) {
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", target: target, content_type: type, body: body)
+        probe_check(Ops.new, detail).map(&.evidence)
+      }
+      seen.call("/metrics", "text/plain; charset=utf-8", PROM).should eq(["Prometheus metrics"])
+      seen.call("/internal/metrics?x=1", "text/plain", PROM).should eq(["Prometheus metrics"])
+      seen.call("/raw/metrics.txt", "text/plain", PROM).should be_empty
+      seen.call("/metrics", "text/html", PROM).should be_empty
+      seen.call("/metrics", "text/plain", "requests: 12").should be_empty
+    end
+  end
 end

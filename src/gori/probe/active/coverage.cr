@@ -149,19 +149,24 @@ module Gori
 
         # One rule's results. A rule that reported something was judged; so was one whose every
         # probe was answered. `results` excludes a pipeline group, whose dropped legs are what
-        # that technique looks for.
+        # that technique looks for. A limiter's 429 is no answer to the probe.
         def judged(rule : Rule, detail : Store::FlowDetail, results : Array(Repeater::Result), found : Bool) : Nil
           @answered ||= results.any?(&.ok?)
           return if found
-          lost = results.reject { |r| Evidence.complete?(r) || Evidence.unsent?(r) }
+          limited = ->(r : Repeater::Result) { detail.row.status != 429 && Coverage.limited?(r) }
+          lost = results.reject { |r| (Evidence.complete?(r) && !limited.call(r)) || Evidence.unsent?(r) }
           return if lost.empty?
-          reason = Coverage.reason(lost.first)
+          reason = limited.call(lost.first) ? "HTTP 429, rate limited" : Coverage.reason(lost.first)
           entry = @unjudged[reason]?
           unless entry
             return @dropped_reasons += 1 if @unjudged.size >= MAX_REASONS
             entry = @unjudged[reason] = Unjudged.new(reason)
           end
           entry.add(rule.info.id, lost.size, detail.row.url, place(detail.row))
+        end
+
+        def self.limited?(result : Repeater::Result) : Bool
+          result.ok? && (result.response || Proxy::Codec::Http1.parse_response_head(result.head)).status == 429
         end
 
         def self.reason(result : Repeater::Result) : String

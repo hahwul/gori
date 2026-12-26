@@ -181,7 +181,8 @@ module Gori
             {/\$\s*\.\s*extend\s*\(\s*true\b/, "$.extend(true) deep merge"},
             # `set` with its path spelled out (`_.set(o, "a.b", v)`) takes no key from outside, and one
             # of two arguments is a Map's or a header list's.
-            {/_\.(?<=[^\w$.#]_\.|^_\.|\bwindow\._\.|\bself\._\.|\bglobalThis\._\.)(?:(?:merge|mergeWith|defaultsDeep)\s*\(|(?:set|setWith)\s*\((?![^,()"'`]{0,120}+,\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,)(?!(?:[^(),]|\((?:[^()]|\([^()]*+\))*+\)){0,200}+,(?:[^(),]|\((?:[^()]|\([^()]*+\))*+\)){0,200}+\)))/, LODASH},
+            # A single argument is another object's `set` or `merge` (`_.set(!0)` of a signal).
+            {/_\.(?<=[^\w$.#]_\.|^_\.|\bwindow\._\.|\bself\._\.|\bglobalThis\._\.)(?:(?:merge|mergeWith|defaultsDeep)\s*\((?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+\)(?!\s*+\())|(?:set|setWith)\s*\((?![^,()"'`]{0,120}+,\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,)(?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+(?:,(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+)?+\)(?!\s*+\()))/, LODASH},
             {/(?<![\w$.#])_\s+\.\s*(?:merge|mergeWith|defaultsDeep)\s*\(/, LODASH}, # `_` and its chain on lines of their own
           ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
         end

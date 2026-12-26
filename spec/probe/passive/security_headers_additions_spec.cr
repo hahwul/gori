@@ -214,7 +214,37 @@ describe Gori::Probe::Passive::SecurityHeaders do
     end
   end
 
+  describe "an error answer" do
+    # nginx leaves `add_header` out of a 4xx or 5xx that does not say `always`.
+    it "says nothing about the host's HSTS, unless it has one" do
+      with_store do |store|
+        codes(sec(store, resp_head: "HTTP/1.1 404 Not Found\r\n\r\n", status: 404)).should_not contain("missing_hsts")
+        codes(sec(store, resp_head: "HTTP/1.1 502 Bad Gateway\r\n\r\n", status: 502)).should_not contain("missing_hsts")
+        off = "HTTP/1.1 404 Not Found\r\nStrict-Transport-Security: max-age=0\r\n\r\n"
+        codes(sec(store, resp_head: off, status: 404)).should contain("missing_hsts")
+        codes(sec(store, resp_head: "HTTP/1.1 302 Found\r\n\r\n", status: 302)).should contain("missing_hsts")
+      end
+    end
+
+    it "is no document when an image, a script or an XHR asked for it" do
+      with_store do |store|
+        head = "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\n\r\n"
+        at = ->(dest : String) { codes(sec(store, resp_head: head, status: 404, body: "<h1>404</h1>", req_headers: dest)) }
+        at.call("").should contain("missing_csp")
+        at.call("Sec-Fetch-Dest: document\r\n").should contain("missing_csp")
+        at.call("Sec-Fetch-Dest: iframe\r\n").should contain("missing_csp")
+        {"image", "script", "empty"}.each { |dest| at.call("Sec-Fetch-Dest: #{dest}\r\n").should be_empty }
+        # A 200 of the same kind can still be opened by itself.
+        codes(sec(store, body: "<p>part</p>", req_headers: "Sec-Fetch-Dest: empty\r\n")).should contain("missing_csp")
+      end
+    end
+  end
+
   describe "missing_coop" do
+    it "is not asked of a page over plain http, where the browser ignores the header" do
+      with_store { |store| codes(sec(store, scheme: "http")).should_not contain("missing_coop") }
+    end
+
     it "flags an HTML 200 with no Cross-Origin-Opener-Policy" do
       with_store do |store|
         dets = sec(store)

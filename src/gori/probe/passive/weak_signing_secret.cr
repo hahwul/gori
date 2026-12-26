@@ -82,11 +82,16 @@ module Gori
           # LibreChat's and Open WebUI's, and the ones of BezKoder's Spring and Node tutorials.
           "16f8c0ef4a5d391b26034086c628469d3f9f497f08163ab9b40137092f2909ef", "t0p-s3cr3t",
           "bezKoderSecretKey", "bezkoder-secret-key",
+          # jwt.io's sample key since 2025, the one of the NestJS documentation, and RuoYi's.
+          "a-string-secret-at-least-256-bits-long",
+          "DO NOT USE THIS VALUE, INSTEAD CREATE A COMPLEX SECRET AND KEEP IT SAFE OUTSIDE OF THE SOURCE CODE.",
+          "abcdefghijklmnopqrstuvwxyz",
         ]).uniq
 
         # Java libraries take the configured string for Base64 and sign with what it decodes to. The
         # last two are Nacos's shipped key and that of the usual Spring Security 6 tutorial.
         BASE64_KEYS = {"secret", "secretkey", "secretKey", "mySecretKey", "mysecret", "jwtsecret", "jwtSecret", "bezKoderSecretKey",
+                       "abcdefghijklmnopqrstuvwxyz",
                        "SecretKey012345678901234567890123456789012345678901234567890123456789",
                        "404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970"}
 

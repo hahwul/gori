@@ -130,4 +130,19 @@ describe Coverage do
       json["not_run"]?.should be_nil
     end
   end
+
+  it "counts a limiter's answer as none" do
+    with_store do |store|
+      limited = Gori::Repeater::Result.new("HTTP/1.1 429 Too Many Requests\r\n\r\n".to_slice, "slow down".to_slice, nil, 1_i64)
+      flow = probe_capture_flow(store, HTML, target: "/p?q=mug", body: "x")
+      coverage = Coverage.new
+      coverage.judged(Active::ReflectedParam.new, flow, [reply, limited], found: false)
+      lines(coverage).should contain("HTTP 429, rate limited")
+      # It is what `ratelimit_bypass` asks about.
+      coverage = Coverage.new
+      captured = probe_capture_flow(store, "HTTP/1.1 429 Too Many Requests\r\n\r\n", target: "/otp", status: 429)
+      coverage.judged(Active::RateLimitBypass.new, captured, [limited], found: false)
+      lines(coverage).should be_empty
+    end
+  end
 end

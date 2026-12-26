@@ -23,12 +23,12 @@ describe Gori::Probe::Active::RateLimitBypass do
     end
   end
 
-  it "sends a clean control before and after the spoofed probe, then the probe again" do
+  it "sends a clean control before and after the spoofed probes, then the probes again" do
     with_store do |store|
       limited = probe_capture_flow(store, "HTTP/1.1 429 Too Many Requests\r\n\r\n", target: "/api", status: 429, content_type: nil)
       plan = probe.plan(limited).not_nil!
       ([plan.request] + plan.followups).map { |r| String.new(r)[/X-Forwarded-For: (\S+)/, 1]? }
-        .should eq([nil, "127.0.0.1", nil, "127.0.0.1", "127.0.0.2"])
+        .should eq([nil, "127.0.0.1", "127.0.0.2", nil, "127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4"])
     end
   end
 
@@ -54,19 +54,28 @@ describe Gori::Probe::Active::RateLimitBypass do
       bucketed, sent = run.call(store, ->(claimed : String?, _n : Int32) { buckets.add?(claimed) })
       bucketed.size.should eq(1)
       sent.should eq(5)
+      # The scan comes from loopback too, so the bucket of the first claimed IP is the full one.
+      buckets = Set(String?){nil, "127.0.0.1"}
+      local, sent = run.call(store, ->(claimed : String?, _n : Int32) { buckets.add?(claimed) })
+      local.map(&.evidence.not_nil![0, 38]).should eq(["429 → 200 with X-Forwarded-For=127.0.0.2"[0, 38]])
+      sent.should eq(6)
     end
   end
 
   it "does not flag a limiter that ignores the headers" do
     with_store do |store|
-      # Still limited: the probe settles it.
-      run.call(store, ->(_c : String?, _n : Int32) { false }).should eq({[] of Gori::Probe::Detection, 2})
+      # Still limited: the two claimed IPs settle it.
+      run.call(store, ->(_c : String?, _n : Int32) { false }).should eq({[] of Gori::Probe::Detection, 3})
       # The window elapsed since the capture, for good or for one request (nginx `limit_req` with no
       # burst). Sent first, the probe took that request and read as a bypass.
       run.call(store, ->(_c : String?, _n : Int32) { true }).should eq({[] of Gori::Probe::Detection, 1})
       run.call(store, ->(_c : String?, n : Int32) { n == 1 }).should eq({[] of Gori::Probe::Detection, 1})
       # A slot that frees up exactly under the probe is not there for the ones after it.
       run.call(store, ->(_c : String?, n : Int32) { n == 2 }).should eq({[] of Gori::Probe::Detection, 5})
+      run.call(store, ->(_c : String?, n : Int32) { n == 3 }).should eq({[] of Gori::Probe::Detection, 5})
+      # Nor is one for two requests in a row, where the second address got the first.
+      run.call(store, ->(_c : String?, n : Int32) { n.in?(3, 5) }).should eq({[] of Gori::Probe::Detection, 6})
+      run.call(store, ->(_c : String?, n : Int32) { n.in?(3, 6) }).should eq({[] of Gori::Probe::Detection, 5})
     end
   end
 

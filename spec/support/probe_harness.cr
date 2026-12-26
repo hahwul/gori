@@ -9,6 +9,9 @@
 # halves so secret-scanning push protection lets the fixture through.
 PROBE_AWS_KEY_ID = "AKIA" + "3ZQF7XKPL2WVNB6D"
 
+# The rest of a made-up key, behind the prefix of whichever provider an example is about.
+PROBE_KEY_TAIL = "k7Qx2Rv9Tz4WmNb3LpYcJdHs8Fg5Kq1Xw6Ve"
+
 # Insert a flow + response and return its full FlowDetail (what the analyzer feeds Passive).
 # `req_headers` is raw extra request-header lines (each ending \r\n); `req_body` the request body.
 def probe_capture_flow(store, resp_head : String, *, scheme = "https", host = "acme.test",

@@ -2,6 +2,7 @@ require "./types"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
 require "./differential"
+require "./nextjs_middleware_bypass"
 
 module Gori
   module Probe
@@ -27,9 +28,14 @@ module Gori
       # so a normally-served endpoint is never probed. A control that normalizes correctly answers
       # every variant with the same 401/403 and is never flagged.
       #
-      # Every variant is chosen to resolve to the ORIGINAL resource (`/admin`), NOT to `/admin/`: a
-      # bare trailing slash legitimately 200s on many servers, so tricks that canonicalize to `path/`
-      # (`/admin/.`, `/admin/./`, `/admin//`) are deliberately EXCLUDED as a false-positive vector.
+      # Every variant is chosen to resolve to the ORIGINAL resource (`/admin`). One asks for `/admin/`,
+      # which Express, a Java or a WSGI application takes for `/admin` behind a gate on that exact
+      # path. It counts for less, since a bare trailing slash can be a page of its own: it needs an
+      # unknown path that is not refused (`bypass_hits`). The longer ways to it (`/admin/.`,
+      # `/admin//`) are left out.
+      #
+      # AGGRESSIVE also asks where the refusal was a redirect to a sign-in page. An expired session
+      # makes that every page of the site, too many for a default scan.
       class PathNormalizationBypass < Rule
         def info : RuleInfo
           RuleInfo.new("path_normalization_bypass", "Access-control bypass (path normalization)",
@@ -37,12 +43,12 @@ module Gori
             Category::ACTIVE)
         end
 
-        # 7 variants (+2 under aggressive). A 2xx among them costs the canonical-path control, the
+        # 8 variants (+2 under aggressive). A 2xx among them costs the canonical-path control, the
         # soft-404 control and, for a trick in front of the path, that trick's own soft-404 control;
         # then the first such variant and the canonical path twice more, and where an unknown path is
         # served too, that one twice.
         def requests_per_flow : Range(Int32, Int32)
-          6..23
+          5..25
         end
 
         # Appended to the denied path for the soft-404 control. No normalization folds it back to
@@ -60,7 +66,10 @@ module Gori
         # them, so a catch-all page answers `/./api/users` while `/api/users-gori-nx` is still
         # denied and cannot show it. Each gets a soft-404 control of its own, the same trick on the
         # unknown path. The other tricks keep the prefix, so the plain control stands for them.
-        PREFIX_TRICKS = {"..;", "leading-dot-slash", "leading-encoded-dot", "double-slash", "encoded-letter", "upper-case"}
+        # `trailing-slash` is here for the other way round: a gate on `/admin` alone stands in front
+        # of `/admin/` when a prefix would not.
+        PREFIX_TRICKS = {"..;", "leading-dot-slash", "leading-encoded-dot", "double-slash", "encoded-letter", "upper-case",
+                         "trailing-slash"}
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           g = gate(detail, opts) || return nil
@@ -82,10 +91,10 @@ module Gori
           # The soft-404 control rides after it, at results[params.size + 1].
           unknown = PathNormalizationBypass.unknown_path(path)
           requests << at.call(unknown)
-          # Then one per PREFIX_TRICKS, in the order of the variants, from results[params.size + 2].
-          variants(unknown, opts.aggressive).each do |(label, np)|
-            requests << at.call(np) if PREFIX_TRICKS.includes?(label)
-          end
+          # Then one per PREFIX_TRICKS, in the order of the variants, from results[params.size + 2]. The
+          # unknown path may have tricks that this one has not (`/admin/-gori-nx` ends in no slash).
+          own = variants(unknown, opts.aggressive).to_h
+          vs.each { |(label, _)| requests << at.call(own[label]? || unknown) if PREFIX_TRICKS.includes?(label) }
           # Each variant again, of which one is sent (`needless?`), and the control: twice, since a pool
           # with one backend that lacks the rule serves a variant now and then by itself.
           pair = requests[0..params.size]
@@ -104,13 +113,13 @@ module Gori
           return false if results.size < variants
           first = bypass_hits(plan, results).first? || return true
           return false if results.size == variants
-          return true unless denied?(results[variants])
+          return true unless denied?(plan, results[variants])
           repeats = results.size - repeats_at(plan)
           return false if repeats < 0
           return !repeats?(plan, results) if repeats == 0
           if repeats <= 2 * (variants + 1)
             step = repeats % (variants + 1)
-            return true if step == 0 ? !denied?(results.last) : step == first + 1 && !served?(results.last)
+            return true if step == 0 ? !denied?(plan, results.last) : step == first + 1 && !served?(results.last)
             return false if repeats < 2 * (variants + 1)
           end
           unknown_legs(plan, results).none? { |i| served?(results[i]) }
@@ -171,10 +180,9 @@ module Gori
           # No usable control ⇒ no attribution. Refuse rather than fall back to the captured status:
           # that fallback IS the false positive this leg exists to remove.
           return [] of Detection unless control
-          # The canonical path must still be DENIED (401/403, as the sibling bypass rules require).
-          # A 2xx means the gate is simply open (a transient 403 that cleared); a 429/503/404/3xx
+          # The canonical path must still be DENIED as it was captured. A 2xx means the gate is simply open (a transient 403 that cleared); a 429/503/404
           # says nothing about access control, so neither backs "canonical path still denied".
-          return [] of Detection unless denied?(control)
+          return [] of Detection unless denied?(plan, control)
           orig = detail.row.status
           hits = bypass_hits(plan, results)
           return [] of Detection unless first = hits.first?
@@ -191,20 +199,26 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # Shared gate for plan + dedup_key: {METHOD, path, `?query` or ""} for a safe-method 401/403 with a
-        # non-root, non-degenerate path, else nil.
+        # Shared gate for plan + dedup_key: {METHOD, path, `?query` or ""} for a safe-method 401/403 (or,
+        # under aggressive, a redirect to sign in) with a non-root, non-degenerate path, else nil.
         private def gate(detail : Store::FlowDetail, opts : Options) : {String, String, String}?
           method, target, malformed = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           return nil if malformed
           method_up = method.upcase
           return nil unless method_allowed?(method_up, opts)
-          status = detail.row.status
-          return nil unless status == 401 || status == 403
           origin = Active.origin_form(target)
           path = path_only(origin)
+          status = detail.row.status
+          return nil unless status == 401 || status == 403 || (opts.aggressive && signs_in?(status, detail.response_head, path))
           return nil unless path.starts_with?('/') && path.size > 1
           return nil if path.includes?("..") # already-traversing / degenerate
           {method_up, path, origin[path.size..]}
+        end
+
+        private def signs_in?(status : Int32?, head : Bytes?, path : String) : Bool
+          return false unless head && status && (300..399).includes?(status)
+          location = Proxy::Codec::Http1.parse_response_head(head).headers.get?("Location")
+          !NextjsMiddlewareBypass.refusal?(status, location, path).nil?
         end
 
         # host:PORT + METHOD + path, plus an `|aggr` tag under aggressive opts: AGGRESSIVE adds a
@@ -221,9 +235,13 @@ module Gori
           return [] of Int32 if refused_control?(results[soft_index]?)
           unknown = unknown_legs(plan, results).select { |i| Evidence.complete?(results[i]) }
           return [] of Int32 unless steady_soft?(plan, results, unknown)
+          # An origin that refuses the unknown path too says 403 for "no such key" (S3 behind a CDN), so
+          # `/about/` is another page there and not the gated one.
+          closed = results[soft_index]?.try { |r| denied?(plan, r) }
           own = tricks(plan)
           (0...plan.params.size).select do |i|
             next false unless (r = results[i]?) && served?(r)
+            next false if closed && plan.params[i].name == "trailing-slash"
             next false if (trick = own.index(i)) && refused_control?(results[soft_index + 1 + trick]?)
             unknown.none? { |control| same_page?(plan, results, i, control) }
           end
@@ -247,7 +265,7 @@ module Gori
             return false if !served?(again) || unknown.any? { |i| same_page?(plan, results, at + variant, i) }
             control = results[at + plan.params.size]? || return false
             return unknown.none? { |i| served?(results[i]) } unless Evidence.answered?(control)
-            return false unless denied?(control)
+            return false unless denied?(plan, control)
           end
           true
         end
@@ -256,8 +274,10 @@ module Gori
           Evidence.complete?(result) && (200..299).includes?(probe_status(result))
         end
 
-        private def denied?(control : Repeater::Result) : Bool
-          Evidence.complete?(control) && {401, 403}.includes?(probe_status(control))
+        private def denied?(plan : Plan, control : Repeater::Result) : Bool
+          return false unless Evidence.complete?(control)
+          status = probe_status(control)
+          status == 401 || status == 403 || signs_in?(status, control.head, path_of(plan.followups[plan.params.size - 1]))
         end
 
         # A limiter cut in before this control: what an unknown path gets was never seen.
@@ -273,13 +293,12 @@ module Gori
         end
 
         # Deterministic normalization variants of `path` (each {short label, rewritten path}). Every
-        # one survives a naive proxy ACL yet collapses to the ORIGINAL `path` (never `path/`) on a
-        # lenient backend — see the class comment for why `path/`-equivalents are excluded. Aggressive
-        # adds the `;`-path-param and upper-case variants (9 in all).
+        # one survives a naive proxy ACL yet collapses to the ORIGINAL `path` on a lenient backend.
+        # Aggressive adds the `;` path parameter and `/./`, which gets past next to nothing that
+        # `/%2e/` does not (10 in all).
         private def variants(path : String, aggressive : Bool) : Array({String, String})
           base = [
             {"..;", "/x/..;#{path}"},               # /x/..;/admin -> /admin (Tomcat ;-param + ..)
-            {"leading-dot-slash", "/.#{path}"},     # /./admin -> /admin
             {"leading-encoded-dot", "/%2e#{path}"}, # /%2e/admin -> /admin
             {"double-slash", "/#{path}"},           # //admin -> /admin, where the backend merges slashes
             {"encoded-dot", "#{path}%2e"},          # /admin%2e -> /admin. (distinct literal, never /admin/)
@@ -287,10 +306,14 @@ module Gori
           ]
           # /%61dmin -> /admin: a gate that compares the raw path never sees its prefix.
           base << {"encoded-letter", "/%#{path[1].ord.to_s(16)}#{path[2..]}"} if path[1].ascii_alphanumeric?
+          # /ADMIN -> /admin, on Express, IIS or a file system that ignores case, behind a gate that does not.
+          upper = path.upcase
+          upper = path.downcase if upper == path
+          base << {"upper-case", upper} if upper != path
+          base << {"trailing-slash", "#{path}/"} unless path.ends_with?('/')
           return base unless aggressive
-          base << {"semicolon", "#{path};"} # /admin; -> /admin (empty path param)
-          # /ADMIN -> /admin, on IIS or Express behind a case-sensitive gate
-          base << {"upper-case", path.upcase} if path != path.upcase
+          base << {"semicolon", "#{path};"}          # /admin; -> /admin (empty path param)
+          base << {"leading-dot-slash", "/.#{path}"} # /./admin -> /admin
           base
         end
       end

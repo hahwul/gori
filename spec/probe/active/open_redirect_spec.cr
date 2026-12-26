@@ -37,7 +37,7 @@ describe A::OpenRedirect do
         local && v[1]? == '\\' ? "https://#{v[2..]}/" : "https://acme.test/home"
       end
       dets = probe_run_only("open_redirect", go_flow(store, "/login?next=/home", "https://acme.test/home"), resolved)
-      dets.map(&.evidence).should eq(["param `next` redirected to gori-redir-probe.example (look-alike)"])
+      dets.map(&.evidence).should eq(["param `next` redirected to gori-redir-probe.example (backslash)"])
       resolved.wire.size.should eq(3)
     end
   end
@@ -53,7 +53,21 @@ describe A::OpenRedirect do
       slash = redirecting("next") { |v| "https://acme.test/#{v.lchop('/')}" }
       probe_run_only("open_redirect", flow, slash).should be_empty
       other = go_flow(store, "/login?next=/home", "/home")
-      A::OpenRedirect.new.plan(other).not_nil!.followups.size.should eq(2)
+      String.new(A::OpenRedirect.new.plan(other).not_nil!.followups[2]).should start_with("GET /login?next=////gori-redir-probe.example ")
+    end
+  end
+
+  # `urlsplit(next).netloc`, `URI(next).host` and `new URI(next).getHost()`, which find no host behind
+  # four slashes, and refuse a backslash.
+  it "asks behind four slashes where the application writes the path as it is" do
+    with_store do |store|
+      flow = go_flow(store, "/login?next=/home", "/home")
+      hostless = redirecting("next") { |v| v.starts_with?("////") || !(v.includes?("//") || v.includes?('\\')) ? v : "/" }
+      dets = probe_run_only("open_redirect", flow, hostless)
+      dets.map(&.evidence).should eq(["param `next` redirected to gori-redir-probe.example (four slashes)"])
+      hostless.wire.size.should eq(4)
+      strict = redirecting("next") { |v| v.matches?(/\A\/(?![\/\\])/) ? v : "/" }
+      probe_run_only("open_redirect", flow, strict).should be_empty
     end
   end
 
