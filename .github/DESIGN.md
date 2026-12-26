@@ -8467,3 +8467,39 @@ On 60,000 made-up runs, each page with up to three kinds of noise, finds went fr
 noisy pages, with 55 false finds instead of 82. Reading a 20 KB page takes about 50 microseconds instead of 18
 to 40. **Known limit:** on a page with something new in another place each time, a parameter that only adds words
 the page never said is still missed, and a number often is where a label comes and goes.
+
+### 2026-12-26: The Miner tries names inside the request's own fields (#2434)
+
+A made-up corpus of pages was nearly used up, so the engine was run against servers that read requests the
+way frameworks do. It missed most of what was hidden there and reported fields of the request itself.
+
+- **`user[role]` beside `user[name]`.** PHP, Rails, Express and ASP.NET read such names into one object, so a
+  field they do not mention is inside it (`Inject.containers`: brackets and dots, in the query and in form
+  bodies). Every name goes there too, in a pass with its own calibration, since the inside of an object may
+  refuse unknown names where the outside takes any. Two places at most, each costs what the outside does.
+  Items of a list (`items[0]`, `items[1]`) are one place. A `user[role]` that the page or the list has goes out
+  in that pass and not in the one outside, where an answer about the names beside it would hide it.
+- **What holds a field is in the request too.** `user=x` beside `user[name]` replaces the object, and was
+  reported as a find on most of these pages. The same goes for `id` beside `Id` where a target reads names in
+  any case: a third spelling is sent, and when it acts as well, the find is another name for what is there.
+  Those names go out by themselves, so no other name is suspected for them.
+- **No conditional headers on a request that reads** (`FlowRequest.unconditional`, the list Authorize drops).
+  A browser's capture often has `If-None-Match`, and `304` for everything has no differences in it. A write
+  keeps them, and `Range` stays: both are part of what was asked.
+- **Names from complaints** (`Missing required parameter: reportKind`, `"loc":["query","tenant_ref"]`). They
+  come first. Prose gives 40 names at most, and a word of a sentence counts only when it is spelled like code
+  or stands where a name would. A wrong one costs a place in a bucket.
+- **Values from the page.** `tab` takes the value the links of the page give it least often, and `sort` a field
+  its JSON list is not in the order of. Only names of what a page shows do so: `?add-to-cart=12` stays the
+  operator's. A built-in value that a link has as well stands, since the last link of `?lang=fr`, `?lang=en`
+  is the page as it is. The page is remote: what it says goes out only when it is shaped like a name and
+  holds no token of the operator's.
+- **What one pass learns stays with it.** A width of one inside a strict object was kept for the passes
+  outside, which sent 6,151 requests instead of 1,138. The words that come and go in the answers of one place
+  were forgotten in the other as well, and `sort=name` was missed. They are carried over only where a made-up
+  name gets the same page in both.
+- **The words of a printed name are not the page's.** A refusal that says `user_id is not allowed` is a word
+  longer than one of `kqzx`, so every name of two words was asked twice: 1,411 requests to 1,037 where each
+  name is asked by itself.
+- **Left out:** names that only show once a parameter that was found is set. The page with that parameter is
+  another request, and mining it reads its names. Fields of a JSON object that refuses unknown ones only there.
