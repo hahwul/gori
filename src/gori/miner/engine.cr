@@ -118,7 +118,11 @@ module Gori::Miner
     @present : Hash(Location, Set(String))
     # Per-location caches of the name filtering, which is pure over `@names` + `@base`.
     @carriable : Hash(Location, Array(String))
-    @valid : Hash(Location, Array(String))
+    @valid : Hash({Location, Int32}, Array(String))
+    # Where the names go in the pass that is out: 0 is beside the parameters of the request, and n into
+    # the nth of its containers (`Inject.containers`).
+    @depth = 0
+    @containers : Hash(Location, Array(Inject::Container))
 
     # The first per-send failure reason of the run. `@errors` counts refusals and drops the
     # string, which is how a scope-blocked run could report "0 found" and exit 0 with the
@@ -198,12 +202,17 @@ module Gori::Miner
     end
 
     private def refuses_any_name? : Bool
-      return false unless known = @report
-      @config.locations.all? { |loc| known.reflection_only[loc]? }
+      !@refusing.empty? && @refusing.each_value.all?
     end
+
+    # Where, and how deep, a made-up name with a random value was refused whatever gori did.
+    @refusing = {} of {Location, Int32} => Bool
 
     # Names that turned the target each time they were sent. No other value is tried on them.
     @turners = Set({Location, String}).new
+
+    # What the builder of this run did to the request, for the baseline's note.
+    property note : String?
 
     # The method this run writes with, or nil — see `Miner.write_method`.
     def write_method : String?
@@ -242,7 +251,8 @@ module Gori::Miner
       @idle = Channel(Nil).new(1)
       @present = Hash(Location, Set(String)).new
       @carriable = Hash(Location, Array(String)).new
-      @valid = Hash(Location, Array(String)).new
+      @valid = Hash({Location, Int32}, Array(String)).new
+      @containers = @config.locations.to_h { |loc| {loc, Inject.containers(@base, loc)} }
       @asking = Location.values.to_h { |loc| {loc, Mutex.new} }
       # The macro's steps are this run's traffic: charged to its budget (the same
       # `CappedBackend` every probe goes through), held to its rate, and stopped with it.
@@ -264,12 +274,37 @@ module Gori::Miner
     # progress denominator. Computed up front (also surfaces an empty wordlist early), and once more
     # when the page has added its own names (`take_page_names`).
     def total_names : Int64
-      @config.locations.sum(random_tests) { |loc| values.sum(0_i64) { |value| names_for(loc, value).size.to_i64 } }
+      depths.sum(random_tests) do |depth|
+        locations_at(depth).sum(0_i64) { |loc| values.sum(0_i64) { |value| names_for(loc, value, depth).size.to_i64 } }
+      end
     end
 
     # Those of them with a random value, which every name goes out with.
     def random_tests : Int64
-      @config.locations.sum(0_i64) { |loc| valid_names_for(loc).size.to_i64 }
+      depths.sum(0_i64) { |depth| locations_at(depth).sum(0_i64) { |loc| valid_names_for(loc, depth).size.to_i64 } }
+    end
+
+    private def depths : Range(Int32, Int32)
+      0..(@containers.values.max_of?(&.size) || 0)
+    end
+
+    # The locations that have a container that deep.
+    private def locations_at(depth : Int32) : Array(Location)
+      depth == 0 ? @config.locations : @config.locations.select { |loc| container(loc, depth) }
+    end
+
+    private def container(location : Location, depth : Int32) : Inject::Container?
+      @containers[location]?.try(&.[depth - 1]?) if depth > 0
+    end
+
+    # Where the names of this pass go, for a sentence: `query`, `query filter[…]`.
+    private def place(location : Location) : String
+      container(location, @depth).try { |inside| "#{location.label} #{inside.field("…")}" } || location.label
+    end
+
+    # `name` as the request spells it in the pass that is out: `user[role]`.
+    private def spelled(location : Location, name : String) : String
+      container(location, @depth).try(&.field(name)) || name
     end
 
     # How often a name that is not found goes out, at most: with a random value, and with each of
@@ -360,10 +395,9 @@ module Gori::Miner
         return
       end
 
-      @config.locations.each { |loc| initial_buckets(loc, valid_names_for(loc)).each { |t| @work << t } }
-      drain
+      depths.each { |depth| try_random(depth) }
       read_back # before `try_values` writes over what these probes left
-      try_values
+      depths.each { |depth| try_values(depth) }
       @events.send(DoneEvent.new(snapshot, @stopped))
     rescue ex
       @events.send(ErrorEvent.new(ex.message || "miner error"))
@@ -375,6 +409,7 @@ module Gori::Miner
       # `Fuzz::Engine#coordinate` performs, at the miner's equivalent seam.
       # The surfaces keep the engine for its report, which has no more use for the pages in it.
       @report = @report.try(&.copy_with(samples: [] of Probe))
+      @learned.clear
       # `rescue nil` so a raising close cannot skip the `@events.close` on the next line —
       # that close is what ends the consumer's blocking `receive?`, and without it an MCP
       # job fiber never reaches `finalize_job` and stays pinned at `:running`.
@@ -397,7 +432,7 @@ module Gori::Miner
           next if @value.is_a?(LikelyValues) # one of those may be what the target did not take
           widths.each do |loc, asked|
             took = found.width_for(loc)
-            @taken[loc] = {took, value_bytes(loc)} if took && took < asked
+            @taken[{loc, @depth}] = {took, value_bytes(loc)} if took && took < asked
           end
         end
     end
@@ -406,8 +441,10 @@ module Gori::Miner
     # is told of them now that the list is complete (`take_page_names`).
     private def judge_by(report : Baseline::Report) : Nil
       report.listings.each { |loc, listing| listing.watch(valid_names_for(loc)) }
+      @open.each { |loc| @refusing[{loc, @depth}] = report.reflection_only[loc]? || false } if @value.nil?
       # The pages in it are for the calibrations of the values.
-      @report = @values.empty? ? report.copy_with(samples: [] of Probe) : report
+      @report = @values.empty? && depths.size == 1 ? report.copy_with(samples: [] of Probe) : report
+      @judged = @depth
     end
 
     # How many of the names, from the first, somebody asked for: with `Config#seed_names`, or out of
@@ -417,37 +454,48 @@ module Gori::Miner
     # Put the names the untouched page uses itself behind the ones that were asked for and in front of
     # the rest, and note which are new. They cost no request to learn, and no list has them.
     private def take_page_names(report : Baseline::Report) : Baseline::Report
-      return report unless page = usual_page(report)
+      @remarks = [@note]
+      containers_note.try { |inside| @remarks << "names are tried inside #{inside} as well" }
+      return noting(report) unless page = usual_page(report)
+      read = PageNames.read(page.body, own_hosts)
+      @page_values = read.values
       known = @names.to_set
       spelled = @names.map(&.downcase).to_set # a header's name is the same in any case
-      given = PageNames.of(page.body, own_hosts).select do |name|
+      given = read.names.select do |name|
         # A page that writes its query down has the run's own parameter in it.
         next false if name == CachebusterBackend::PARAM
         fits?(name, report) && (known.includes?(name) || @config.locations.any? do |loc|
           untried?(name, loc) && !(loc.headers? && spelled.includes?(name.downcase))
         end)
       end
-      return report if given.empty?
+      return noting(report) if given.empty?
       @names = (@names.first(asked) + given + @names).uniq!
-      [@valid, @carriable, @suggesting].each(&.clear)
+      [@valid, @carriable, @suggesting, @present_count].each(&.clear)
       @names_total = total_names
       fresh = given.reject { |name| known.includes?(name) }
-      return report if fresh.empty?
+      return noting(report) if fresh.empty?
       some = fresh.first(3).join(", ") + (fresh.size > 3 ? ", …" : "")
-      @page_names_note = "#{Gori.plural(fresh.size, "name")} the page uses added to the list (#{some})"
-      noting_page_names(report)
+      @remarks << "#{Gori.plural(fresh.size, "name")} the page uses added to the list (#{some})"
+      noting(report)
     end
+
+    # `user[…]`, for each container the names go into.
+    private def containers_note : String?
+      @containers.values.flatten.uniq!.join(" and ", &.field("…")).presence
+    end
+
+    # The values the page's own links give to names.
+    @page_values = LikelyValues::Given.new
 
     # The untouched request's answer, as it most often came.
     private def usual_page(report : Baseline::Report) : Fuzz::ResponsePage?
       report.samples.find { |sample| sample.metrics.status == report.status }.try(&.page)
     end
 
-    @page_names_note : String? = nil
+    @remarks = [] of String?
 
-    private def noting_page_names(report : Baseline::Report) : Baseline::Report
-      return report unless added = @page_names_note
-      report.copy_with(note: [report.note, added].compact.join("; "))
+    private def noting(report : Baseline::Report) : Baseline::Report
+      report.copy_with(note: [report.note, *@remarks].compact.join("; ").presence)
     end
 
     # Whose links are the target's own: the address that is dialled, and the name it is asked for.
@@ -459,7 +507,7 @@ module Gori::Miner
 
     # Whether `loc` can carry `name` and the request does not already.
     private def untried?(name : String, loc : Location) : Bool
-      carriable?(name, loc) && !present_at(loc).includes?(loc.headers? ? name.downcase : name)
+      carriable?(name, loc) && !present_at(loc).includes?(as_present(name, loc))
     end
 
     # Whether every location can carry as many names of this length as its probes are wide. The width
@@ -471,12 +519,12 @@ module Gori::Miner
     end
 
     # Where the target took fewer names than it was asked with: how many, and the size of their value.
-    @taken = Hash(Location, {Int32, Int32}).new
+    @taken = Hash({Location, Int32}, {Int32, Int32}).new
 
     # The most names worth asking `location` with in a later pass: finding out again what the target
     # takes costs a walk down. A shorter value may fit where a longer one did not.
     private def width_taken(location : Location) : Int32
-      return Int32::MAX unless @value && (taken = @taken[location]?)
+      return Int32::MAX unless @value && (taken = @taken[{location, @depth}]?)
       value_bytes(location) < taken[1] ? Int32::MAX : taken[0]
     end
 
@@ -487,25 +535,67 @@ module Gori::Miner
 
     # ── the values a parameter may be waiting for ───────────────────────────────────
 
+    # Send every name with a random value, `depth` deep in the request.
+    private def try_random(depth : Int32) : Nil
+      return if @stopped || @backend.cap_reached?
+      go_to(depth)
+      if depth == 0 # the run was calibrated for it when it began
+        @open.each { |loc| initial_buckets(loc, valid_names_for(loc)).each { |task| @work << task } }
+        drain
+      else
+        try_value(nil)
+      end
+      return if @values.empty? || @stopped || @backend.cap_reached?
+      useless = @open.select { |loc| report.reflection_only[loc]? || left_to_the_operator?(loc) }
+      @values_skipped = useless if depth == 0
+      @prospects << {useless, unanswered}
+    end
+
+    # Of each depth, where the names are not worth sending with a value, and where nothing would come back.
+    @prospects = [] of {Array(Location), Array(Location)}
+
+    # The locations that turn made-up names down, or that nothing could be injected at.
+    private def unanswered : Array(Location)
+      @open.select { |loc| @turned_down[loc] >= TURNED_DOWN_MAX || @uninjectable.includes?(loc) }
+    end
+
+    private def go_to(depth : Int32) : Nil
+      if depth != @depth
+        @turned_down.clear
+        @learned[@judged] = {report, @jitter}
+        @learned[depth]?.try { |(known, jitter)| @report, @jitter, @judged = known, jitter, depth }
+      end
+      @depth = depth
+      @open = locations_at(depth)
+      @seed = @seed.within(@open.compact_map { |loc| container(loc, depth).try { |found| {loc, found} } }.to_h)
+    end
+
+    # What was learned of the page at each depth: with an unknown field inside a container it can be
+    # another page than with one beside it, and one says nothing about the other.
+    @learned = {} of Int32 => {Baseline::Report, {Int64, Int32, Int32}}
+    # The depth that `report` is of.
+    @judged = 0
+
     # Send the names that were not found once more with each of `values`: a switch that acts only on
     # its own (`debug=1`) answers a random value like the untouched page. The made-up names of the
     # controls carry the value too, so a page that reacts to a `1` wherever it stands does it in
     # both.
-    private def try_values : Nil
+    private def try_values(depth : Int32) : Nil
       return if @values.empty? || @stopped || @backend.cap_reached?
-      @open = @config.locations.reject { |loc| report.reflection_only[loc]? || left_to_the_operator?(loc) }
-      @values_skipped = @config.locations - @open
-      given_up = [] of Location
+      return unless prospect = @prospects[depth]?
+      go_to(depth)
+      useless, given_up = prospect
+      @open -= useless
       @values.each do |value|
         break if @stopped || @backend.cap_reached?
-        given_up.concat(@open.select { |loc| @turned_down[loc] >= TURNED_DOWN_MAX || @uninjectable.includes?(loc) })
         @open -= given_up
-        @config.locations.each do |loc|
+        locations_at(depth).each do |loc|
           next if @open.includes?(loc)
           names = names_left(loc, value).size
           given_up.includes?(loc) ? mark_untested(names) : mark_done(names)
         end
         try_value(value)
+        given_up = given_up | unanswered
       end
     end
 
@@ -515,47 +605,49 @@ module Gori::Miner
     private def left_to_the_operator?(location : Location) : Bool
       return false unless @config.values.nil? && report.gates.includes?(location)
       return false if report.listings.has_key?(location)
-      announce("#{Miner.spell_values(@values)} were not tried at #{location.label}, where each name takes a request of its own — " \
+      announce("#{Miner.spell_values(@values)} were not tried at #{place(location)}, where each name takes a request of its own — " \
                "choose the values yourself to try them there")
       true
     end
 
-    private def try_value(value : String) : Nil
+    # Send the names with `value`, nil for a random one.
+    private def try_value(value : String?) : Nil
       left = @open.to_h { |loc| {loc, names_left(loc, value)} }
       return if left.all? { |(_, names)| names.empty? }
-      likely = LikelyValues.new(left.values.flatten, usual_page(report).try(&.body)) if value == LikelyValues::TOKEN
+      likely = LikelyValues.new(left.values.flatten, usual_page(report).try(&.body), @page_values) if value == LikelyValues::TOKEN
       @value = now = likely || value
       @seed = @seed.carrying(now)
       if err = calibrate_for_value
         return if uncounted?(err)
         return lost(left.values.sum(&.size), err)
       end
-      @values_sent << value
+      @values_sent << value if value && !@values_sent.includes?(value)
       left.each do |loc, names|
         next if names.empty?
-        next lost(names.size, "#{loc.label} refuses any name sent with #{Miner.spell_values([value])}") if report.reflection_only[loc]?
+        next lost(names.size, "#{place(loc)} refuses any name sent with #{Miner.spell_values([value])}") if value && report.reflection_only[loc]?
         initial_buckets(loc, names).each { |task| @work << task }
       end
       drain
     end
 
     # The names `value` is tried on; the others are accounted for.
-    private def names_left(location : Location, value : String) : Array(String)
-      names = names_for(location, value)
-      left = names.reject { |name| @seen.includes?({location, name}) || @turners.includes?({location, name}) }
-      turners = names.count { |name| @turners.includes?({location, name}) }
+    private def names_left(location : Location, value : String?) : Array(String)
+      names = names_for(location, value, @depth)
+      turned, left = names.partition { |name| @turners.includes?({location, spelled(location, name)}) }
+      left.reject! { |name| @seen.includes?({location, spelled(location, name)}) }
+      turners = turned.size
       mark_done(names.size - left.size - turners)
       mark_untested(turners) if turners > 0
       left
     end
 
     # The names `value` is for: all of them, but only some suggest one of their own.
-    private def names_for(location : Location, value : String) : Array(String)
-      return valid_names_for(location) unless value == LikelyValues::TOKEN
-      @suggesting[location] ||= valid_names_for(location).select { |name| LikelyValues.of(name) }
+    private def names_for(location : Location, value : String?, depth : Int32) : Array(String)
+      return valid_names_for(location, depth) unless value == LikelyValues::TOKEN
+      @suggesting[{location, depth}] ||= valid_names_for(location, depth).select { |name| LikelyValues.any?(name, @page_values) }
     end
 
-    @suggesting = Hash(Location, Array(String)).new
+    @suggesting = Hash({Location, Int32}, Array(String)).new
 
     # A made-up name in the place of `name`, sent with the value that `name` is sent with.
     private def like(name : String) : String
@@ -594,18 +686,45 @@ module Gori::Miner
       fresh = calibrate(samples: same ? report.samples : [] of Probe)
       return LimitBackend::STOPPED_ERROR if @stopped
       return fresh.error || "the target could not be calibrated again" unless fresh.reachable?
-      jitter = @jitter
-      same_page(fresh) if same
+      alike = same && answers_alike?(fresh)
+      same ? same_page(fresh, alike) : @learned.clear
+      jitter = @jitter if alike
       # The surfaces keep the latest of these, and the findings so far were made under the first.
       adopt(fresh.copy_with(stable: report.stable && fresh.stable, warning: report.warning, note: report.note))
-      @jitter = jitter if same
+      @jitter = jitter if jitter
+      announce_inside(fresh) if @depth > 0 && @value.nil?
       nil
     end
 
-    # What the run has learned of the page's own movement holds for the next value as well.
-    private def same_page(fresh : Baseline::Report) : Nil
+    # What the target does with the made-up fields of a container is not what it does beside them.
+    private def announce_inside(fresh : Baseline::Report) : Nil
+      warning = fresh.warning unless fresh.warning == report.warning
+      return unless found = [warning, fresh.note].compact.join("; ").presence
+      inside = @open.compact_map { |loc| container(loc, @depth) }.uniq!
+      announce("inside #{inside.join(" and ", &.field("…"))}: #{found}")
+    end
+
+    # Whether a made-up name gets the page here that it gets at the depth `report` is of, for all that
+    # can be seen: what moves there by itself then moves here too.
+    private def answers_alike?(fresh : Baseline::Report) : Bool
+      return true if @judged == @depth
+      @open.all? do |loc|
+        before, now = report.reference_for(loc), fresh.reference_for(loc)
+        next false unless (known = report.contents[loc]?) && fresh.contents[loc]?.try(&.covers?(known))
+        # No reference of its own: it gets the untouched page.
+        next before.nil? && now.nil? unless before && now
+        was, is = before.probe.metrics, now.probe.metrics
+        was.status == is.status && (was.length - is.length).abs <= {before.length_tol, now.length_tol}.max + @jitter[0] &&
+          (was.words - is.words).abs <= {before.words_tol, now.words_tol}.max + @jitter[1]
+      end
+    end
+
+    # What the run has learned of the page's own movement holds for the next value as well, and at
+    # another depth when the page is `alike`.
+    private def same_page(fresh : Baseline::Report, alike : Bool) : Nil
       report.loose.each { |loc, statuses| (fresh.loose[loc] ||= Set(Int32).new).concat(statuses) }
       report.header_seen.try { |seen| fresh.header_seen.try(&.concat(seen)) }
+      return unless alike
       fresh.header_always.select! { |name| report.header_always.includes?(name) }
       fresh.header_muted.concat(report.header_muted)
       fresh.contents.each { |loc, content| report.contents[loc]?.try { |before| content.recall(before) } }
@@ -838,7 +957,7 @@ module Gori::Miner
         # that many failed sends.
         if @uninjectable.add?(task.location)
           @errors += 1
-          @first_error ||= "#{task.location.label}: nothing could be injected into this request"
+          @first_error ||= "#{place(task.location)}: nothing could be injected into this request"
         end
         mark_untested(task.names.size)
         return [] of Task
@@ -872,7 +991,7 @@ module Gori::Miner
       # A piece of a lost bet has been accounted for, or asked again, with its bucket already.
       return [] of Task if task.bet.try { |bet| !bet.stands? }
       return slices_of(task.location, task.names, task.turns) unless given_up
-      lost(task.names.size, "#{task.location.label} answers even a made-up name with an error")
+      lost(task.names.size, "#{place(task.location)} answers even a made-up name with an error")
       [] of Task
     end
 
@@ -1114,9 +1233,10 @@ module Gori::Miner
       return slices_of(task.location, task.names, 1) if task.turns == 0
       if task.names.size == 1 && task.turns >= TURNS_ALONE
         name = task.names[0]
+        name = spelled(task.location, name)
         @turners << {task.location, name}
         lost(1, "the target turned each time #{name} was sent")
-        announce("#{name} at #{task.location.label} was left out: the target stopped answering as usual each time it was sent")
+        announce("#{name} at #{place(task.location)} was left out: the target stopped answering as usual each time it was sent")
         # Accounted for. With so many of them it is the target, and no name.
         @turns = @swaps = 0 if (@left_out += 1) <= TURNS_MAX
         return [] of Task
@@ -1475,13 +1595,57 @@ module Gori::Miner
     private def account(nominee : Nominee, outcome : Confirmation) : Nil
       return if put_back?(nominee, outcome)
       if finding = outcome.finding
-        record_finding(finding)
+        if in_other_letters?(nominee)
+          @seen << {nominee.location, spelled(nominee.location, nominee.name)}
+        else
+          record_finding(finding)
+        end
       end
       if outcome.answered > 0
         mark_done(1)
       elsif outcome.failed > 0
         mark_untested(1)
       end # else no round was sent (the cap, a stop): the bar is left short
+    end
+
+    # Whether the target takes `nominee` for a parameter that the request has, or that was found: `id`
+    # for the `Id` of a request, where names are read in any case. Then it takes a third spelling too.
+    private def in_other_letters?(nominee : Nominee) : Bool
+      name, location = nominee.name, nominee.location
+      return false if location.headers? # one name in any case, and filtered as one
+      written = spelled(location, name).downcase
+      return true if @any_case.includes?({location, written})
+      return false unless folded_at(location).includes?(written) ||
+                          @seen.any? { |(loc, found)| loc == location && found.downcase == written }
+      small = name.downcase
+      return false unless twin = {name.upcase, small, name.capitalize, small.rchop + small[-1..].upcase}.find do |other|
+                            known = spelled(location, other)
+                            other != name && !present_at(location).includes?(known) && !@seen.includes?({location, known})
+                          end
+      lent(twin, name)
+      return false unless 2.times.all? { taken?(twin, location) }
+      @any_case << {location, written}
+      true
+    end
+
+    # The names, in small letters, that the target reads in any case.
+    @any_case = Set({Location, String}).new
+
+    # The names the request carries at `loc`, in small letters.
+    private def folded_at(loc : Location) : Set(String)
+      @folded[loc] ||= present_at(loc).map(&.downcase).to_set
+    end
+
+    @folded = Hash(Location, Set(String)).new
+
+    # Whether the target does anything about `name`.
+    private def taken?(name : String, location : Location) : Bool
+      if report.gates.includes?(location)
+        return known_round(name, location, [] of Probe, strays = [] of Int32?) == true && strays.empty?
+      end
+      round = confirm_round(name, location, report.reference_for(location), Evidence::Content)
+      return false unless round.is_a?(Round)
+      !round.decision.kind.none? || !round.decision.reflected.empty? || !round.probe.unlisted.empty?
     end
 
     # Whether a nominee goes back on the queue: the target turned while it was being confirmed, or
@@ -1871,7 +2035,7 @@ module Gori::Miner
     private def turned_down(location : Location, status : Int32?) : String
       if (@turned_down[location] += 1) == TURNED_DOWN_MAX
         @run_notes.delete(loose_note(location, status)) # it came to stay
-        announce("#{location.label} answers even a made-up name with HTTP #{status} now — the rest of its names were not tested")
+        announce("#{place(location)} answers even a made-up name with HTTP #{status} now — the rest of its names were not tested")
       end
       "the control answered HTTP #{status}"
     end
@@ -1893,7 +2057,7 @@ module Gori::Miner
       return if turned_since?(asked)
       return unless (content = report.contents[location]?) && content.learn(control.moved)
       @wary = true
-      announce("the text at #{location.label} keeps changing by itself — content findings disabled there") if content.spent?
+      announce("the text at #{place(location)} keeps changing by itself — content findings disabled there") if content.spent?
     end
 
     # A made-up name's value came back `times` times, more than it did when calibrated: this
@@ -1904,7 +2068,7 @@ module Gori::Miner
       r.echoes[location] = times
       return if r.reflects_all[location]?
       r.reflects_all[location] = true
-      announce("#{location.label} started to print back whatever it is sent — only a value that comes back more often counts there")
+      announce("#{place(location)} started to print back whatever it is sent — only a value that comes back more often counts there")
     end
 
     # The page did not mention a made-up name, so what it leaves out says nothing any more. At a
@@ -1912,7 +2076,7 @@ module Gori::Miner
     private def learn_listing(location : Location) : Nil
       return unless report.listings.delete(location) && report.gates.includes?(location)
       @turned_down[location] = TURNED_DOWN_MAX
-      announce("#{location.label} no longer says which names it refuses — the rest of its names were not tested")
+      announce("#{place(location)} no longer says which names it refuses — the rest of its names were not tested")
     end
 
     # `status` came and went for one and the same request, or answered a made-up name while the
@@ -1924,7 +2088,7 @@ module Gori::Miner
     end
 
     private def loose_note(location : Location, status : Int32?) : String
-      "HTTP #{status} comes and goes at #{location.label} — such an answer is asked again before it counts"
+      "HTTP #{status} comes and goes at #{place(location)} — such an answer is asked again before it counts"
     end
 
     # How often a probe that was answered with a status that comes and goes is sent again.
@@ -2165,7 +2329,8 @@ module Gori::Miner
       now = ask_untouched(location)
       return now if now.is_a?(String)
       return it_passed if answered_as_usual?(now) && !strayed?(now, location) && !recovered?(now.metrics.status)
-      adopt(noting_page_names(fresh))
+      @learned.clear
+      adopt(noting(fresh))
       @swaps += 1
       announce_once("the target serves another page than when the run began, so the run was calibrated again")
       true
@@ -2226,7 +2391,7 @@ module Gori::Miner
     private def mute_headers(location : Location, why : String) : Nil
       r = report
       return unless r.header_muted.add?(location)
-      announce("#{why} at #{location.label} — response-header findings disabled there")
+      announce("#{why} at #{place(location)} — response-header findings disabled there")
     end
 
     # 1 when a failed confirm round counts as an error, 0 for a cap refusal or a stop.
@@ -2693,7 +2858,7 @@ module Gori::Miner
     # bucket could overflow MAX_URL_BYTES → 414), its canary, the separators — times the JSON
     # node count, since a JSON candidate is injected into EVERY object node.
     private def name_cost(n : String, loc : Location) : Int32
-      (encoded_name_bytes(n, loc) + value_bytes(loc) + 2) * (loc.json? ? json_nodes : 1)
+      (encoded_name_bytes(spelled(loc, n), loc) + value_bytes(loc) + 2) * (loc.json? ? json_nodes : 1)
     end
 
     private def value_bytes(loc : Location) : Int32
@@ -2739,7 +2904,7 @@ module Gori::Miner
                        control : Bool = false, beside : Array({String, String}) = [] of {String, String}) : {Bytes, Array({Int32, Int32})}
       padded = pad_pairs(pairs + beside, ref)
       if sent = ledger
-        control ? sent.record_control(pairs) : sent.record(location, pairs)
+        control ? sent.record_control(pairs) : sent.record(location, pairs.map { |(name, value)| {spelled(location, name), value} }, @depth)
         sent.record_control(padded[pairs.size..])
       end
       Inject.apply_with_spans(@seed, location, padded)
@@ -2776,7 +2941,7 @@ module Gori::Miner
       end
       confidence = after ? Confidence::Confirmed : Confidence::Tentative
       hits.each do |hit|
-        record_finding(Finding.new(hit.name, hit.location, Evidence::Stored, confidence, hit.canary, status, 0_i64))
+        record_finding(Finding.new(hit.name, hit.location, Evidence::Stored, confidence, hit.canary, status, 0_i64), hit.name)
       end
       ledger.note = "restore #{hits.map(&.name).join(", ")}: the target stored gori's value there"
     end
@@ -2785,7 +2950,10 @@ module Gori::Miner
     # that replaces the object on every write no longer holds the calibration's control, so
     # without this every name of the last bucket read as stored. nil when it could not be asked.
     private def read_back_control(request : Bytes, hits : Array(ReadBack::Hit)) : Set(String)?
-      hits.map(&.location).uniq!.each { |loc| return nil if control_error(loc) }
+      hits.map { |hit| {hit.depth, hit.location} }.uniq!.each do |(depth, location)|
+        go_to(depth)
+        return nil if control_error(location)
+      end
       seen = read_back_canaries(request)
       seen.is_a?(String) ? nil : seen[1]
     end
@@ -2833,7 +3001,14 @@ module Gori::Miner
       loc.query? || loc.form? ? Inject.encoded_size(n) : n.bytesize
     end
 
+    # Another spelling of what the request has (`id` for its `Id`) makes a difference wherever names are
+    # read in any case. Those go out by themselves, so that no other name is suspected for them.
     private def initial_buckets(loc : Location, names : Array(String)) : Array(Task)
+      again, others = names.partition { |name| folded_at(loc).includes?(spelled(loc, name).downcase) }
+      buckets_of(loc, again) + buckets_of(loc, others)
+    end
+
+    private def buckets_of(loc : Location, names : Array(String)) : Array(Task)
       # The CALIBRATED width, not the configured one: the target may have refused the width the
       # config asked for (`Baseline#settle`), and at a location with a width-matched control
       # the comparison is only valid while every probe carries the same number of parameters —
@@ -2866,8 +3041,8 @@ module Gori::Miner
     # the second filter is a correctness fix and not a saving — at Json the injector OVERWRITES
     # the operator's own value, so testing a visible name corrupted the request AND reported it
     # back as a hidden parameter).
-    private def valid_names_for(loc : Location) : Array(String)
-      @valid[loc] ||= compute_valid_names(loc)
+    private def valid_names_for(loc : Location, depth : Int32 = @depth) : Array(String)
+      @valid[{loc, depth}] ||= compute_valid_names(loc, container(loc, depth))
     end
 
     # Memoized: `@base` is fixed for the run and `@names` once the page was read
@@ -2876,13 +3051,24 @@ module Gori::Miner
     # `present_names`) that a live surface polls while the run is going (MCP `mine_status`, the
     # TUI tab). A 100k-name user wordlist made each poll a full re-filter of the list, per
     # location, for a number that never moves.
-    private def compute_valid_names(loc : Location) : Array(String)
-      present = present_at(loc)
+    private def compute_valid_names(loc : Location, container : Inject::Container?) : Array(String)
+      present, inside = present_at(loc), @containers[loc]? || [] of Inject::Container
+      if container
+        names = carriable_names_for(loc).compact_map do |n|
+          container.name_of(n) || (n unless n.includes?('[') || inside.any?(&.name_of(n)))
+        end
+        return names.uniq!.reject! { |n| present.includes?(container.field(n)) }
+      end
       return carriable_names_for(loc) if present.empty?
-      # Header field names are case-insensitive, so `X-Api-Key` in the request rules out a
-      # wordlist's `x-api-key`; every other location's namespace is byte-exact.
-      cased = loc.headers?
-      carriable_names_for(loc).reject { |n| present.includes?(cased ? n.downcase : n) }
+      # One that says itself which container it belongs in goes there, with the names like it: beside
+      # them, an answer that is about the others would hide it.
+      carriable_names_for(loc).reject { |n| present.includes?(as_present(n, loc)) || inside.any?(&.name_of(n)) }
+    end
+
+    # Header field names are case-insensitive, so `X-Api-Key` in the request rules out a
+    # wordlist's `x-api-key`; every other location's namespace is byte-exact.
+    private def as_present(name : String, loc : Location) : String
+      loc.headers? ? name.downcase : name
     end
 
     # Wordlist names the location can carry at all (a header/cookie name must be an RFC 7230
@@ -2943,10 +3129,12 @@ module Gori::Miner
     # with nothing anywhere to say why.
     def present_names : Array({Location, Int32})
       @config.locations.compact_map do |loc|
-        n = carriable_names_for(loc).size - valid_names_for(loc).size
+        n = @present_count[loc] ||= carriable_names_for(loc).count { |name| present_at(loc).includes?(as_present(name, loc)) }
         n > 0 ? {loc, n} : nil
       end
     end
+
+    @present_count = {} of Location => Int32
 
     # The wordlist size BEFORE any per-location filtering — the denominator a `skipped`
     # count is only meaningful against.
@@ -2960,8 +3148,8 @@ module Gori::Miner
       @report || raise("baseline not calibrated")
     end
 
-    private def record_finding(finding : Finding) : Nil
-      key = {finding.location, finding.name}
+    private def record_finding(finding : Finding, name : String = spelled(finding.location, finding.name)) : Nil
+      key = {finding.location, name}
       return if @seen.includes?(key)
       @seen << key
       @found += 1
@@ -2970,7 +3158,7 @@ module Gori::Miner
       in LikelyValues then finding = finding.copy_with(value: value.of(finding.name), canary: nil)
       in Nil
       end
-      @events.send(FindingEvent.new(finding)) # blocking — never drop a finding
+      @events.send(FindingEvent.new(finding.copy_with(name: name))) # blocking — never drop a finding
     end
 
     private def mark_done(n : Int32) : Nil

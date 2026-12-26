@@ -549,6 +549,13 @@ describe "Gori::Miner::Inject.existing_names" do
     M::Inject.existing_names(base, M::Location::Json).should eq(Set{"id", "meta", "tag"})
   end
 
+  # `user=x` beside `user[name]=jay` takes the place of what is in it.
+  it "counts what holds a field as well as the field" do
+    M::Inject.existing_names(req("GET /a?user[name]=jay&a[b][c]=1&Input.Email=x&ids[]=2&.x=1 HTTP/1.1\r\nHost: h\r\n\r\n"), M::Location::Query)
+      .should eq(Set{"user[name]", "user", "a[b][c]", "a", "a[b]", "Input.Email", "Input", "ids[]", "ids", ".x"})
+    M::Inject.existing_names(req("GET /a HTTP/1.1\r\nHost: h\r\nCookie: a.b=1; c[d]=2\r\n\r\n"), M::Location::Cookies).should eq(Set{"a.b", "c[d]"})
+  end
+
   it "reads header field names down-cased, and cookie names verbatim" do
     base = req("GET /a HTTP/1.1\r\nHost: h\r\nX-Api-Key: k\r\nCookie: sid=1; Theme=dark\r\n\r\n")
     M::Inject.existing_names(base, M::Location::Headers).should contain("x-api-key")
@@ -714,5 +721,78 @@ describe "Gori::Miner::Inject.cachebuster" do
     bytes.should eq(base)
     at.should eq(0)
     delta.should eq(0)
+  end
+end
+
+describe "Gori::Miner::Inject.containers" do
+  containers = ->(query : String) do
+    M::Inject.containers(req("GET /a?#{query} HTTP/1.1\r\nHost: h\r\n\r\n"), M::Location::Query).map(&.field("x"))
+  end
+
+  it "finds what the request keeps its fields in, the fullest first" do
+    containers.call("q=1&filter[state]=open&user%5Bname%5D=a&user%5Bmail%5D=b").should eq(["user[x]", "filter[x]"])
+    containers.call("Input.Email=a&Input.Password=b").should eq(["Input.x"])
+    containers.call("data[User][name]=a").should eq(["data[User][x]"])
+    containers.call("user[roles][]=a").should eq(["user[x]"])
+    containers.call("a[x]=1&b[x]=1&b[y]=1&c[x]=1&c[y]=1&c[z]=1").should eq(["c[x]", "b[x]"])
+  end
+
+  it "takes one item of a list for all of them" do
+    containers.call("items[0][id]=1&items[1][id]=2&items[2][id]=2").should eq(["items[0][x]"])
+    containers.call("rows[0].name=1&rows[1].name=2").should eq(["rows[0].x"])
+  end
+
+  it "finds none in a list of values, in a plain name, and in what the framework reads for itself" do
+    containers.call("ids[]=1&ids[0]=2&q=1&v1.2=x&.x=1&[y]=2&a[]b=3&javax.faces.ViewState=e1s1&%ff[a]=1").should be_empty
+    M::Inject.containers(req("GET /a HTTP/1.1\r\nHost: h\r\nCookie: a.b=1\r\nX.Y: 1\r\n\r\n"), M::Location::Cookies).should be_empty
+    M::Inject.containers(req("GET /a HTTP/1.1\r\nHost: h\r\nCookie: a.b=1\r\nX.Y: 1\r\n\r\n"), M::Location::Headers).should be_empty
+  end
+
+  # A dot or a bracket is in much that is no field of anything.
+  it "finds none in text that is no list of fields" do
+    ["https://www.example.com/a/b.html", "jquery.min.js&bootstrap.min.css", "joe@example.com", "https://a.test/b.c=1", "a b[c]=1", "#{"a" * 200}[b]=1"].each do |query|
+      containers.call(query).should be_empty
+    end
+    json = %({"rows":[{"id":0,"host":"www.example.com"}],"note":"a=b.c"})
+    form = req("POST /a HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n#{json}")
+    M::Inject.containers(form, M::Location::Form).should be_empty
+  end
+
+  it "looks at a long body sent as one name once" do
+    json = "[#{Array.new(9000) { |i| %({"a":"x.y#{i}"}) }.join(',')}]"
+    form = req("POST /a HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n#{json}")
+    started = Time.instant
+    M::Inject.existing_names(form, M::Location::Form).size.should eq(1)
+    (Time.instant - started).should be < 500.milliseconds
+  end
+
+  it "keeps the lines of a header whole whatever a name suggests" do
+    seed = M::Inject::Seed.new(req("GET /a HTTP/1.1\r\nHost: h\r\n\r\n"))
+    likely = M::LikelyValues.new(["tab"], nil, {"tab" => {"a\r\nX: y" => 1}})
+    [M::Location::Headers, M::Location::Cookies].each do |location|
+      String.new(M::Inject.apply_with_spans(seed.carrying(likely), location, [{"tab", "v1"}])[0]).should_not contain("\nX: y")
+    end
+    # The operator's own goes out as it is.
+    String.new(M::Inject.apply_with_spans(seed.carrying("a\r\nX: y"), M::Location::Headers, [{"tab", "v1"}])[0]).should contain("\nX: y")
+  end
+
+  it "knows what a field is called in it" do
+    user, input = M::Inject::Container.new("user[", "]"), M::Inject::Container.new("Input.", "")
+    ["user[role]", "user[]", "user[a][b]", "user[role", "user]", "users[role]", "role", ""].map { |name| user.name_of(name) }
+      .should eq(["role", nil, nil, nil, nil, nil, nil, nil])
+    ["Input.IsAdmin", "Input.", "Input", "input.x"].map { |name| input.name_of(name) }.should eq(["IsAdmin", nil, nil, nil])
+  end
+
+  it "puts the names it adds inside, and marks them whole" do
+    seed = M::Inject::Seed.new(req("GET /a?user[name]=jay HTTP/1.1\r\nHost: h\r\n\r\n"))
+      .within({M::Location::Query => M::Inject::Container.new("user[", "]")})
+    bytes, spans = M::Inject.apply_with_spans(seed, M::Location::Query, [{"role", "v1"}])
+    line = String.new(bytes).lines.first
+    line.should eq("GET /a?user[name]=jay&user%5Brole%5D=v1 HTTP/1.1")
+    spans.map { |(from, to)| String.new(bytes[from...to]) }.join('|').should contain("user%5Brole%5D")
+    # What each name suggests goes by the name, and not by what holds it.
+    likely = seed.carrying(M::LikelyValues.new(["role"]))
+    String.new(M::Inject.apply_with_spans(likely, M::Location::Query, [{"role", "v1"}])[0]).lines.first
+      .should eq("GET /a?user[name]=jay&user%5Brole%5D=admin HTTP/1.1")
   end
 end

@@ -141,3 +141,184 @@ describe "Gori::Miner::Engine: the names the page itself uses" do
     engine.@report.not_nil!.samples.should be_empty
   end
 end
+
+# `GET /people` of a server that reads `filter[state]=open` into an object, as PHP and Rails do.
+private class NestingBackend < F::Backend
+  getter origin : F::Origin
+  getter lines = [] of String
+
+  def initialize(&@answer : Hash(String, String) -> {Int32, String})
+    @origin = F::Origin.new("http", "shop.test", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @lines << (line = String.new(bytes).lines.first)
+    given = URI::Params.parse(line.split(' ')[1].partition('?')[2]).to_h
+    status, body = @answer.call(given)
+    head = "HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\nContent-Length: #{body.bytesize}\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, body.to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1000_i64)
+  end
+end
+
+private record Mined, found : Array(String), done : M::DoneEvent, notes : Array(String), engine : M::Engine
+
+private def mine_names(backend : NestingBackend, target : String, names : Array(String), values = [] of String) : Mined
+  config = M::Config.new(locations: [M::Location::Query], concurrency: 1)
+  config.values = values
+  config.bucket_size[M::Location::Query] = 8
+  engine = M::Engine.new("GET #{target} HTTP/1.1\r\nHost: shop.test\r\n\r\n".to_slice, http2: false,
+    names: names, backend: backend, config: config)
+  found, notes, done = [] of String, [] of String, nil.as(M::DoneEvent?)
+  engine.run do |ev|
+    case ev
+    when M::FindingEvent  then found << ev.finding.label
+    when M::BaselineEvent then ev.note.try { |note| notes << note }
+    when M::DoneEvent     then done = ev
+    end
+  end
+  Mined.new(found, done.not_nil!, notes, engine)
+end
+
+private PEOPLE = "<html><ul><li>Ann from Oslo</li><li>Ben from Rome</li><li>Cem from Lima</li></ul>"
+
+describe "Gori::Miner::Engine: names inside the request's own fields" do
+  names = (1..30).map { |i| "field#{i}" } + ["filter", "state", "debug"]
+
+  it "finds a field beside the ones an object of the request has" do
+    backend = NestingBackend.new do |given|
+      # `filter=x` beside `filter[city]=…` takes the place of the object.
+      city = given.has_key?("filter") ? nil : given["filter[city]"]?
+      {200, city.nil? ? "<html><p>Everybody we know, in no order</p>" : PEOPLE + (given["filter[state]"]? ? "<p>Those that are away only</p>" : "")}
+    end
+    run = mine_names(backend, "/people?filter[city]=o", names)
+    run.found.should eq(["filter[state]"])
+    run.notes.first.should contain("names are tried inside filter[…] as well")
+    run.done.progress.names_total.should eq(run.engine.random_tests)
+    run.done.progress.names_done.should eq(run.engine.random_tests)
+    run.engine.random_tests.should eq(32 + 33) # `filter` is there already
+  end
+
+  it "sends a name that is in the list with its place only there, and once" do
+    # Whatever is added beside `filter` is all this answers to.
+    backend = NestingBackend.new do |given|
+      next {403, "<h1>Forbidden</h1>"} unless given.keys.all?(&.starts_with?("filter["))
+      {200, PEOPLE + (given["filter[shift]"]? ? "<p>Those that work at night</p>" : "")}
+    end
+    run = mine_names(backend, "/people?filter[city]=o", names + ["filter[state]", "filter[shift]", "filter[city]", "page[size]"])
+    run.found.should eq(["filter[shift]"])
+    backend.lines.count(&.includes?("filter%5Bstate%5D=")).should eq(1)
+    run.done.progress.names_done.should eq(run.done.progress.names_total)
+    # `filter` and `filter[city]`, and not the two that were tried in their own place.
+    run.engine.present_names.should eq([{M::Location::Query, 2}])
+  end
+
+  it "tries each value inside it too, and nothing twice" do
+    backend = NestingBackend.new { |given| {200, PEOPLE + (given["filter[debug]"]? == "1" ? "<p>SELECT name FROM people</p>" : "")} }
+    run = mine_names(backend, "/people?filter[city]=o", names, ["1", "true"])
+    run.found.should eq(["filter[debug]=1"])
+    run.done.progress.names_done.should eq(3 * (32 + 33))
+    run.done.progress.names_total.should eq(3 * (32 + 33))
+    backend.lines.count(&.includes?("filter%5Bdebug%5D=true")).should eq(0)
+    backend.lines.count(&.includes?("&debug=true")).should eq(1)
+  end
+
+  # JSON:API servers refuse a filter they do not know, one at a time.
+  it "reads the refusals inside one as those of that place alone" do
+    unknown = ->(name : String) { !name.in?("filter[city]", "filter[state]") && name.starts_with?("filter[") }
+    backend = NestingBackend.new do |given|
+      bad = given.keys.find(&unknown)
+      bad ? {400, %({"errors":[{"title":"Invalid filter field","detail":"#{bad[7...-1]} is not allowed."}]})} : {200, %({"people":[1,2,3]})}
+    end
+    listed = names + ["page_size", "sort_by", "user_id", "perPage"]
+    run = mine_names(backend, "/people?filter[city]=o", listed, ["1", "true"])
+    run.found.should eq(["filter[state]"])
+    # By itself each of them, once for each value: `sort_by` is no other refusal for being two words.
+    alone = backend.lines.compact_map(&.match(/&filter%5B(\w+)%5D=\w+ HTTP/)).map(&.[1])
+    listed.reject("state").each { |name| {name, alone.count(name)}.should eq({name, 3}) }
+    # The other places go on as before.
+    backend.lines.count(&.includes?("&field1=1&field2=1")).should eq(1)
+    # It costs a request for each name, and the operator is told while there is time to stop it.
+    run.notes.last.should match(/inside filter\[…\]: query refuses a name it does not know with HTTP 400.*each name is asked by itself/)
+  end
+
+  it "does not say that every name is refused where only those inside are" do
+    backend = NestingBackend.new { |given| given.keys.any? { |name| name != "filter[city]" && name.starts_with?("filter[") } ? {403, "<h1>Forbidden</h1>"} : {200, PEOPLE} }
+    run = mine_names(backend, "/people?filter[city]=o", names)
+    run.found.should be_empty
+    run.engine.nothing_found_note.should_not contain("refuses any name")
+    run.engine.values_to_try.should_not be_nil
+  end
+
+  # The values go out after the random ones have been to both places.
+  it "keeps what it knows of the page apart from what it knows of one inside" do
+    rows = [%({"id":1,"name":"Lamp","price":3}), %({"id":2,"name":"Desk","price":4}), %({"id":3,"name":"Iron","price":5})]
+    [{400, %({"errors":[{"title":"Invalid filter field","detail":"That one is not allowed."}]})}, {200, %({"items":[],"hint":"nothing matches"})}].each do |refusal|
+      backend = NestingBackend.new do |given|
+        if given.keys.any? { |name| name != "filter[city]" && name.starts_with?("filter[") }
+          refusal
+        else
+          {200, %({"items":[#{(given["sort"]? == "name" ? rows.rotate(1) : rows).join(',')}]})}
+        end
+      end
+      run = mine_names(backend, "/items?filter[city]=o", names + ["sort"], ["1", "true", "@likely"])
+      {refusal[0], run.found}.should eq({refusal[0], ["sort=name"]})
+    end
+  end
+
+  it "asks nothing more of a request without one" do
+    run = mine_names(NestingBackend.new { {200, PEOPLE} }, "/people?city=o&ids[]=1", names)
+    run.notes.should be_empty
+    run.done.progress.names_total.should eq(33)
+  end
+end
+
+describe "Gori::Miner::Engine: another spelling of a name" do
+  names = (1..30).map { |i| "field#{i}" } + ["id", "view", "View"]
+
+  it "is no parameter of its own where names are read in any case" do
+    backend = NestingBackend.new do |given|
+      ids = given.select { |name, _| name.downcase == "id" }.values
+      view = given.any? { |name, _| name.downcase == "view" }
+      {200, ids == ["3"] ? PEOPLE + (view ? "<p>Phone numbers and addresses</p>" : "") : "<html><p>There is nobody of that number</p>"}
+    end
+    run = mine_names(backend, "/people?Id=3", names, ["1"])
+    run.found.should eq(["view"])
+    run.done.progress.names_done.should eq(run.done.progress.names_total)
+    # Settled once, and not for each value.
+    backend.lines.count(&.matches?(/[?&]id=1&/)).should eq(0)
+  end
+
+  it "is dropped when the list has all of them" do
+    backend = NestingBackend.new { |given| {200, given.count { |name, _| name.downcase == "id" } == 1 ? PEOPLE : "<html><p>There is nobody of that number</p>"} }
+    fields = (1..30).map { |i| "field#{i}" }
+    mine_names(backend, "/people?Id=3", fields + ["id", "ID"]).found.should be_empty
+    mine_names(backend, "/people?id=3", fields + ["Id", "ID"]).found.should be_empty
+  end
+
+  it "is dropped where only its last letter can be written in a third way" do
+    backend = NestingBackend.new { |given| {200, given.count { |name, _| name.downcase == "_id" } == 1 ? PEOPLE : "<html><p>There is nobody of that number</p>"} }
+    mine_names(backend, "/people?_id=3", (1..30).map { |i| "field#{i}" } + ["_ID"]).found.should be_empty
+  end
+
+  # The refusal has the word itself, whatever it refuses.
+  it "is one where a third spelling is refused as any name is" do
+    backend = NestingBackend.new do |given|
+      given.keys.all?(&.in?("Id", "id")) ? {200, PEOPLE} : {400, %({"id":"err-1","error":"unknown param"})}
+    end
+    mine_names(backend, "/people?Id=3", names).found.should eq(["id"])
+  end
+
+  it "is one where they are not" do
+    backend = NestingBackend.new { |given| {200, PEOPLE + (given["id"]? ? "<p>Only the one you asked for</p>" : "")} }
+    mine_names(backend, "/people?Id=3", names).found.should eq(["id"])
+  end
+end
+
+describe "Gori::Miner::Engine: the parameter a refusal asks for" do
+  it "is tried first" do
+    backend = NestingBackend.new { |given| given.has_key?("reportKind") ? {200, PEOPLE} : {400, %({"error":"Missing required parameter: reportKind"})} }
+    run = mine_names(backend, "/people", (1..30).map { |i| "field#{i}" })
+    run.found.should eq(["reportKind"])
+    backend.lines.find!(&.includes?("field1=")).should contain("?reportKind=")
+  end
+end

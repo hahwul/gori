@@ -1,3 +1,6 @@
+require "../env"
+require "../params"
+
 module Gori::Miner
   # The one value a parameter's own name suggests: `format` waits for `json` and `role` for `admin`,
   # and neither does anything for a random value or a `1`. `Config#values` asks for it as `TOKEN`, and
@@ -39,6 +42,29 @@ module Gori::Miner
     # A number is a word of its own: the last one of `field1` says which, not what.
     private SPLIT = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+/
 
+    # Names of what a page shows, and how: one of these takes a value the page's own links give it
+    # (`?tab=reviews`). What another link does (`?add-to-cart=12`) is for the operator to ask for.
+    VIEWS = Set{"tab", "panel", "pane", "section", "layout", "period", "range", "size", "limit", "category", "type", "topic"}
+    # The values that are one guess of many: the page's own does better when its links have others.
+    # `page=1` and `order=asc` there are what the page does anyway, and nobody links to `mode=debug`.
+    GUESSES = Set{"json", "csv", "fr", "FR", "EUR", "UTC", "dark", "id", "all", "full"}
+
+    # The values the page's own links have for names, and how often each (`PageNames.read`).
+    alias Given = Hash(String, Hash(String, Int32))
+
+    # Whether there is a value to try `name` with, by itself or by the links of the page.
+    def self.any?(name : String, given : Given) : Bool
+      !of(name).nil? || (VIEWS.includes?(name.downcase) && !linked(name, given).nil?)
+    end
+
+    # The value the links give `name` least often, the last of those: the others carry on what the page
+    # shows already. Not one of `now`, which are what it is.
+    def self.linked(name : String, given : Given, now : Enumerable(String) = [] of String) : String?
+      return unless values = given[name]?
+      others = values.keys.reject! { |value| value.bytesize > Canary::LEN || now.includes?(value.downcase) }
+      others.reverse.min_by? { |value| values[value] }
+    end
+
     # What `name` suggests: by all of its words, or by the last one, which says what it is
     # (`exportFormat`, `x-user-role`).
     def self.of(name : String) : String?
@@ -51,18 +77,69 @@ module Gori::Miner
     # wherever it stands does it there too.
     getter pool : Array(String)
 
-    # For `names`, on a target whose answer to the untouched request is `page`.
-    def initialize(names : Enumerable(String), page : Bytes? = nil)
+    # For `names`, on a target whose answer to the untouched request is `page`, with `given` in its links.
+    def initialize(names : Enumerable(String), page : Bytes? = nil, given : Given = Given.new)
       instead = {} of String => String
+      now = [] of String
       if page
-        instead["json"] = "xml" if json?(page)
-        instead["fr"] = "en" unless english?(page)
+        if json?(page)
+          instead["json"] = "xml"
+          sort_key(page).try { |key| instead["id"] = key }
+        end
+        language = language_of(page)
+        instead["fr"] = "en" unless language.nil? || language == "en"
+        now << (instead["json"]? ? "json" : "html") << (language || "en")
       end
       @pool = WORDS.keys.map { |value| instead[value]? || value }.uniq!
       @own = {} of String => String
-      names.each do |name|
-        LikelyValues.of(name).try { |value| @own[name] = instead[value]? || value }
+      names.each { |name| own_value(name, instead, given, now).try { |value| @own[name] = value } }
+    end
+
+    private def own_value(name : String, instead : Hash(String, String), given : Given, now : Array(String)) : String?
+      unless usual = LikelyValues.of(name)
+        return VIEWS.includes?(name.downcase) ? LikelyValues.linked(name, given) : nil
       end
+      value = instead[usual]? || usual
+      return value if !GUESSES.includes?(usual) || !(links = given[name]?) || links.has_key?(value)
+      # The same in link after link is what the page shows, carried on (`?status=open&page=2`).
+      return value if links.size == 1 && links.first_value > 1
+      LikelyValues.linked(name, given, now) || value
+    end
+
+    # A field that the page's list is not in the order of: sorting by the one it is in changes nothing.
+    # nil when `id` will do, or there is no list.
+    private def sort_key(page : Bytes) : String?
+      return if page.size > SORTED_MAX
+      return unless rows = rows_of(JSON.parse(String.new(page)), 0)
+      keys = rows[0].compact_map { |key, value| key if sorts?(key) && (value.as_s? || value.as_f?) }
+      ["id", *keys].find do |key|
+        texts, numbers = rows.compact_map(&.[key]?.try(&.as_s?)), rows.compact_map(&.[key]?.try(&.as_f?))
+        (texts.size == rows.size && texts != texts.sort) || (numbers.size == rows.size && numbers != numbers.sort)
+      end
+    rescue JSON::ParseException
+      nil
+    end
+
+    # The target chose it, and it goes out as a value: a name and nothing that means more in a header
+    # line, or to the operator's own secrets.
+    private def sorts?(key : String) : Bool
+      key.bytesize <= Canary::LEN && Params.field_name?(key) && Env.token_names(key).empty?
+    end
+
+    SORTED_MAX = 256 * 1024
+
+    # The first list of objects in `value`.
+    private def rows_of(value : JSON::Any, depth : Int32) : Array(Hash(String, JSON::Any))?
+      if list = value.as_a?
+        rows = list.first(50).compact_map(&.as_h?)
+        return rows if rows.size > 1
+      end
+      return if depth > 3
+      (value.as_h?.try(&.values) || list || return).each do |inner|
+        found = rows_of(inner, depth + 1)
+        return found if found
+      end
+      nil
     end
 
     # What goes out with `name`, the `index`th of a request.
@@ -85,10 +162,9 @@ module Gori::Miner
       first === '{' || first === '['
     end
 
-    private def english?(page : Bytes) : Bool
+    private def language_of(page : Bytes) : String?
       head = String.new(page[0, {page.size, 4096}.min]).scrub
-      lang = head.match(/<html\b[^>]{0,1024}?\blang\s{0,8}=\s{0,8}["']?([a-z]{2})/i)
-      lang.nil? || lang[1].downcase == "en"
+      head.match(/<html\b[^>]{0,1024}?\blang\s{0,8}=\s{0,8}["']?([a-z]{2})/i).try(&.[1].downcase)
     end
   end
 

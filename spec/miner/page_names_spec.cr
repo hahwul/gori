@@ -98,11 +98,53 @@ describe Gori::Miner::PageNames do
 
   it "is through with a hostile page at once" do
     ["<input " * 150_000, "<script" * 150_000, "<script>" * 130_000, "?a" * 500_000, "{ " * 500_000, "//" * 500_000,
+     "<script " * 8000 + "</styl", "<style " * 4000 + "</script>" * 4000, "a_" * 500_000, "missing " * 130_000, "param: " + "ab, " * 250_000, "'a" * 500_000, "x is " * 200_000, "<style " * 150_000,
      "<input name " + " " * 1_000_000, "href=/" * 170_000, "<input " + "a=\"" * 300_000, "[" * 1_000_000, ".get(" * 200_000, "{#{"a" * 1_000_000}",
     ].each do |page|
       took = Time.measure { names(page) }
       fail "#{page[0, 12].inspect}…: #{took}" if took > 1.second
+      # The program does one thing at a time, and the text of a page is read in one go.
+      fail "#{page[0, 12].inspect}…: #{took}" if page.bytesize < 100_000 && took > 100.milliseconds
     end
+  end
+
+  it "reads the parameters that a page says it lacks, first" do
+    {
+      %({"error":"Missing required parameter: reportKind"})                                                              => ["reportKind"],
+      %({"errors":[{"message":"tenantRef is required"}]})                                                                => ["tenantRef"],
+      %(<h1>Bad Request</h1><p>Required request parameter 'x_shard' for method parameter type String is not present</p>) => ["x_shard"],
+      %({"detail":[{"type":"missing","loc":["query","reportKind"],"msg":"Field required"}]})                             => ["reportKind"],
+      %({"errors":[{"msg":"Invalid value","path":"shipTo","location":"query"}]})                                         => ["shipTo"],
+      %({"errors":{"ReportKind":["The ReportKind field is required."]}})                                                 => ["ReportKind"],
+      %({"message":"param is missing or the value is empty: account_ref"})                                               => ["account_ref"],
+      %({"message":"must have required property \\"tenantRef\\""})                                                       => ["tenantRef"],
+      %({"title":"The value \\u0027x\\u0027 is not valid for \\u0027ShipDate\\u0027 parameter."})                        => ["ShipDate"],
+      %({"errors":[{"source":{"parameter":"filterKind"},"title":"Invalid Query Parameter"}]})                            => ["filterKind"],
+      %({"error":"either 'fromRef' or 'toRef' must be provided"})                                                        => ["fromRef", "toRef"],
+      %(Missing parameters: shipTo, weight and boxKind)                                                                  => ["shipTo", "weight", "boxKind"],
+      %(<p>Parameter &#39;boxKind&#39; missing</p>)                                                                      => ["boxKind"],
+      %(<p>The box_kind parameter must be set</p>)                                                                       => ["box_kind"],
+      %(missing shipTo)                                                                                                  => ["shipTo"],
+    }.each { |page, expected| {page, names(page).first(expected.size)}.should eq({page, expected}) }
+  end
+
+  it "takes no word of a sentence for a name" do
+    names("<p>This field is required</p><p>JavaScript is required to run this app.</p><p>Shipping is free, and the lamp must be set up.</p>").should be_empty
+    names(%(<html><script>throw "missing scriptName: required"</script><p>All of it</p>)).should be_empty
+    names(%(<html><STYLE>/* missing styleName */</STYLE><p>missing shipTo</p><script>"missing scriptName</script><p>'boxKind' is required<script>'x_y' is required)).should eq(["boxKind", "shipTo"])
+    # Where a request went is not what it lacks (Spring), and what a validator points at is.
+    names(%({"status":404,"error":"Not Found","path":"/api/orders/5"})).should_not contain("orders")
+    names(%({"message":"ok","path":"/images/lamp_big.png"})).should eq(["message", "path"])
+    names(%({"message":"Bad request","errors":[{"path":"/query/pageSize","message":"must be integer"}]})).first.should eq("pageSize")
+    # A product's `path` is no complaint.
+    names(%({"items":[{"path":"/images/lamp_big.png"}]})).should eq(["path"])
+  end
+
+  it "gives the values its own links have for its names" do
+    page = %(<html><a href="?tab=info">I</a><a href="/t?tab=reviews&amp;q=a%20b">R</a><a href="?panel=specs#top">S</a><a href="?then=logout&kind=deleteAll">x</a><a href="https://other.test/?tab=ads">)
+    read = PageNames.read(page.to_slice, ["shop.test"])
+    read.names.should eq(["tab", "panel", "then", "kind"])
+    read.values.should eq({"tab" => {"info" => 1, "reviews" => 1}, "panel" => {"specs" => 1}})
   end
 
   it "reads nothing in an empty page" do

@@ -710,3 +710,16 @@ describe "Gori::Miner::Plan project names (#1352)" do
     M::Plan.build(M::PlanOptions.new(request, target: "https://t.test", config: config), ungated_outbound).names.should eq(a.names)
   end
 end
+
+describe "Gori::Miner::Plan: a request that checks a cached copy" do
+  it "is mined without the headers that do, and says so" do
+    raw = "GET /s HTTP/1.1\r\nHost: t.test\r\nIf-None-Match: \"v1\"\r\n\r\n"
+    plan = M::Plan.build(M::PlanOptions.new(raw, target: "http://t.test"), ungated_outbound)
+    String.new(plan.request).should eq("GET /s HTTP/1.1\r\nHost: t.test\r\n\r\n")
+    plan.engine.note.not_nil!.should contain("If-None-Match")
+    write = raw.sub("GET", "PUT")
+    plan = M::Plan.build(M::PlanOptions.new(write, target: "http://t.test"), ungated_outbound)
+    String.new(plan.request).should eq(write)
+    plan.engine.note.should be_nil
+  end
+end
