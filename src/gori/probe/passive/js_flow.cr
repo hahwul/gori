@@ -115,7 +115,7 @@ module Gori
         # A function written in place, and whether it takes the answer of a request:
         # `.then(e=>`, `.done(function(e){`, `success:function(e){`. The groups are that, and its
         # first parameter (of a function, then of an arrow).
-        class_getter callback : Regex { Utf8.tolerant(/((?:\.(?:then|done|success|always|subscribe)\s*\(|\b(?:success|complete)\s*:)\s*\(?\s*)?(?:async\b\s*)?(?:function\b[^()]{0,80}\(\s*([\w$]+)|\(?\s*([\w$]+)\s*(?:,[^()=]{0,80})?\)?\s*=>)/) }
+        class_getter callback : Regex { Utf8.tolerant(/((?:\.(?:then|done|success|always|subscribe)\s*+\(|\b(?:success|complete)\s*+:)\s*+\(?\s*+)?(?:async\b\s*+)?(?:function\b[^()]{0,80}\(\s*+([\w$]+)|\(?\s*+([\w$]+)\s*+(?:,[^()=]{0,80})?\)?\s*+=>)/) }
         CALLBACK_WINDOW = 400
         # `e.data` read back to its callback, per script. The rest stay sources.
         MAX_CALLBACKS = 256

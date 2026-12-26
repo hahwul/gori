@@ -82,7 +82,7 @@ Use `jsonl` to consume a long sweep while it runs, and `json` for one document a
 | `0` | Success |
 | `1` | Error: a failed send, an unreadable project, a mutation that could not be applied, or a sweep (`fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning`, `probe --active`) in which no request got an answer |
 | `3` | A verdict gate: `gori run fuzz --fail-if-no-matches` completed cleanly but nothing matched (a `--stop-on` / `--stop-after-matches` that fired exits `0`), or `gori run probe --fail-on=LEVEL` reported an issue at or above LEVEL |
-| `130` | Interrupted by SIGINT/SIGTERM. `capture` (which exits `0` when `--for` or `--max` ends it), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `cache-deception`, `cache-poisoning` and `repeater minimize` flush what they collected first, so `&& next-step` does not treat a truncated run as a finished one |
+| `130` | Interrupted by SIGINT/SIGTERM. `capture` (which exits `0` when `--for` or `--max` ends it), `fuzz`, `mine`, `discover`, `sequence`, `authorize`, `probe`, `cache-deception`, `cache-poisoning` and `repeater minimize` flush what they collected first, so `&& next-step` does not treat a truncated run as a finished one |
 
 A fuzz run where nothing matched *and* every send errored (target down, TLS failure, scope-blocked) exits `1`, so a script can tell "no findings" apart from "never reached the target" with or without `--fail-if-no-matches`.
 

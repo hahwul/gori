@@ -47,8 +47,12 @@ describe Gori::Tui::ProbeRulesView do
         row.note.should eq("needs OAST")
       end
 
-      # Register a session → the badge clears (the rule can now actually mint).
-      store.insert_oast_session(nil, "interactsh", "https://oast.pro", "corr", "sec", nil, nil)
+      # A session nobody polls, as an imported project brings it: no payload is minted for it.
+      id = store.insert_oast_session(nil, "interactsh", "https://oast.pro", "corr", "sec", nil, nil)
+      view.reload(store)
+      find_row(view, "Blind SSRF (out-of-band)").not_nil!.note.should eq("needs OAST")
+      # A live one → the badge clears (the rule can now actually mint).
+      store.touch_oast_session(id)
       view.reload(store)
       find_row(view, "Blind SSRF (out-of-band)").not_nil!.note.should eq("")
       find_row(view, "Blind OS command injection (out-of-band)").not_nil!.note.should eq("")

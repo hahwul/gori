@@ -39,21 +39,14 @@ end
 # the engines themselves rather than a count of sends, because "how many requests does this
 # command make" is not a property source can be grepped for — "which engine is it driving" is.
 #
-# WHAT THIS DOES NOT COVER, so nobody reads it as more than it is. Two `gori run` surfaces send
-# in bulk without driving any of these engines, and both still lack the pairing:
-#
-#   * `gori run probe --active` / `--aggressive` calls `Probe::Scan.scan_all(active: true)`,
-#     which sends real probes across every captured flow and prints nothing until the end.
-#     `Probe::Scan` has no cancellation seam at all — no `Stop`, no stop-checked loop — so
-#     giving it one is an engine change with an MCP caller to keep in step, not a CLI fix.
-#   * `gori run oast listen` / `resume` hand-roll `install_oast_stop_trap`, a copy of the
-#     helper minus the `interrupted` flag, and exit 0 on Ctrl-C. That is arguably right for a
-#     listener — Ctrl-C is the documented way to end one, and callbacks are persisted as they
-#     land, not buffered — but it is a second implementation of one rule either way.
-#
-# Both are recorded here rather than silently omitted: a gate that reads as clean while never
-# having looked is worse than no gate.
+# WHAT THIS DOES NOT COVER, so nobody reads it as more than it is. `gori run oast listen` /
+# `resume` hand-roll `install_oast_stop_trap`, a copy of the helper minus the `interrupted` flag,
+# and exit 0 on Ctrl-C. That is arguably right for a listener — Ctrl-C is the documented way to end
+# one, and callbacks are persisted as they land, not buffered — but it is a second implementation of
+# one rule either way. Recorded here rather than silently omitted: a gate that reads as clean while
+# never having looked is worse than no gate.
 RUN_MANY_SEND_ENGINES = [
+  "Probe::Scan.scan_all",
   "Fuzz::Engine", "Fuzz::CappedBackend", "Miner::Engine",
   "Sequencer::Engine", "Discover::Engine", "Authorize::Plan",
 ]
@@ -72,13 +65,13 @@ describe "gori run — every engine-driven sweep installs the interrupt trap" do
 
   # The rule is only worth its upkeep if it actually selects something. A typo in a constant
   # name would quietly make the check above vacuous.
-  it "selects exactly the six engine-driven subcommands" do
+  it "selects exactly the seven engine-driven subcommands" do
     dir = File.join(__DIR__, "..", "..", "..", "src", "gori", "cli", "run")
     matched = glob_files(dir, "**", "*.cr").sort.select do |path|
       src = File.read(path)
       RUN_MANY_SEND_ENGINES.any? { |engine| src.includes?(engine) }
     end
     matched.map { |p| File.basename(p, ".cr") }.should eq(
-      ["authorize", "discover", "fuzz", "mine", "repeater_minimize", "sequence"])
+      ["authorize", "discover", "fuzz", "mine", "probe", "repeater_minimize", "sequence"])
   end
 end

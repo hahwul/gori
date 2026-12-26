@@ -137,6 +137,16 @@ describe "Probe bulk dismiss (group captured at confirm-open time)" do
     end
   end
 
+  it "answers nil, not a count, when nothing was written" do
+    group_store do |store|
+      seed(store, "missing_csp", "a.test", Gori::Store::Severity::High)
+      ids = store.probe_issues.map(&.id)
+      store.update_probe_issue_statuses(ids, Gori::Store::Status::Open, from: Gori::Store::Status::Confirmed).should eq(0)
+      store.close
+      store.update_probe_issue_statuses(ids, Gori::Store::Status::FalsePositive).should be_nil
+    end
+  end
+
   it "leaves already-triaged rows alone and counts only what it muted" do
     group_store do |store|
       seed(store, "missing_csp", "a.test", Gori::Store::Severity::High)

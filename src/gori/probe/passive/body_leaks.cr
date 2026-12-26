@@ -107,7 +107,7 @@ module Gori
             {/You have an error in your SQL syntax; check the manual/, "MySQL error", Shown::Inline},
             {/(?:syntax error|unterminated quoted (?:string|identifier)) at or near (?:\\?"|&(?:quot|#34);|\\u0022)/, "PostgreSQL error", Shown::Inline, %r{ at or near }},
             {/Unclosed quotation mark after the character string|Incorrect syntax near (?:'|&#0?39;|\\u0027)/, "SQL Server error", Shown::Inline},
-            {/\bSQLITE_ERROR: (?=[a-z0-9]+ ["'\w])|\bsqlite3\.OperationalError: /, "SQLite error", Shown::Inline},
+            {/\bSQLITE_ERROR: (?=[a-z0-9]+ (?:\\?["']|&(?:quot|#\d\d);|\\u0022|\w))|\bsqlite3\.OperationalError: /, "SQLite error", Shown::Inline},
             {/\bE11000 duplicate key error collection/, "MongoDB error", Shown::Inline},
             {/"sqlMessage"\s*:\s*"/, "MySQL error", Shown::Inline},
             {/\bMysql2::Error: /, "MySQL error", Shown::OnError},
@@ -218,10 +218,10 @@ module Gori
         # a decoded newline ends it.
         class_getter inline_js_uri : Regex do
           Utf8.tolerant(/(?<![-\w])(?:href|src|action|formaction)\s*=\s*["']?javascript:
-            (?!(?:\s|%20)*(?:\(?void|;|"|'
+            (?!(?:\s|%20)*+(?:\(?void|;|"|'
               |(?:(?:return\s+)?(?:true|false)|undefined|null|0|\{\}|\/\*\*\/|\#
                 |(?:window\.)?(?:history\.(?:back|forward|go)|print|close|(?:location|history)\.reload)\(\s*-?\d?\s*\))?\s*;?\s*["'>]
-              |\/\/[^"'%<>\r\n]*["'>]
+              |\/\/[^"'%<>\r\n]{0,1000}+["'>]
               |__doPostBack\((?:'|&\#39;)[^"'&<>]*(?:'|&\#39;)\s*,|WebForm_DoPostBackWithOptions\())/xi)
         end
         # An <a target="_blank"> tag; reverse-tabnabbing risk unless it carries rel=noopener.

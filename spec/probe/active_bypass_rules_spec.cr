@@ -149,7 +149,7 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
         aggr.scan("\r\n#{name}: 127.0.0.1").size.should eq(1), "expected exactly one #{name} (aggressive)"
       end
       # A wider header SET, not more probes.
-      probe.plan(forbidden, Gori::Probe::Active::Options.new(aggressive: true)).not_nil!.followups.size.should eq(4)
+      probe.plan(forbidden, Gori::Probe::Active::Options.new(aggressive: true)).not_nil!.followups.size.should eq(5)
     end
   end
 
@@ -247,19 +247,32 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
       forbidden = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin?tab=2", status: 403)
       spoofed = ->(req : String) { req.includes?("X-Forwarded-For: 127.0.0.1") }
       challenge = ProbeSimOrigin.new(->(req : String) {
-        return {"403 Forbidden", "", "denied"} unless spoofed.call(req)
         path = req.split(' ')[1]
+        # One rule for `/admin*`, so only a path elsewhere shows that the site is open.
+        return path.starts_with?("/admin") ? {"403 Forbidden", "", "denied"} : {"404 Not Found", "", "no"} unless spoofed.call(req)
         {"200 OK", "", "<title>Checking your browser</title><p>One moment, then on to #{path.partition('?')[0]}</p>"}
       })
       probe_run_only("forbidden_bypass", forbidden, challenge).should be_empty
-      challenge.wire.size.should eq(5)
-      challenge.wire.last.should start_with("GET /admin-gori-nx?tab=2 ")
+      challenge.wire.size.should eq(6)
+      challenge.wire[4].should start_with("GET /admin-gori-nx?tab=2 ")
+      challenge.wire[5].should start_with("GET /gori-nx?tab=2 ")
+      spoofed.call(challenge.wire[5]).should be_false
 
       # The same shell for every path, which names the gated one in its links.
       shell = %(<html><head><title>Admin console</title><script src="/admin/app.js"></script></head>) +
               %(<body><nav><a href="/admin/users">users</a><a href="/admin/logs">logs</a></nav><div id="admin"></div></body></html>)
-      tenant = ProbeSimOrigin.new(->(req : String) { spoofed.call(req) ? {"200 OK", "", shell} : {"403 Forbidden", "", "denied"} })
+      tenant = ProbeSimOrigin.new(->(req : String) {
+        return {"200 OK", "", shell} if spoofed.call(req)
+        req.starts_with?("GET /admin") ? {"403 Forbidden", "", "denied"} : {"200 OK", "", "<h1>Shop</h1>"}
+      })
       probe_run_only("forbidden_bypass", forbidden, tenant).should be_empty
+      # An internal application behind an address list: nothing on it answers without the headers.
+      internal = ProbeSimOrigin.new(->(req : String) { spoofed.call(req) ? {"200 OK", "", shell} : {"403 Forbidden", "", "denied"} })
+      hit = probe_run_only("forbidden_bypass", forbidden, internal)
+      # A firewall over the whole site can answer odd headers with its challenge just like that.
+      hit.map(&.severity).should eq([Gori::Store::Severity::Low])
+      hit.first.evidence.not_nil!.should contain("one page for every path")
+      internal.wire.size.should eq(6)
 
       trusting = ProbeSimOrigin.new(->(req : String) {
         return {"404 Not Found", "", "no such page"} unless req.starts_with?("GET /admin?")
@@ -826,7 +839,8 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
       plan.params.size.should eq(7)
-      plan.followups.size.should eq(22) # 6 remaining variants, the seven controls, each variant again, two controls
+      # 6 remaining variants, the seven controls, the variants and the canonical path twice more, two controls
+      plan.followups.size.should eq(31)
       # The canonical control follows the variants and asks for the path verbatim; the soft-404
       # control asks for a sibling no trick folds back to it, plain and then behind each trick that
       # changes how the path begins.
@@ -835,8 +849,8 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
         "GET /./admin-gori-nx HTTP/1.1", "GET /%2e/admin-gori-nx HTTP/1.1", "GET //admin-gori-nx HTTP/1.1",
         "GET /%61dmin-gori-nx HTTP/1.1",
       ])
-      plan.followups[13..19].should eq([plan.request] + plan.followups[0..5])
-      plan.followups[20..].map { |r| String.new(r).each_line.first }.should eq(["GET /admin-gori-nx HTTP/1.1"] * 2)
+      plan.followups[13..28].should eq(([plan.request] + plan.followups[0..6]) * 2)
+      plan.followups[29..].map { |r| String.new(r).each_line.first }.should eq(["GET /admin-gori-nx HTTP/1.1"] * 2)
       String.new(plan.request).should contain("GET /x/..;/admin ")
       String.new(plan.followups[2]).should contain("GET //admin ")
       String.new(plan.followups[5]).should contain("GET /%61dmin ")
@@ -853,7 +867,11 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       plan = probe.plan(detail).not_nil!
       # Variant index 1 is `leading-dot-slash`; the last entry is the canonical-path control.
       results = [resp.call(403), resp.call(200)] + Array.new(6) { resp.call(403) }
-      dets = probe.detections_all(plan, results, detail)
+      unknown = Array.new(6) { resp.call(404) }
+      # The variant and the control have to go the same way twice more.
+      probe.detections_all(plan, results + unknown, detail).should be_empty
+      probe.detections_all(plan, results + unknown + results + Array.new(8) { resp.call(403) }, detail).should be_empty
+      dets = probe.detections_all(plan, results + unknown + results + results, detail)
       dets.size.should eq(1)
       dets.first.code.should eq("path_normalization_bypass")
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
@@ -882,12 +900,14 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
+      results = ->(status : Int32) {
+        round = [resp.call(403), resp.call(200)] + Array.new(5) { resp.call(403) } + [resp.call(status)]
+        round + Array.new(6) { resp.call(404) } + round + round
+      }
       [429, 503, 404, 302].each do |st|
-        results = [resp.call(403), resp.call(200)] + Array.new(5) { resp.call(403) } + [resp.call(st)]
-        probe.detections_all(plan, results, detail).should be_empty
+        probe.detections_all(plan, results.call(st), detail).should be_empty
       end
-      results = [resp.call(403), resp.call(200)] + Array.new(5) { resp.call(403) } + [resp.call(401)]
-      probe.detections_all(plan, results, detail).size.should eq(1)
+      probe.detections_all(plan, results.call(401), detail).size.should eq(1)
     end
   end
 
@@ -903,17 +923,18 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
         Gori::Repeater::Result.new("HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\n\r\n".to_slice, body.to_slice, nil, 1_i64)
       }
       denied = spa.call(403, "<html><body>403 Forbidden</body></html>")
-      results = [denied, denied, denied, denied, denied, spa.call(200, shell), denied, denied, spa.call(200, shell)]
-      probe.detections_all(plan, results, detail).should be_empty
+      results = ->(body : String, unknown : Gori::Repeater::Result) {
+        round = [denied, denied, denied, denied, denied, spa.call(200, body), denied, denied]
+        round + [unknown] + Array.new(5) { denied } + round + round
+      }
+      probe.detections_all(plan, results.call(shell, spa.call(200, shell)), detail).should be_empty
 
       # The real admin page differs from the shell, so the same flip with a distinct body still fires.
-      results = [denied, denied, denied, denied, denied, spa.call(200, "<html><body>Admin console: 14 users</body></html>"),
-                 denied, denied, spa.call(200, shell)]
-      probe.detections_all(plan, results, detail).first.evidence.not_nil!.should contain("encoded-space")
+      console = "<html><body>Admin console: 14 users</body></html>"
+      probe.detections_all(plan, results.call(console, spa.call(200, shell)), detail).first.evidence.not_nil!.should contain("encoded-space")
 
       # A limiter in place of the unknown path's page: whether there is a catch-all was not seen.
-      results = results[0, 8] + [spa.call(429, "slow down")]
-      probe.detections_all(plan, results, detail).should be_empty
+      probe.detections_all(plan, results.call(console, spa.call(429, "slow down")), detail).should be_empty
     end
   end
 
@@ -970,6 +991,62 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       hit = probe_run_only("path_normalization_bypass", detail, real)
       hit.size.should eq(1)
       hit.first.evidence.not_nil!.should contain("leading-dot-slash, leading-encoded-dot")
+    end
+  end
+
+  # One backend of three lacks the rule, so any request may be served, and the next one denied.
+  it "declines a pool where one backend serves everybody" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
+      9.times do |start|
+        n = start
+        pool = ProbeSimOrigin.new(->(req : String) {
+          return {"404 Not Found", "", "no such page"} if req.includes?("gori-nx")
+          (n += 1) % 3 == 0 ? {"200 OK", "", "<h1>Users</h1><p>alice, bob</p>"} : {"403 Forbidden", "", "denied"}
+        })
+        probe_run_only("path_normalization_bypass", detail, pool).should be_empty
+      end
+      # The bypass itself costs four requests more than its controls.
+      real = ProbeSimOrigin.new(->(req : String) {
+        return {"200 OK", "", "<h1>Users</h1><p>alice, bob</p>"} if req.includes?(" /admin%20 ")
+        req.includes?("gori-nx") ? {"404 Not Found", "", "no such page"} : {"403 Forbidden", "", "denied"}
+      })
+      probe_run_only("path_normalization_bypass", detail, real).size.should eq(1)
+      real.wire.size.should eq(13)
+    end
+  end
+
+  # What a limiter answers says nothing about the trick, and takes nothing back.
+  it "keeps a trick that worked when a limiter cuts the repeats off" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
+      {"429 Too Many Requests", "503 Service Unavailable"}.each do |status|
+        (10..13).each do |from| # the repeats
+          sent = 0
+          limited = ProbeSimOrigin.new(->(req : String) {
+            return {status, "", "slow down"} if (sent += 1) >= from
+            return {"200 OK", "", "<h1>Users</h1><p>alice, bob</p>"} if req.includes?(" /admin%20 ")
+            req.includes?("gori-nx") ? {"404 Not Found", "", "no such page"} : {"403 Forbidden", "", "denied"}
+          })
+          probe_run_only("path_normalization_bypass", detail, limited).size.should eq(1), "#{status} from #{from}"
+        end
+      end
+    end
+  end
+
+  # The first one deletes the user, so a second finds nothing.
+  it "does not send a DELETE that worked again" do
+    with_store do |store|
+      unsafe = Gori::Probe::Active::Options.new(allow_unsafe: true)
+      detail = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/users/5", status: 403, method: "DELETE")
+      deleted = false
+      origin = ProbeSimOrigin.new(->(req : String) {
+        return {"403 Forbidden", "", "denied"} unless req.starts_with?("DELETE //users/5 ")
+        gone, deleted = deleted, true
+        gone ? {"404 Not Found", "", "no such user"} : {"200 OK", "", %({"deleted":5})}
+      })
+      probe_run_only("path_normalization_bypass", detail, origin, opts: unsafe).size.should eq(1)
+      origin.wire.count(&.starts_with?("DELETE //users/5 ")).should eq(1)
     end
   end
 
@@ -1149,8 +1226,8 @@ describe "Gori::Probe::Active::PathNormalizationBypass" do
       aggr = Gori::Probe::Active::Options.new(aggressive: true)
       wide = probe.plan(detail, aggr).not_nil!
       wide.params.size.should eq(9)
-      # All but one of the repeats stay unsent.
-      (wide.followups.size + 1 - (wide.params.size - 1)).should be <= probe.requests_per_flow.end
+      # All but one variant stay unsent in each repeat.
+      (wide.followups.size + 1 - 2 * (wide.params.size - 1)).should be <= probe.requests_per_flow.end
       # The aggressive key must differ so an ACTIVE->AGGRESSIVE re-arm actually sends the extra variant.
       probe.dedup_key(detail, aggr).should_not eq(probe.dedup_key(detail))
     end
@@ -1303,6 +1380,27 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       steady = root.call(-> { "#{layout}<h1>Welcome</h1>" }, "#{layout}<h1>Users</h1><td>alice</td><td>admin</td>")
       probe_run_only("url_rewrite_bypass", flow, steady).size.should eq(1)
       steady.wire.size.should eq(8)
+    end
+  end
+end
+
+describe "Gori::Probe::Active (bypass rules, numeric ids)" do
+  # A list page puts hundreds of records in History, and one check guards them all.
+  it "asks once for the records of one route" do
+    with_store do |store|
+      flow = ->(path : String, status : Int32, headers : String) {
+        probe_capture_flow(store, "HTTP/1.1 #{status} X\r\n#{headers}\r\n", target: path, status: status, content_type: nil)
+      }
+      { {"forbidden_bypass", 403, ""}, {"forbidden_method_bypass", 403, ""}, {"path_normalization_bypass", 403, ""},
+       {"url_rewrite_bypass", 403, ""}, {"ratelimit_bypass", 429, ""} }.each do |(id, status, headers)|
+        rule = Gori::Probe::Active::RULES.find! { |r| r.info.id == id }
+        key = ->(path : String) { rule.dedup_key(flow.call(path, status, headers)).not_nil! }
+        key.call("/api/users/17/orders").should eq(key.call("/api/users/90210/orders")), id
+        key.call("/api/users/17/orders").should_not eq(key.call("/api/users/17/roles")), id
+        key.call("/api/users/me").should_not eq(key.call("/api/users/17")), id
+        detail = flow.call("/api/users/17", status, headers)
+        rule.dedup_key(detail).should eq(rule.plan(detail).not_nil!.dedup_key), id
+      end
     end
   end
 end

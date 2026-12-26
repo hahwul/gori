@@ -120,22 +120,28 @@ module Gori
         #   [2],[3] CL.TE   [4],[5] TE.CL   [6],[7] TE.TE   [8],[9] Expect   [10],[11] Expect-obf
         #   [12] Expect CONTROL (the same complete POST WITHOUT the Expect header — the Expect leads'
         #        own control, so a target merely slow on a body-bearing POST cannot read as a desync)
-        #   [13] GET / alone    [14] GET <a canary path> alone — what the follow-up answers when it
+        #   [13] TWIN of CL.TE and TE.CL, [14] of TE.TE: the same headers over a body that is complete
+        #        by either of them. A filter that drops every such request hangs here too
+        #   [15] GET / alone    [16] GET <a canary path> alone — what the follow-up answers when it
         #        is NOT poisoned, and what the smuggled request answers
-        #   [15] CL.TE smuggle  [16] CL.TE benign   [17] CL.0 smuggle   [18] CL.0 benign
+        #   [17] CL.TE smuggle  [18] CL.TE benign   [19] CL.0 smuggle   [20] CL.0 benign
+        # The second probe of a pair, the control and the twins go out only after a hang they have to
+        # explain (`needless?`).
         # The EXPECT_CONTROL_IDX / DIFF_* / CL0_* offsets are DERIVED from H1_VARIANTS.size, so adding a
-        # timing variant shifts everything behind it. [13] and up are present under aggressive+unsafe
-        # only, the Expect control on every h1 plan. An h2 flow lays out [0],[1] baselines
+        # timing variant shifts everything behind it. [15] and up are present under aggressive+unsafe
+        # only, the control and the twins on every h1 plan. An h2 flow lays out [0],[1] baselines
         # then [2..5] H2.CL / H2.TE probes and sends NO control and NO pipeline (no Expect variants there;
         # a same-socket differential needs h1 keep-alive and the h2 engine sends each member fresh).
         BASELINE_COUNT     = 2
         EXPECT_CONTROL_IDX = BASELINE_COUNT + H1_VARIANTS.size * 2 # 12 — no-Expect control (h1 only)
-        DIFF_HOME_IDX      = EXPECT_CONTROL_IDX + 1                # 13 — GET / on its own
-        DIFF_CANARY_IDX    = DIFF_HOME_IDX + 1                     # 14 — GET <canary> on its own
-        DIFF_SMUGGLE_IDX   = DIFF_CANARY_IDX + 1                   # 15 — CL.TE smuggle
-        DIFF_BENIGN_IDX    = DIFF_SMUGGLE_IDX + 1                  # 16 — CL.TE benign
-        CL0_SMUGGLE_IDX    = DIFF_BENIGN_IDX + 1                   # 17 — CL.0 smuggle
-        CL0_BENIGN_IDX     = CL0_SMUGGLE_IDX + 1                   # 18 — CL.0 benign
+        TWIN_IDX           = EXPECT_CONTROL_IDX + 1                # 13 — of CL.TE and TE.CL
+        TETE_TWIN_IDX      = TWIN_IDX + 1                          # 14 — of TE.TE
+        DIFF_HOME_IDX      = TETE_TWIN_IDX + 1                     # 15 — GET / on its own
+        DIFF_CANARY_IDX    = DIFF_HOME_IDX + 1                     # 16 — GET <canary> on its own
+        DIFF_SMUGGLE_IDX   = DIFF_CANARY_IDX + 1                   # 17 — CL.TE smuggle
+        DIFF_BENIGN_IDX    = DIFF_SMUGGLE_IDX + 1                  # 18 — CL.TE benign
+        CL0_SMUGGLE_IDX    = DIFF_BENIGN_IDX + 1                   # 19 — CL.0 smuggle
+        CL0_BENIGN_IDX     = CL0_SMUGGLE_IDX + 1                   # 20 — CL.0 benign
 
         def info : RuleInfo
           RuleInfo.new("request_smuggling", "HTTP request smuggling / desync (CL.TE/TE.CL/TE.TE, 0.CL-by-Expect, CL.0, H2.CL/H2.TE)",
@@ -145,12 +151,33 @@ module Gori
             Category::ACTIVE)
         end
 
-        # The widest per-flow send count for the Rules sub-tab + manual-run estimate: an h2 flow is
-        # 2 baselines + 2×2 timing probes (6); an h1 aggressive flow is 2 baselines + 5×2 timing
-        # probes (CL.TE/TE.CL/TE.TE/Expect/Expect-obf) + 1 Expect control + the differential's 2
-        # controls and 4-member pipeline (19).
+        # The per-flow send count for the Rules sub-tab + manual-run estimate: two baselines that do
+        # not answer alike end it, and an h1 aggressive flow where everything hangs is 2 baselines +
+        # 5×2 timing probes (CL.TE/TE.CL/TE.TE/Expect/Expect-obf) + the Expect control and two twins +
+        # the differential's 2 controls and 4-member pipeline (21). A healthy h1 host gets 7.
         def requests_per_flow : Range(Int32, Int32)
-          (BASELINE_COUNT + H2_VARIANTS.size * 2)..(CL0_BENIGN_IDX + 1)
+          BASELINE_COUNT..(CL0_BENIGN_IDX + 1)
+        end
+
+        # Nothing can be measured against baselines that are not stable. With a pipeline still to come
+        # the legs are passed over one by one instead, so that it keeps its place in `results`.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          plan.pipeline.empty? && results.size == BASELINE_COUNT && stable_baseline(results).nil?
+        end
+
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          at = results.size
+          return false if at < BASELINE_COUNT
+          t_base = stable_baseline(results) || return true
+          case at
+          when EXPECT_CONTROL_IDX then return !pair_hung?(results, 3, t_base) && !pair_hung?(results, 4, t_base)
+          when TWIN_IDX           then return !pair_hung?(results, 0, t_base) && !pair_hung?(results, 1, t_base)
+          when TETE_TWIN_IDX      then return !pair_hung?(results, 2, t_base)
+          end
+          return false if at > TETE_TWIN_IDX
+          # `chunked_front?` reads both answers to CL.TE.
+          return false if at == BASELINE_COUNT + 1 && !plan.pipeline.empty?
+          (at - BASELINE_COUNT).odd? && !hung?(results.last, t_base)
         end
 
         # The flow's transport decides which variant set is even applicable.
@@ -189,6 +216,7 @@ module Gori
             followups << expect_probe(hdr) << expect_probe(hdr)
             followups << expect_obf_probe(hdr) << expect_obf_probe(hdr)
             followups << expect_control(hdr) # the Expect leads' no-Expect control (one request)
+            followups << twin(hdr, "Transfer-Encoding: chunked") << twin(hdr, "Transfer-Encoding : chunked")
           end
 
           pipeline = [] of Bytes
@@ -205,7 +233,7 @@ module Gori
             timeout = PROBE_TIMEOUT
           end
           Plan.new(baseline, canary_params(opts), key_string(host, port, opts, h2), followups,
-            pipeline: pipeline, probe_timeout: timeout)
+            pipeline: pipeline, probe_timeout: timeout, timed: true)
         end
 
         # `results` as laid out above. Fire a variant when BOTH its probes hung against a fast,
@@ -221,11 +249,9 @@ module Gori
           control_ok = expect_control_fast?(results, t_base)
           found = [] of Detection
           variants_for(detail).each_with_index do |(code, label, combo), i|
-            a = results[BASELINE_COUNT + i * 2]?
-            b = results[BASELINE_COUNT + i * 2 + 1]?
-            next unless a && b
-            next unless hung?(a, t_base) && hung?(b, t_base) # BOTH repeats — one alone is jitter
-            next if suppress_expect_lead?(code, control_ok)  # Expect hang only counts with a fast control
+            next unless pair_hung?(results, i, t_base)      # BOTH repeats — one alone is jitter
+            next if suppress_expect_lead?(code, control_ok) # Expect hang only counts with a fast control
+            next unless http2?(detail) || twin_fast?(results, i, t_base)
             # The Expect (0.CL-by-Expect) leads are a DIFFERENT class from the CL.TE differential, so
             # they never borrow its confirm: an Expect hang stays an honest High timing lead, never
             # relabelled "differential confirmed" by a poison it did not itself observe.
@@ -239,6 +265,12 @@ module Gori
           found
         rescue
           [] of Detection
+        end
+
+        # Did the server answer the request that differs from h1 variant `i` only in being complete? The
+        # Expect variants have a control of their own.
+        private def twin_fast?(results : Array(Repeater::Result), i : Int32, t_base : Int64) : Bool
+          i > 2 || fast?(results[i == 2 ? TETE_TWIN_IDX : TWIN_IDX]?, t_base)
         end
 
         # A CL.TE differential that fired but pinned NO timing variant is still a confirmed poison —
@@ -364,6 +396,11 @@ module Gori
           p.duration_us - t_base > DELAY_THRESHOLD
         end
 
+        private def pair_hung?(results : Array(Repeater::Result), variant : Int32, t_base : Int64) : Bool
+          at = BASELINE_COUNT + variant * 2
+          {at, at + 1}.all? { |i| results[i]?.try { |r| hung?(r, t_base) } }
+        end
+
         private def expect_variant?(code : String) : Bool
           code.starts_with?("request_smuggling_expect")
         end
@@ -378,9 +415,12 @@ module Gori
         # complete — the anchor that makes "only Expect can explain the hang" true. False (both Expect
         # variants decline) when it is absent, hung, errored or incomplete.
         private def expect_control_fast?(results : Array(Repeater::Result), t_base : Int64) : Bool
-          ctl = results[EXPECT_CONTROL_IDX]?
-          return false unless ctl
-          ctl.ok? && !ctl.incomplete? && !hung?(ctl, t_base)
+          fast?(results[EXPECT_CONTROL_IDX]?, t_base)
+        end
+
+        private def fast?(control : Repeater::Result?, t_base : Int64) : Bool
+          return false unless control
+          control.ok? && !control.incomplete? && !hung?(control, t_base)
         end
 
         # Whether the tier on the socket reads a CL+TE request by Transfer-Encoding: it refused the
@@ -545,6 +585,13 @@ module Gori
         # explain a hang this control did not show.
         private def expect_control(hdr : String) : Bytes
           "POST / HTTP/1.1\r\nHost: #{hdr}\r\nContent-Length: 1\r\n\r\nX".to_slice
+        end
+
+        # What the three CL/TE probes have in their head, over a body that ends where both headers say it
+        # does, so no split can hang on it (`SmugglingConfirm::Craft.twin` sends the same). A filter that
+        # drops whatever holds both headers hangs, and so does a host slow on every POST with a body.
+        private def twin(hdr : String, te : String) : Bytes
+          "POST / HTTP/1.1\r\nHost: #{hdr}\r\nContent-Length: 5\r\n#{te}\r\n\r\n0\r\n\r\n".to_slice
         end
 
         # The COMPLETE differential smuggle (aggressive+unsafe only): a CL.TE prefix whose

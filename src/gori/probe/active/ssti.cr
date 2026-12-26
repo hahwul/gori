@@ -1,6 +1,7 @@
 require "uri"
 require "./types"
 require "./insertion_points"
+require "../../ascii_bytes"
 require "../../miner/types"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
@@ -132,13 +133,13 @@ module Gori
         # `HostHeaderInjection#authority_reflection?` gives.
         private def evaluated?(canary : String, text : String, product : String) : Bool
           close = closing(canary)
-          at = text.byte_index(canary)
-          stop = text.byte_index(close)
+          at = AsciiBytes.index(text.to_slice, canary.to_slice)
+          stop = AsciiBytes.index(text.to_slice, close.to_slice)
           while at && stop
             from = at + canary.bytesize
             # Looked up again only once passed, so a body of openings is still one walk.
-            stop = text.byte_index(close, from) if stop < from
-            at = text.byte_index(canary, from)
+            stop = AsciiBytes.index(text.to_slice, close.to_slice, from) if stop < from
+            at = AsciiBytes.index(text.to_slice, canary.to_slice, from)
             next if stop.nil? || (at && at < stop)
             return true if text.byte_slice(from, stop - from).gsub(UNCONSUMED, "").includes?(product)
           end

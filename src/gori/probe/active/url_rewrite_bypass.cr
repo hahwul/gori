@@ -63,7 +63,7 @@ module Gori
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           g = gate(detail, opts) || return nil
-          endpoint_key(detail, g[0], g[1])
+          endpoint_key(detail, g[0], fold_ids(g[1]))
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
@@ -71,7 +71,7 @@ module Gori
           method_up, path, orig_full = g
           probe = rebuild_root(detail.request_head, detail.request_body, orig_full)
           control = rebuild_root(detail.request_head, detail.request_body, nil)
-          Plan.new(probe, [Param.new("header", "X-Original-URL", orig_full)], endpoint_key(detail, method_up, path),
+          Plan.new(probe, [Param.new("header", "X-Original-URL", orig_full)], endpoint_key(detail, method_up, fold_ids(path)),
             [control, control, probe, control, control, probe, control])
         end
 

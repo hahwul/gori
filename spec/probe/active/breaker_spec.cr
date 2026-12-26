@@ -39,7 +39,7 @@ private class ScriptedBreaker < Breaker
     super(TIMEOUT)
   end
 
-  def silent?(result : Gori::Repeater::Result) : Bool
+  def silent?(result : Gori::Repeater::Result, wait : Time::Span = TIMEOUT) : Bool
     (@asked += 1) <= @down
   end
 end
@@ -57,9 +57,38 @@ private class WaitingBreaker < Breaker
     super
   end
 
-  def silent?(result : Gori::Repeater::Result) : Bool
+  def silent?(result : Gori::Repeater::Result, wait : Time::Span = TIMEOUT) : Bool
     @waiting
   end
+end
+
+# A scan's own sender that never dials. Keeps the wait each request was given, nil for the full one.
+private class Waits < Active::WireSender
+  getter waits = [] of Time::Span?
+
+  def initialize(&@answers : String -> Gori::Repeater::Result)
+    super(Gori::Fuzz::Origin.new("https", "acme.test", 443), ungated_outbound, false, false, Active::Wire.new, timeout: TIMEOUT, overrides: nil)
+  end
+
+  def send(bytes : Bytes, verbatim : Array({Int32, Int32})?) : Gori::Repeater::Result
+    @waits << nil
+    @answers.call(String.new(bytes))
+  end
+
+  def send(bytes : Bytes, verbatim : Array({Int32, Int32})?, wait : Time::Span) : Gori::Repeater::Result
+    @waits << wait
+    @answers.call(String.new(bytes))
+  end
+end
+
+private def answer_after(span : Time::Span) : Gori::Repeater::Result
+  Gori::Repeater::Result.new(HTML.to_slice, "ok".to_slice, nil, span.total_microseconds.to_i64)
+end
+
+private def waits_of(turn, sender, *requests, timed = false) : Array(Time::Span?)
+  from = sender.waits.size
+  requests.each { |request| turn.send(request.to_slice, timed) }
+  sender.waits[from..]
 end
 
 private def flow(store, target = "/p?q=mug", method = "GET") : Gori::Store::FlowDetail
@@ -191,6 +220,93 @@ describe Breaker do
       turn.call.over?.should be_false
       breaker.in_doubt?("o").should be_false
     end
+  end
+end
+
+describe "Gori::Probe::Active::Breaker::Turn#send" do
+  it "waits less once an origin that answers has dropped three requests" do
+    with_store do |store|
+      now = Time.instant
+      breaker = Breaker.new(TIMEOUT, -> { now })
+      slow = 200.milliseconds
+      sender = Waits.new { |r| r == "drop" ? silence : answer_after(slow) }
+      detail = flow(store)
+      turn = breaker.turn("o", detail, sender)
+
+      waits_of(turn, sender, "drop", "drop", "ok", "drop").should eq([nil, nil, nil, nil])
+      waits_of(turn, sender, "drop", "ok").should eq([Breaker::MIN_WAIT, Breaker::MIN_WAIT])
+      waits_of(turn, sender, "drop", timed: true).should eq([nil])
+      # A `sleep` that worked is not how slow the host is.
+      slow = 4.seconds
+      waits_of(turn, sender, "ok", timed: true).should eq([nil])
+      slow = 200.milliseconds
+      waits_of(turn, sender, "drop").should eq([Breaker::MIN_WAIT])
+
+      # The next flow may be a slower one, so it has to be answered first.
+      slower = breaker.turn("o", detail, sender)
+      slow = 1100.milliseconds
+      waits_of(slower, sender, "drop", "ok", "drop").should eq([nil, nil, 5.seconds])
+      slow = 3.seconds
+      waits_of(slower, sender, "ok", "drop").should eq([5.seconds, nil])
+
+      waits_of(breaker.turn("another", detail, sender), sender, "ok", "ok").should eq([nil, nil])
+      now += Breaker::DROPS_AGE + 1.second
+      waits_of(turn, sender, "ok").should eq([nil])
+    end
+  end
+
+  # `silent?` measures against the wait, or a dropped request would read as an answer.
+  it "still gives a flow up that goes silent on the shorter wait" do
+    with_store do |store|
+      up = true
+      cut = Gori::Repeater::Result.new(Bytes.empty, nil, nil, Breaker::MIN_WAIT.total_microseconds.to_i64, "Read timed out", timed_out: true)
+      sender = Waits.new { |r| up && r != "drop" ? answer : cut }
+      breaker = Breaker.new(TIMEOUT)
+      turn = breaker.turn("o", flow(store), sender)
+      turn.send("ok".to_slice)
+      3.times { turn.send("drop".to_slice) }
+      up = false
+      3.times { turn.note(turn.send("ok".to_slice)) }
+      sender.waits.last(4).should eq([Breaker::MIN_WAIT] * 3 + [nil]) # the captured request gets the full one
+      # That one came back early here, so it settles nothing.
+      turn.over?.should be_false
+    end
+  end
+
+  # Asked with the full timeout, it is the best sample of a host that got slower.
+  it "takes the time of the captured request for how slow the host is" do
+    with_store do |store|
+      sender = Waits.new { |r| r == "drop" ? silence : answer_after(captured?(r) ? 2.seconds : 200.milliseconds) }
+      turn = Breaker.new(TIMEOUT).turn("o", flow(store), sender)
+      turn.send("ok".to_slice)
+      3.times { turn.note(turn.send("drop".to_slice)) }
+      turn.over?.should be_false
+      waits_of(turn, sender, "ok").should eq([8.seconds])
+    end
+  end
+
+  it "gives the full wait to the checks that read the time an answer takes" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nVia: 1.1 varnish\r\nContent-Type: text/html\r\n\r\n",
+        target: "/p?q=mug", body: "x")
+      timed = Active::RULES.compact_map { |rule| rule.info.id if rule.plan(detail, Active::Options.new(allow_unsafe: true)).try(&.timed) }
+      timed.sort.should eq(["cmd_injection_time_based", "request_smuggling", "sqli_time_based"])
+    end
+  end
+end
+
+describe "Gori::Probe::Active::WireSender" do
+  it "ends a send after the wait it was given" do
+    server = TCPServer.new("127.0.0.1", 0)
+    spawn { server.accept?.try(&.gets_to_end) rescue nil }
+    sender = Active::WireSender.new(Gori::Fuzz::Origin.new("http", "127.0.0.1", server.local_address.port), ungated_outbound,
+      false, false, Active::Wire.new, timeout: 30.seconds, keep_alive: true, idle_conns: 1, overrides: nil)
+    result = sender.send("GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, nil, 100.milliseconds)
+    result.timed_out?.should be_true
+    result.duration_us.should be < 10_000_000
+  ensure
+    sender.try(&.close)
+    server.try(&.close)
   end
 end
 

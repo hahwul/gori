@@ -725,6 +725,8 @@ describe Gori::Probe::Passive::DomXss do
       page.call(%(<script type="text/x-javascript">#{code}</script>)).should eq(1)
       # Comments that never close cost one walk, not one each.
       Time.measure { page.call("<!-- <script>a</script>" * 10_000) }.total_seconds.should be < 3.0
+      # 2.3 s, when each blank could stand on either side of the quote that is not there.
+      Time.measure { page.call("<script type=#{" " * 64_000}>#{code}</script>").should eq(1) }.total_seconds.should be < 1.0
     end
   end
 

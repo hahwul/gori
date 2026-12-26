@@ -172,9 +172,15 @@ module Gori
           STDERR.puts "gori run probe: #{n}"
         end
         coverage = active ? Probe::Active::Coverage.new : nil
+        stopping = false
+        scanned = 0
+        interrupted = Run.install_interrupt_trap("probe-interrupt",
+          "interrupted — stopping after the checks at work and reporting what was found…") { stopping = true }
         groups, flow_n, repeater_n = begin
           ids = begin
-            Probe::Scan.flow_ids(store, filter)
+            Probe::Scan.flow_ids(store, filter, Store::QueryControl.new(-> { stopping }))
+          rescue Store::QueryCancelled
+            [] of Int64
           rescue ex
             failed_abort("gori run probe: query #{truncate_query(query).inspect} failed: #{ex.message}")
           end
@@ -186,9 +192,11 @@ module Gori
           # complete one and reads as "clean".
           scan_errors = [] of String
           writer = persist ? Probe::Scan::Persist.new : nil
+          draw = probe_progress_meter(meter)
           groups, rn = Probe::Scan.scan_all(store, ids, active: active, scope: scope,
             verify_upstream: !insecure,
-            allow_unscoped: allow_unscoped, opts: opts, rules: cfg, progress: probe_progress_meter(meter),
+            allow_unscoped: allow_unscoped, opts: opts, rules: cfg, stop: -> { stopping }, settle_stopped: true,
+            progress: ->(i : Int32, total : Int32) { scanned += 1; draw.try(&.call(i, total)); nil },
             on_error: ->(where : String, ex : Exception) { scan_errors << "#{where}: #{ex.message}"; nil },
             persist: writer, coverage: coverage, concurrency: concurrency)
           STDERR.print "\r\e[K" if meter # clear the in-place meter before the summary line
@@ -212,7 +220,7 @@ module Gori
             unscoped: no_scope ? nil : "--allow-unscoped").each do |line|
             STDERR.puts "gori run probe: #{CLI::Output.term_line(line)}"
           end
-          {groups, ids.size, rn}
+          {groups, stopping ? scanned : ids.size, rn}
         ensure
           store.close
         end
@@ -231,6 +239,8 @@ module Gori
           groups = groups.select { |g| scope.host_in_scope?(g.host) }
         end
         report_probe(groups, flow_n, repeater_n, format, query, min_sev, category, in_scope)
+        # Ahead of every verdict below: a partial scan passes none of them.
+        Run.report_interrupted(flow_n, "flow", "scanned") if interrupted.call
         # After the report, which is complete either way, and non-zero: a script that asked for
         # the write must not read exit 0 as "the findings are in the project".
         exit 1 if persist_failed
@@ -726,9 +736,9 @@ module Gori
 
         match_kind = probe_rule_match_kind(regex_flag, exec_flag)
         t = title
-        abort "gori run probe rules add: --title is required" if t.nil? || t.empty?
+        abort "gori run probe rules add: --title is required" if t.nil? || t.blank?
         pat = pattern
-        abort "gori run probe rules add: --pattern is required" if pat.nil? || pat.empty?
+        abort "gori run probe rules add: --pattern is required" if pat.nil? || pat.blank?
         if err = probe_rule_shape_error(side, region, match_kind, pat)
           abort "gori run probe rules add: #{err}"
         end
@@ -897,7 +907,7 @@ module Gori
         # report success for a typo, so validate against the labels first.
         abort "gori run probe mode: invalid mode '#{want}' (#{modes.join("|")})" if want && !modes.includes?(want)
 
-        with_store(resolve_read_project(project_name, db_path)) do |store|
+        with_store(resolve_read_project(project_name, db_path), read_only: want.nil?) do |store|
           if w = want
             mode = Probe::Mode.from_setting(w)
             store.set_probe_mode(mode) || busy_abort("gori run probe mode", "project is busy (write did not commit) — try again", store)

@@ -10,7 +10,7 @@ private class PersistFailingStore < Gori::Store
   # this injects the failure no matter which entry point the analyzer reaches for. Overriding the
   # singular alone silently stopped injecting the day `persist` switched to writing a page's
   # findings in one round-trip — the spec kept passing locally and only CI noticed.
-  def upsert_probe_issues(ds : Indexable(Gori::Probe::Detection)) : Nil
+  def upsert_probe_issues(ds : Indexable(Gori::Probe::Detection), repeats : Hash({String, String}, Int32)? = nil) : Nil
     raise ArgumentError.new("persist boom")
   end
 end

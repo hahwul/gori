@@ -4,6 +4,7 @@ require "./evidence"
 require "./differential"
 require "./insertion_points"
 require "../../utf8"
+require "../../ascii_bytes"
 require "../../miner/types"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
@@ -398,7 +399,7 @@ module Gori
         # The first of `signatures` in the probe and in neither baseline, capped for evidence.
         private def new_signature(signatures : Array(String), probe_low : String, base_low : String) : String?
           signatures.each do |sig|
-            return sig[0, 40] if probe_low.includes?(sig) && !base_low.includes?(sig)
+            return sig[0, 40] if AsciiBytes.index(probe_low.to_slice, sig.to_slice) && !AsciiBytes.index(base_low.to_slice, sig.to_slice)
           end
           nil
         end

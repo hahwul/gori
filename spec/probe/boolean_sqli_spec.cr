@@ -463,6 +463,29 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     end
   end
 
+  # `ORDER BY name desc`: the pair goes behind the direction, not into a LIKE.
+  it "finds an injection into a column sent with its direction" do
+    with_store do |store|
+      {"sort=name%20desc" => "sort", "order_by=price+ASC" => "order_by"}.each do |query, name|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/list?#{query}")
+        own = URI::Params.parse(query)[name]
+        origin = ProbeSimOrigin.new(->(req : String) {
+          v = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])[name]
+          m = v.lchop(own).match(/\A,\(CASE WHEN (\d)=(\d) THEN 1 ELSE \(SELECT 1 UNION SELECT 2\) END\)\z/)
+          bad = m && m[1] != m[2]
+          return {"500 Internal Server Error", "", "oops"} if bad || !(v == own || m)
+          {"200 OK", "", long_page(["chair", "desk", "lamp"])}
+        })
+        probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence).should eq(["param `#{name}`"]), query
+        listed = ProbeSimOrigin.new(->(req : String) {
+          known = req.lines.first.includes?("#{query} ")
+          {"200 OK", "", long_page(known ? ["chair", "desk", "lamp"] : ["lamp", "chair", "desk"])}
+        })
+        probe_run_only("sqli_boolean_based", detail, listed).should be_empty, query
+      end
+    end
+  end
+
   # A Rails or Django page signs a new token for every render, which is no change of the page.
   it "fires on a page with a per-request token in it" do
     with_store do |store|

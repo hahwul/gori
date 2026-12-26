@@ -23,12 +23,12 @@ module Gori
       # timeout (ACTIVE_TIMEOUT, 10 s) so a real sleep returns rather than erroring; a leg that
       # DID error or time out is skipped, not read as a signal.
       #
-      # A `SLEEP` inside a WHERE runs once per row it is evaluated on, so k rows delay each leg by
-      # k × its delay. Both legs share k and every threshold is a floor, so this scales the signal
-      # rather than skewing it. Two known misses follow from it: with no row reached the delay
-      # never runs, and from three rows on (fewer on a slow origin) the long leg outlasts
-      # ACTIVE_TIMEOUT and its family is skipped. `OR SLEEP` would reach a row every time, but it
-      # delays once per row of the whole table, which turns a probe into a denial of service.
+      # The sleep stands in a subquery of its own, which a server works out once for the statement
+      # (MySQL as a derived table, the form sqlmap sends). A bare `SLEEP(4)` in a WHERE runs for each
+      # row it is evaluated on: in `id IN (<v>)` or `name = LOWER('<v>')` that is the whole table, and
+      # the probe a denial of service, as `OR SLEEP(4)` is anywhere. Known misses: with no row reached
+      # the delay may not run, and a filter may refuse `SELECT`. Should one run more than once all the same, both legs do so alike, and
+      # every threshold is a floor.
       #
       # A confirmed injection reports Critical, outranking `error_based_sqli`'s High. The differential
       # reads only LATENCY, but a delay landing requires a body-bearing request, so — like the sibling
@@ -47,11 +47,13 @@ module Gori
 
         # A delay family, its `template` an URL-encoded (wire-ready) suffix with a `{d}` placeholder
         # for the delay in seconds. `InsertionPoints::Change#suffix` splices it onto the param's raw
-        # value with no re-encode. Each ends in `-- -` to comment out any trailing quote the app
-        # appends, so the injected clause terminates the statement cleanly. Numeric- and string-
-        # context variants are separate families because the leading `'` that a string context needs
-        # breaks a numeric one (and vice versa); a family that lands in the wrong context simply does
-        # not delay and is skipped.
+        # value with no re-encode. None comments out what follows the value: in `UPDATE cart SET
+        # qty=<v> WHERE id=2` that is the WHERE, and a payload that ended in `-- -` wrote every row of
+        # the table. A string family leaves a literal open for the app's own quote instead,
+        # and `!=` holds whatever stands between them (`LIKE '<v>%'`). Numeric- and string-context
+        # variants are separate families because the leading `'` that a string context needs breaks a
+        # numeric one (and vice versa); a family that lands in the wrong context simply does not delay
+        # and is skipped.
         record Family, label : String, template : String do
           def suffix(seconds : Int32, repeat : Bool) : String
             template.gsub("{d}", TimingOracle.digits(seconds, repeat))
@@ -64,12 +66,17 @@ module Gori
         # lets `detections_all` recover a confirming leg's family label by index without re-reading
         # the scan options.
         FAMILIES = [
-          Family.new("mysql-numeric", "%20AND%20SLEEP%28{d}%29--%20-"),                                 #  AND SLEEP(d)-- -
-          Family.new("mysql-string", "%27%20AND%20SLEEP%28{d}%29--%20-"),                               # ' AND SLEEP(d)-- -
-          Family.new("pg-numeric", "%20AND%205%3D%28SELECT%205%20FROM%20PG_SLEEP%28{d}%29%29--%20-"),   #  AND 5=(SELECT 5 FROM PG_SLEEP(d))-- -
-          Family.new("pg-string", "%27%20AND%205%3D%28SELECT%205%20FROM%20PG_SLEEP%28{d}%29%29--%20-"), # ' AND 5=(SELECT 5 FROM PG_SLEEP(d))-- -
-          Family.new("mssql-numeric", "%3B%20WAITFOR%20DELAY%20%270%3A0%3A{d}%27--%20-"),               # ; WAITFOR DELAY '0:0:d'-- -
-          Family.new("mssql-string", "%27%3B%20WAITFOR%20DELAY%20%270%3A0%3A{d}%27--%20-"),             # '; WAITFOR DELAY '0:0:d'-- -
+          #  AND (SELECT 5 FROM (SELECT(SLEEP(d)))x)
+          Family.new("mysql-numeric", "%20AND%20%28SELECT%205%20FROM%20%28SELECT%28SLEEP%28{d}%29%29%29x%29"),
+          # ' AND (SELECT 5 FROM (SELECT(SLEEP(d)))x) AND '1'!='2
+          Family.new("mysql-string", "%27%20AND%20%28SELECT%205%20FROM%20%28SELECT%28SLEEP%28{d}%29%29%29x%29%20AND%20%271%27%21%3D%272"),
+          Family.new("pg-numeric", "%20AND%205%3D%28SELECT%205%20FROM%20PG_SLEEP%28{d}%29%29"), #  AND 5=(SELECT 5 FROM PG_SLEEP(d))
+          # ' AND 5=(SELECT 5 FROM PG_SLEEP(d)) AND '1'!='2
+          Family.new("pg-string", "%27%20AND%205%3D%28SELECT%205%20FROM%20PG_SLEEP%28{d}%29%29%20AND%20%271%27%21%3D%272"),
+          # A second statement. Text behind the value makes the batch a syntax error, and then SQL Server
+          # runs none of it, the UPDATE in front included.
+          Family.new("mssql-numeric", "%3B%20WAITFOR%20DELAY%20%270%3A0%3A{d}%27"), # ; WAITFOR DELAY '0:0:d'
+          Family.new("mssql-string", "%27%3B%20WAITFOR%20DELAY%20%270%3A0%3A{d}"),  # '; WAITFOR DELAY '0:0:d
         ]
         DEFAULT_FAMILIES = 2
 
@@ -121,7 +128,7 @@ module Gori
           followups = TimingOracle.followups(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), first, again)
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           key = key_string(detail, s.method, s.path, slots, opts)
-          Plan.new(baseline, params, key, followups)
+          Plan.new(baseline, params, key, followups, timed: true)
         end
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool

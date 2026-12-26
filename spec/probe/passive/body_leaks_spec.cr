@@ -37,6 +37,8 @@ describe Gori::Probe::Passive::BodyLeaks do
         "ERROR: syntax error at end of input (SQLSTATE 42601)"                                                 => "SQL error",
         "Unclosed quotation mark after the character string ''."                                               => "SQL Server error",
         "SQLITE_ERROR: unrecognized token"                                                                     => "SQLite error",
+        %q({"error":{"message":"SQLITE_ERROR: near \"%'\": syntax error"}})                                    => "SQLite error",
+        "<pre>SQLITE_ERROR: near &quot;x&quot;: syntax error</pre>"                                            => "SQLite error",
         "sqlite3.OperationalError: near \"x\": syntax error"                                                   => "SQLite error",
         "E11000 duplicate key error collection: shop.users index: email_1"                                     => "MongoDB error",
       }.each do |body, label|
@@ -272,6 +274,8 @@ describe Gori::Probe::Passive::BodyLeaks do
   it "reports a javascript: URL that runs something, not one that does nothing or navigates" do
     with_store do |store|
       flagged = ->(js : String) { probe_codes_of(probe_analyze_html(store, %(<a href="javascript:#{js}">x</a>))).includes?("inline_js_uri") }
+      flagged.call(" " * 600 + "go()").should be_true # PCRE gave up on it, and the rule with it
+      flagged.call(" " * 600 + "void(0)").should be_false
       {"false", "undefined;", "{}", "0", "(void 0)", "%20void(0)", "return false;", "//", "//nop", "/**/", "#", "history.back()", "history.go(-1);",
        "window.print()", "location.reload()", "__doPostBack('ctl00$a','')", "__doPostBack(&#39;a&#39;,&#39;&#39;)"}.each do |js|
         flagged.call(js).should be_false, js
@@ -279,6 +283,8 @@ describe Gori::Probe::Passive::BodyLeaks do
       {"alert(1)", "doIt(location.hash)", "falsey()", "//%0aalert(1)", "history.back();alert(1)", "0||alert(1)", "/**/alert(1)", "print(document.cookie)"}.each do |js|
         flagged.call(js).should be_true, js
       end
+      slow = "<p>#{"href=javascript://" * 13_900}>" # each of them read up to the one `>`
+      Time.measure { probe_analyze_html(store, slow) }.should be < 250.milliseconds
     end
   end
 

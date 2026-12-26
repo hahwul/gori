@@ -1,4 +1,5 @@
 require "./rule"
+require "./cookie_date"
 require "../../ascii_bytes"
 
 module Gori
@@ -153,7 +154,7 @@ module Gori
               parsed = max_age_delete?(val.strip)
               max_age = parsed unless parsed.nil?
             when "expires"
-              parsed = parse_expires(val.strip)
+              parsed = CookieDate.parse(val)
               expires = parsed unless parsed.nil?
             end
           end
@@ -171,13 +172,6 @@ module Gori
         private def script_read_csrf?(name : String) : Bool
           bare = name.lchop(HOST_PREFIX).lchop(SECURE_PREFIX)
           CSRF_READ_BY_SCRIPT.includes?(bare.downcase)
-        end
-
-        # Conservative date recognition: an unrecognized legacy date cannot establish deletion.
-        private def self.parse_expires(expires : String) : Time?
-          Time::Format::HTTP_DATE.parse(expires)
-        rescue
-          nil
         end
 
         # Max-Age with a non-positive value (0 or negative) — an immediate deletion (RFC 6265).

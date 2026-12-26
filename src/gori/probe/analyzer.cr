@@ -567,7 +567,7 @@ module Gori
                 next if Probe.rule_disabled?(rule.info.id, @disabled)
                 plan = rule.plan(detail, opts)
                 next unless plan
-                if wrote = execute_active(rule, plan, detail, sender, answers, repeater_id: repeater_id, notify: notify, coverage: coverage, turn: turn)
+                if wrote = execute_active(rule, plan, detail, sender, turn, answers, repeater_id: repeater_id, notify: notify, coverage: coverage)
                   found += wrote
                 else
                   errored = true # send failure already posted its own error notification
@@ -1223,7 +1223,7 @@ module Gori
             # per-rule queue semantics. A queue overflow remains retryable because it never
             # enters this method.
             processed << plan.dedup_key
-            execute_active(rule, plan, detail, sender, answers, turn: turn)
+            execute_active(rule, plan, detail, sender, turn, answers)
           rescue ex
             ::Log.debug(exception: ex) { "probe: #{rule.info.id} active task raised" }
           end
@@ -1266,9 +1266,10 @@ module Gori
       # `worker_sender`, or the manual run's own): it carries this rule's primary probe, its
       # followups and its pipeline group, and then the next rule's.
       private def execute_active(rule : Active::Rule, plan : Active::Plan, detail : Store::FlowDetail,
-                                 sender : Fuzz::Sender, answers : Active::Answers, repeater_id : Int64? = nil,
+                                 sender : Fuzz::Sender, turn : Active::Breaker::Turn, answers : Active::Answers,
+                                 repeater_id : Int64? = nil,
                                  notify : Miner::NotifyMode = Miner::NotifyMode::WhenFound,
-                                 coverage : Active::Coverage? = nil, turn : Active::Breaker::Turn? = nil) : Int32?
+                                 coverage : Active::Coverage? = nil) : Int32?
         row = detail.row
         # The WHOLE probe is captured evidence plus this rule's own canary — see
         # `Fuzz::Backend.all_verbatim` for why nothing in it is eligible for session-binding
@@ -1277,7 +1278,7 @@ module Gori
         # there). It leaked for months after the headless path was audited precisely because
         # the two are separate loops that look like one, so they call the SAME helper.
         oob_mark = @oob_watermark
-        result = Active.ask(plan, 0, plan.request, sender, answers)
+        result = Active.ask(plan, 0, plan.request, turn, answers)
         # Record this plan's out-of-band payloads now that the probe carrying them went out —
         # the twin of the same line in `Active.analyze`, for the same reason (a payload that
         # never left is not outstanding). A read timeout still went out: the target had the
@@ -1293,7 +1294,7 @@ module Gori
           # callback cannot promote twice (`promote_probe_oast` is conditional).
           @oob_floor = {@oob_floor || oob_mark, oob_mark}.min unless plan.oob.empty?
         end
-        turn.try &.note(result, answers.replayed?)
+        turn.note(result, answers.replayed?)
         # Surface send failures (TLS/DNS/timeout) so Active never fails silently — but
         # only ONCE per host: a flapping origin with many distinct param sets would
         # otherwise flood the notification tray (one event per unique plan.dedup_key).
@@ -1309,7 +1310,7 @@ module Gori
         results = [result]
         # Verbatim here too — a differential whose baseline resolved `$id` and whose followup
         # did not would be measuring the substitution rather than the target.
-        Active.send_followups(rule, plan, sender, results, detail, answers)
+        Active.send_followups(rule, plan, turn, results, detail, answers)
         answered = results.dup
         # THEN the pipeline group (if any): the request-smuggling / desync rule's same-connection
         # probe sequence, sent on ONE dedicated socket via `send_pipeline`, results appended in

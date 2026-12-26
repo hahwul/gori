@@ -35,7 +35,7 @@ module Gori
         # `corp` is not the last label) stays out too.
         #
         # A policy may name the zone (`*.corp.internal`), which is read without its `*.`.
-        class_getter internal_host : Regex { /(?<![\w-]|[^*]\.)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|internal|intranet|lan|corp|localdomain)(?![\w.-])/i }
+        class_getter internal_host : Regex { /(?<![\w-]|[^*]\.)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)++(?:local|internal|intranet|lan|corp|localdomain)(?![\w.-])/i }
 
         # EC2 names a host after its private address, with no suffix at all where it is asked for
         # its own name (`ip-10-0-12-34`). Behind a single `/` it is a page about one

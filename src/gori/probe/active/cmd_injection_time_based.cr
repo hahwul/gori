@@ -11,19 +11,23 @@ module Gori
       # then per parameter a LONG and a SHORT leg whose latency must scale with the requested
       # delay; a flow whose baselines disagree declines.
       #
-      # The payload runs `sleep` ONCE in each sh context, because the legs measure a sum and two
-      # sleeps would push the long leg past ACTIVE_TIMEOUT:
+      # The payload runs `sleep` ONCE in each sh context, because the legs measure a sum and three
+      # sleeps would push the long leg past ACTIVE_TIMEOUT (a command that has the value three times
+      # is a miss):
       #
       #   `$(sleep n)`     unquoted or double-quoted argument: command substitution in place
-      #   ` #`             unquoted: the rest of the line is a comment
-      #   `';sleep n;#`    single-quoted: closes the quote, sleeps, comments out the trailing `'`
+      #   `';sleep n;#'`   single-quoted: closes the quote, sleeps, comments out what follows
       #
-      # In a double-quoted argument the `'` is literal, so the substitution is the only sleep.
+      # In an unquoted argument the second line is one quoted string, and in a double-quoted one the
+      # `'` is literal, so the substitution is the only sleep. The rest of the command is still read
+      # there, so that the `)` of an `$(app <v>)` closes it. A newline to end a comment instead would
+      # run what follows the value as a command: ` > report.txt` alone empties the file.
       #
       # Not reached: cmd.exe and PowerShell. `ping -n` is the usual Windows delay, but in sh it is
       # Linux ping's numeric flag, and an `&` there would leave a ping running in the background on
-      # the target, so no Windows form is sent. Nor a context that strips `$`, `(` or `'`, and an
-      # argv call with no shell (not injectable).
+      # the target, so no Windows form is sent. Nor a context that strips `$`, `(` or `'`, a job
+      # in the background whose output nobody waits for (`app <v> >/dev/null 2>&1 &`), and an argv
+      # call with no shell (not injectable).
       #
       # Parameters: every slot, capped like `sqli_time_based` (2, or 5 under AGGRESSIVE), not the
       # `cmd_injection_oast` name gate. A name gate would usually test one parameter and send 4
@@ -75,7 +79,8 @@ module Gori
           end
           followups = TimingOracle.followups(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), first, again)
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
-          Plan.new(baseline, params, InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots), followups)
+          Plan.new(baseline, params, InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots), followups,
+            timed: true)
         end
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
@@ -102,7 +107,7 @@ module Gori
         end
 
         def self.payload(seconds : Int32 | String) : String
-          "$(sleep #{seconds}) #';sleep #{seconds};#"
+          "$(sleep #{seconds})';sleep #{seconds};#'"
         end
 
         private def suffix(seconds : Int32, repeat : Bool) : String

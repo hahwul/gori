@@ -31,7 +31,7 @@ module Gori
         # A src= attribute (external script — its inline body is empty) or a non-executable
         # <script type> (data/template island, not JS).
         class_getter has_src : Regex { /(?<![\w-])src\s*=/i }
-        class_getter non_js_type : Regex { /\btype\s*=\s*["']?\s*(?:application\/(?:[\w.\-]+\+)?json|text\/(?:template|html|markdown|ng-template|x-(?!javascript|ecmascript)[\w.\-]+)|x-shader\/|importmap|speculationrules)/i }
+        class_getter non_js_type : Regex { /\btype\s*+=\s*+["']?\s*+(?:application\/(?:[\w.\-]+\+)?json|text\/(?:template|html|markdown|ng-template|x-(?!javascript|ecmascript)[\w.\-]+)|x-shader\/|importmap|speculationrules)/i }
 
         # Character window (each side) used to bound a DOM-XSS source<->sink correlation to the
         # same statement. Large enough for a real one-liner, small enough to stay cheap and to
@@ -677,7 +677,7 @@ module Gori
           # allocation-free binary search (see `source_reaching`).
           return pairs if sources.empty?
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
-          judged = 0
+          judged = walked = 0
           live = LiveSources.new(code, sources, trusted)
           JsScan.sinks.each do |(sink_re, sink_label)|
             found = Set(String).new
@@ -690,9 +690,12 @@ module Gori
             code.scan(sink_re) do |m|
               from, to = m.byte_begin(0), m.byte_end(0)
               next if navigates && !navigates?(code.to_slice, from, sink_label, m[0])
+              # The statement is walked only where a source stands near enough to be in it.
+              next unless source_within?(live.index, from - WINDOW, from, to, to + WINDOW)
+              return pairs if (walked += 1) > MAX_WALKED
               next unless source_beside?(code, live.index, from, to)
               return pairs if (judged += 1) > MAX_JUDGED
-              next if sink_label == JQUERY_INSERT && !(twin && JsScan.markup_literal.matches?(twin.text_at(to, MARKUP_WINDOW)))
+              next unless inserts_markup?(sink_label, twin, to)
               next unless src = live.find { |index| source_reaching(code, twin, index, from, to, sink_label) }
               pairs << {src, sink_label} if found.add?(src)
               break if found.count { |label| !label.ends_with?(ENCODED) } == live.index.size
@@ -701,9 +704,17 @@ module Gori
           pairs
         end
 
+        # `.append(` and its like are sinks only with a literal of markup behind them.
+        private def self.inserts_markup?(label : String, twin : Twin?, at : Int32) : Bool
+          return true unless label == JQUERY_INSERT
+          twin ? JsScan.markup_literal.matches?(twin.text_at(at, MARKUP_WINDOW)) : false
+        end
+
         # Sinks with a source in their statement that one script has judged. A bundle has tens; a
         # hostile run of `.html(location.hash,` stalled the proxy's fiber (P6).
         MAX_JUDGED = 512
+        # Sinks with a source near them whose statement is walked to tell whether it is in it.
+        MAX_WALKED = 8192
 
         DECLARATIONS = {"const", "let", "var"}.map(&.to_slice)
         WINDOW_NAMES = {"window", "$window", "document", "self", "top", "parent", "globalThis", "opener", "contentWindow"}.map(&.to_slice)
@@ -750,7 +761,7 @@ module Gori
         # that also names a SOURCES entry is labelled by that entry.
         class_getter router_sources : Array({Regex, String}) do
           ([
-            {/\buseParams\s*\)?\s*\(/, "useParams()"}, # `(0,r.useParams)()` in a bundle
+            {/\buseParams\s*+\)?\s*+\(/, "useParams()"}, # `(0,r.useParams)()` in a bundle
             {/\$?\broute\.params\b/, "route.params"},
             {/\brouter\.query\b/, "router.query"},
             {/\bsearchParams\.get\s*\(/, "searchParams.get()"},

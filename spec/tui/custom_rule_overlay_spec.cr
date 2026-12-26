@@ -55,6 +55,8 @@ describe Gori::Tui::CustomRuleOverlay do
     hi.status.should_not be_nil
 
     valid = CustomRuleOverlay.new(title: "leaky", description: "finds a debug header", pattern: "X-Debug")
+    CustomRuleOverlay.new(title: "leaky", description: "d", pattern: " v0 ").pattern.should eq(" v0 ")
+    CustomRuleOverlay.new(title: "leaky", description: "d", pattern: "  ").valid?.should be_false
     valid.valid?.should be_true
     hv = OverlayHarness.new(valid, commit: false)
     valid.set_selected(8)

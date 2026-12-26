@@ -4,6 +4,7 @@ require "../../host_overrides"
 require "../../repeater/engine"
 require "../../repeater/flow_request"
 require "./types"
+require "./wire_sender"
 
 module Gori
   module Probe
@@ -18,6 +19,10 @@ module Gori
       # given up when that goes unanswered too, and its origin is put on hold when that happened
       # to SILENT_FLOWS flows in a row. A hold runs out by itself, and the next flow asks again.
       #
+      # Such a filter still made one flow wait out twenty timeouts. Once it dropped DROPS requests of
+      # an origin that answers the others, the next ones wait only for a multiple of the slowest
+      # answer of their flow (`Turn#send`).
+      #
       # Used by both send loops, `Active.analyze` and the live `Analyzer`. One breaker serves all
       # the hosts of a scan; `HostQueue` keeps the turns of one origin from overlapping.
       class Breaker
@@ -29,6 +34,11 @@ module Gori
         HOLD_MAX      = 10.minutes
         ORIGINS_MAX   = 1_000
 
+        DROPS     = 3
+        DROPS_AGE = 10.minutes # and how long after the last one that is believed
+        PATIENCE  = 4          # times the slowest answer, but no less than MIN_WAIT
+        MIN_WAIT  = 3.seconds  # a lost packet is sent again after one second, then after two
+
         # An origin whose last given-up flow has not been followed by an answer.
         private class Silence
           property flows = 0
@@ -36,8 +46,12 @@ module Gori
           property held_until : Time::Instant? = nil
         end
 
-        def initialize(@timeout : Time::Span, @clock : Proc(Time::Instant) = -> { Time.instant })
+        getter timeout : Time::Span
+
+        def initialize(@timeout : Time::Span, @clock : Proc(Time::Instant) = -> { Time.instant },
+                       @min_wait : Time::Span = MIN_WAIT)
           @silences = {} of String => Silence
+          @drops = {} of String => {Int32, Time::Instant} # requests an origin dropped, and the last one
         end
 
         def self.site(row : Store::FlowRow) : Site
@@ -75,6 +89,7 @@ module Gori
 
         def clear : Nil
           @silences.clear
+          @drops.clear
         end
 
         # `detail`'s turn on `sender`. Asks at once when the origin is already in doubt.
@@ -86,8 +101,24 @@ module Gori
 
         # Did this send wait for an answer that never came? A refused connection or a send the
         # scope blocked fails at once, and costs the scan nothing.
-        def silent?(result : Repeater::Result) : Bool
-          !result.ok? && result.duration_us >= @timeout.total_microseconds / 2
+        def silent?(result : Repeater::Result, wait : Time::Span = @timeout) : Bool
+          !result.ok? && result.duration_us >= wait.total_microseconds / 2
+        end
+
+        # How long to wait for an origin whose slowest answer took `slowest`, nil for the full timeout.
+        protected def wait(origin : String, slowest : Time::Span) : Time::Span?
+          count, last = @drops[origin]? || return
+          return if count < DROPS || @clock.call - last > DROPS_AGE
+          wait = slowest * PATIENCE
+          # Whole seconds above the least one, so that a sender is not built anew for every answer.
+          wait = wait > @min_wait ? wait.total_seconds.ceil.seconds : @min_wait
+          wait if wait < @timeout
+        end
+
+        protected def dropped(origin : String) : Nil
+          count = @drops.delete(origin).try(&.[0]) || 0
+          @drops[origin] = {count + 1, @clock.call}
+          @drops.shift if @drops.size > ORIGINS_MAX
         end
 
         def answered(origin : String) : Nil
@@ -96,6 +127,7 @@ module Gori
 
         # True when this put the origin on hold for the first time since it last answered.
         def unanswered(origin : String) : Bool
+          @drops.delete(origin) # it was down, which says nothing about a filter
           silence = @silences[origin] ||= Silence.new
           @silences.shift if @silences.size > ORIGINS_MAX
           silence.flows += 1
@@ -111,16 +143,39 @@ module Gori
           getter? paused = false # this turn is the one that put the origin on hold
 
           @silent = 0
+          @slowest : Time::Span? = nil # nil until a request of this turn was answered
+          @wait : Time::Span? = nil    # what the last one was given, nil for the full timeout
 
           def initialize(@breaker : Breaker, @origin : String, @detail : Store::FlowDetail,
                          @sender : Fuzz::Backend)
+          end
+
+          # `timed`: how long the answer takes is what the check reads, so it gets the full timeout, and
+          # says nothing about the others: a `sleep` that worked is not how slow the host is.
+          def send(request : Bytes, timed : Bool = false) : Repeater::Result
+            sender = @sender
+            @wait = wait = timed ? nil : @slowest.try { |slowest| @breaker.wait(@origin, slowest) }
+            verbatim = Fuzz::Backend.all_verbatim(request)
+            result = wait && sender.is_a?(WireSender) ? sender.send(request, verbatim, wait) : sender.send(request, verbatim)
+            return result if timed
+            if result.ok?
+              took(result)
+            elsif result.timed_out? && result.head.empty?
+              @breaker.dropped(@origin)
+            end
+            result
+          end
+
+          private def took(result : Repeater::Result) : Nil
+            span = {result.duration_us, @detail.row.duration_us || 0_i64}.max.microseconds
+            @slowest = {@slowest || span, span}.max
           end
 
           # The result of a check's first probe. One `replayed` from an earlier check says nothing
           # about the origin now.
           def note(result : Repeater::Result, replayed : Bool = false) : Nil
             return if replayed
-            if !@breaker.silent?(result)
+            if !@breaker.silent?(result, @wait || @breaker.timeout)
               @silent = 0
               @breaker.answered(@origin)
             elsif (@silent += 1) >= SILENT_PROBES
@@ -141,11 +196,13 @@ module Gori
 
           # nil when it could not be asked: that settles nothing, so the flow goes on and the origin
           # stays as it was. A write is never asked, `allow_unsafe` or not. This is the request with
-          # its real values, a slow origin may well act on it, and it is asked after every hold.
+          # its real values, a slow origin may well act on it, and it is asked after every hold. It gets
+          # the full timeout, and the time it takes is how slow the origin is.
           private def captured_unanswered? : Bool?
             return unless SAFE_METHODS.includes?(@detail.row.method.upcase)
-            request = Repeater::FlowRequest.build(@detail).bytes
-            @breaker.silent?(@sender.send(request, Fuzz::Backend.all_verbatim(request)))
+            result = send(Repeater::FlowRequest.build(@detail).bytes, timed: true)
+            took(result) if result.ok?
+            @breaker.silent?(result)
           rescue ex
             ::Log.debug(exception: ex) { "probe: the captured request could not be re-sent" }
             nil

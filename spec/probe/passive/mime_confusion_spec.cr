@@ -202,4 +202,15 @@ describe Gori::Probe::Passive::MimeConfusion do
       [%({"q":"x"}), "[1]", "[{}]"].each { |body| codes(mime(store, content_type: "text/html", body: body)).should eq(["mime_json_as_html"]), body }
     end
   end
+
+  it "passes over a file the browser saves" do
+    with_store do |store|
+      ["Attachment; filename=\"report.html\"", "attachment"].each do |disposition|
+        mime(store, content_type: "application/octet-stream", body: "<!doctype html><p>x",
+          resp_head: "HTTP/1.1 200 OK\r\nContent-Disposition: #{disposition}\r\n\r\n").should be_empty
+      end
+      mime(store, content_type: "application/octet-stream", body: "<!doctype html><p>x",
+        resp_head: "HTTP/1.1 200 OK\r\nContent-Disposition: inline\r\n\r\n").size.should eq(1)
+    end
+  end
 end

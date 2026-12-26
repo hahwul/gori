@@ -44,7 +44,13 @@ describe Lfi do
       name.call("/f?back=/list&file=docs/a.pdf").should eq("file")
       name.call("/f?back=/list&src=a.pdf").should eq("src")
       name.call("/f?back=/list&next=/a").should eq("back")
-      {"tz=Asia/Seoul", "tz=America/Argentina/Ushuaia", "accept=image/png", "from=12/24/2026"}.each { |pair| name.call("/f?#{pair}").should be_nil, pair }
+      {"tz=Asia/Seoul", "tz=America/Argentina/Ushuaia", "accept=image/png", "from=12/24/2026", "day=2026/12/24",
+       "sig=k3/Zp9aB7cD2eF4g==", "ref=https://acme.test/docs/index.html"}.each { |pair| name.call("/f?#{pair}").should be_nil, pair }
+      # None of them takes the slot of the parameter behind it, and neither does a token.
+      {"day=2026/12/24", "sig=k3/Zp9aB7cD2eF4g==", "ref=https://acme.test/docs/index.html", "csrf_token=aZ/9bY8cX7dW6eV5fU",
+       "__VIEWSTATE=/wEPDwUKLTU0OTg0"}.each { |pair| name.call("/f?#{pair}&view=reports/2026").should eq("view"), pair }
+      name.call("/f?path=2026/12/report").should eq("path")
+      name.call("/f?src=file:///srv/www/a.pdf").should eq("src")
       name.call("/f?img=image/logo.png").should eq("img")
       name.call("/f?view=text/intro").should eq("view")
       # A flag under a name that says file.

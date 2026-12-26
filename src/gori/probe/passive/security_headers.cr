@@ -464,8 +464,8 @@ module Gori
               shared &= weak_script_capabilities(policy) unless shared.none?
               base_uri ||= policy.has_key?("base-uri")
               resource_sources ||= loads_listed_scripts?(policy)
-              if (ancestors = policy["frame-ancestors"]?) && !ancestors.empty?
-                framed_ok = true if ancestors.none? { |s| ANY_WEB_HOST.includes?(s) }
+              if ancestors = policy["frame-ancestors"]? # an empty list is 'none'
+                framed_ok = true if ancestors.none? { |s| SecurityHeaders.any_web_host.matches?(s) }
                 framed_ok = false if framed_ok.nil?
               end
             end
@@ -510,8 +510,8 @@ module Gori
             sources.none? { |s| STRICT_DYNAMIC.includes?(s) || SecurityHeaders.script_nonce_hash.matches?(s) }
         end
 
-        # The source expressions that admit every host.
-        ANY_WEB_HOST = {"*", "http:", "https:", "http://*", "https://*"}
+        # The source expressions that admit every host, a port behind it or not.
+        class_getter any_web_host : Regex { /\A(?:https?:|(?:https?:\/\/)?\*(?::(?:\d+|\*))?)\z/i }
 
         private def external_script_capabilities(sources : Array(String)?) : ScriptCapability
           return ScriptCapability::WebSource | ScriptCapability::DataSource unless sources
@@ -519,7 +519,7 @@ module Gori
           # All three broad web source expressions match HTTPS. A policy that allows only data
           # URLs shares no broad external source with a policy that allows only web URLs.
           capabilities = ScriptCapability::None
-          capabilities |= ScriptCapability::WebSource if sources.any? { |s| ANY_WEB_HOST.includes?(s) }
+          capabilities |= ScriptCapability::WebSource if sources.any? { |s| SecurityHeaders.any_web_host.matches?(s) }
           capabilities |= ScriptCapability::DataSource if sources.includes?("data:")
           capabilities
         end

@@ -34,13 +34,14 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["id"])
-      plan.followups.size.should eq(9)                                                    # 2nd baseline + 2 families × (long, short), twice
-      String.new(plan.request).should contain("/s?id=42 ")                                # baseline: no delay
-      String.new(plan.followups[0]).should contain("/s?id=42 ")                           # 2nd baseline: no delay
-      String.new(plan.followups[1]).should contain("id=42%20AND%20SLEEP%284%29--%20-")    #  AND SLEEP(4)
-      String.new(plan.followups[2]).should contain("id=42%20AND%20SLEEP%282%29--%20-")    #  AND SLEEP(2)
-      String.new(plan.followups[3]).should contain("id=42%27%20AND%20SLEEP%284%29--%20-") # ' AND SLEEP(4)
-      String.new(plan.followups[5]).should contain("id=42%20AND%20SLEEP%2804%29--%20- ")  # again, spelled anew
+      plan.followups.size.should eq(9)                          # 2nd baseline + 2 families × (long, short), twice
+      String.new(plan.request).should contain("/s?id=42 ")      # baseline: no delay
+      String.new(plan.followups[0]).should contain("/s?id=42 ") # 2nd baseline: no delay
+      sent = plan.followups.map { |f| URI.decode(String.new(f).split(' ')[1].lchop("/s?id=42")) }
+      sent[1].should eq(" AND (SELECT 5 FROM (SELECT(SLEEP(4)))x)")
+      sent[2].should eq(" AND (SELECT 5 FROM (SELECT(SLEEP(2)))x)")
+      sent[3].should eq("' AND (SELECT 5 FROM (SELECT(SLEEP(4)))x) AND '1'!='2")
+      sent[5].should eq(" AND (SELECT 5 FROM (SELECT(SLEEP(04)))x)") # again, spelled anew
     end
   end
 
@@ -97,9 +98,20 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
     end
   end
 
-  # A SLEEP in a WHERE runs once per row it is evaluated on. Both legs share the multiplier, and
-  # every threshold is a floor, so k rows scale the signal instead of misjudging it.
-  it "fires when the delay runs once per row (both legs multiplied)" do
+  # A bare SLEEP in a WHERE runs once per row it is evaluated on, and `id IN (<v>)` reads them all.
+  it "never sends a SLEEP that a row of its own could run" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42&name=a")
+      plan = rule.plan(detail, Gori::Probe::Active::Options.new(aggressive: true)).not_nil!
+      sleeps = plan.followups.map { |f| URI.decode(String.new(f).split(' ')[1]) }.select(&.matches?(/\bSLEEP\(/))
+      sleeps.should_not be_empty
+      sleeps.each(&.should(match(/FROM \(SELECT\(SLEEP\(\d+\)\)\)x\)/)))
+    end
+  end
+
+  # Should a delay run more than once all the same, both legs share the multiplier, and every
+  # threshold is a floor, so it scales the signal instead of misjudging it.
+  it "fires when the delay runs twice (both legs multiplied)" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
@@ -109,9 +121,9 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
     end
   end
 
-  # Known miss: from three rows on, the long leg (3 × 4 s) outlasts the 10 s read timeout. A
+  # Known miss: run three times, the long leg (3 × 4 s) outlasts the 10 s read timeout. A
   # timed-out leg is not evidence, so the family is skipped rather than read as the long delay.
-  it "declines when a per-row delay makes the long leg time out (known miss)" do
+  it "declines when a repeated delay makes the long leg time out (known miss)" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
@@ -180,6 +192,14 @@ describe "Gori::Probe::Active::TimeBlindSqli" do
       # Second baseline errored.
       b2 = [tresp(T0), tresp(0, error: "dns"), tresp(T0), tresp(T0), tresp(T0 + 4_100_000), tresp(T0 + 2_100_000)]
       rule.detections_all(plan, confirmed(b2), detail).should be_empty
+    end
+  end
+
+  # `UPDATE cart SET qty=5 AND SLEEP(4)-- - WHERE id=2` writes every row of the table.
+  it "comments out nothing that the application put behind the value" do
+    P::Active::TimeBlindSqli::FAMILIES.each do |family|
+      suffix = URI.decode(family.suffix(4, false))
+      suffix.should_not match(/--|#|\/\*/), family.label
     end
   end
 

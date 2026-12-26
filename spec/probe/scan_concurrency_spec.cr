@@ -99,7 +99,7 @@ end
 
 # Takes a page that says "gone" for one that never came.
 private class GoneBreaker < Gori::Probe::Active::Breaker
-  def silent?(result : Gori::Repeater::Result) : Bool
+  def silent?(result : Gori::Repeater::Result, wait : Time::Span = @timeout) : Bool
     result.body.try { |body| String.new(body) } == "gone"
   end
 end

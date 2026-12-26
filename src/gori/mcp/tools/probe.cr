@@ -526,7 +526,10 @@ module Gori
       # omitted field; without it (create) title and pattern are required and the rest default.
       private def custom_rule_fields(h, prev : Store::ProbeCustomRule? = nil) : {String, String, String, String, String, String, Store::Severity} | Result
         title = prev ? (str(h, "title").try(&.strip).presence || prev.title) : required_str(h, "title")
-        pattern = prev ? (str(h, "pattern").try(&.strip).presence || prev.pattern) : required_str(h, "pattern")
+        # As given: a space at either end is part of what to look for. `update_probe_rule` refused a
+        # blank one already.
+        pattern = str(h, "pattern") || prev.try(&.pattern) || required_str(h, "pattern")
+        required_str(h, "pattern") if pattern.blank?
 
         spec = custom_rule_match_spec(h, pattern, prev)
         return spec if spec.is_a?(Result)

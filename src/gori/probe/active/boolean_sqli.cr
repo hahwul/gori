@@ -65,6 +65,7 @@ module Gori
                           "ordering", "sidx", "sort_column", "order_column"}
         COLUMN    = /\A(?!(?:asc|desc)\z)[a-z_][\w.]{0,60}\z/i
         DIRECTION = /\A(?:asc|desc)\z/i
+        SORTED    = /\A[a-z_][\w.]{0,60}(?: |\+|%20)(?:asc|desc)\z/i # `name desc`
 
         # `1,2,3`, as it stands between the parentheses of an IN.
         NUMBERS = /\A\d+(?:(?:,|%2C)\d+)+\z/i
@@ -286,7 +287,7 @@ module Gori
         end
 
         private def fitted(key : String, value : String) : Breakout?
-          return DIRECTION_CTX if DIRECTION.matches?(value)
+          return DIRECTION_CTX if DIRECTION.matches?(value) || (SORT_PARAMS.includes?(key) && SORTED.matches?(value))
           return LIST_CTX if NUMBERS.matches?(value)
           ORDER_CTX if SORT_PARAMS.includes?(key) && COLUMN.matches?(value)
         end

@@ -36,12 +36,18 @@ module Gori
       # mint a duplicate Issue for the same finding.
       def promote(store : Store, issue : Store::ProbeIssue) : Result
         return Result.new(Outcome::AlreadyPromoted, promoted_issue_id(store, issue)) if issue.status.confirmed?
-        issue_id = store.insert_issue(issue.title, issue.severity, issue.host, issue.evidence_flow_id,
-          notes: report_notes(issue, description_for(store, issue.code)))
-        # insert_issue returns 0 — NOT nil — when the write never committed (busy/locked/closing
-        # store), and 0 is TRUTHY in Crystal. Without this guard a failed promotion would link
-        # evidence to a nonexistent issue #0, mark the source Confirmed anyway, and report
-        # success — permanently blocking any retry, since a Confirmed source never promotes again.
+        # Marks the source confirmed (= "promoted to an Issue") as well, so it leaves the default
+        # open-only lens instead of lingering as unreviewed noise; still reachable via "show all".
+        issue_id = store.insert_issue_for_finding(issue.id, issue.title, issue.severity, issue.host, issue.evidence_flow_id,
+          report_notes(issue, description_for(store, issue.code)))
+        # Another gori was faster, or the finding is gone and a retry says so.
+        if issue_id.nil?
+          return Result.new(Outcome::Failed) unless store.get_probe_issue(issue.id)
+          return Result.new(Outcome::AlreadyPromoted, promoted_issue_id(store, issue))
+        end
+        # 0 — NOT nil — when the write never committed (busy/locked/closing store), and 0 is
+        # TRUTHY in Crystal: without this guard evidence would be linked to a nonexistent issue #0
+        # and a failed promotion reported as a success.
         return Result.new(Outcome::Failed) if issue_id == 0
         # Preserve Repeater-only evidence: with no source flow, link the Issue to the Repeater
         # tab that produced the finding so the evidence pointer survives promotion (insert_issue
@@ -59,9 +65,6 @@ module Gori
         built_from = issue.proof_flow_id ? [issue.sample_flow_id].compact : [] of Int64
         refs = (built_from + affected + planting_flow_ids(store, issue, affected)).map { |fid| {Store::LinkRefKind::Flow, fid} }
         store.add_links(Store::LinkOwnerKind::Issue, issue_id, refs)
-        # Mark the source confirmed (= "promoted to an Issue") so it leaves the default
-        # open-only lens instead of lingering as unreviewed noise; still reachable via "show all".
-        store.update_probe_issue_status(issue.id, Store::Status::Confirmed)
         Result.new(Outcome::Promoted, issue_id)
       end
 

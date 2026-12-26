@@ -86,7 +86,7 @@ module Gori
           # The declared type decides first: no other type has a case to test the body for.
           ct = ctx.ct_low
           html = Gori::MediaType.essence(ct) == "text/html"
-          sniffable = sniffable_type?(ct) && !nosniff?(resp)
+          sniffable = sniffable_type?(ct) && !nosniff?(resp) && !download?(resp)
           return unless html || sniffable
           body = ctx.body_text
           return if body.nil? || body.empty?
@@ -115,6 +115,11 @@ module Gori
         # its document headers. A 4xx/5xx error page IS a rendered document and keeps the checks.
         private def rendered_document?(status : Int32) : Bool
           !((300..399).includes?(status) || status == 204)
+        end
+
+        # Saved to a file whatever it holds, which is what the finding asks for.
+        private def download?(resp : Proxy::Codec::RawResponse) : Bool
+          resp.headers.get?("Content-Disposition").try { |v| v.lstrip[0, 10].compare("attachment", case_insensitive: true) == 0 } || false
         end
 
         # The body opens like a document a sniffer would commit to HTML.

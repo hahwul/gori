@@ -550,4 +550,25 @@ describe Gori::Probe::Passive::SecurityHeaders do
       weak.call("https://*.acme.test").should be_false
     end
   end
+
+  it "reads a host wildcard with a port as every host" do
+    with_store do |store|
+      ["https://*:*", "*:443", "*:*", "HTTP://*:8080"].each do |source|
+        csp = sec(store, body: "<html>", resp_head: "HTTP/1.1 200 OK\r\nContent-Security-Policy: script-src #{source}; base-uri 'none'\r\n\r\n")
+        csp.map(&.code).should contain("weak_csp"), source
+      end
+      ["https://*.acme.test:443", "https://cdn.test:*", "'self'"].each do |source|
+        csp = sec(store, body: "<html>", resp_head: "HTTP/1.1 200 OK\r\nContent-Security-Policy: script-src #{source}; base-uri 'none'\r\n\r\n")
+        csp.map(&.code).should_not contain("weak_csp"), source
+      end
+    end
+  end
+
+  it "reads an empty frame-ancestors as 'none'" do
+    with_store do |store|
+      framed = ->(list : String) { sec(store, body: "<html>", resp_head: "HTTP/1.1 200 OK\r\nContent-Security-Policy: frame-ancestors#{list}\r\n\r\n").map(&.code) }
+      framed.call("").should_not contain("missing_x_frame_options")
+      framed.call(" *:*").should contain("missing_x_frame_options")
+    end
+  end
 end

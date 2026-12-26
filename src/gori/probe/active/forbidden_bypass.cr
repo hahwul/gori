@@ -99,14 +99,16 @@ module Gori
         end
 
         # probe (spoofed headers), then the control (the request UNCHANGED) once the probe was served,
-        # both again, and the spoofed headers on a path that does not exist.
+        # both again, and the spoofed headers on a path that does not exist, and the control on another
+        # where it got the same page (`gated_site?`).
         def requests_per_flow : Range(Int32, Int32)
-          1..5
+          1..6
         end
 
         # The first leg that did not go as a bypass goes is a definite no.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          results.size == 5 || !as_bypass?(results.last, results.size - 1)
+          return !Evidence.answered?(results[4]) || !same_page?(plan, results[4], results[0]) if results.size == 5
+          !as_bypass?(results.last, results.size - 1)
         end
 
         # Even legs carry the headers and are served, odd ones do not and are denied.
@@ -129,38 +131,50 @@ module Gori
           control = rebuild_with_headers(detail.request_head, detail.request_body,
             *ForbiddenBypass.bypass_edit(opts.aggressive, insert: false))
           Plan.new(request, [] of Param, key_string(detail, req.method.upcase, req.target, opts.aggressive),
-            [control, request, control, unknown_path(request)])
+            [control, request, control, on_path(request) { |path| PathNormalizationBypass.unknown_path(path) },
+             on_path(control) { |_| "/gori-nx" }])
         end
 
         # The probe on a path the application does not have. A firewall that answers odd client-IP
         # headers with a 200 challenge, or a tenant chosen by X-Forwarded-Host, does so there too.
-        private def unknown_path(request : Bytes) : Bytes
+        private def on_path(request : Bytes, & : String -> String) : Bytes
           rebuild(request, nil) do |lines|
             method, target, version = lines[0].split(' ', 3)
             path = path_only(target)
-            lines[0] = "#{method} #{PathNormalizationBypass.unknown_path(path)}#{target[path.size..]} #{version}"
+            lines[0] = "#{method} #{yield path}#{target[path.size..]} #{version}"
           end
         end
 
-        # results = [probe, control, probe, control, probe on an unknown path]. Flag only when the
-        # spoofed request succeeded AND the control — the same request without the headers, sent
+        # results = [probe, control, probe, control, probe on an unknown path, control on another]. Flag
+        # only when the spoofed request succeeded AND the control — the same request without the headers, sent
         # right after — is still denied, twice in a row: one lucky pair is what a limiter that
         # answers 403, or a pool with one backend that denies, gives by itself. No usable control ⇒
-        # no attribution.
+        # no attribution. A page that the unknown path gets as well is a catch-all's, or a firewall's
+        # challenge. Where the site is gated as a whole it may be the application's shell just as well,
+        # and nothing here tells the two apart: that is a Low lead.
         #
         # Only a flip INTO 2xx is a candidate bypass. A 3xx (login redirect) or another 4xx is
         # ambiguous and would inflate false positives, so it is intentionally not flagged.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           return [] of Detection unless results.size >= 4 && results.first(4).each_with_index.all? { |r, i| as_bypass?(r, i) }
-          return [] of Detection if results[4]?.try { |unknown| same_page?(plan, unknown, results[0]) }
+          everywhere = results[4]?.try { |unknown| same_page?(plan, unknown, results[0]) } || false
+          return [] of Detection if everywhere && !gated_site?(results)
           status = probe_status(results[0])
           control_status = probe_status(results[1])
           orig = detail.row.status
           [Detection.new("forbidden_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
-            "Possible access-control bypass via spoofed client-IP header", Store::Severity::Medium,
-            "#{orig} → #{status} with X-Forwarded-For/X-Real-IP=#{BYPASS_VALUE}; control without the headers still #{control_status}"[0, 120], detail.row.id)]
+            "Possible access-control bypass via spoofed client-IP header", everywhere ? Store::Severity::Low : Store::Severity::Medium,
+            "#{orig} → #{status} with X-Forwarded-For/X-Real-IP=#{BYPASS_VALUE}#{", one page for every path" if everywhere}; " \
+            "control without the headers still #{control_status}"[0, 120], detail.row.id)]
         rescue
           [] of Detection
+        end
+
+        # Whether every path is denied without the headers, one at the root that does not exist too: an
+        # internal application behind an address list answers all of them with its shell. (The sibling
+        # of the gated path tells less, since `/admin*` may be one rule.)
+        private def gated_site?(results : Array(Repeater::Result)) : Bool
+          Evidence.answered?(results[4]) && results[5]?.try { |r| Evidence.complete?(r) && denied_status?(probe_status(r)) } || false
         end
 
         # Whether the unknown path got what the gated one got. A limiter that cut in there hides it.
@@ -168,14 +182,9 @@ module Gori
           return false unless Evidence.complete?(unknown)
           return true unless Evidence.answered?(unknown)
           # Both paths go from both pages: a shell that loads `/admin/app.js` names the gated one
-          # whatever was asked for. The longer first, since it holds the other.
-          paths = {plan.followups[3], plan.request}.map { |r| path_only(Proxy::Codec::Http1.parse_request_line(r)[1]) }
-          a, b = {unknown, probe}.map do |result|
-            body = String.new(Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
-            paths.each { |path| body = Differential.without_path(body, path) }
-            Differential.page(probe_status(result), body.to_slice)
-          end
-          a.same?(b)
+          # whatever was asked for.
+          paths = {plan.followups[3], plan.request}.map { |request| path_of(request) }
+          page_without(unknown, paths).same?(page_without(probe, paths))
         end
 
         # Single-response fallback (module facade / a one-shot caller): the control leg is what
@@ -201,7 +210,7 @@ module Gori
         private def key_string(detail : Store::FlowDetail, method_upcase : String, target : String,
                                aggressive : Bool) : String
           tag = aggressive ? "aggr" : "base"
-          endpoint_key(detail, method_upcase, path_only(Active.origin_form(target)), tag: tag)
+          endpoint_key(detail, method_upcase, fold_ids(path_only(Active.origin_form(target))), tag: tag)
         end
 
         # The `rebuild_with_headers` edit for the IP-spoofing header set: drop any of those headers

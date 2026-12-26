@@ -201,12 +201,13 @@ module Gori
           line unless line.nil? || line.downcase.includes?("text/html")
         end
 
-        # Content-Length / Content-Type / Transfer-Encoding: the framing headers this rule sets or
-        # drops itself; keeping a captured one would misframe the fixed probe body. And Accept.
+        # Content-Length / Content-Type / Transfer-Encoding / Content-Encoding: the framing headers this
+        # rule sets or drops itself; keeping a captured one would misframe the fixed probe body, which
+        # is not compressed either. And Accept.
         def self.body_framing_header?(line : String) : Bool
           return false unless c = line.index(':')
           name = line[0...c].strip.downcase
-          name.in?("content-length", "content-type", "transfer-encoding", "accept")
+          name.in?("content-length", "content-type", "transfer-encoding", "content-encoding", "accept")
         end
       end
     end

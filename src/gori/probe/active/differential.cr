@@ -28,6 +28,12 @@ module Gori
         # agree on what "the same page" means.
         SIMHASH_DISTANCE = 3
 
+        # How far apart two pages are, in bits of their SimHash; all of them when the status differs.
+        def self.distance(a : Page, b : Page) : Int32
+          return 64 unless a.status == b.status
+          Discover::Fingerprint.hamming(a.simhash, b.simhash)
+        end
+
         # `names_buster`: the page prints the cache buster's own name (an API that echoes its query).
         # `error`: the kind of error message it shows, for a rule that reads one.
         record Page, status : Int32, simhash : UInt64, shape : Int64, size : Int32, names_buster : Bool = false,

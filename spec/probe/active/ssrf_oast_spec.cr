@@ -59,6 +59,32 @@ describe Gori::Probe::Active::SsrfOast do
     end
   end
 
+  it "reads JSON sent as text, a multipart field, and a document in the query" do
+    with_store do |store|
+      opts = Gori::Probe::Active::Options.new(allow_unsafe: true, oob: BodyMinter.new)
+      {"text/plain;charset=UTF-8", "text/json"}.each do |type|
+        plan = rule.plan(body_flow(store, %({"url":"https://good.test/","n":1}), type), opts).not_nil!
+        head, body, _ = Gori::Miner::Inject.split(plan.request)
+        String.new(body).should eq(%({"url":"https://oast.example/callback?token=body123&source=probe","n":1}))
+        String.new(head).should contain("Content-Length: #{body.size}")
+      end
+      rule.plan(body_flow(store, "url=https://good.test/", "text/plain"), opts).should be_nil
+
+      form = "--b1\r\nContent-Disposition: form-data; name=\"url\"\r\n\r\nhttps://good.test/\r\n" \
+             "--b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n\r\n\u{0}\u{1}\r\n--b1--\r\n"
+      detail = body_flow(store, form, "multipart/form-data; boundary=b1")
+      plan = rule.plan(detail, opts).not_nil!
+      plan.dedup_key.should eq(rule.dedup_key(detail, opts))
+      head, body, _ = Gori::Miner::Inject.split(plan.request)
+      String.new(body).should eq(form.sub("https://good.test/", "https://oast.example/callback?token=body123&source=probe"))
+      String.new(head).should contain("Content-Length: #{body.size}")
+
+      get = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/t?input=%7B%22url%22%3A%22http%3A%2F%2Fx.test%22%2C%22n%22%3A1%7D")
+      sent = String.new(rule.plan(get, Gori::Probe::Active::Options.new(oob: BodyMinter.new)).not_nil!.request)
+      URI.decode_www_form(sent.split(' ')[1].partition("input=")[2]).should eq(%({"url":"https://oast.example/callback?token=body123&source=probe","n":1}))
+    end
+  end
+
   it "keeps the one-request budget when both the query and body qualify" do
     with_store do |store|
       body = %({ "url": "https://body.test/" })

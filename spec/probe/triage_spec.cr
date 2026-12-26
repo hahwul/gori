@@ -42,6 +42,31 @@ describe "Gori::Probe::Triage.promote report carry-over" do
   end
 
   # The notes go into the Markdown report verbatim, where `![x](…)` is a request to whoever wrote it.
+  # Two processes read the finding while it was open, and each opened an Issue.
+  it "opens one Issue when another gori promoted the finding meanwhile" do
+    with_store do |store|
+      triage_hit(store, "https://acme.test/a", triage_flow(store, "/a"))
+      read_open = store.probe_issues.first
+      first = Gori::Probe::Triage.promote(store, read_open)
+      first.promoted?.should be_true
+      second = Gori::Probe::Triage.promote(store, read_open)
+      second.outcome.already_promoted?.should be_true
+      second.issue_id.should eq(first.issue_id)
+      store.issues.size.should eq(1)
+      store.probe_issues.first.status.confirmed?.should be_true
+    end
+  end
+
+  it "writes nothing for a finding deleted meanwhile" do
+    with_store do |store|
+      triage_hit(store, "https://acme.test/a", nil)
+      read_open = store.probe_issues.first
+      store.delete_probe_issue(read_open.id)
+      Gori::Probe::Triage.promote(store, read_open).outcome.failed?.should be_true
+      store.issues.should be_empty
+    end
+  end
+
   it "keeps a target's own text in the notes from being Markdown" do
     issue = Gori::Store::ProbeIssue.new(7_i64, "tech_disclosure", "infoleak", "acme.test", "t",
       Gori::Store::Severity::Info, Gori::Store::Status::Open, 1_i64,

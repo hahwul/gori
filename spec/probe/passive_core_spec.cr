@@ -1062,6 +1062,7 @@ describe "Gori::Probe::Passive (new patterns)" do
         code.call("/locales/de.json", "#{dated}ETag: W/\"#{stamp}-1f\"\r\n", authed).should be_false
         code.call("/api/me.json", "#{dated}ETag: W/\"5f-1f\"\r\n", authed).should be_true
         code.call("/api/me.json", "#{dated}ETag: \"me\"\r\n", authed).should be_true
+        code.call("/api/me.json", "Last-Modified: Thu, 31 Feb 2026 00:00:00 GMT\r\nETag: \"5f-1f\"\r\n", authed).should be_true
         # A file whose name changes with its content, and a page Next.js rendered ahead of time.
         code.call("/chunks/a1b2.json", "Cache-Control: public, max-age=31536000, immutable\r\n", authed).should be_false
         code.call("/_next/data/b1/en.json", "Cache-Control: s-maxage=600, stale-while-revalidate\r\n", authed).should be_false

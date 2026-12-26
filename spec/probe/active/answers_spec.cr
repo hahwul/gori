@@ -70,13 +70,16 @@ describe A::Answers do
   # A login that succeeds clears the count of those that did not.
   it "asks a captured POST anew for each rule, and the quotes once" do
     origin = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "welcome"} })
-    {"GET" => [1, 1], "POST" => [2, 1]}.each do |method, asked|
-      answers = A::Answers.new
-      request = "#{method} /login HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
-      plan = A::Plan.new(request, [] of A::Param, "k", ["#{method} /login?q=' HTTP/1.1\r\nHost: h\r\n\r\n".to_slice], shared: 2)
-      origin.wire.clear
-      2.times { {plan.request, plan.followups[0]}.each_with_index { |req, i| A.ask(plan, i, req, origin, answers) } }
-      {"/login ", "/login?q"}.map { |target| origin.wire.count(&.includes?(target)) }.to_a.should eq(asked), method
+    with_store do |store|
+      turn = A::Breaker.new(1.second).turn("http://h", probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/login"), origin)
+      {"GET" => [1, 1], "POST" => [2, 1]}.each do |method, asked|
+        answers = A::Answers.new
+        request = "#{method} /login HTTP/1.1\r\nHost: h\r\n\r\n".to_slice
+        plan = A::Plan.new(request, [] of A::Param, "k", ["#{method} /login?q=' HTTP/1.1\r\nHost: h\r\n\r\n".to_slice], shared: 2)
+        origin.wire.clear
+        2.times { {plan.request, plan.followups[0]}.each_with_index { |req, i| A.ask(plan, i, req, turn, answers) } }
+        {"/login ", "/login?q"}.map { |target| origin.wire.count(&.includes?(target)) }.to_a.should eq(asked), method
+      end
     end
   end
 

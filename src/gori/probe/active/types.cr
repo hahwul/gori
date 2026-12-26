@@ -97,13 +97,16 @@ module Gori
       #
       # `shared` counts the requests from the first on that another check of the same flow may have
       # asked already (`Answers`).
+      #
+      # `timed`: the rule reads how long an answer took (`Breaker::Turn#send`).
       record Plan, request : Bytes, params : Array(Param), dedup_key : String,
         followups : Array(Bytes) = [] of Bytes,
         pipeline : Array(Bytes) = [] of Bytes,
         probe_timeout : Time::Span? = nil,
         oob : Array(OutOfBand::Candidate) = [] of OutOfBand::Candidate,
         standby : Hash(Int32, Int32) = {} of Int32 => Int32,
-        shared : Int32 = 0
+        shared : Int32 = 0,
+        timed : Bool = false
 
       # Strip a scheme://authority prefix so an absolute-form (forward-proxy) target becomes
       # origin-form; an already-origin-form target passes through unchanged. The authority
@@ -411,6 +414,38 @@ module Gori
         # a list page puts hundreds of them in History.
         protected def fold_ids(path : String) : String
           path.split('/').join('/') { |seg| !seg.empty? && seg.each_char.all?(&.ascii_number?) ? "{n}" : seg }
+        end
+
+        # `result`'s page without the paths that were asked for, as sent and as the server decoded them:
+        # a not-found page prints its own, so on a short one no two requests would get the same page.
+        # The longest first, since it may hold another.
+        protected def page_without(result : Repeater::Result, paths : Enumerable(String)) : Differential::Page
+          paths = paths.flat_map { |path| [path, URI.decode(path)] }.uniq!.sort_by! { |path| -path.bytesize }
+          page_of(result, paths) do |body|
+            text = String.new(Differential.steady(body))
+            paths.each { |path| text = Differential.without_path(text, path) }
+            text.to_slice
+          end
+        end
+
+        # `result`'s page, of what the block makes of its decoded body. A rule reads one answer again at
+        # every step, so the last ones are kept, by the identity of their bytes as in `decoded_text`.
+        # `way` names what the block does.
+        protected def page_of(result : Repeater::Result, way : Array(String), & : Bytes -> Bytes) : Differential::Page
+          body = result.body || Bytes.empty
+          if body.size > TEXT_MEMO_BODY
+            return Differential.page(probe_status(result), yield decoded_body(result.head, body) || Bytes.empty)
+          end
+          PAGES.fetch({result.head.to_unsafe, body.to_unsafe, body.size, way}) do
+            Differential.page(probe_status(result), yield decoded_body(result.head, body) || Bytes.empty)
+          end
+        end
+
+        private PAGES = Recent({Pointer(UInt8), Pointer(UInt8), Int32, Array(String)}, Differential::Page).new(16)
+
+        # The path in a request's first line.
+        protected def path_of(request : Bytes) : String
+          path_only(Proxy::Codec::Http1.parse_request_line(request)[1])
         end
 
         # The per-endpoint dedup key a rule stamps on its detections: `id|host:port|METHOD|path`,

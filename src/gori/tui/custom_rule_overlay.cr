@@ -97,8 +97,9 @@ module Gori::Tui
       @fields[:desc].value.strip
     end
 
+    # As typed: a space at either end is part of what to look for.
     def pattern : String
-      @fields[:pattern].value.strip
+      @fields[:pattern].value
     end
 
     def scope : String
@@ -128,7 +129,7 @@ module Gori::Tui
     # Every required field is present and, for a regex rule, the pattern compiles (the shared
     # validator the CLI/MCP write paths use too).
     def valid? : Bool
-      return false if rule_title.empty? || description.empty?
+      return false if rule_title.empty? || description.empty? || pattern.blank?
       Probe::CustomRule.valid_pattern?(pattern, kind)
     end
 

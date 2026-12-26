@@ -661,16 +661,16 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # Nothing floods a single flow with probes. The exceptions are the OFF-BY-DEFAULT, opt-in
       # rules, which run only when the operator explicitly enables them: request_smuggling (an h1
       # aggressive flow: 2 baselines + 5 variants × 2 timing probes [CL.TE/TE.CL/TE.TE/Expect/
-      # Expect-obf] + 1 Expect control + the differential's 2 controls and 4 members = 19) and sqli_time_based (2
+      # Expect-obf] + 3 controls + the differential's 2 controls and 4 members = 21) and sqli_time_based (2
       # baselines + 2 families × 2 delays × 2 params) — see Probe::DEFAULT_DISABLED_RULES.
       # `sqli_error_based` asks a parameter whose probe crashed the handler for the parity of its quotes,
       # and ssti and cmd_injection ask about fewer parameters when the server refused them all.
       # Five default rules reach past 8 only when a probe already looks like a hit: backslash_powered,
       # sqli_boolean_based and nosql_operator_injection ask their pairs twice more after three
       # controls (the time-based rules repeat theirs),
-      # path_normalization_bypass and forbidden_method_bypass add their controls.
-      cap = {"request_smuggling" => 19, "backslash_powered" => 23, "sqli_boolean_based" => 44,
-             "nosql_operator_injection" => 23, "path_normalization_bypass" => 20, "forbidden_method_bypass" => 10,
+      # path_normalization_bypass and forbidden_method_bypass add their controls and two repeats.
+      cap = {"request_smuggling" => 21, "backslash_powered" => 23, "sqli_boolean_based" => 44,
+             "nosql_operator_injection" => 23, "path_normalization_bypass" => 23, "forbidden_method_bypass" => 14,
              "sqli_error_based" => 20, "ssti" => 12, "cmd_injection" => 12, "sqli_time_based" => 18, "cmd_injection_time_based" => 10,
              # Fixed paths, asked once per origin.
              "api_docs_active" => 9}[rule.info.id]? || 8
@@ -687,21 +687,21 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["nosql_operator_injection"].should eq(2..23)
     by_id["sqli_time_based"].should eq(4..18)
     # The bypass family each carry a control leg, so none of them is a single request:
-    # forbidden_bypass probe+control, both again and the probe on an unknown path, url_rewrite_bypass probe+control+control2 and two more
+    # forbidden_bypass probe+control, both again and each on an unknown path, url_rewrite_bypass probe+control+control2 and two more
     # rounds (each goes out only while the ones before it show another page),
     # path_normalization_bypass 7-9 variants, + their controls once a variant is served.
-    by_id["forbidden_bypass"].should eq(1..5)
+    by_id["forbidden_bypass"].should eq(1..6)
     by_id["url_rewrite_bypass"].should eq(1..8)
-    by_id["forbidden_method_bypass"].should eq(1..10)
+    by_id["forbidden_method_bypass"].should eq(1..14)
     by_id["jwt_signature_not_verified"].should eq(2..7)
     by_id["lfi_param_traversal"].should eq(2..7)
     by_id["ssti"].should eq(1..12)
     by_id["cmd_injection"].should eq(1..12)
-    by_id["path_normalization_bypass"].should eq(6..20)
-    # The off-by-default request-smuggling detector. The widest-span estimate: an h2 flow is the
-    # floor (2 baselines + 2 downgrade variants × 2 timing probes = 6); an h1 aggressive flow is the
-    # ceiling (2 baselines + 5 variants × 2 timing probes + 1 Expect control + the differential's 2 controls and 4 members = 19).
-    by_id["request_smuggling"].should eq(6..19)
+    by_id["path_normalization_bypass"].should eq(6..23)
+    # The off-by-default request-smuggling detector: two baselines that do not answer alike are the
+    # floor, and an h1 aggressive flow where everything hangs is the ceiling (2 baselines + 5 variants ×
+    # 2 timing probes + 3 controls + the differential's 2 controls and 4 members = 21).
+    by_id["request_smuggling"].should eq(2..21)
     by_id["reflected_param"].should eq(1..7)
     by_id["crlf_injection"].should eq(1..7)
     # cors_reflection: a foreign origin, then a look-alike only when the first was refused;
@@ -889,7 +889,7 @@ describe "Gori::Probe::Active early stops" do
     {"forbidden_bypass", 403, "/admin", [ok, denied], 3}, # the second probe was denied
     {"forbidden_bypass", 403, "/admin", [ok], 2},         # the gate is open
     {"forbidden_method_bypass", 403, "/admin", [denied], 1},
-    {"forbidden_method_bypass", 403, "/admin", [ok, denied], 3}, # then the leg on an unknown path
+    {"forbidden_method_bypass", 403, "/admin", [ok, denied], 4}, # then the leg on an unknown path, and again
     {"forbidden_method_bypass", 403, "/admin", [ok], 2},         # the gate is open
     {"url_rewrite_bypass", 403, "/admin", [denied], 1},
     {"url_rewrite_bypass", 403, "/admin", [root], 2},         # the header was ignored

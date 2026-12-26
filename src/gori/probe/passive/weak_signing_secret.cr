@@ -1,5 +1,6 @@
 require "uri"
 require "./rule"
+require "./cookie_date"
 require "./jwt"
 require "../../jwt"
 require "../../jwt/crack"
@@ -119,6 +120,7 @@ module Gori
         record Candidate, location : String, token : String, from_request : Bool, cookie : String? = nil
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
+          return unless signed_in_head?(ctx)
           row = ctx.row
           return if row.rewritten?
           proven = request_proven?(ctx)
@@ -183,7 +185,7 @@ module Gori
             next unless set_name.strip == name
             value = value.strip
             return true if value.empty? || value == %("")
-            now ||= resp.headers.get?("Date").try { |d| HTTP.parse_time(d) } || Time.unix_ms(ctx.row.created_at // 1000)
+            now ||= resp.headers.get?("Date").try { |d| CookieDate.parse(d) } || Time.unix_ms(ctx.row.created_at // 1000)
             return true if expires?(attrs, now)
           end
           false
@@ -194,7 +196,7 @@ module Gori
             key, _, value = attr.partition('=')
             case key.strip.downcase
             when "max-age" then (value.strip.to_i? || 1) <= 0
-            when "expires" then HTTP.parse_time(value.strip).try(&.<(now)) || false
+            when "expires" then CookieDate.parse(value).try(&.<(now)) || false
             else                false
             end
           end
@@ -249,6 +251,11 @@ module Gori
         # JSON segment (`eyJ` / `.eJ`) or Rack's `--` separator.
         private def candidate?(value : String) : Bool
           value.includes?("eyJ") || value.includes?(".eJ") || value.includes?("--")
+        end
+
+        # `candidate?` for both heads at once.
+        private def signed_in_head?(ctx : Context) : Bool
+          ctx.jwt_in_head? || ctx.in_head?(".eJ") || ctx.in_head?("--")
         end
 
         # The request reached the server from a real client and the server accepted it.

@@ -31,31 +31,57 @@ module Gori
     # two writes cannot see a titled issue with no body.
     def insert_issue(title : String, severity : Severity, host : String?, flow_id : Int64?, cvss : String? = nil,
                      notes : String = "") : Int64
-      ts = now_us
       issue_id = 0_i64
       cvss = canonical_cvss(cvss)
-      host = host.try(&.strip).presence
       ok = exec_task_ok ->(c : DB::Connection) {
-        c.exec("INSERT INTO issues (created_at, updated_at, title, severity, host, flow_id, notes, cvss) VALUES (?,?,?,?,?,?,?,?)",
-          ts, ts, title, severity.value, host, flow_id, notes, cvss)
-        # Capture the issue's own id BEFORE the entity_links insert below overwrites
-        # last_insert_rowid: exec_task's generic reply reads it AFTER the closure, so with
-        # a flow_id it would otherwise return the link row's id, not the issue's.
-        issue_id = c.scalar("SELECT last_insert_rowid()").as(Int64)
-        # The primary flow's `entity_links` row, in the SAME transaction as the issue. Not an
-        # optimisation and not a convenience: the primary flow IS the issue's first related
-        # row now — in the TUI card, the Markdown report, the JSON export and MCP — so a
-        # `flow_id` with no link row is an issue whose own seed is missing from every list that
-        # answers "what backs this". `Links.issue_links` synthesises the row for the pre-migration
-        # and imported projects that can still hold one, but nothing this store writes may need it.
-        if fid = flow_id
-          c.exec(
-            "INSERT OR IGNORE INTO entity_links (owner_kind, owner_id, ref_kind, ref_id, created_at) VALUES ('issue', ?, 'flow', ?, ?)",
-            issue_id, fid, ts)
-        end
+        issue_id = insert_issue_in(c, title, severity, host, flow_id, cvss, notes)
         nil
       }
       ok ? issue_id : 0_i64
+    end
+
+    # The Issue a Probe finding is promoted to, opened in the one transaction that confirms the
+    # finding. As two writes, a second gori promoting the same finding found it still open and
+    # opened a second Issue, and so did a retry after the confirming write was lost. nil when the
+    # finding is confirmed already or gone, 0 when nothing was written.
+    def insert_issue_for_finding(finding_id : Int64, title : String, severity : Severity, host : String?,
+                                 flow_id : Int64?, notes : String) : Int64?
+      issue_id = nil.as(Int64?)
+      ok = exec_task_ok ->(c : DB::Connection) {
+        if c.exec("UPDATE probe_issues SET status = ?, last_seen = ? WHERE id = ? AND status <> ?",
+             Status::Confirmed.value, now_us, finding_id, Status::Confirmed.value).rows_affected > 0
+          issue_id = insert_issue_in(c, title, severity, host, flow_id, nil, notes)
+        end
+        nil
+      }
+      return 0_i64 unless ok
+      bump_probe_generation
+      issue_id
+    end
+
+    # The insert of `insert_issue`, run INSIDE a writer closure. Returns the issue's id.
+    private def insert_issue_in(c : DB::Connection, title : String, severity : Severity, host : String?,
+                                flow_id : Int64?, cvss : String?, notes : String) : Int64
+      ts = now_us
+      host = host.try(&.strip).presence
+      c.exec("INSERT INTO issues (created_at, updated_at, title, severity, host, flow_id, notes, cvss) VALUES (?,?,?,?,?,?,?,?)",
+        ts, ts, title, severity.value, host, flow_id, notes, cvss)
+      # Capture the issue's own id BEFORE the entity_links insert below overwrites
+      # last_insert_rowid: exec_task's generic reply reads it AFTER the closure, so with
+      # a flow_id it would otherwise return the link row's id, not the issue's.
+      issue_id = c.scalar("SELECT last_insert_rowid()").as(Int64)
+      # The primary flow's `entity_links` row, in the SAME transaction as the issue. Not an
+      # optimisation and not a convenience: the primary flow IS the issue's first related
+      # row now — in the TUI card, the Markdown report, the JSON export and MCP — so a
+      # `flow_id` with no link row is an issue whose own seed is missing from every list that
+      # answers "what backs this". `Links.issue_links` synthesises the row for the pre-migration
+      # and imported projects that can still hold one, but nothing this store writes may need it.
+      if fid = flow_id
+        c.exec(
+          "INSERT OR IGNORE INTO entity_links (owner_kind, owner_id, ref_kind, ref_id, created_at) VALUES ('issue', ?, 'flow', ?, ?)",
+          issue_id, fid, ts)
+      end
+      issue_id
     end
 
     # Returns whether the write committed (false = store busy/locked/closing). An empty

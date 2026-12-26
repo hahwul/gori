@@ -25,6 +25,28 @@ describe Gori::Probe::Passive::Cookies do
     end
   end
 
+  it "reads the dates a browser reads" do
+    with_store do |store|
+      ["Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)", "Thu, 01 Jan 1970 00:00:00",
+       "Thu,01-Jan-1970 00:00:00 GMT", "Thu Jan 01 1970 00:00:00 GMT", "Thu, 01-Jan-70 00:00:00 GMT", "1 jan 00 0:0:0",
+       "Mon, 01 Jan 1000 00:00:00 GMT"].each do |date|
+        cookie_codes(store, "sid=deleted; Expires=#{date}").should_not contain("cookie_no_secure"), date
+      end
+      # Every browser keeps the last one until 2069.
+      ["Thu, 01 Jan 2099 00:00:00 GMT", "Thu, 31-Dec-69 23:59:59 GMT", "Thu, 31 Feb 1970 00:00:00 GMT", "01 Jan 1970", "Jan 1970 00:00:00", "1970-01-01 00:00:00",
+       "Thu, 01 Jan 1970 24:00:00 GMT", "Thu, 01 Jan 1970 00:00 GMT", "\xff", ""].each do |date|
+        cookie_codes(store, "sid=live; Expires=#{date}").should contain("cookie_no_secure"), date
+      end
+    end
+  end
+
+  it "is through ten thousand unreadable dates at once" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nSet-Cookie: a=b#{"; expires=x" * 20_000}\r\n\r\n")
+      Time.measure { probe_check(Gori::Probe::Passive::Cookies.new, flow) }.should be < 250.milliseconds
+    end
+  end
+
   it "reads an empty value as a deletion" do
     with_store do |store|
       ["sid=; Path=/", %(sid=""; Path=/), "sid= ; Path=/"].each { |c| cookie_codes(store, c).should_not contain("cookie_no_secure") }

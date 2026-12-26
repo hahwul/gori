@@ -25,6 +25,8 @@ describe Gori::Probe::Passive::PostMessage do
         %q(window.addEventListener("message",function(e){if(isObject(e.data))run(e.data)});),
         %q(window.addEventListener("message",function(e){if(isString(e))return;run(e.data)});),
         %q(window.addEventListener("message",function(e){if(!e||Array.isArray(e))return;run(e.data)});),
+        # Nor is writing it to the log.
+        %q(window.addEventListener("message",e=>{console.log("from",e.origin);run(e.data)});),
       }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
     end
   end
@@ -40,6 +42,9 @@ describe Gori::Probe::Passive::PostMessage do
         %q(ws.onmessage=e=>{run(e.data)};),
         %q(window.onmessage=handler;var f=(e)=>{run(e.data)};),
         %q(window.addEventListener("message",(e=>this.onMessage(e)));),
+        %q(window.addEventListener("message",e=>{console.log(e.origin);if(e.origin!==T)return;run(e.data)});),
+        # A reply that only that sender gets.
+        %q(window.addEventListener("message",e=>{if(e.data==="ping")e.source.postMessage("pong",e.origin)});),
         # A function elsewhere decides.
         %q(window.addEventListener("message",function(e){if(isCalendlyEvent(e)){run(e.data)}});),
         %q(window.addEventListener("message",e=>{if(!trusted(e))return;run(e.data)});),
@@ -229,6 +234,23 @@ describe Gori::Probe::Passive::PostMessage do
     end
   end
 
+  # Each of them held the proxy for 0.4 to 4 s.
+  it "is through conditions and definitions written to be read again and again" do
+    with_store do |store|
+      handler = ->(condition : String) { "addEventListener('message',function(e){if(#{condition})x.innerHTML=e.data});" }
+      listeners = (0..16).join { |i| "addEventListener('message',s#{i});" }
+      {
+        "#{listeners}s=async#{" " * 60_000}x=>;",
+        handler.call("e.origin," * 14_000 + "e.origin"),
+        handler.call("a" * 130_000 + ",e.origin" * 16),
+        handler.call("e.origin#{" " * 60_000}x"),
+        "p.postMessage(a,'*'#{" " * 100_000}x)",
+      }.each do |code|
+        Time.measure { js(store, code) }.should be < 1.second, code[0, 60]
+      end
+    end
+  end
+
   it "flags an origin check that a host of the attacker's own passes" do
     with_store do |store|
       {
@@ -238,6 +260,12 @@ describe Gori::Probe::Passive::PostMessage do
         %q(window.addEventListener("message",e=>{if(!e.origin.endsWith("trusted.com"))return;run(e.data)});),
         %q(window.addEventListener("message",e=>{if(!e.origin.match("trusted.com"))return;run(e.data)});),
         %q(window.addEventListener("message",e=>{if(!/^https:\/\/trusted\.com/.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!/trusted\.com$/.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.match(/trusted\.com/))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.match(/trusted\.com$/i))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!/^(?:http:|https:)/.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!/(localhost:|127\.0\.0\.1:)/.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(e.origin.search(/^https:\/\/trusted\.com/)<0)return;run(e.data)});),
         %q(window.addEventListener("message",({origin,data})=>{if(!origin.includes("trusted.com"))return;run(data)});),
         %q(function onMsg(e){if(e.origin.indexOf("trusted.com")<0)return;run(e.data)}window.addEventListener("message",onMsg);),
       }.each do |code|
@@ -258,7 +286,23 @@ describe Gori::Probe::Passive::PostMessage do
         %q(window.addEventListener("message",e=>{if(!e.origin.match("^https://trusted.com$"))return;run(e.data)});),
         %q(window.addEventListener("message",e=>{if(!/^https:\/\/([\w-]+\.)?trusted\.com$/.test(e.origin))return;run(e.data)});),
         %q(window.addEventListener("message",e=>{if(!/^https:\/\/trusted\.com(:\d+|$)/i.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!/^https:\/\/trusted\.com(?:$|:)/.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.match(/^https:\/\/trusted\.com($|:)/))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!/\.trusted\.com$/.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!/^https:\/\/trusted\.com$/.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!/^https:\/\/trusted\.com$/.test(e.origin))return;el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(!/^https?:\/\/trusted\.com$/i.test(e.origin))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.match(/^https:\/\/([\w-]+\.)?trusted\.com$/))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.match(/(^|\.)trusted\.com$/))return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(!e.origin.match(/^https:\/\/trusted\.com(:\d+|$)/))return;run(e.data)});),
         %q(window.addEventListener("message",e=>{if(e.origin!==T)return;if(location.origin.includes("staging"))log(e);run(e.data)});),
+        %q(window.addEventListener("message",e=>{var h=e.origin.match(/^https?:\/\/([^\/:]+)/)[1];if(h!==T)return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(e.origin.match(/:\/\/([^\/]+)/)?.[1]!==T)return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{var h=(e.origin.match(/^https?:\/\/([^\/:]+)/)||[])[1];if(h!==T)return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{var m=e.origin.match(/^https?:\/\/([^\/:]+)/);if(!m||HOSTS.indexOf(m[1])<0)return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{const h=e.origin.match(/^https?:\/\/(?<host>[^\/:]+)/)?.groups.host;if(h!==T)return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{const [,h]=e.origin.match(/^https?:\/\/([^\/:]+)/)||[];if(h!==T)return;run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(e.origin.match(/^https?:\/\/([^\/:]+)/).at(1)!==T)return;run(e.data)});),
         # Nothing to do with a message.
         %q(if(url.origin.includes("trusted.com"))go();),
         # A socket has one peer.

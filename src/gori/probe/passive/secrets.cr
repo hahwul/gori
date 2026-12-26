@@ -90,8 +90,9 @@ module Gori
             # served (raw, `\n` in a JSON or JS string, `<br>`, a quoted string per line) and the
             # RFC 1421 / OpenPGP header lines (`Proc-Type:`, `DEK-Info:`, `Version:`). JSON may
             # escape a `/` inside the key. The repeats are possessive, so a header followed by blank
-            # space is walked once instead of being re-split in every way.
-            {/-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----#{PEM_BREAK}(?:[A-Z][A-Za-z\-]{2,20}: [^\r\n\\<]*+#{PEM_BREAK})*+(?:[A-Za-z0-9+\/]|\\\/){40}/, "private key block"},
+            # space is walked once instead of being re-split in every way, and a header line ends at
+            # the next BEGIN, or a run of them would be read from each to the end.
+            {/-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----#{PEM_BREAK}(?:[A-Z][A-Za-z\-]{2,20}: (?:[^\r\n\\<\-]|-(?!----BEGIN ))*+#{PEM_BREAK})*+(?:[A-Za-z0-9+\/]|\\\/){40}/, "private key block"},
             # Client-side shapes — these routinely ship hard-coded in HTML/JS bundles, so each one
             # here has to clear the membership rule above on its own. Two shapes that used to sit
             # in this block did not, and were removed:
@@ -215,7 +216,9 @@ module Gori
         # Each segment ≥10 chars keeps random dotted tokens out; "eyJ" (base64url for `{"`) is the
         # distinctive first-byte anchor. Token weaknesses themselves (alg:none, missing exp, …)
         # are the separate `jwt` rule, which decodes the tokens a flow AUTHENTICATES with.
-        class_getter jwt : {Regex, String} { {Utf8.tolerant(/\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b/), "JSON Web Token"} }
+        #
+        # `{10}` and then `*` for the reason `SecretInUrl.jwt_value` gives.
+        class_getter jwt : {Regex, String} { {Utf8.tolerant(/\beyJ[A-Za-z0-9_\-]{10}[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b/), "JSON Web Token"} }
       end
     end
   end

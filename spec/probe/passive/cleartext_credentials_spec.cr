@@ -329,4 +329,14 @@ describe Gori::Probe::Passive::CleartextCredentials do
       dets(store, req_content_type: "application/json", req_body: %({"forgotPassword":"clicked","password":"hunter2"})).size.should eq(1)
     end
   end
+
+  it "asks once whether a body of ten thousand pw fields is a login" do
+    with_store do |store|
+      form = "pw=abcde&" * 7_000
+      json = "{#{%("pw":"abcde",) * 5_000}\"x\":1}"
+      Time.measure { dets(store, req_body: form).should be_empty }.should be < 500.milliseconds
+      Time.measure { dets(store, req_body: json, req_content_type: "application/json").should be_empty }.should be < 500.milliseconds
+      dets(store, req_body: "id=kim&#{form}").map(&.code).should eq(["cleartext_credentials"])
+    end
+  end
 end

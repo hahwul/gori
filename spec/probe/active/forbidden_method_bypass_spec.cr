@@ -26,10 +26,11 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
       plan.params.map(&.name).should eq(["case"])
       # The case-variant flips the first letter of the method; a case-sensitive ACL misses it.
       String.new(plan.request).each_line.first.should start_with("gET /admin ")
-      # The control is the captured request (GET) unchanged; then the leg on an unknown path, twice.
+      # The control is the captured request (GET) unchanged; then the leg on an unknown path, twice,
+      # and the leg and the control two times more.
       plan.followups.map { |r| String.new(r).each_line.first }.should eq([
         "GET /admin HTTP/1.1", "gET /admin-gori-nx HTTP/1.1", "gET /admin-gori-nx HTTP/1.1",
-      ])
+      ] + ["gET /admin HTTP/1.1", "GET /admin HTTP/1.1"] * 2)
     end
   end
 
@@ -49,11 +50,18 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
     with_store do |store|
       forbidden = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403, content_type: nil)
       plan = probe.plan(forbidden).not_nil!
-      # [case(200), control(403)] → the case variant bypassed.
-      dets = probe.detections_all(plan, [fm_result("200 OK"), fm_result("403 Forbidden")], forbidden)
+      # [case(200), control(403)], an unknown path that is refused, and both again twice → the case
+      # variant bypassed.
+      pair = [fm_result("200 OK"), fm_result("403 Forbidden")]
+      unknown = [fm_result("404 Not Found"), Gori::Probe::Active::Evidence::UNSENT]
+      dets = probe.detections_all(plan, pair + unknown + pair + pair, forbidden)
       dets.size.should eq(1)
       dets.first.code.should eq("forbidden_method_bypass")
       dets.first.evidence.not_nil!.should contain("case")
+
+      # Not once more, or not both times.
+      probe.detections_all(plan, pair, forbidden).should be_empty
+      probe.detections_all(plan, pair + unknown + pair + [pair[1], pair[1]], forbidden).should be_empty
 
       # Control served too → gate simply open, not a bypass.
       probe.detections_all(plan, [fm_result("200 OK"), fm_result("200 OK")], forbidden).should be_empty
@@ -119,6 +127,80 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
       })
       hit = probe_run_only("forbidden_method_bypass", denied, origin, opts: unsafe)
       hit.map(&.evidence).should eq(["403 → 2xx via case; control still denied"])
+    end
+  end
+
+  # One backend of three lacks the rule, so any request may be served, and the next one denied.
+  it "declines a pool where one backend serves everybody" do
+    with_store do |store|
+      denied = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403, content_type: nil)
+      n = -1
+      pool = ProbeSimOrigin.new(->(req : String) {
+        return {"404 Not Found", "", "no such page"} if req.includes?("gori-nx")
+        (n += 1) % 3 == 0 ? {"200 OK", "", "<h1>Users</h1><p>alice, bob</p>"} : {"403 Forbidden", "", "denied"}
+      })
+      probe_run_only("forbidden_method_bypass", denied, pool).should be_empty
+      pool.wire.size.should eq(4) # the leg, the control, the unknown path, and the leg again: 403
+    end
+  end
+
+  # What a limiter answers says nothing about the method, and takes nothing back.
+  it "keeps a method that worked when a limiter cuts the repeats off" do
+    with_store do |store|
+      denied = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403, content_type: nil)
+      (4..7).each do |from|
+        sent = 0
+        limited = ProbeSimOrigin.new(->(req : String) {
+          return {"429 Too Many Requests", "", "slow down"} if (sent += 1) >= from
+          return {"404 Not Found", "", "no such page"} if req.includes?("gori-nx")
+          req.starts_with?("GET ") ? {"403 Forbidden", "", "denied"} : {"200 OK", "", "<h1>Users</h1><p>alice, bob</p>"}
+        })
+        probe_run_only("forbidden_method_bypass", denied, limited).size.should eq(1), "from #{from}"
+      end
+    end
+  end
+
+  # Any POST gets the shop's front page, which an unknown path asked for as the first leg does not.
+  it "asks for an unknown path with the first leg as well, whichever was served" do
+    with_store do |store|
+      unsafe = Gori::Probe::Active::Options.new(allow_unsafe: true)
+      denied = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403, content_type: nil)
+      shop = ProbeSimOrigin.new(->(req : String) {
+        return {"405 Method Not Allowed", "", "no"} if req.starts_with?("POST /admin-gori-nx")
+        req.includes?(" /admin ") && !req.starts_with?("POST ") ? {"403 Forbidden", "", "denied"} : {"200 OK", "", "<h1>Shop</h1><p>socks, kettles</p>"}
+      })
+      probe_run_only("forbidden_method_bypass", denied, shop, opts: unsafe).should be_empty
+    end
+  end
+
+  # The first one deletes the user, so a second finds nothing.
+  it "does not send a DELETE that worked again" do
+    with_store do |store|
+      unsafe = Gori::Probe::Active::Options.new(allow_unsafe: true)
+      denied = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/users/5", status: 403,
+        method: "DELETE", content_type: nil)
+      users = Set{"5"}
+      origin = ProbeSimOrigin.new(->(req : String) {
+        method, path, _ = req.split(' ', 3)
+        return {"403 Forbidden", "", "denied"} if method.in?("DELETE", "PUT", "POST")
+        users.delete(path.lchop("/users/")) ? {"200 OK", "", %({"deleted":5})} : {"404 Not Found", "", "no such user"}
+      })
+      probe_run_only("forbidden_method_bypass", denied, origin, opts: unsafe).map(&.evidence)
+        .should eq(["403 → 2xx via case; control still denied"])
+      origin.wire.count(&.starts_with?("dELETE /users/5 ")).should eq(1)
+    end
+  end
+
+  # The not-found page prints the address, which is all that tells one from the other.
+  it "takes the address out of the pages it compares" do
+    with_store do |store|
+      denied = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403, content_type: nil)
+      {->(path : String) { "<p>Nothing at #{path}</p>" }, ->(path : String) { %({"code":404,"path":"#{path}"}) }}.each do |page|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          req.starts_with?("GET ") ? {"403 Forbidden", "", "denied"} : {"200 OK", "", page.call(req.split(' ')[1])}
+        })
+        probe_run_only("forbidden_method_bypass", denied, origin).should be_empty
+      end
     end
   end
 

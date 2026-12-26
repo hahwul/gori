@@ -137,9 +137,12 @@ module Gori
           authority_reflection?(decoded_text(result), PROBE_HOST)
         end
 
+        private SLASHES = {"//", "\\/\\/", "\\u002f\\u002f"}
+
         # Does `token` appear as the AUTHORITY host of an absolute/scheme-relative URL in `text`? The
         # token must be immediately preceded by `//` (from `://host` or `//host`) and NOT be a userinfo
-        # prefix (`token@realhost`) or the start of a longer hostname (`token.evil.com`).
+        # prefix (`token@realhost`) or the start of a longer hostname (`token.evil.com`). JSON may
+        # escape the slashes, and PHP's `json_encode` does.
         # By byte offset: a char-offset `index` per hit walks from the start of a non-ASCII body,
         # and a hostile origin can echo the token thousands of times. Every byte compared is ASCII.
         private def authority_reflection?(text : String, token : String) : Bool
@@ -147,7 +150,7 @@ module Gori
           start = 0
           while pos = AsciiBytes.index(bytes, token.to_slice, start)
             start = pos + token.bytesize
-            if pos >= 2 && bytes[pos - 1] == '/'.ord && bytes[pos - 2] == '/'.ord
+            if SLASHES.any? { |s| pos >= s.bytesize && AsciiBytes.starts_with_ci?(bytes[pos - s.bytesize, s.bytesize], s.to_slice) }
               after = bytes[pos + token.bytesize]?.try(&.unsafe_chr)
               unless after == '@' || (after && (after.ascii_alphanumeric? || after == '.' || after == '-'))
                 return true
