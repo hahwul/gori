@@ -27,11 +27,11 @@ module Gori::Tui
       charge = self.class.result_bytes(result)
       projected = false
       if charge > @byte_cap
-        # Projected from HERE on, not only past the second cap: `metrics_only` already dropped
+        # Projected from HERE on, not only past the second cap: `without_bytes` already dropped
         # the request/head/body this row holds in the archive, and a row it sufficed for was
         # left unmarked — so the detail panes said "not retained" about bytes the spool has.
         projected = true
-        result = self.class.metrics_only(result)
+        result = result.without_bytes
         charge = self.class.result_bytes(result)
         if charge > @byte_cap
           result = self.class.bounded_metrics(result,
@@ -130,11 +130,6 @@ module Gori::Tui
       bytes.to_i64
     end
 
-    def self.metrics_only(result : Fuzz::Result) : Fuzz::Result
-      copy_metrics(result, result.payloads, result.error, result.extracted,
-        result.chain_error, result.grpc_message, result.extracts)
-    end
-
     # Bound every variable-width scalar as one budget. Payload prefixes have priority because
     # they identify the row; remaining error/extraction/protocol text follows in display order.
     def self.bounded_metrics(result : Fuzz::Result, budget : Int64) : Fuzz::Result
@@ -160,7 +155,8 @@ module Gori::Tui
           cut
         end
       end
-      copy_metrics(result, payloads, error, extracted, chain_error, grpc_message, extracts)
+      result.without_bytes.with_text(payloads: payloads, error: error, extracted: extracted,
+        chain_error: chain_error, grpc_message: grpc_message, extracts: extracts)
     end
 
     private def self.take_optional(value : String?, remaining : Int64) : {String?, Int64}
@@ -179,18 +175,6 @@ module Gori::Tui
       text = String.new(value.to_slice[0, value_size])
       text += String.new(OMITTED_MARKER.to_slice[0, marker_size])
       {text, 0_i64, true}
-    end
-
-    private def self.copy_metrics(result : Fuzz::Result, payloads : Array(String),
-                                  error : String?, extracted : String?, chain_error : String?,
-                                  grpc_message : String?, extracts : Array(String?)?) : Fuzz::Result
-      Fuzz::Result.new(result.index, payloads, result.position, result.status,
-        result.length, result.words, result.lines, result.duration_us, error,
-        result.matched?, result.incomplete?, extracted, nil, nil, nil,
-        result.retried?, chain_error, result.grpc_status, grpc_message,
-        result.timed_out?, result.resent_count, nil,
-        ws_close_code: result.ws_close_code, ws_frames_in: result.ws_frames_in,
-        shape: result.shape, extracts: extracts, extractors: result.extractors)
     end
   end
 end

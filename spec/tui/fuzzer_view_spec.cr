@@ -3184,3 +3184,93 @@ describe "FuzzerView#detail_step_result" do
     view.detail_step_result(-1).should eq("result 2 of 3")
   end
 end
+
+# A live run evicts its oldest rows, the one being read among them.
+describe "FuzzerView — an opened row the window lets go of" do
+  row = ->(i : Int32, body : String) {
+    Gori::Fuzz::Result.new(i.to_i64, ["p#{i}"], nil, 200, 1_i64, 1, 1, 10_i64, nil, false, false, nil,
+      head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, body: body.to_slice, request: "GET /#{i} HTTP/1.1\r\n\r\n".to_slice)
+  }
+  running = -> {
+    view = FuzzerView.new
+    view.load_request("https://h", "GET /?x=1 HTTP/1.1\r\nHost: h\r\n\r\n", false, "")
+    view.begin_run(20_000_i64)
+    5.times { |i| view.append_result(row.call(i, "body #{i}")) }
+    view.focus_pane(:results)
+    view.results_move(2)
+    view.open_detail
+    view
+  }
+
+  it "stays the one shown and acted on, in every order" do
+    [0, 1, 2].each do |sorts|
+      view = running.call
+      view.focus_pane(:results)
+      sorts.times { view.cycle_sort }
+      view.open_detail
+      opened = view.selected_result.not_nil!
+      (5...FuzzerResultWindow::ROW_CAP + 5).each { |i| view.append_result(row.call(i, "late")) }
+      view.selected_result.not_nil!.body.should eq(opened.body)
+      view.detail_plain_lines.should contain("body #{opened.index}")
+      view.result_display_truncated?(view.selected_result.not_nil!).should be_false
+      view.finish_run # a live list is redrawn four times a second
+      view.focus_pane(:results)
+      view.selected_result.not_nil!.index.should be >= 5
+    end
+  end
+
+  it "steps on to the row that took its place" do
+    view = running.call
+    (5...FuzzerResultWindow::ROW_CAP + 5).each { |i| view.append_result(row.call(i, "late")) }
+    view.detail_step_result(-1).should be_nil
+    view.detail_step_result(1).should_not be_nil
+    view.selected_result.not_nil!.index.should eq(5)
+    view.detail_step_result(1).should_not be_nil
+    view.selected_result.not_nil!.index.should eq(6)
+    view.detail_step_result(-1).should_not be_nil
+    view.selected_result.not_nil!.index.should eq(5)
+  end
+
+  # The cluster's header goes on to show another of its members.
+  it "steps from a cluster to the next one, whichever member its header shows by then" do
+    view = FuzzerView.new
+    view.load_request("https://h", "GET /?x=1 HTTP/1.1\r\nHost: h\r\n\r\n", false, "")
+    view.begin_run(20_000_i64)
+    shaped = ->(i : Int32) {
+      view.append_result(Gori::Fuzz::Result.new(i.to_i64, ["p#{i}"], nil, 200 + i % 3, 1_i64, 1, 1, 10_i64, nil, false, false, nil,
+        head: "HTTP/1.1 #{200 + i % 3} OK\r\n\r\n".to_slice, body: "b".to_slice, shape: (i % 3).to_i64))
+    }
+    30.times { |i| shaped.call(i) }
+    view.focus_pane(:results)
+    view.toggle_grouped
+    view.open_detail
+    opened = view.selected_result.not_nil!.status
+    (30...FuzzerResultWindow::ROW_CAP + 40).each { |i| shaped.call(i) }
+    view.finish_run
+    seen = [opened]
+    2.times do
+      view.detail_step_result(1).should_not be_nil
+      seen << view.selected_result.not_nil!.status
+    end
+    seen.compact.sort!.should eq([200, 201, 202])
+  end
+
+  it "keeps saying its bytes are in the archive when the window showed only its metrics" do
+    view = FuzzerView.new
+    view.load_request("https://h", "GET /?x=1 HTTP/1.1\r\nHost: h\r\n\r\n", false, "")
+    view.begin_run(20_000_i64)
+    big = Bytes.new(FuzzerResultWindow::BYTE_CAP + 1)
+    view.append_result(Gori::Fuzz::Result.new(0_i64, ["p"], nil, 200, 1_i64, 1, 1, 10_i64, nil, false, false, nil, body: big))
+    view.focus_pane(:results)
+    view.open_detail
+    (1..FuzzerResultWindow::ROW_CAP).each { |i| view.append_result(row.call(i, "late")) }
+    view.selected_result.not_nil!.index.should eq(0)
+    view.result_display_truncated?(view.selected_result.not_nil!).should be_true
+  end
+
+  it "is dropped with the run it came from" do
+    view = running.call
+    view.begin_run(1_i64)
+    view.selected_result.should be_nil
+  end
+end

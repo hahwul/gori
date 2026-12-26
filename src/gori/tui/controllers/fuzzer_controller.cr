@@ -37,6 +37,9 @@ module Gori::Tui
     # directory teardown is what actually reclaims the bytes.
     QUIESCE_DEADLINE = 2.seconds
 
+    # How much of a saved run its loader reads before it lets the screen draw.
+    LOAD_SLICE = 1_048_576_i64
+
     # Store work happens on fibers, but view/Jobs/toast mutations stay on the Runner fiber.
     # Carry view identity + generation so a completion cannot land on a later run.
     record SaveDone, view : FuzzerView, generation : Int64, job_id : Int32,
@@ -82,6 +85,8 @@ module Gori::Tui
       # worker leaves, and `end_worker` drops both references then — holding one for the
       # project's lifetime would pin that view's whole 64 MiB result window.
       @release_pending = Set(FuzzerView).new
+      # The one deadline the tabs of a batch close share (`close_marked_fuzzers`).
+      @close_deadline = nil.as(Time::Instant?)
       @closing = false
       @host.session.store.fuzz_sessions.each do |rec|
         view = new_fuzzer_view
@@ -1356,7 +1361,7 @@ module Gori::Tui
     # but only until QUIESCE_DEADLINE. False means a worker outlived it and the caller must
     # NOT treat this view as reclaimed.
     private def quiesce_view(view : FuzzerView) : Bool
-      deadline = Time.instant + QUIESCE_DEADLINE
+      deadline = @close_deadline || Time.instant + QUIESCE_DEADLINE
       while @workers[view] > 0
         return false if Time.instant >= deadline
         drain_events
@@ -1722,7 +1727,7 @@ module Gori::Tui
           # failure can leave it `saving`, so its explicit stale allowance is safe and is never
           # applied to an arbitrary history row.
           if failed = failed_run_id
-            deleted = store.delete_fuzz_run_result(failed, allow_active: true)
+            deleted = store.delete_fuzz_run_result(failed, allow_active: true, later: true)
             unless deleted.status.in?(Store::FuzzRunDeleteStatus::Deleted,
                      Store::FuzzRunDeleteStatus::NotFound)
               completions.send(SaveDone.new(view, generation, job, failed, 0_i64,
@@ -1866,18 +1871,23 @@ module Gori::Tui
       begin_worker(view)
       spawn(name: "gori-fuzz-load") do
         total = store.fuzz_result_count(id)
-        offset = {total - FuzzerResultWindow::ROW_CAP, 0_i64}.max
+        tail = store.fuzz_result_tail(id, FuzzerResultWindow::ROW_CAP, FuzzerResultWindow::BYTE_CAP)
+        offset = {total - tail, 0_i64}.max
         extractors = Fuzz::Extractor.of_run(run.extractors)
         window = FuzzerResultWindow.new
         clusters = nil.as(Fuzz::Clusters?)
-        seen = 0
+        since_yield = 0_i64
         cancelled = false
         begin
           store.each_fuzz_result_page(id, FuzzerResultWindow::ROW_CAP, offset) do |record|
             raise ResultIoCancelled.new if @closing || @cancelled_views.includes?(view)
-            window.append(Fuzz::Persistence.result(record, extractors))
-            seen += 1
-            Fiber.yield if seen % 64 == 0
+            result = Fuzz::Persistence.result(record, extractors)
+            window.append(result)
+            # A row counts for the time it takes to read as well as for its bytes.
+            since_yield += 16_384 + result.held_bytes
+            next if since_yield < LOAD_SLICE
+            since_yield = 0_i64
+            Fiber.yield
           end
           # A run the window holds whole is grouped from the window; only a larger one pays
           # the second, whole-run pass.
@@ -1906,11 +1916,8 @@ module Gori::Tui
     # more pass on the loader fiber, over the scalar projection, holding one entry per shape.
     private def aggregate_saved_clusters(store : Store, id : Int64, view : FuzzerView,
                                          extractors : Array(Fuzz::Extractor)) : Fuzz::Clusters
-      seen = 0
       Fuzz::Persistence.clusters(store, id, extractors) do
         raise ResultIoCancelled.new if @closing || @cancelled_views.includes?(view)
-        seen += 1
-        Fiber.yield if seen % 256 == 0
       end
     end
 
@@ -1920,7 +1927,7 @@ module Gori::Tui
       count = @host.session.store.fuzz_result_count(id)
       @host.confirm("DELETE FUZZ RUN", "Delete saved run ##{id} and #{count} results?",
         confirm_label: "delete", danger: true) do
-        deleted = @host.session.store.delete_fuzz_run_result(id)
+        deleted = @host.session.store.delete_fuzz_run_result(id, later: true)
         if deleted.deleted?
           @sessions.each(&.view.forget_saved_run(id)) # a run no session owns has a tab of its own
           @host.status("deleted saved fuzz run ##{id} and #{deleted.deleted_results} results")
@@ -2153,8 +2160,18 @@ module Gori::Tui
         confirm_label: "delete", danger: true) { close_named(ref) }
     end
 
+    # Every run is told to stop before the first tab is waited for, and they share one wait: one
+    # after the other, each marked tab held the screen for up to two seconds of its own.
     private def close_marked_fuzzers(refs : Array(SubtabRef)) : Nil
-      msg = close_marked_subtabs(refs)
+      resolve_subtab_refs(refs).each do |i|
+        @sessions[i].view.request_stop unless close_subtab_refusal(i)
+      end
+      @close_deadline = Time.instant + QUIESCE_DEADLINE
+      msg = begin
+        close_marked_subtabs(refs)
+      ensure
+        @close_deadline = nil
+      end
       auto_load_current_saved_run # once for the batch, not once per close
       @host.status(msg)
       @host.resolve_subtab_focus
@@ -2203,7 +2220,7 @@ module Gori::Tui
       # the operator asked to close it — but a rolled-back batch leaves the saved session on
       # disk, so it reappears on the next project open. Saying so is the difference between a
       # transient failure and one that looks like the close simply did not work.
-      orphaned = (id = tab.db_id) ? !@host.session.store.delete_fuzz_session(id) : false
+      orphaned = (id = tab.db_id) ? !@host.session.store.delete_fuzz_session(id, later: true) : false
       @sessions.delete_at(idx)
       unless orphaned
         closed_subtabs.remember(copy.label(Chrome::SUBTAB_LABEL_MAX), copy.held_bytes) { reopen_session(copy, tab.flow_id, idx) }

@@ -870,3 +870,23 @@ describe "FuzzerController#fuzz_flow with a parameter" do
     end
   end
 end
+
+describe "FuzzerController — closing marked tabs whose requests are still out" do
+  # One wait after the other held the screen for two seconds a tab.
+  it "waits for all of them at once" do
+    with_fuzzer_controller do |ctl, _session|
+      3.times do
+        ctl.fuzz_from_request("http://h", "GET /?q=§x§ HTTP/1.1\r\nHost: h\r\n\r\n", false, nil)
+        ctl.start_run_with_engine_for_spec(ctl.current_view.not_nil!,
+          detach_spec_engine(8, 2, FuzzerController::QUIESCE_DEADLINE + 500.milliseconds), 8_i64)
+      end
+      sleep 20.milliseconds
+      3.times { |i| ctl.toggle_subtab_mark(i) }
+      started = Time.instant
+      ctl.request_close
+      (Time.instant - started).should be < FuzzerController::QUIESCE_DEADLINE * 1.5
+      ctl.subtab_labels.should be_empty
+      ctl.stop_all
+    end
+  end
+end
