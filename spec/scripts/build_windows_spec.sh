@@ -18,6 +18,10 @@ if command -v pwsh >/dev/null; then
   # Check simultaneous residency separately from the per-process peaks.
   # Process names and working sets on a Linux host vary across images.
   cat >"$tmp/workers.ps1" <<'PS'
+# Exercise the hosted guard in this disposable shell. A finished worker
+# can still have a peak reading, but no handle for the Win32 call.
+Set-Variable -Scope Local -Name IsWindows -Value $true -Force
+$env:RUNNER_ENVIRONMENT = 'github-hosted'
 function Get-Process {
     param([string[]] $Name)
     if ('crystal' -notin $Name -or 'gori-crystal' -notin $Name) { throw "Missing compiler" }
@@ -29,12 +33,20 @@ function Get-Process {
             PrivateMemorySize64 = $size + 2KB
         }
     }
+    [pscustomobject]@{
+        Id = 42
+        StartTime = [DateTime]::Now
+        PeakWorkingSet64 = 512MB
+        WorkingSet64 = 0
+        PrivateMemorySize64 = 0
+        Handle = $null
+    }
 }
 & ./.github/actions/setup-windows/measure.ps1 $args[0] -c 'sleep 1'
 exit $LASTEXITCODE
 PS
   pwsh -NoProfile -File "$tmp/workers.ps1" "$BASH" 2>"$tmp/metrics" || { cat "$tmp/metrics"; exit 1; }
-  diff -u <(printf 'Windows compiler: %s\n' 'peak working set 5 KiB' \
+  diff -u <(printf 'Windows compiler: %s\n' 'peak working set 524288 KiB' \
     'sampled private bytes 6 KiB' 'sampled combined working set 7 KiB') "$tmp/metrics"
 fi
 

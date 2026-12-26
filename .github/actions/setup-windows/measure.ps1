@@ -32,19 +32,24 @@ $seen = @{}
 while (!$build.WaitForExit(500)) {
     $combined = 0L
     foreach ($compiler in Get-Process -Name crystal,gori-crystal -ErrorAction SilentlyContinue) {
-        if ($compiler.StartTime -lt $build.StartTime) { continue }
+        $started = $compiler.StartTime
+        if ($null -eq $started -or $started -lt $build.StartTime) { continue }
         $combined += $compiler.WorkingSet64
         $bytes = $compiler.PeakWorkingSet64
         if ($bytes -gt $peak) { $peak = $bytes }
         $allocated = $compiler.PrivateMemorySize64
         if ($allocated -gt $privatePeak) { $privatePeak = $allocated }
         # Exclude short toolchain probes and leave room below 4.5 GiB.
-        if ($hosted -and $bytes -ge 512MB -and !$seen[$compiler.Id]) {
-            $seen[$compiler.Id] = $true
-            if (![CompilerMemory]::SetProcessWorkingSetSizeEx(
-                $compiler.Handle, 1MB, 4352MB, [CompilerMemory]::HardMaxEnable)) {
-                Write-Warning "Could not limit compiler working set (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
-            }
+        if (!$hosted -or $bytes -lt 512MB -or $seen[$compiler.Id] -eq $started) { continue }
+        # A worker can finish after enumeration. Read the handle once and
+        # distinguish a later compiler that happens to reuse the same PID.
+        $handle = $compiler.Handle
+        if ($null -eq $handle -or $handle -eq [IntPtr]::Zero -or $compiler.HasExited) { continue }
+        $seen[$compiler.Id] = $started
+        if (![CompilerMemory]::SetProcessWorkingSetSizeEx(
+            $handle, 1MB, 4352MB, [CompilerMemory]::HardMaxEnable)) {
+            $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            if (!$compiler.HasExited) { Write-Warning "Could not limit compiler working set (Win32 error $code)" }
         }
     }
     if ($combined -gt $combinedPeak) { $combinedPeak = $combined }
