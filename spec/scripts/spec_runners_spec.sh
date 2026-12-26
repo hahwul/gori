@@ -631,7 +631,7 @@ if BUILD_FAIL=1 scripts/run_specs.sh ci "${many[@]:0:21}"; then exit 1; fi
 diff -u - steps <<'EXPECTED'
 build
 run
-driver 129 8 22
+driver 129 10 22
 run
 run
 driver 23 8 unchanged
@@ -853,15 +853,15 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   done
   diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
 
-  # Both platforms schedule the controllers first. The regular batch
-  # overtakes the dense UI batch only on Windows.
+  # A minute-long file puts the regular batch ahead of both UI builds
+  # on Windows. On Linux it still follows the controllers and dense UI.
   (
     mkdir -p costs/scripts
     cp -R spec plan costs/
     cp scripts/spec_{shard.sh,weights.tsv} costs/scripts/
     cd costs
     touch spec/app_spec.cr
-    printf 'spec/app_spec.cr\t0\t36\t36\nspec/tui/000_spec.cr\t0\t14\t14\n' >> scripts/spec_weights.tsv
+    printf 'spec/app_spec.cr\t0\t60\t60\nspec/tui/000_spec.cr\t0\t14\t14\n' >> scripts/spec_weights.tsv
     for i in 0 1 2; do
       scripts/spec_shard.sh "$i" 4 > "linux-$i"
       scripts/spec_shard.sh --windows "$i" 4 > "windows-$i"
@@ -869,9 +869,9 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
     diff -u <(awk -F '\t' '$1 == 1 { print $2 }' plan) linux-0
     diff -u <(awk -F '\t' '$1 == 0 { print $2 }' plan) linux-1
     diff -u <(echo spec/app_spec.cr) linux-2
-    diff -u linux-0 windows-0
+    diff -u linux-0 windows-1
     diff -u linux-1 windows-2
-    diff -u linux-2 windows-1
+    diff -u linux-2 windows-0
   )
 
   # Use at most four extra controller slots to avoid another UI build.

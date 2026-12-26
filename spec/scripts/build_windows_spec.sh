@@ -166,6 +166,7 @@ set -eu
 if [[ $3 == */spec.exe ]]; then
   case $(grep -c '^require ' "$4") in
     33) [[ $2 == 16 && $GC_FREE_SPACE_DIVISOR == 12 ]] ;;
+    129) [[ $2 == 22 && $GC_FREE_SPACE_DIVISOR == 8 ]] ;;
     25|108)
       if [[ $RUNNER_ENVIRONMENT == github-hosted ]]; then
         [[ $2 == 22 && $GC_FREE_SPACE_DIVISOR == 8 ]]
@@ -197,6 +198,10 @@ for runner in github-hosted self-hosted; do
   RUNNER_ENVIRONMENT=$runner bash "$script" --specs ui
   diff -u <(printf 'check\nshards\nspecs\nrun\ncheck\nshards\nspecs\nrun\n') steps
 done
+touch ui/{109..129}_spec.cr
+: >steps
+bash "$script" --specs ui
+diff -u <(printf 'check\nshards\nspecs\nrun\n') steps
 : >steps
 bash "$script" dummy.cr bin/dummy.exe --release
 GORI_SPEC_COMPILER=0 bash "$script" --specs shard 0 1

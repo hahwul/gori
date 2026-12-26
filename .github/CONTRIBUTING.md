@@ -143,10 +143,11 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 24–28 (reserved for controllers) | 20 | 30 |
 | 29–88 | 12 | 16 |
 | 89–128 | 20 | 30 |
-| 129 or more | 8 | 22 |
+| 129 or more | 10 | 22 |
 
-On GitHub-hosted Windows runners the native compiler uses the 129+ settings
-for the 24–28 and 89–128 ranges as well. These runners separately cap the
+The native Windows compiler uses 8 for inference and 22 for code generation
+above 128 files. GitHub-hosted Windows runners use those settings for
+the 24–28 and 89–128 ranges as well. These runners separately cap the
 compiler working set at 4.25 GiB. The logged private bytes can exceed this
 limit. The native Windows smoke build uses 8 for inference and 12 for
 code generation.
@@ -202,7 +203,7 @@ The planner assigns whole batches to runners. Its fixed estimate for a
 shared application build is 90 seconds on Linux and 100 on Windows.
 For TUI integration batches above 88 files it uses 140 seconds on Linux
 and 115 on Windows. A reserved controller batch costs 160 seconds
-on Linux and 165 on Windows. Isolated batches skip this charge.
+on Linux and 155 on Windows. Isolated batches skip this charge.
 The planner adds one second per 64 KiB of weighted
 source and the recorded example times. TUI and mixed batches count
 bytes twice. Linux and Windows use separate timings to assign the same batches

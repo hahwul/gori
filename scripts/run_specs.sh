@@ -49,6 +49,8 @@ compile_specs() (
     # An explicit user setting applies to the whole build.
     if [[ -z ${GC_FREE_SPACE_DIVISOR:-} ]]; then
       if (( count > 128 )); then
+        # Full application batches need headroom before LLVM starts.
+        if [[ $mode != windows ]]; then divisor=10; fi
         driver_flags=(--codegen-gc 22)
       elif (( count > 88 || (count >= 24 && count <= 28) )); then
         # Dense UI builds can retain as much memory as the controllers.
