@@ -1,0 +1,1031 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script>
+    /* Set the color theme before first paint to avoid a flash. Default: dark. */
+    (function () {
+      document.documentElement.classList.add("has-js");
+      try {
+        var t = localStorage.getItem("gori-theme");
+        document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Replay a captured request under several identities and diff the verdicts to find broken access control.">
+  
+  <title>Authorization Testing - gori</title>
+  <link rel="icon" type="image/png" href="https://gori.hahwul.com/icons/favicon-96x96.png" sizes="96x96" />
+  <link rel="icon" type="image/svg+xml" href="https://gori.hahwul.com/icons/favicon.svg" />
+  <link rel="shortcut icon" href="https://gori.hahwul.com/icons/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="180x180" href="https://gori.hahwul.com/icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-title" content="Gori" />
+  <link rel="manifest" href="https://gori.hahwul.com/icons/site.webmanifest" />
+  <meta property="og:title" content="Authorization Testing">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://gori.hahwul.com/guide/authorize/">
+  <meta property="og:description" content="Replay a captured request under several identities and diff the verdicts to find broken access control.">
+  <meta property="og:image" content="https://gori.hahwul.com/og-images/guide-authorize.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Authorization Testing">
+  <meta name="twitter:description" content="Replay a captured request under several identities and diff the verdicts to find broken access control.">
+  <meta name="twitter:image" content="https://gori.hahwul.com/og-images/guide-authorize.png">
+  <meta property="og:site_name" content="gori">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="ko_KR">
+  
+  <link rel="canonical" href="https://gori.hahwul.com/guide/authorize/">
+  
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Authorization Testing","url":"https://gori.hahwul.com/guide/authorize/","description":"Replay a captured request under several identities and diff the verdicts to find broken access control.","image":"https://gori.hahwul.com/og-images/guide-authorize.png"}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"gori","item":"https://gori.hahwul.com/"},{"@type":"ListItem","position":2,"name":"HTTP Proxy and Web Security Guides","item":"https://gori.hahwul.com/guide/"},{"@type":"ListItem","position":3,"name":"Authorization Testing"}]}</script>
+  <link rel="alternate" hreflang="en" href="https://gori.hahwul.com/guide/authorize/">
+<link rel="alternate" hreflang="ko" href="https://gori.hahwul.com/ko/guide/authorize/">
+<link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/guide/authorize/">
+  <link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/guide/authorize/">
+  
+  
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/style.css">
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/docs.css">
+  
+  
+  
+  
+  
+  
+  
+</head>
+<body class="is-doc" data-section="guide" data-table-scroll="Scroll sideways for more columns">
+  <a class="skip-link" href="#main">Skip to content</a>
+<header class="docs-header">
+  <a href="https://gori.hahwul.com/" class="logo" aria-label="gori home">
+    <span class="logo-mark" aria-hidden="true" style="--logo-src: url('https://gori.hahwul.com/images/gori.png')" title="Right-click to download logo"></span>
+    <span class="logo-word" aria-hidden="true">𝓰𝓸𝓻𝓲</span>
+  </a>
+
+  <nav class="top-nav" aria-label="Primary">
+    <a href="https://gori.hahwul.com/getting-started/">Start</a>
+    <a href="https://gori.hahwul.com/playbooks/">Playbooks</a>
+    <a href="https://gori.hahwul.com/guide/" class="active" aria-current="true">Guide</a>
+    <a href="https://gori.hahwul.com/reference/">Reference</a>
+    <a href="https://gori.hahwul.com/themes/">Themes</a>
+  </nav>
+
+  
+  <details class="nav-compact">
+    <summary class="nav-compact-trigger" aria-label="Primary">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </summary>
+    <div class="nav-compact-panel" role="navigation" aria-label="Primary">
+      <a href="https://gori.hahwul.com/getting-started/">Start</a>
+      <a href="https://gori.hahwul.com/playbooks/">Playbooks</a>
+      <a href="https://gori.hahwul.com/guide/" class="active" aria-current="true">Guide</a>
+      <a href="https://gori.hahwul.com/reference/">Reference</a>
+      <a href="https://gori.hahwul.com/themes/">Themes</a>
+      <a href="https://gori.hahwul.com/getting-started/installation/">Install</a>
+    </div>
+  </details>
+
+  
+  <div class="header-right">
+    <button class="search-trigger" onclick="openSearch()" aria-label="Search documentation" title="Search documentation (&#8984;K)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+      <span>Search docs</span><kbd aria-hidden="true">⌘K</kbd>
+    </button>
+    
+    
+    <nav class="lang-switch" aria-label="Language">
+      
+      <a href="https://gori.hahwul.com/guide/authorize/" hreflang="en" lang="en" aria-label="EN: English" title="English" class="is-current" aria-current="true">EN</a>
+      
+      <a href="https://gori.hahwul.com/ko/guide/authorize/" hreflang="ko" lang="ko" aria-label="KO: 한국어" title="한국어">KO</a>
+      
+    </nav>
+    
+    <a class="github-link" href="https://github.com/hahwul/gori" target="_blank" rel="noopener noreferrer" aria-label="View on GitHub" title="View on GitHub">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.37.5 0 5.87 0 12.5c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.8 5.62-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.9-.01 3.29 0 .32.22.7.83.58C20.57 22.29 24 17.79 24 12.5 24 5.87 18.63.5 12 .5z"/></svg>
+    </a>
+    <button id="themeToggle" class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4.2"/>
+        <path d="M12 2v2.2M12 19.8V22M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2 12h2.2M19.8 12H22M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<div class="logo-menu" id="logo-menu" hidden role="menu" aria-label="Download logo">
+  <div class="logo-menu-sep" aria-hidden="true">PNG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.png" download="gori-logo.png">Mark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.png" download="gori-logo-dark.png">Dark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.png" download="gori-logo-color.png">Color</a>
+  <div class="logo-menu-sep" aria-hidden="true">WebP</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.webp" download="gori-logo.webp">Mark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.webp" download="gori-logo-dark.webp">Dark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.webp" download="gori-logo-color.webp">Color</a>
+  <div class="logo-menu-sep" aria-hidden="true">SVG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.svg" download="gori-logo.svg">Mark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.svg" download="gori-logo-dark.svg">Dark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.svg" download="gori-logo-color.svg">Color</a>
+  <div class="logo-menu-sep logo-menu-sep--rule" aria-hidden="true"></div>
+  <button type="button" role="menuitem" id="copy-logo-url" data-logo-url="https://gori.hahwul.com/images/gori.svg" data-label="Copy SVG URL" data-copied="Copied">Copy SVG URL</button>
+  <a role="menuitem" href="https://gori.hahwul.com/reference/brand/">Brand kit →</a>
+</div>
+<dialog aria-label="Search documentation" class="search-overlay" id="searchOverlay" onclick="if(event.target===this)closeSearch()">
+  <div class="search-modal">
+    <div class="search-input-wrap">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"></circle>
+        <path d="m21 21-4.3-4.3"></path>
+      </svg>
+      <input type="search" autofocus id="searchInput" aria-label="Search" placeholder="Search the docs…" autocomplete="off" spellcheck="false">
+      <button type="button" class="search-esc" aria-label="close" onclick="closeSearch()">ESC</button>
+    </div>
+    <div class="search-results" id="searchResults"
+      data-index="https://gori.hahwul.com/search/en.json"
+      data-guide="Guide"
+      data-getting-started="Start"
+      data-reference="Reference"
+      data-playbooks="Playbooks"
+      data-empty="No results for “{query}”"></div>
+    <div class="search-no-results" id="searchError" role="alert" hidden>
+      Could not load the search index. <button type="button">Try again</button>
+    </div>
+    <div class="search-hint" hidden>
+      <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+      <span><kbd>Enter</kbd> open</span>
+      <span><kbd>ESC</kbd> close</span>
+    </div>
+  </div>
+</dialog>
+
+
+<div class="docs-container">
+  <aside class="docs-sidebar">
+  <details class="docs-navigation" open>
+    <summary class="docs-navigation-toggle">Browse documentation</summary>
+
+    
+    
+    <nav class="manual-nav" aria-label="Documentation">
+      
+      <details class="nav-section">
+        <summary>Start</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/getting-started/">Overview</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/installation/">Install gori</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/quick-start/">gori Quick Start</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/ai-setup/">gori MCP and AI Agent Setup</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/configuration/">Configure gori and Its Root CA</a></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <details class="nav-section" open>
+        <summary>Guide</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/guide/">Overview</a></li>
+          
+          
+          
+          
+          <li><details class="nav-group">
+            <summary>Core</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/space-menu-and-palette/">Space Menu &amp; Palette</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/proxy/">Proxy &amp; History</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/repeater-and-fuzzer/">Repeater &amp; Fuzzer</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/scanning/">Web Security Scanning and Issues</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group" open>
+            <summary>Workbenches</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/decoder/">Decoder: Encode, Decode, and Hash</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/jwt/">JWT Security Testing</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/cookie/">Session Cookie Security</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/sequencer/">Token Randomness Testing</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/oast/">OAST for Blind Vulnerabilities</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/steps/">Testing Multi-Step Flows</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/authorize/" class="active" aria-current="page">Authorization Testing</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>Automation</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/scripting/">CLI Scripting with gori run</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/mcp/">MCP Server</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>Customize</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/settings/">TUI Settings</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/themes/">TUI Themes</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/hotkeys/">Keyboard Shortcuts</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/statusline/">Custom TUI Statusline</a></li>
+          </ul></details></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <details class="nav-section">
+        <summary>Reference</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/reference/">Overview</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/capabilities/">Capability Matrix</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/platform-support/">Platform Support</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/cli/">CLI Reference</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/config/">Configuration Reference</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/query-language/">gori Query Language</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/probe-rules/">Probe Scan Rules</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/brand/">Brand Kit</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/miss-ring/">Miss Ring</a></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <a class="book-promo" href="https://gori.hahwul.com/playbooks/">
+        <span>The gori field guide</span>
+        <strong>Playbooks →</strong>
+      </a>
+      
+    </nav>
+    
+  </details>
+</aside>
+  <main id="main" class="docs-main">
+    <nav class="document-path" aria-label="You are here">
+      <a href="https://gori.hahwul.com/">gori</a>
+      <span aria-hidden="true">/</span><a href="https://gori.hahwul.com/guide/">HTTP Proxy and Web Security Guides</a>
+      <span aria-hidden="true">/</span><span>Workbenches</span>
+    </nav>
+    <header class="document-heading">
+      <p class="doc-kicker">Guide</p>
+      <h1>Authorization Testing</h1>
+    </header>
+    <div class="toc-placeholder" aria-hidden="true"></div>
+    <article class="document-body"><p>Most access-control bugs are invisible from one session. When you are logged in as an admin, <code>/admin/users</code> returns the list and looks correct, but that does not show what an anonymous client, a read-only user or another tenant gets. <strong>Authorize</strong> takes a request you already captured, replays it under several identities, and compares each response against a baseline. An identity that is served what the baseline was served is a likely authorization bypass. It is gori's counterpart to Burp's Autorize / Auth Analyzer and to AuthMatrix.</p>
+<p>The <strong>Authorize</strong> tab is off the bar by default. Press <strong><code>0</code></strong> and type &quot;auth&quot;, use the command palette (<code>Ctrl-P</code> → <strong>Go to Authorize</strong>), or give it one of the nine slots in Settings (<code>Ctrl-,</code>) → <strong>Appearance</strong> → <strong>Tabs</strong>.</p>
+<h2 id="what-an-identity-is">What an Identity Is</h2>
+<p>An identity is a <strong>session slot</strong>: a name, a static header overlay applied to the captured request before it is replayed, and the extract rules whose bound values belong to it. gori uses the same slots everywhere. The Authorize tab replays under every slot, and a Repeater or Fuzzer send goes out as the one that is active (see <a href="#session-slots-one-list-two-readers">Session slots</a> below).</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>set</strong></td>
+<td>Upsert a header: replace the value of every header of that name (case-insensitive, original casing kept), or append it when absent</td>
+</tr>
+<tr>
+<td><strong>remove</strong></td>
+<td>Drop every header of that name</td>
+</tr>
+</tbody>
+</table>
+<p>An &quot;anonymous&quot; identity removes <code>Cookie</code> and <code>Authorization</code>. An &quot;admin&quot; or &quot;low-priv&quot; identity sets them to another session's values. An API identity sets <code>X-Api-Key</code>. The overlay touches header lines only. The request line, the body, and <code>Content-Length</code> do not change, so you compare the same request under different credentials.</p>
+<p>Press <code>i</code> on the tab to open the identities card. A fresh project starts with two: <strong>as-captured</strong> (no overlay) and <strong>anonymous</strong> (drops <code>Cookie</code> and <code>Authorization</code>).</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>In the identities card</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>↑</code> / <code>↓</code></td>
+<td>Pick an identity</td>
+</tr>
+<tr>
+<td><code>a</code></td>
+<td>Add</td>
+</tr>
+<tr>
+<td><code>e</code> / <code>↵</code></td>
+<td>Edit</td>
+</tr>
+<tr>
+<td><code>d</code></td>
+<td>Delete</td>
+</tr>
+<tr>
+<td><code>b</code></td>
+<td>Make this one the baseline</td>
+</tr>
+<tr>
+<td><code>esc</code></td>
+<td>Close</td>
+</tr>
+</tbody>
+</table>
+<p>The add / edit form has four fields: a <strong>name</strong> (unique and compared case-insensitively, with a duplicate refused on all three surfaces), the headers to <strong>remove</strong> (<code>drop headers:</code>, comma-separated names, without values), the headers to <strong>set</strong> (one <code>Name: value</code> per line), and <strong>refresh before</strong> (<code>off</code>, <code>jwt-exp</code> or <code>ttl=10m</code>; see <a href="#refreshing-a-slot">Refreshing a slot</a>). The slot's refresh steps are listed read-only on the line above it. <code>⇥</code> moves between fields, <code>↵</code> saves (inside the set-headers editor it inserts a newline). A header line whose name is not a valid token, or whose value carries a CR or LF, is refused, and the error names the line.</p>
+<p>Identities are saved with the project, so <code>gori run authorize</code> and the MCP tools default to the same set you configured here. The list shows header names only, so a session cookie is not shown on screen. The form shows values.</p>
+<p>Changing the identity set marks every result already on screen as pending again, since those verdicts were produced under the old set.</p>
+<h2 id="session-slots-one-list-two-readers">Session Slots: One List, Two Readers</h2>
+<p>This tab sends one request as every slot and compares the answers. Every other send path uses one slot. Pick it, and every request from then on goes out as that slot.</p>
+<p>Picking the active slot and editing the list are separate actions:</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Pick the active slot</th>
+<th>Edit the list</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TUI</td>
+<td><code>Ctrl-P</code> → <strong>Session slot</strong>, or click the <code>session:NAME</code> chip</td>
+<td><code>i</code> on this tab</td>
+</tr>
+<tr>
+<td><code>gori run</code></td>
+<td><code>--slot NAME</code> on the sending command</td>
+<td><code>gori run session list | show | add | from-flow | from-request | edit | rm | baseline | refresh</code></td>
+</tr>
+<tr>
+<td>MCP</td>
+<td><code>set_active_session_slot</code></td>
+<td><code>list_session_slots</code>, <code>create_session_slot</code>, <code>update_session_slot</code>, <code>delete_session_slot</code></td>
+</tr>
+</tbody>
+</table>
+<p>The active slot changes two things on <code>send_request</code>, a Repeater or Fuzzer send, and an intercept forward:</p>
+<ul>
+<li>Its <strong>header overlay</strong> is applied to the final wire bytes after <code>$BIND.NAME</code> substitution, to header lines only, so <code>Content-Length</code> does not change and the body is byte-exact.</li>
+<li><code>$BIND.NAME</code> resolves against its binding table. An extract rule a slot claims writes that slot's table, and a rule no slot claims writes the global table. <code>Authorization: Bearer $BIND.SESSION</code> then means admin's token on the <code>admin</code> slot and the low-priv user's on <code>low-priv</code>, from one saved string.</li>
+</ul>
+<p>A slot header resolves <code>$BIND.NAME</code> and <code>$GEN.NAME</code> only. An <code>$ENV.KEY</code> in one goes out as typed, and <code>gori run session add</code>/<code>edit</code> and MCP's slot writes warn when a header names one. Write the value instead.</p>
+<p>There are three things the active slot does not do:</p>
+<ul>
+<li><strong>It does not apply to an Authorize run.</strong> This tab supplies each identity itself, once per send, so a run ignores whichever slot is active. Otherwise the active slot's <code>Cookie</code> would overwrite every identity, including the one that removes it, and every queued row would report a bypass that does not exist. The second point above still applies: each identity's <code>$BIND.NAME</code> resolves from that identity's binding table as its overlay goes on, so <code>Cookie: session=$BIND.SESSION</code> on both <code>admin</code> and <code>low-priv</code> sends two different sessions.</li>
+<li><strong>It is never persisted.</strong> Reopening a project, or a new <code>gori mcp</code> connection, starts as-captured. A slot's values are memory-only, so a restored &quot;admin is active&quot; would send an overlay whose <code>$BIND.SESSION</code> is literal and get a <code>401</code> with no visible cause.</li>
+<li><strong><code>as-captured</code> is the baseline in both senses.</strong> With no slot active no byte changes, so projects and playbooks written before slots existed behave as they did.</li>
+</ul>
+<p>There is no cookie jar here. A slot carries the headers you wrote and the values gori observed. <code>--bind-from</code> replays one flow you named to fill them, and a slot's refresh steps replay the Repeater sessions you put in its list.</p>
+<h2 id="refreshing-a-slot">Refreshing a Slot</h2>
+<p>A slot is a snapshot, so a long run can outlive its token. Give the slot <strong>refresh steps</strong>, the Repeater sessions that log in, in order (for example <code>csrf-fetch → login</code>), and the slot re-authenticates itself. Each step's response goes through the slot's extract rules, which rebind it. A step resolves the slot's own <code>$BIND.NAME</code> values and carries no slot header overlay, so the login never sends the stale credential it is replacing. A login that asks for a one-time code carries <a href="/guide/repeater-and-fuzzer/#environment-variables"><code>$GEN.TOTP</code></a>, which mints a fresh code on every refresh.</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Add a step</th>
+<th>Refresh now</th>
+<th>Policy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TUI</td>
+<td>In the Repeater, <code>Ctrl-P</code> → <strong>Use as refresh for slot…</strong> on the login sub-tab</td>
+<td><code>Ctrl-R</code> on the row in the session slot picker</td>
+<td>the <strong>refresh before</strong> field of the identity form (<code>i</code> on this tab)</td>
+</tr>
+<tr>
+<td><code>gori run</code></td>
+<td><code>session edit NAME --refresh 12,14</code></td>
+<td><code>session refresh NAME</code></td>
+<td><code>--refresh-before</code></td>
+</tr>
+<tr>
+<td>MCP</td>
+<td><code>update_session_slot{refresh}</code></td>
+<td><code>refresh_session_slot</code></td>
+<td>none: only <code>off</code></td>
+</tr>
+</tbody>
+</table>
+<p>A <strong>refresh before</strong> policy runs the refresh automatically before a send that goes out as the slot: <code>jwt-exp</code> when a JWT bound in the slot is within 30 s of its <code>exp</code>, or <code>ttl=10m</code> when that long has passed since the last successful refresh (or, before one, since the slot's oldest binding). A refresh that leaves the JWT still about to expire counts as a failure. It applies to every identity an Authorize run sends as, not only to the active slot. It acts before a send and never reads a response. A <code>401</code> in this tab is a verdict and does not trigger a login and retry.</p>
+<p>Only the operator arms a policy. An automatic refresh in the TUI sends the steps with the slot's live credentials and skips the up-front scope check. An agent over <code>gori mcp</code> can therefore set <code>refresh_before</code> only to <code>off</code>, and when it changes the steps of an armed slot (its <code>refresh</code> list, or the request or target of one of its Repeater sessions) the policy turns off and the reply says so. It can still run the steps by hand with <code>refresh_session_slot</code>, which is gated like any agent send.</p>
+<p>Each refresh step lands in History with source <code>refresh</code> (<code>src:refresh</code>, SRC <code>RFRSH</code>), each refresh writes one event, and the <code>session:NAME</code> chip shows <code>⟳</code> while one runs and <code>!</code> after one failed. A failure also raises a notification and leaves the send going out with the value it had. A failed automatic refresh waits 30 s before it tries again, and after 3 failures in a row it switches off until a manual refresh succeeds. A step whose Repeater session was deleted stays in the list as <code>(deleted)</code> and refuses to run. Values stay per process. A refresh in the TUI does not update a running <code>gori mcp</code>.</p>
+<h2 id="the-baseline">The Baseline</h2>
+<p>Exactly one identity in a run is the <strong>baseline</strong>, the response every other identity is judged against. Unless an identity claims it (<code>b</code> in the card, <code>&quot;baseline&quot;:true</code> in JSON), the request as captured is the baseline. It goes out with its original session. Saving a slot never makes it the baseline: if the capture was made as <code>admin</code> and you also saved an <code>admin</code> slot, mark that slot, or its answer matches the capture and reads as a bypass.</p>
+<p>A run needs at least one identity besides the baseline, and all three surfaces refuse one that does not have it. With a single identity, the run would only compare the baseline against itself.</p>
+<h2 id="the-loop">The Loop</h2>
+<ol>
+<li>In <strong>History</strong>, select the flows worth testing and <code>Space</code> <code>&gt;</code> <code>a</code> (<strong>Send flow to…</strong> → <strong>Send to Authorize</strong>). From <strong>Sitemap</strong>, the same verb queues the selected endpoint's captured flow.</li>
+<li>On the <strong>Authorize</strong> tab, press <code>i</code> and set up the identities you want to compare.</li>
+<li><code>Ctrl-R</code> replays every queued request that has no result yet, <code>⇧R</code> re-runs everything, and <code>t</code> runs the request under the cursor.</li>
+<li>Read the table. The top pane is one row per request with an aggregate verdict. <code>⇥</code> drills into the selected request's identities in the bottom pane.</li>
+<li>Press <code>Enter</code> to <a href="#reading-one-result">open the selected result</a> and read the response in full.</li>
+</ol>
+<p>A run replays up to four requests at once. The identities of one request still go out one after another, baseline first, and results arrive in the order you queued them. An unsafe method runs on its own, after everything before it. If one of the identities is a session slot that refreshes itself, requests go out one at a time.</p>
+<p>Connections are reused from request to request, but never between identities. Connection-oriented authentication (NTLM, Negotiate, common on internal engagements) authenticates the connection, not the message, so on a shared socket an identity that dropped <code>Cookie</code> would still be served the baseline's content, and the run would report a bypass that does not exist. A request that signs in that way always gets a new connection.</p>
+<p>When the server says to slow down (a <code>429</code>, or a <code>503</code> with <code>Retry-After</code>), all requests to that host wait as long as it asks, 30 seconds at most, and the refused one is sent again, up to twice. An unsafe method is not sent again. gori stops waiting when three waits in a row did not help, or six for one identity or one page. When five different pages in a row get no answer at all, the host is taken for down: for the next minute its requests read <code>error</code> without being sent. <code>Ctrl-R</code> on the tab runs those again.</p>
+<p><code>Ctrl-X</code> stops. The stop is polled between requests and between identities, so it takes effect at the next send. A request cut short mid-identity yields no verdict, so a partial set of trials never reads as &quot;enforced&quot;. With <a href="#passive-replay">passive replay</a> on, a stop also pauses passive replay until your next <code>Ctrl-R</code>, or until you switch passive off and on with <code>p</code>.</p>
+<p>The queue and its results are not saved with the project. Quitting or leaving the project asks first while a run has flagged a request. Filing an issue from a result saves the two exchanges it is about.</p>
+<h2 id="reading-one-result">Reading One Result</h2>
+<p><code>Enter</code> opens the selected identity's result over the tab. The identities stay on top, and the text below is the message as it was sent or received.</p>
+<ul>
+<li><code>←</code> / <code>→</code> switch between <strong>REQUEST</strong> and <strong>RESPONSE</strong>.</li>
+<li><code>⇥</code> moves to the next identity and keeps the pane and the line you are reading, so you can check the same field in each answer.</li>
+<li><code>Ctrl-F</code> finds text. <code>⇧</code> with the arrow keys selects, and <code>y</code> copies the selection, or the whole message when nothing is selected.</li>
+<li><code>Esc</code> goes back to the list.</li>
+</ul>
+<p>These actions work on the selected identity, from the list and from an open result:</p>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Space</code> <code>&gt;</code> <code>r</code> <strong>Send to Repeater</strong></td>
+<td>Opens the request that identity sent in a new Repeater tab</td>
+</tr>
+<tr>
+<td><code>Space</code> <code>&gt;</code> <code>f</code> <strong>Send to Fuzzer</strong></td>
+<td>Opens it in the Fuzzer</td>
+</tr>
+<tr>
+<td><code>Space</code> <code>&gt;</code> <code>c</code> <strong>Send to Comparer</strong></td>
+<td>Compares two responses: the baseline&#39;s as A, this identity&#39;s as B</td>
+</tr>
+<tr>
+<td><code>⇧F</code> <strong>Add issue</strong></td>
+<td>Opens the issue form with the title, host and notes filled in</td>
+</tr>
+</tbody>
+</table>
+<p>When you save the issue, gori writes the baseline's exchange and this identity's to History and links both to the issue. They show <code>AUTHZ</code> in the <strong>SRC</strong> column. History's default <a href="/guide/proxy/#views">view</a> does not list them, so press <code>v</code> and pick <strong>All</strong> before you filter by <code>src:authorize</code>. If you cancel the form, nothing is written. An identity whose request was not sent has nothing to file.</p>
+<p>The request carries the identity's own headers. If a <a href="#session-slots-one-list-two-readers">session slot</a> is active, a send from the Repeater or the Fuzzer puts that slot's headers on top, and the status line says so when you open it there.</p>
+<h2 id="reading-a-verdict">Reading a Verdict</h2>
+<p>Each identity's status and body are compared with the baseline's. Bodies are decoded (gzip / deflate / br / chunked) first.</p>
+<table>
+<thead>
+<tr>
+<th>Verdict</th>
+<th>Means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>baseline</code></td>
+<td>This row <em>is</em> the baseline</td>
+</tr>
+<tr>
+<td><code>different</code></td>
+<td>A different status <strong>class</strong> (2xx vs 4xx vs 3xx) where this identity did not gain a 2xx, the clearest sign access control engaged. Or two redirects to a different destination, or a <code>200</code> that <a href="#refused-at-200">turns the identity away</a></td>
+</tr>
+<tr>
+<td><code>same</code></td>
+<td>Same status class, and the decoded body is identical, byte for byte, or differs only in values that change on every request. Or two redirects to the same place</td>
+</tr>
+<tr>
+<td><code>review</code></td>
+<td>Same status class, another body. When the two are similar, the row says how many values differ. Or this identity got a 2xx the baseline did not (<code>403 → 200</code>, <code>304 → 200</code>); or the answer <a href="#answers-that-decide-nothing">decides nothing</a>; or the baseline itself was not served, so there was nothing to anchor against</td>
+</tr>
+<tr>
+<td><code>error</code></td>
+<td>This identity&#39;s send failed (TLS, DNS, timeout, refused); nothing was compared</td>
+</tr>
+</tbody>
+</table>
+<p>Two redirects are judged on their <code>Location</code>, before the body. A redirect's body is empty, so on status and body alone an authenticated <code>302 → /dashboard</code> and an anonymous <code>302 → /login</code> would both read <code>same</code>. When both responses carry a <code>Location</code>, an exact match is <code>same</code>, the same scheme, host, port and path with only the query or fragment differing is <code>review</code> (both identities still reached the resource), so are two paths that differ only in an id, and anything else is <code>different</code>. Paths are compared as written, so <code>/login</code> and <code>/login/</code> count as different.</p>
+<p>The per-request row aggregates them: <strong>BYPASS</strong> (the TUI row reads <code>⚠ N same</code>) when any non-baseline identity came back <code>same</code>, <strong>enforced</strong> when every one clearly differed, <strong>error</strong> when every one of their sends <em>failed</em>, <strong>review</strong> otherwise.</p>
+<p>A request nothing answered has neither a <code>same</code> nor a <code>different</code> verdict, so an aggregate built from those two alone would call it enforced. Every surface reports it as <code>error</code> instead: the tab paints the row <code>error</code>, <code>gori run authorize</code> prints <code>[x] error</code> for it, and the MCP verdict is <code>error</code> with an <code>unanswered_count</code> beside it. When nothing in the run was compared (every request either refused by the gate or unanswered), the CLI says so on its summary line and exits non-zero, so a script that gates on the exit code does not read a dead host as an endpoint that held.</p>
+<p>A body that is similar but not identical may be one leaked page with a fresh CSRF token or timestamp in it, or another user's own page. To tell them apart, gori sends the baseline once more after the other identities, for a <code>GET</code> only. Values that also changed for the baseline do not count. When nothing else differs, the row reads <code>same</code>, with a note such as <code>the baseline's own page: only 1 value differs, and it changes on every request</code>. When something else does, it reads <code>review</code> and counts what is left: <code>similar, not identical: 18 values differ from the baseline's</code>. Two users' own order lists look like that. When the captured response already settles it, the extra request is not sent.</p>
+<p>When the two bodies have another shape, the note says how much of the baseline's page this one holds: <code>another page or record: it holds 12% of the values in the baseline's</code>. A high share is the row to open first.</p>
+<p>An identity whose session has expired reads <code>different</code> on every row, which looks enforced. When an identity that brings its own credential was asked to sign in by every answer, over three or more requests, the summary says so: <code>low-priv was asked to sign in on all 12 requests: its session may have expired</code>. <a href="#refreshing-a-slot">Refresh the slot</a> and run again.</p>
+<p>Every summary counts the <code>review</code> answers as <code>N to review</code>, next to the bypasses. An identity whose headers changed nothing in this request is not sent, and the row says so: <code>enforced · 1 not tested</code>. Similar means a SimHash distance of at most 3 and a size within 10%.</p>
+<p>A note also names a credential that a matching identity still sent, such as <code>this identity still sent the baseline's X-Api-Key</code>. That header may be what let it in, so add it to the identity's <strong>remove</strong> list and run again.</p>
+<h3 id="refused-at-200">Refused at 200</h3>
+<p>Many sites refuse with a <code>200</code>. These read <code>different</code>, with a note that says which it was:</p>
+<ul>
+<li>a short JSON body with an error in it, or a gRPC status other than <code>OK</code></li>
+<li>an empty body, or JSON with no data in it (<code>[]</code>, <code>{&quot;items&quot;:[],&quot;total&quot;:0}</code>), where the baseline got some</li>
+<li>a page that only sends the browser on as it loads: a script that sets <code>location</code>, goes back or closes the window, a meta refresh, or a form that posts itself to an identity provider</li>
+<li>a sign-in form, an app shell, or a page that says access was refused, in English, Korean, Japanese, Chinese and a few other languages</li>
+<li>a page that shares next to nothing with the baseline's, neither values nor tags, when the capture shows that the baseline's stands still</li>
+</ul>
+<p>None of these count when more than the site's own frame came with them: some of the baseline's rows beside a sign-in form, a record with a few fields masked, or the data left in a script or a form field. One value is enough: a name in a JSON answer, or a phone number or a mail address on a page. That reads <code>review</code>, and the note says how much of the baseline's data came along. A name on a page is not noticed when nothing else is left of the baseline's.</p>
+<p>For a method that is not safe, such as <code>POST</code>, the action may have been carried out all the same, or have failed because the baseline had just done it. So these are <code>review</code> too: an empty answer, an error that does not mention access, a script that moves on (<code>Saved.</code> and back to the list), and a <code>400</code>, <code>404</code>, <code>409</code>, <code>410</code>, <code>412</code> or <code>422</code> that does not say access was refused, where the baseline was served.</p>
+<h3 id="a-baseline-that-was-not-served">A baseline that was not served</h3>
+<p>When the baseline did not get the page, nothing can be compared with it, and every identity on that request reads <code>review</code>. The baseline's row says why, and the summary counts it as <code>had a denied baseline</code>. That is a <code>4xx</code> or <code>5xx</code>, and also:</p>
+<ul>
+<li>a redirect to a sign-in page</li>
+<li>a redirect, a sign-in form, a script that sends the browser on, or a page that says access was refused, where the captured response was a page</li>
+<li>a <code>200</code> whose short JSON body holds an error and no data, such as <code>{&quot;code&quot;:401,&quot;msg&quot;:&quot;…&quot;}</code>, or a gRPC status other than <code>OK</code></li>
+<li>a bot check, or a refusal over the CSRF token</li>
+</ul>
+<p>The usual cause is an expired session. <a href="#refreshing-a-slot">Refresh the slot</a> or capture the request again.</p>
+<p>When the baseline's request gets no answer at all, the other identities are not asked, and the request reads <code>error</code>.</p>
+<h3 id="answers-that-decide-nothing">Answers that decide nothing</h3>
+<p>These read <code>review</code> with a note, because neither <code>same</code> nor <code>different</code> would be true:</p>
+<table>
+<thead>
+<tr>
+<th>Answer</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>429</code>, <code>503</code>, <code>502</code>, <code>504</code>, <code>408</code>, <code>425</code> or <code>520</code> to <code>530</code> for this identity, or a body or a gRPC status that says the same</td>
+<td>The server was busy. It refused nobody</td>
+</tr>
+<tr>
+<td>A bot check (Cloudflare, AWS WAF, Akamai, DataDome, a captcha)</td>
+<td>It judges the client, not the identity</td>
+</tr>
+<tr>
+<td>A refusal over the CSRF token</td>
+<td>The request carries the baseline&#39;s token. The endpoint itself may be open</td>
+</tr>
+<tr>
+<td>A <code>3xx</code> or <code>4xx</code> with the baseline&#39;s page in its body, or a good part of it</td>
+<td>The check ran after the page was written, so the page leaked</td>
+</tr>
+<tr>
+<td>A response that was cut short</td>
+<td>What is missing may have been the page</td>
+</tr>
+<tr>
+<td>A <code>GET</code> whose baseline answer holds no data: an empty body, <code>[]</code>, a tracking pixel</td>
+<td>There was nothing to refuse</td>
+</tr>
+<tr>
+<td>A baseline that did not get what its capture holds</td>
+<td>Its session may have expired, or the data has changed</td>
+</tr>
+<tr>
+<td>A page that only sends the browser on (for a safe method), or is a denial itself</td>
+<td>Test the page it leads to</td>
+</tr>
+<tr>
+<td>A redirect back to the same URL</td>
+<td>A cookie, language or HTTPS bounce</td>
+</tr>
+<tr>
+<td>Both only redirected to another form of the same URL</td>
+<td><code>http</code> to <code>https</code>, <code>www.</code> or a trailing slash. Test the URL it leads to</td>
+</tr>
+<tr>
+<td>An app shell</td>
+<td>A single-page app answers every route with the same empty page. Test the API requests it makes</td>
+</tr>
+<tr>
+<td><code>OPTIONS</code>, a WebSocket handshake, or the sign-in page itself</td>
+<td>Everybody gets the same answer</td>
+</tr>
+<tr>
+<td>A <code>HEAD</code> or <code>304</code> pair with no <code>ETag</code> or <code>Content-Length</code></td>
+<td>There is nothing to compare</td>
+</tr>
+</tbody>
+</table>
+<p>This is a heuristic, and the verdict names are neutral, because the security meaning depends on the identity's intended privilege, which only you know. <code>same</code> on a low-privilege identity is a likely bypass. <code>same</code> on a second admin session is expected. <code>review</code> is where a per-user page and a denial page that gori did not recognize end up.</p>
+<h2 id="another-users-object">Another User's Object</h2>
+<p>An ordinary run changes who asks and keeps the URL. That misses the bug where <code>/orders/1042</code> answers whoever is logged in: each user has to ask for the <em>other</em> user's order. An object id test does that. You say which part of the URL holds the id and which id each identity owns, and gori asks for every id as each of those identities.</p>
+<p>On this tab, select a <code>GET</code> request and press <code>Space</code> → <code>o</code> (<strong>Test object ids…</strong>).</p>
+<table>
+<thead>
+<tr>
+<th>Row</th>
+<th>What goes in it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>id in</strong></td>
+<td>The path segment or query parameter that holds the id (<code>←</code> / <code>→</code>). gori starts on the likeliest one</td>
+</tr>
+<tr>
+<td>one per identity</td>
+<td>That identity&#39;s own id. The baseline starts with the captured one. Blank leaves the identity out</td>
+</tr>
+<tr>
+<td><strong>Send N GET requests</strong></td>
+<td><code>↵</code> sends them. The count is exact, before anything goes out</td>
+</tr>
+</tbody>
+</table>
+<p>At least two identities need an id, and each id has to be a different one. The result is a new row such as <code>/orders/{2 ids}</code>, and the request it came from keeps its own. Press the same key on that row to change the ids. <code>Ctrl-R</code> and <code>⇧R</code> run these rows with the others, and passive replay never does.</p>
+<p>Each id is judged on its own. Its owner's answer is the baseline, the others ask for the same id, and one more request asks without credentials. That one is not counted in the verdict. It shows whether the object is public.</p>
+<table>
+<thead>
+<tr>
+<th>Verdict</th>
+<th>Means here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>same</code></td>
+<td>This identity asked for somebody else&#39;s id and got that object. Likely an IDOR, unless this identity is allowed to read everyone&#39;s, as an admin is</td>
+</tr>
+<tr>
+<td><code>different</code></td>
+<td>It was refused</td>
+</tr>
+<tr>
+<td><code>review</code></td>
+<td>gori could not tell whose object came back. When the reason is known, a line above the response gives it: the object looks public, or the two objects&#39; answers look alike (two empty lists, for example)</td>
+</tr>
+</tbody>
+</table>
+<p>Pick ids whose records differ in something you can recognise, such as a name or an email. <code>same</code> needs a value from the owner's answer that is not in the asking identity's own.</p>
+<p>Only <code>GET</code> is sent, and only an id in the URL is tested. For an id in a body or a header, run the <a href="/guide/repeater-and-fuzzer/">Fuzzer</a> over that parameter under a session slot.</p>
+<h2 id="what-gets-skipped-and-why">What Gets Skipped, and Why</h2>
+<p>A selection can reach flows that cannot be replayed meaningfully. gori names every one it skips.</p>
+<table>
+<thead>
+<tr>
+<th>Reason</th>
+<th>Why</th>
+<th>Override</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>no identity changes them</strong></td>
+<td>No identity would alter this request&#39;s bytes, so every trial sends the same thing, the responses match by construction, and the row would read <code>same</code></td>
+<td>Add an identity that sets or drops the header this endpoint authenticates with</td>
+</tr>
+<tr>
+<td><strong>not a safe method to repeat</strong></td>
+<td>Only <code>GET</code> / <code>HEAD</code> / <code>OPTIONS</code> are replayed by default. A replayed <code>POST</code> / <code>PUT</code> / <code>PATCH</code> / <code>DELETE</code> runs its side effect again, once per identity</td>
+<td><code>--unsafe-methods</code> (CLI), <code>unsafe_methods:true</code> (MCP). The TUI&#39;s manual queue takes any method, because there a human picked the request</td>
+</tr>
+<tr>
+<td><strong>signs the session out</strong></td>
+<td>A replayed <code>/logout</code> ends each identity&#39;s session, the baseline&#39;s first, and every later request is judged without one</td>
+<td>The same as for an unsafe method</td>
+</tr>
+<tr>
+<td><strong>a static file or preflight, the same for everybody</strong></td>
+<td>Passive replay and <code>--query</code> only. A CORS preflight, <code>/favicon.ico</code> and the like, or a stylesheet, script, font or image that its own response headers declare shared. Everybody gets it, so the row would read <code>same</code></td>
+<td>Name the flow by id, or send it to the tab yourself</td>
+</tr>
+<tr>
+<td><strong>never completed</strong></td>
+<td>The capture has no response to compare against</td>
+<td>—</td>
+</tr>
+<tr>
+<td><strong>answered by gori</strong></td>
+<td>gori short-circuited this request itself; there is no origin behind it</td>
+<td>—</td>
+</tr>
+<tr>
+<td><strong>an identity it names no longer exists</strong></td>
+<td>An object id row names an identity you have since deleted or renamed</td>
+<td>Open the row with <code>Space</code> → <code>o</code> and set the ids again</td>
+</tr>
+<tr>
+<td><strong>outside project scope</strong></td>
+<td>The outbound gate refused the target before the socket</td>
+<td><code>--allow-unscoped</code> (CLI), <code>allow_unscoped:true</code> (MCP), or add a scope include rule</td>
+</tr>
+<tr>
+<td><strong>already queued</strong></td>
+<td>The same flow was named twice</td>
+<td>—</td>
+</tr>
+<tr>
+<td><strong>the same request as another one here</strong></td>
+<td><code>--query</code> only. A page opened ten times, or a poll, is replayed once: the newest capture with the same bytes, session and status. A different <code>Referer</code> does not make it another request</td>
+<td>Name the flow by id</td>
+</tr>
+<tr>
+<td><strong>no flow with that id</strong></td>
+<td>A flow id you named does not exist (a typo, or a pruned flow)</td>
+<td>—</td>
+</tr>
+<tr>
+<td><strong>sent by gori, not the browser</strong></td>
+<td>Passive replay only: the flow is gori&#39;s own traffic (a Repeater send, a fuzz row, an agent&#39;s request), not something you browsed</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>The first row asks whether any identity would change the request's bytes, not whether the request carries a <code>Cookie</code>. A <code>Cookie</code> check would miss APIs authenticating through <code>X-Api-Key</code>.</p>
+<h2 id="passive-replay">Passive Replay</h2>
+<p><code>p</code> turns on unattended replay: as you browse through the proxy, every completed, in-scope, safe-method flow that at least one identity would change is queued and replayed automatically. It is off by default, and nothing else turns it on. It is the only control in the tab that sends requests to a target without anyone pressing a key.</p>
+<p>Unlike the manual queue, passive needs a <strong>scope include rule</strong>. With none configured nothing is replayed, and gori says so when you press <code>p</code>. A browser session reaches many hosts outside the engagement, and passive follows the browser.</p>
+<p>Passive dedups by endpoint (<code>METHOD</code> + URL), not by flow id, so a tenth visit to <code>/orders</code> does not requeue it while <code>/orders?id=2</code> gets its own row. The queue is capped at 200 requests, and gori announces when the cap is reached.</p>
+<p>The tab keeps a live readout of what passive has done (<code>N seen · M queued · K skipped (reason)</code>).</p>
+<h2 id="keys">Keys</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Ctrl-R</code></td>
+<td>Run pending: replay every queued request with no result yet (never run, or the send failed)</td>
+</tr>
+<tr>
+<td><code>⇧R</code></td>
+<td>Run all: replay everything, re-sending requests that already have a result</td>
+</tr>
+<tr>
+<td><code>t</code></td>
+<td>Run this request only</td>
+</tr>
+<tr>
+<td><code>Ctrl-X</code></td>
+<td>Stop the run</td>
+</tr>
+<tr>
+<td><code>i</code></td>
+<td>Identities: edit the set every request is replayed under</td>
+</tr>
+<tr>
+<td><code>Space</code> → <code>o</code></td>
+<td><a href="#another-users-object">Test object ids</a>: ask for each identity&#39;s object as every other identity</td>
+</tr>
+<tr>
+<td><code>p</code></td>
+<td>Toggle passive replay</td>
+</tr>
+<tr>
+<td><code>d</code></td>
+<td>Remove the selected request from the queue</td>
+</tr>
+<tr>
+<td><code>/</code></td>
+<td>Filter the queue by method / host / path / verdict</td>
+</tr>
+<tr>
+<td><code>y</code></td>
+<td>Copy the selected request as <code>METHOD host/path</code>. In an open result, copy the selection or the whole message</td>
+</tr>
+<tr>
+<td><code>Enter</code></td>
+<td><a href="#reading-one-result">Open the selected result</a></td>
+</tr>
+<tr>
+<td><code>⇧F</code></td>
+<td>Add an issue about the selected result, with both exchanges as evidence</td>
+</tr>
+<tr>
+<td><code>↑</code> / <code>↓</code></td>
+<td>Move between requests</td>
+</tr>
+<tr>
+<td><code>⇥</code></td>
+<td>Move between the selected request&#39;s identities</td>
+</tr>
+<tr>
+<td><code>PgUp</code> / <code>PgDn</code></td>
+<td>Scroll the detail pane</td>
+</tr>
+<tr>
+<td><code>⇧X</code></td>
+<td>Clear: empty the queue and every identity&#39;s results (asks first). <code>Space</code> → <code>X</code> does the same; <code>⇧X</code> is the clear-all key in History, Probe, Issues and the Activity feed too</td>
+</tr>
+</tbody>
+</table>
+<p>From <strong>History</strong> or <strong>Sitemap</strong>, <code>Space</code> <code>&gt;</code> <code>a</code> (<strong>Send flow to…</strong> → <strong>Send to Authorize</strong>) queues a request here.</p>
+<h2 id="headless">Headless</h2>
+<pre><code class="language-bash hljs"># Two captured flows, under the identities saved in the project
+gori run authorize 12 13
+
+# An explicit identity set, and a QL query instead of ids
+gori run authorize --query 'host:acme.test method:GET status:200' \
+  --identities identities.json --limit 20
+</code></pre>
+<p><code>identities.json</code> is the same shape the tab persists and the MCP tools take:</p>
+<pre><code class="language-json hljs">[{&quot;name&quot;: &quot;anonymous&quot;, &quot;remove&quot;: [&quot;Cookie&quot;, &quot;Authorization&quot;]},
+ {&quot;name&quot;: &quot;low-priv&quot;,  &quot;set&quot;: [{&quot;name&quot;: &quot;Cookie&quot;, &quot;value&quot;: &quot;session=…&quot;}]}]
+</code></pre>
+<p>Text output is one block per request: a headline you can scan down the left edge for <code>[!] BYPASS</code>, then one row per identity:</p>
+<pre><code>authorizing 2 requests × 2 identities (as-captured, anonymous) = 4 requests
+[!] BYPASS    #1     GET    http://127.0.0.1:8399/admin/users  · 1 of 1 identity matched the baseline
+      as-captured         baseline  200  118B     —
+      anonymous           same      200  118B     Δ status 200 · size same · time -434 µs
+
+[ ] enforced  #2     GET    http://127.0.0.1:8399/orders
+      as-captured         baseline  200  118B     —
+      anonymous           different 403  9B       Δ status 200 → 403 · size -109 B · time +272 µs
+done · 2 requests replayed · 4 sends · 1 possible bypass
+</code></pre>
+<p>Skips are stated up front, per flow, before anything is sent:</p>
+<pre><code>skipped 1 flow · 1 no identity changes them
+  #1     GET    http://acme.test/pricing  — no identity changes them
+</code></pre>
+<p>An <a href="#another-users-object">object id test</a> takes one flow, where the id is, and each identity's own id. The baseline owns the captured one unless you name another:</p>
+<pre><code class="language-bash hljs">gori run authorize 12 --param path:2 --owns low-priv=2077
+</code></pre>
+<pre><code>testing 2 object ids in path 2 (as-captured 1042, low-priv 2077) — 6 sends, one per id without credentials
+[!] BYPASS    #12    GET    https://api.example.com/orders/1042  · object ids in path 2  · 1 of 2 requests for another identity's object got it
+      as-captured         1042  baseline  200  1.2KB    —
+      low-priv            1042  same      200  1.2KB    Δ status 200 · size same · …
+      anonymous           1042  different 401  0B       Δ status 200 → 401 · …
+      low-priv            2077  baseline  200  1.1KB    —
+      as-captured         2077  different 403  9B       Δ status 200 → 403 · …
+      anonymous           2077  different 401  0B       Δ status 200 → 401 · …
+</code></pre>
+<p>Manage the slot list (the same rows the <code>i</code> card edits) without opening the TUI:</p>
+<pre><code class="language-bash hljs">gori run session list                       # names, overlays (values [REDACTED]), claimed rules
+gori run session add --name low-priv --set 'Cookie: session=…' --rule SESSION
+gori run session edit low-priv --clear-set --set 'Cookie: session=new'
+gori run session baseline as-captured
+gori run session rm low-priv
+</code></pre>
+<p>There is no <code>gori run session activate</code>, because a <code>gori run</code> process sends and exits. Name the identity on the send instead. <code>--slot NAME</code> works on <code>send</code>, <code>repeater</code>, <code>repeater send</code>, <code>repeater race</code>, <code>repeater timing</code>, <code>repeater minimize</code>, <code>fuzz</code>, <code>mine</code>, <code>sequence</code>, <code>discover</code> and <code>retest run</code>, and applies before <code>--bind-from</code> replays its seed, so the seed fills the slot the run then sends as.</p>
+<p><code>--format jsonl</code> streams one object per request as it lands. <code>--format json</code> buffers and emits a single array at the end. Both carry the decoded body size the verdict compared alongside the wire size. For a gzipped response the two can differ by an order of magnitude. Full flags are in the <a href="/reference/cli/#run-authorize">CLI Reference</a>.</p>
+<h2 id="from-an-agent">From an Agent</h2>
+<p>Four MCP tools drive the same engine as a background job: <code>authorize_start</code> (returns a <code>job_id</code>, the planned send count, the identity names, the scope gate, and everything it skipped), <code>authorize_status</code>, <code>authorize_results</code>, and <code>authorize_stop</code>.</p>
+<p><code>authorize_results</code> puts the answer first. <code>access_control</code> names the outcome in one token (<code>BYPASS</code>, <code>enforced</code>, <code>review</code>, <code>error</code>, or <code>nothing_sent</code>; the last two both mean nothing was compared), <code>summary</code> says it in a sentence, and <code>bypasses</code> lists every request where a non-baseline identity was served the baseline's response, flat and never paged. Past the 40 KB reply budget the rest are named by flow id in <code>bypasses_unshown_ids</code>, and their detail is in the <code>results</code> rows marked <code>bypass: true</code>.</p>
+<p>For an <a href="#another-users-object">object id test</a>, give <code>authorize_start</code> one flow with <code>object_param</code> (<code>path:2</code>, or a query parameter's name) and <code>object_ids</code> (<code>{&quot;low-priv&quot;: &quot;2077&quot;}</code>). Each entry of <code>bypasses</code> then has <code>objects</code>: who asked, for which id, and who owns it.</p>
+<p>Six more manage the slots: <code>list_session_slots</code> (with the active one named, header values <code>[REDACTED]</code> unless you ask), <code>create_session_slot</code>, <code>update_session_slot</code>, <code>delete_session_slot</code>, <code>set_active_session_slot</code> (picks the identity every other tool's sends go out as, for the life of that server process), and <code>refresh_session_slot</code> (runs a slot's refresh steps now).</p>
+<p>A run is capped at 2,000 sends, and the cap counts <code>flows × identities</code>, plus one per <code>GET</code>. A 500-row query under five identities (up to 3,000 sends) is refused up front, naming both factors, instead of being truncated. Layer-1 scope is strict here. An out-of-scope target needs <code>allow_unscoped:true</code>.</p>
+<h2 id="a-run-that-sent-nothing-is-not-evidence">A Run That Sent Nothing Is Not Evidence</h2>
+<p>Every surface enforces this.</p>
+<p>If the sandbox or an exclude rule refused every send before the socket, or if every selected flow was skipped, gori does <strong>not</strong> report &quot;no identity matched the baseline&quot;. It says nothing was sent. A run you stop part-way says it was stopped and counts only the requests that finished.</p>
+<p>A genuine <code>enforced</code> means access control held for the identities you tested, on the requests you replayed. A different endpoint, a different privilege boundary, or an identity you did not model is untested, not safe.</p>
+<h2 id="next-steps">Next Steps</h2>
+<ul>
+<li><a href="/guide/proxy/">Proxy &amp; History</a>: capture the traffic and set the scope this tab replays inside</li>
+<li><a href="/guide/scanning/">Scanning &amp; Issues</a>: file a confirmed bypass as an Issue</li>
+<li><a href="/guide/scripting/">Scripting</a>: run the same comparison headless, in CI</li>
+<li><a href="/guide/mcp/">MCP Server</a>: hand the loop to an agent</li>
+</ul>
+</article>
+    
+
+
+<nav class="page-navigation" aria-label="Continue reading">
+  
+  <a href="https://gori.hahwul.com/guide/steps/" rel="prev"><span>← Previous</span><strong>Testing Multi-Step Flows</strong></a>
+  
+  
+  <a href="https://gori.hahwul.com/guide/scripting/" rel="next"><span>Next →</span><strong>CLI Scripting with gori run</strong></a>
+  
+</nav>
+
+  </main>
+  <aside class="docs-toc-rail" id="tocRail" aria-label="On this page" data-title="On this page"></aside>
+</div>
+
+
+<footer class="docs-footer">
+  <p class="footer-meta">
+    <a class="footer-sig" href="https://www.hahwul.com" target="_blank" rel="noopener" aria-label="hahwul, Built with Love">
+      <span class="hahwul-img" aria-hidden="true"></span>
+      <span class="footer-love">Built with Love</span>
+    </a>
+    <span aria-hidden="true">·</span>
+    <span>Apache-2.0 · © HAHWUL</span>
+  </p>
+</footer>
+<script>
+  /* Theme toggle: flip data-theme, remember the choice, and swap the TUI
+     screenshots to the matching light/dark capture. */
+  (function () {
+    /* Point every TUI screenshot at its light or dark capture. The light set
+       lives under images/tui/light/; the theme gallery (theme-*.svg) is left
+       alone, and any shot without a light twin falls back to the dark one. */
+    function syncTuiShots() {
+      var light = document.documentElement.getAttribute("data-theme") === "light";
+      var imgs = document.querySelectorAll('img[src*="/images/tui/"]');
+      for (var i = 0; i < imgs.length; i++) {
+        var img = imgs[i];
+        if (img.dataset.noLight === "1") continue;
+        /* Decide from the ORIGINAL dark src, not the live one (which may already
+           be swapped to the light path from a previous toggle). */
+        var orig = img.dataset.darkSrc || img.getAttribute("src");
+        if (orig.indexOf("/images/tui/light/") !== -1 || /\/images\/tui\/theme-/.test(orig)) continue;
+        if (!img.dataset.darkSrc) img.dataset.darkSrc = orig;
+        var want = light ? orig.replace("/images/tui/", "/images/tui/light/") : orig;
+        if (img.getAttribute("src") === want) continue;
+        if (light) {
+          img.onerror = function () { this.onerror = null; this.dataset.noLight = "1"; this.setAttribute("src", this.dataset.darkSrc); };
+        } else {
+          img.onerror = null;
+        }
+        img.setAttribute("src", want);
+      }
+    }
+
+    var btn = document.getElementById("themeToggle");
+    if (btn) {
+      btn.addEventListener("click", function () {
+        var next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", next);
+        try { localStorage.setItem("gori-theme", next); } catch (e) {}
+        syncTuiShots();
+      });
+    }
+    syncTuiShots();
+  })();
+
+  /* The search tooltip ships as ⌘K; outside Apple platforms say Ctrl K
+     instead (search.js already answers to both modifiers). */
+  (function () {
+    var st = document.querySelector(".search-trigger");
+    if (st && !/Mac|iPhone|iPad|iPod/.test(navigator.platform || "")) {
+      st.title = st.title.replace("⌘K", "Ctrl K");
+      st.querySelector("kbd").textContent = "Ctrl K";
+    }
+  })();
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
+<script>hljs.highlightAll();</script>
+<script src="https://gori.hahwul.com/js/search.js" defer></script>
+<script src="https://gori.hahwul.com/js/toc.js" defer></script>
+
+<script src="https://gori.hahwul.com/js/docs.js" defer></script>
+
+<dialog class="shot-viewer" aria-labelledby="shot-title" data-open="Enlarge screenshot">
+  <div class="shot-toolbar">
+    <span id="shot-title">Authorization Testing</span>
+    <button type="button" data-zoom="-1" aria-label="Zoom out">−</button>
+    <output>100%</output>
+    <button type="button" data-zoom="1" aria-label="Zoom in">+</button>
+    <button type="button" autofocus aria-label="close">×</button>
+  </div>
+  <div class="shot-stage" tabindex="0"><img alt=""></div>
+</dialog>
+<script src="https://gori.hahwul.com/js/shot-viewer.js" defer></script>
+
+
+<script src="https://gori.hahwul.com/js/codecopy.js" defer></script>
+<script src="https://gori.hahwul.com/js/logo-menu.js" defer></script>
+
+</body>
+</html>

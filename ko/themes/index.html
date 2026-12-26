@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <script>
+    /* Set the color theme before first paint to avoid a flash. Default: dark. */
+    (function () {
+      document.documentElement.classList.add("has-js");
+      try {
+        var t = localStorage.getItem("gori-theme");
+        document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="gori 테마를 미리 보고, 팔레트를 생성해 터미널에서 쓸 커스텀 테마를 다운로드하세요.">
+  
+  <title>테마 플레이그라운드 - gori</title>
+  <link rel="icon" type="image/png" href="https://gori.hahwul.com/icons/favicon-96x96.png" sizes="96x96" />
+  <link rel="icon" type="image/svg+xml" href="https://gori.hahwul.com/icons/favicon.svg" />
+  <link rel="shortcut icon" href="https://gori.hahwul.com/icons/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="180x180" href="https://gori.hahwul.com/icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-title" content="Gori" />
+  <link rel="manifest" href="https://gori.hahwul.com/icons/site.webmanifest" />
+  <meta property="og:title" content="테마 플레이그라운드">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://gori.hahwul.com/ko/themes/">
+  <meta property="og:description" content="gori 테마를 미리 보고, 팔레트를 생성해 터미널에서 쓸 커스텀 테마를 다운로드하세요.">
+  <meta property="og:image" content="https://gori.hahwul.com/og-images/ko-themes.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="테마 플레이그라운드">
+  <meta name="twitter:description" content="gori 테마를 미리 보고, 팔레트를 생성해 터미널에서 쓸 커스텀 테마를 다운로드하세요.">
+  <meta name="twitter:image" content="https://gori.hahwul.com/og-images/ko-themes.png">
+  <meta property="og:site_name" content="gori">
+  <meta property="og:locale" content="ko_KR">
+  <meta property="og:locale:alternate" content="en_US">
+  
+  <link rel="canonical" href="https://gori.hahwul.com/ko/themes/">
+  
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"CollectionPage","name":"테마 플레이그라운드","url":"https://gori.hahwul.com/ko/themes/","description":"gori 테마를 미리 보고, 팔레트를 생성해 터미널에서 쓸 커스텀 테마를 다운로드하세요."}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"gori","item":"https://gori.hahwul.com/ko/"},{"@type":"ListItem","position":2,"name":"테마 플레이그라운드"}]}</script>
+  <link rel="alternate" hreflang="ko" href="https://gori.hahwul.com/ko/themes/">
+<link rel="alternate" hreflang="en" href="https://gori.hahwul.com/themes/">
+<link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/themes/">
+  <link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/themes/">
+  
+  
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/style.css">
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/docs.css">
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/themes.css">
+  
+  
+  
+  
+  
+  
+</head>
+<body class="is-doc" data-section="themes" data-table-scroll="옆으로 밀어 다른 열 보기">
+  <a class="skip-link" href="#main">본문으로 건너뛰기</a>
+<header class="docs-header">
+  <a href="https://gori.hahwul.com/ko/" class="logo" aria-label="gori 홈">
+    <span class="logo-mark" aria-hidden="true" style="--logo-src: url('https://gori.hahwul.com/images/gori.png')" title="우클릭하여 로고 다운로드"></span>
+    <span class="logo-word" aria-hidden="true">𝓰𝓸𝓻𝓲</span>
+  </a>
+
+  <nav class="top-nav" aria-label="주요 메뉴">
+    <a href="https://gori.hahwul.com/ko/getting-started/">시작하기</a>
+    <a href="https://gori.hahwul.com/ko/playbooks/">플레이북</a>
+    <a href="https://gori.hahwul.com/ko/guide/">가이드</a>
+    <a href="https://gori.hahwul.com/ko/reference/">레퍼런스</a>
+    <a href="https://gori.hahwul.com/ko/themes/" class="active" aria-current="true">테마</a>
+  </nav>
+
+  
+  <details class="nav-compact">
+    <summary class="nav-compact-trigger" aria-label="주요 메뉴">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </summary>
+    <div class="nav-compact-panel" role="navigation" aria-label="주요 메뉴">
+      <a href="https://gori.hahwul.com/ko/getting-started/">시작하기</a>
+      <a href="https://gori.hahwul.com/ko/playbooks/">플레이북</a>
+      <a href="https://gori.hahwul.com/ko/guide/">가이드</a>
+      <a href="https://gori.hahwul.com/ko/reference/">레퍼런스</a>
+      <a href="https://gori.hahwul.com/ko/themes/" class="active" aria-current="true">테마</a>
+      <a href="https://gori.hahwul.com/ko/getting-started/installation/">설치</a>
+    </div>
+  </details>
+
+  
+  <div class="header-right">
+    <button class="search-trigger" onclick="openSearch()" aria-label="문서 검색" title="문서 검색 (&#8984;K)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+      <span>문서 검색</span><kbd aria-hidden="true">⌘K</kbd>
+    </button>
+    
+    
+    <nav class="lang-switch" aria-label="언어">
+      
+      <a href="https://gori.hahwul.com/themes/" hreflang="en" lang="en" aria-label="EN: English" title="English">EN</a>
+      
+      <a href="https://gori.hahwul.com/ko/themes/" hreflang="ko" lang="ko" aria-label="KO: 한국어" title="한국어" class="is-current" aria-current="true">KO</a>
+      
+    </nav>
+    
+    <a class="github-link" href="https://github.com/hahwul/gori" target="_blank" rel="noopener noreferrer" aria-label="GitHub에서 보기" title="GitHub에서 보기">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.37.5 0 5.87 0 12.5c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.8 5.62-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.9-.01 3.29 0 .32.22.7.83.58C20.57 22.29 24 17.79 24 12.5 24 5.87 18.63.5 12 .5z"/></svg>
+    </a>
+    <button id="themeToggle" class="theme-toggle" type="button" aria-label="색상 테마 전환" title="테마 전환">
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4.2"/>
+        <path d="M12 2v2.2M12 19.8V22M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2 12h2.2M19.8 12H22M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<div class="logo-menu" id="logo-menu" hidden role="menu" aria-label="로고 다운로드">
+  <div class="logo-menu-sep" aria-hidden="true">PNG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.png" download="gori-logo.png">마크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.png" download="gori-logo-dark.png">다크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.png" download="gori-logo-color.png">컬러</a>
+  <div class="logo-menu-sep" aria-hidden="true">WebP</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.webp" download="gori-logo.webp">마크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.webp" download="gori-logo-dark.webp">다크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.webp" download="gori-logo-color.webp">컬러</a>
+  <div class="logo-menu-sep" aria-hidden="true">SVG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.svg" download="gori-logo.svg">마크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.svg" download="gori-logo-dark.svg">다크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.svg" download="gori-logo-color.svg">컬러</a>
+  <div class="logo-menu-sep logo-menu-sep--rule" aria-hidden="true"></div>
+  <button type="button" role="menuitem" id="copy-logo-url" data-logo-url="https://gori.hahwul.com/images/gori.svg" data-label="SVG URL 복사" data-copied="복사됨">SVG URL 복사</button>
+  <a role="menuitem" href="https://gori.hahwul.com/ko/reference/brand/">브랜드 키트 →</a>
+</div>
+<dialog aria-label="문서 검색" class="search-overlay" id="searchOverlay" onclick="if(event.target===this)closeSearch()">
+  <div class="search-modal">
+    <div class="search-input-wrap">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"></circle>
+        <path d="m21 21-4.3-4.3"></path>
+      </svg>
+      <input type="search" autofocus id="searchInput" aria-label="검색" placeholder="문서 검색…" autocomplete="off" spellcheck="false">
+      <button type="button" class="search-esc" aria-label="닫기" onclick="closeSearch()">ESC</button>
+    </div>
+    <div class="search-results" id="searchResults"
+      data-index="https://gori.hahwul.com/search/ko.json"
+      data-guide="가이드"
+      data-getting-started="시작하기"
+      data-reference="레퍼런스"
+      data-playbooks="플레이북"
+      data-empty="“{query}” 검색 결과가 없습니다."></div>
+    <div class="search-no-results" id="searchError" role="alert" hidden>
+      검색 정보를 불러오지 못했습니다. <button type="button">다시 시도</button>
+    </div>
+    <div class="search-hint" hidden>
+      <span><kbd>↑</kbd><kbd>↓</kbd> 이동</span>
+      <span><kbd>Enter</kbd> 열기</span>
+      <span><kbd>ESC</kbd> 닫기</span>
+    </div>
+  </div>
+</dialog>
+<main class="playground" id="main" data-src="https://gori.hahwul.com/data/themes.json">
+  <header class="pg-heading">
+    <h1>테마 플레이그라운드</h1>
+    <div class="pg-controls" id="actions" hidden>
+      <input type="file" hidden id="file" accept=".json,application/json">
+      <button id="import">JSON 가져오기</button>
+      <button id="copy">JSON 복사</button>
+      <button id="share">링크 공유</button>
+      <button class="pg-primary" id="download">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+        다운로드
+      </button>
+    </div>
+  </header>
+  <noscript>테마를 편집하려면 자바스크립트를 켜세요.<p>JSON 파일을 새 이름으로 <code>~/.gori/themes/</code>에 저장하고 <strong>Settings → Appearance → Theme</strong>를 다시 여세요. <a href="/ko/guide/themes/">테마 가이드</a></p>
+</noscript>
+  <output id="notice" role="status" hidden
+    data-loading="테마를 불러오는 중…" data-failed="테마를 불러오지 못했습니다. 페이지를 새로고침하세요."
+    data-invalid="JSON 형식, 기본 테마 이름, 색상 코드를 확인하세요." data-copied="JSON을 복사했습니다"
+    data-shared="링크를 복사했습니다" data-manual="아래 내용을 복사하세요"></output>
+  <div id="workspace" hidden>
+    <div class="pg-grid">
+      <section class="pg-left" aria-label="미리보기">
+        <div class="pg-controls pg-tools">
+          <select id="base" aria-label="기본 테마"></select>
+          <div class="pg-controls">
+            <select id="mode" aria-label="생성할 팔레트">
+              <option value="dark">어둡게</option>
+              <option value="light">밝게</option>
+            </select>
+            <button id="random">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3c2 0 3-1 4-3m4-6c1-2 2-3 4-3h3m-3-3 3 3-3 3"/></svg>
+              랜덤 생성
+            </button>
+            <button id="reset" title="기본 테마로 되돌리고 잠금 해제" aria-label="기본 테마로 되돌리고 잠금 해제">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>
+            </button>
+          </div>
+        </div>
+        <p id="preview-error" role="status" hidden>미리보기를 불러오지 못했습니다. 테마는 계속 편집하고 다운로드할 수 있습니다.</p>
+<div id="terminal" hidden lang="en" data-src="https://gori.hahwul.com/data/theme-samples.json">
+  <div class="terminal-bar">
+    <button aria-pressed="true" data-pane="history">History</button>
+    <button aria-pressed="false" data-pane="detail">Detail</button>
+    <button aria-pressed="false" data-pane="settings">Settings</button>
+    <span id="sample-base"></span>
+  </div>
+  <div class="terminal-body"></div>
+</div>
+        <div id="contrast-ok">✓ 대비 기준 충족</div>
+        <details id="contrast" hidden>
+          <summary data-warn="대비 부족"></summary>
+          <ul></ul>
+        </details>
+      </section>
+      <section class="pg-editor">
+        <h2>팔레트</h2>
+        <div class="pg-tabs" id="groups">
+          <button data-group="surface" aria-pressed="true">배경과 테두리</button>
+          <button data-group="text" aria-pressed="false">텍스트와 상태</button>
+          <button data-group="syntax" aria-pressed="false">구문</button>
+        </div>
+        <div id="fields" data-lock="랜덤 생성 시 이 색 유지"></div>
+        <p id="hex-error" role="status" hidden>색상은 #1a2b3c처럼 16진수 여섯 자리로 입력하세요.</p>
+        <p>잠근 색은 랜덤 생성해도 유지됩니다.</p>
+      </section>
+    </div>
+    <div class="pg-guide"><p>JSON 파일을 새 이름으로 <code>~/.gori/themes/</code>에 저장하고 <strong>Settings → Appearance → Theme</strong>를 다시 여세요. <a href="/ko/guide/themes/">테마 가이드</a></p>
+</div>
+    <div class="pg-heading">
+      <h2>내장 테마 <span id="count"></span></h2>
+      <div class="pg-tabs" id="filters">
+        <button data-filter="all" aria-pressed="true">전체</button>
+        <button data-filter="dark" aria-pressed="false">어둡게</button>
+        <button data-filter="light" aria-pressed="false">밝게</button>
+      </div>
+    </div>
+    <div id="gallery"></div>
+  </div>
+</main>
+<script type="module" src="https://gori.hahwul.com/js/themes.js"></script>
+
+<footer class="docs-footer">
+  <p class="footer-meta">
+    <a class="footer-sig" href="https://www.hahwul.com" target="_blank" rel="noopener" aria-label="hahwul, Built with Love">
+      <span class="hahwul-img" aria-hidden="true"></span>
+      <span class="footer-love">Built with Love</span>
+    </a>
+    <span aria-hidden="true">·</span>
+    <span>Apache-2.0 · © HAHWUL</span>
+  </p>
+</footer>
+<script>
+  /* Theme toggle: flip data-theme, remember the choice, and swap the TUI
+     screenshots to the matching light/dark capture. */
+  (function () {
+    /* Point every TUI screenshot at its light or dark capture. The light set
+       lives under images/tui/light/; the theme gallery (theme-*.svg) is left
+       alone, and any shot without a light twin falls back to the dark one. */
+    function syncTuiShots() {
+      var light = document.documentElement.getAttribute("data-theme") === "light";
+      var imgs = document.querySelectorAll('img[src*="/images/tui/"]');
+      for (var i = 0; i < imgs.length; i++) {
+        var img = imgs[i];
+        if (img.dataset.noLight === "1") continue;
+        /* Decide from the ORIGINAL dark src, not the live one (which may already
+           be swapped to the light path from a previous toggle). */
+        var orig = img.dataset.darkSrc || img.getAttribute("src");
+        if (orig.indexOf("/images/tui/light/") !== -1 || /\/images\/tui\/theme-/.test(orig)) continue;
+        if (!img.dataset.darkSrc) img.dataset.darkSrc = orig;
+        var want = light ? orig.replace("/images/tui/", "/images/tui/light/") : orig;
+        if (img.getAttribute("src") === want) continue;
+        if (light) {
+          img.onerror = function () { this.onerror = null; this.dataset.noLight = "1"; this.setAttribute("src", this.dataset.darkSrc); };
+        } else {
+          img.onerror = null;
+        }
+        img.setAttribute("src", want);
+      }
+    }
+
+    var btn = document.getElementById("themeToggle");
+    if (btn) {
+      btn.addEventListener("click", function () {
+        var next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", next);
+        try { localStorage.setItem("gori-theme", next); } catch (e) {}
+        syncTuiShots();
+      });
+    }
+    syncTuiShots();
+  })();
+
+  /* The search tooltip ships as ⌘K; outside Apple platforms say Ctrl K
+     instead (search.js already answers to both modifiers). */
+  (function () {
+    var st = document.querySelector(".search-trigger");
+    if (st && !/Mac|iPhone|iPad|iPod/.test(navigator.platform || "")) {
+      st.title = st.title.replace("⌘K", "Ctrl K");
+      st.querySelector("kbd").textContent = "Ctrl K";
+    }
+  })();
+</script>
+
+<script src="https://gori.hahwul.com/js/search.js" defer></script>
+<script src="https://gori.hahwul.com/js/toc.js" defer></script>
+
+<script src="https://gori.hahwul.com/js/docs.js" defer></script>
+
+
+<script src="https://gori.hahwul.com/js/codecopy.js" defer></script>
+<script src="https://gori.hahwul.com/js/logo-menu.js" defer></script>
+
+</body>
+</html>

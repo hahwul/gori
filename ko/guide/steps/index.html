@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <script>
+    /* Set the color theme before first paint to avoid a flash. Default: dark. */
+    (function () {
+      document.documentElement.classList.add("has-js");
+      try {
+        var t = localStorage.getItem("gori-theme");
+        document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="결제, 가입, 승인 같은 흐름에서 한 단계를 빼거나, 반복하거나, 순서를 바꾸거나, 다른 사용자로 보내고 어떤 응답이 달라지는지 확인하세요.">
+  
+  <title>여러 단계로 된 흐름 테스트 - gori</title>
+  <link rel="icon" type="image/png" href="https://gori.hahwul.com/icons/favicon-96x96.png" sizes="96x96" />
+  <link rel="icon" type="image/svg+xml" href="https://gori.hahwul.com/icons/favicon.svg" />
+  <link rel="shortcut icon" href="https://gori.hahwul.com/icons/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="180x180" href="https://gori.hahwul.com/icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-title" content="Gori" />
+  <link rel="manifest" href="https://gori.hahwul.com/icons/site.webmanifest" />
+  <meta property="og:title" content="여러 단계로 된 흐름 테스트">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://gori.hahwul.com/ko/guide/steps/">
+  <meta property="og:description" content="결제, 가입, 승인 같은 흐름에서 한 단계를 빼거나, 반복하거나, 순서를 바꾸거나, 다른 사용자로 보내고 어떤 응답이 달라지는지 확인하세요.">
+  <meta property="og:image" content="https://gori.hahwul.com/og-images/ko-guide-steps.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="여러 단계로 된 흐름 테스트">
+  <meta name="twitter:description" content="결제, 가입, 승인 같은 흐름에서 한 단계를 빼거나, 반복하거나, 순서를 바꾸거나, 다른 사용자로 보내고 어떤 응답이 달라지는지 확인하세요.">
+  <meta name="twitter:image" content="https://gori.hahwul.com/og-images/ko-guide-steps.png">
+  <meta property="og:site_name" content="gori">
+  <meta property="og:locale" content="ko_KR">
+  <meta property="og:locale:alternate" content="en_US">
+  
+  <link rel="canonical" href="https://gori.hahwul.com/ko/guide/steps/">
+  
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"여러 단계로 된 흐름 테스트","url":"https://gori.hahwul.com/ko/guide/steps/","description":"결제, 가입, 승인 같은 흐름에서 한 단계를 빼거나, 반복하거나, 순서를 바꾸거나, 다른 사용자로 보내고 어떤 응답이 달라지는지 확인하세요.","image":"https://gori.hahwul.com/og-images/ko-guide-steps.png"}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"gori","item":"https://gori.hahwul.com/ko/"},{"@type":"ListItem","position":2,"name":"HTTP 프록시와 웹 보안 가이드","item":"https://gori.hahwul.com/ko/guide/"},{"@type":"ListItem","position":3,"name":"여러 단계로 된 흐름 테스트"}]}</script>
+  <link rel="alternate" hreflang="ko" href="https://gori.hahwul.com/ko/guide/steps/">
+<link rel="alternate" hreflang="en" href="https://gori.hahwul.com/guide/steps/">
+<link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/guide/steps/">
+  <link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/guide/steps/">
+  
+  
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/style.css">
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/docs.css">
+  
+  
+  
+  
+  
+  
+  
+</head>
+<body class="is-doc" data-section="guide" data-table-scroll="옆으로 밀어 다른 열 보기">
+  <a class="skip-link" href="#main">본문으로 건너뛰기</a>
+<header class="docs-header">
+  <a href="https://gori.hahwul.com/ko/" class="logo" aria-label="gori 홈">
+    <span class="logo-mark" aria-hidden="true" style="--logo-src: url('https://gori.hahwul.com/images/gori.png')" title="우클릭하여 로고 다운로드"></span>
+    <span class="logo-word" aria-hidden="true">𝓰𝓸𝓻𝓲</span>
+  </a>
+
+  <nav class="top-nav" aria-label="주요 메뉴">
+    <a href="https://gori.hahwul.com/ko/getting-started/">시작하기</a>
+    <a href="https://gori.hahwul.com/ko/playbooks/">플레이북</a>
+    <a href="https://gori.hahwul.com/ko/guide/" class="active" aria-current="true">가이드</a>
+    <a href="https://gori.hahwul.com/ko/reference/">레퍼런스</a>
+    <a href="https://gori.hahwul.com/ko/themes/">테마</a>
+  </nav>
+
+  
+  <details class="nav-compact">
+    <summary class="nav-compact-trigger" aria-label="주요 메뉴">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </summary>
+    <div class="nav-compact-panel" role="navigation" aria-label="주요 메뉴">
+      <a href="https://gori.hahwul.com/ko/getting-started/">시작하기</a>
+      <a href="https://gori.hahwul.com/ko/playbooks/">플레이북</a>
+      <a href="https://gori.hahwul.com/ko/guide/" class="active" aria-current="true">가이드</a>
+      <a href="https://gori.hahwul.com/ko/reference/">레퍼런스</a>
+      <a href="https://gori.hahwul.com/ko/themes/">테마</a>
+      <a href="https://gori.hahwul.com/ko/getting-started/installation/">설치</a>
+    </div>
+  </details>
+
+  
+  <div class="header-right">
+    <button class="search-trigger" onclick="openSearch()" aria-label="문서 검색" title="문서 검색 (&#8984;K)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+      <span>문서 검색</span><kbd aria-hidden="true">⌘K</kbd>
+    </button>
+    
+    
+    <nav class="lang-switch" aria-label="언어">
+      
+      <a href="https://gori.hahwul.com/guide/steps/" hreflang="en" lang="en" aria-label="EN: English" title="English">EN</a>
+      
+      <a href="https://gori.hahwul.com/ko/guide/steps/" hreflang="ko" lang="ko" aria-label="KO: 한국어" title="한국어" class="is-current" aria-current="true">KO</a>
+      
+    </nav>
+    
+    <a class="github-link" href="https://github.com/hahwul/gori" target="_blank" rel="noopener noreferrer" aria-label="GitHub에서 보기" title="GitHub에서 보기">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.37.5 0 5.87 0 12.5c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.8 5.62-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.9-.01 3.29 0 .32.22.7.83.58C20.57 22.29 24 17.79 24 12.5 24 5.87 18.63.5 12 .5z"/></svg>
+    </a>
+    <button id="themeToggle" class="theme-toggle" type="button" aria-label="색상 테마 전환" title="테마 전환">
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4.2"/>
+        <path d="M12 2v2.2M12 19.8V22M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2 12h2.2M19.8 12H22M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<div class="logo-menu" id="logo-menu" hidden role="menu" aria-label="로고 다운로드">
+  <div class="logo-menu-sep" aria-hidden="true">PNG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.png" download="gori-logo.png">마크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.png" download="gori-logo-dark.png">다크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.png" download="gori-logo-color.png">컬러</a>
+  <div class="logo-menu-sep" aria-hidden="true">WebP</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.webp" download="gori-logo.webp">마크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.webp" download="gori-logo-dark.webp">다크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.webp" download="gori-logo-color.webp">컬러</a>
+  <div class="logo-menu-sep" aria-hidden="true">SVG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.svg" download="gori-logo.svg">마크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.svg" download="gori-logo-dark.svg">다크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.svg" download="gori-logo-color.svg">컬러</a>
+  <div class="logo-menu-sep logo-menu-sep--rule" aria-hidden="true"></div>
+  <button type="button" role="menuitem" id="copy-logo-url" data-logo-url="https://gori.hahwul.com/images/gori.svg" data-label="SVG URL 복사" data-copied="복사됨">SVG URL 복사</button>
+  <a role="menuitem" href="https://gori.hahwul.com/ko/reference/brand/">브랜드 키트 →</a>
+</div>
+<dialog aria-label="문서 검색" class="search-overlay" id="searchOverlay" onclick="if(event.target===this)closeSearch()">
+  <div class="search-modal">
+    <div class="search-input-wrap">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"></circle>
+        <path d="m21 21-4.3-4.3"></path>
+      </svg>
+      <input type="search" autofocus id="searchInput" aria-label="검색" placeholder="문서 검색…" autocomplete="off" spellcheck="false">
+      <button type="button" class="search-esc" aria-label="닫기" onclick="closeSearch()">ESC</button>
+    </div>
+    <div class="search-results" id="searchResults"
+      data-index="https://gori.hahwul.com/search/ko.json"
+      data-guide="가이드"
+      data-getting-started="시작하기"
+      data-reference="레퍼런스"
+      data-playbooks="플레이북"
+      data-empty="“{query}” 검색 결과가 없습니다."></div>
+    <div class="search-no-results" id="searchError" role="alert" hidden>
+      검색 정보를 불러오지 못했습니다. <button type="button">다시 시도</button>
+    </div>
+    <div class="search-hint" hidden>
+      <span><kbd>↑</kbd><kbd>↓</kbd> 이동</span>
+      <span><kbd>Enter</kbd> 열기</span>
+      <span><kbd>ESC</kbd> 닫기</span>
+    </div>
+  </div>
+</dialog>
+
+
+<div class="docs-container">
+  <aside class="docs-sidebar">
+  <details class="docs-navigation" open>
+    <summary class="docs-navigation-toggle">문서 둘러보기</summary>
+
+    
+    
+    <nav class="manual-nav" aria-label="문서">
+      
+      <details class="nav-section">
+        <summary>시작하기</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/ko/getting-started/">개요</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/getting-started/installation/">gori 설치</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/getting-started/quick-start/">gori 빠른 시작</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/getting-started/ai-setup/">gori MCP와 AI 에이전트 설정</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/getting-started/configuration/">gori 설정과 루트 CA</a></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <details class="nav-section" open>
+        <summary>가이드</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/ko/guide/">개요</a></li>
+          
+          
+          
+          
+          <li><details class="nav-group">
+            <summary>핵심</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/space-menu-and-palette/">Space 메뉴와 팔레트</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/proxy/">프록시 &amp; History</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/repeater-and-fuzzer/">Repeater &amp; Fuzzer</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/scanning/">웹 보안 스캐닝과 Issues</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group" open>
+            <summary>워크벤치</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/decoder/">Decoder: 인코드, 디코드, 해시</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/jwt/">JWT 보안 테스트</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/cookie/">세션 쿠키 보안</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/sequencer/">토큰 무작위성 테스트</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/oast/">Blind 취약점 검증을 위한 OAST</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/steps/" class="active" aria-current="page">여러 단계로 된 흐름 테스트</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/authorize/">접근 제어 테스트</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>자동화</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/scripting/">gori run 스크립팅</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/mcp/">MCP 서버</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>커스터마이즈</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/settings/">TUI 설정</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/themes/">TUI 테마</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/hotkeys/">키보드 단축키</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/statusline/">사용자 지정 TUI Statusline</a></li>
+          </ul></details></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <details class="nav-section">
+        <summary>레퍼런스</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/ko/reference/">개요</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/capabilities/">기능 매트릭스</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/platform-support/">플랫폼 지원</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/cli/">CLI 레퍼런스</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/config/">설정 레퍼런스</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/query-language/">gori 쿼리 언어</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/probe-rules/">Probe 스캔 룰</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/brand/">브랜드 키트</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/miss-ring/">Miss Ring</a></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <a class="book-promo" href="https://gori.hahwul.com/ko/playbooks/">
+        <span>gori 실전 가이드</span>
+        <strong>플레이북 →</strong>
+      </a>
+      
+    </nav>
+    
+  </details>
+</aside>
+  <main id="main" class="docs-main">
+    <nav class="document-path" aria-label="현재 위치">
+      <a href="https://gori.hahwul.com/ko/">gori</a>
+      <span aria-hidden="true">/</span><a href="https://gori.hahwul.com/ko/guide/">HTTP 프록시와 웹 보안 가이드</a>
+      <span aria-hidden="true">/</span><span>워크벤치</span>
+    </nav>
+    <header class="document-heading">
+      <p class="doc-kicker">가이드</p>
+      <h1>여러 단계로 된 흐름 테스트</h1>
+    </header>
+    <div class="toc-placeholder" aria-hidden="true"></div>
+    <article class="document-body"><p>요청 하나만 봐서는 드러나지 않는 결함이 있습니다. 결제하지 않은 주문이 확정되거나, 쿠폰이 세 번 적용되거나, 다른 사람의 주문을 확정할 수 있는 경우입니다. <strong>Steps</strong>는 흐름을 순서대로 보낸 다음, 한 가지만 바꿔 다시 보내고 어떤 응답이 달라졌는지 보여줍니다.</p>
+<p><strong>Steps</strong> 탭은 기본으로 바에 나타나지 않습니다. <code>0</code>을 누르고 <code>steps</code>를 입력하세요.</p>
+<h2 id="try-it">사용해 보기</h2>
+<ol>
+<li>브라우저에서 흐름을 한 번 끝까지 진행합니다. <strong>History</strong>에서 해당 요청을 <code>t</code>로 표시하고 <code>Space</code> <code>&gt;</code> <code>S</code>를 누르세요. 오래된 요청부터 차례로 단계가 됩니다. <strong>Repeater</strong>에서 같은 키를 누르면 표시한 서브탭이, 없으면 지금 보고 있는 서브탭이 들어갑니다.</li>
+<li>값을 이어 줍니다. 로그인이 세션을 만들거나 어떤 단계가 장바구니 id를 돌려준다면, 그 값에 <a href="/ko/guide/proxy/#session-bindings">추출 규칙</a>을 만들고 뒤쪽 요청에서 캡처된 값 대신 <code>$BIND.NAME</code>을 쓰세요. 마지막 실행에서 어느 단계가 이름을 채웠는지는 <code>SETS</code> 열에 나옵니다.</li>
+<li>단계로 이동해 <code>m</code>을 누르면 변형을 추가할 수 있습니다. <strong>Skip each step</strong>을 고르면 단계마다 하나씩 빼는 변형을 한 번에 만듭니다.</li>
+<li><code>Ctrl-R</code>을 누르세요. gori가 보낼 요청 수와 그중 상태를 바꾸는 요청 수를 알려준 뒤 하나씩 보냅니다.</li>
+</ol>
+<pre><code class="language-text hljs"> #  STEP     REQUEST        SETS  base  no pay  coupon ×3  confirm as bob
+ 1  login    POST /login    SID   200   200     200        200
+ 2  cart     POST /cart     CART  200   200     200        200
+ 3  coupon   POST /coupon         200   200     200 ×3 ≠   200
+ 4  pay      POST /pay            200   skip    200 ≠      200
+ 5  confirm  POST /confirm        200   200 ≠   200 ≠      200 ≠
+</code></pre>
+<h2 id="variants">변형</h2>
+<table>
+<thead>
+<tr>
+<th>변형</th>
+<th>확인하는 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Skip</strong></td>
+<td>이 단계 없이도 흐름이 이어지는가</td>
+</tr>
+<tr>
+<td><strong>Repeat</strong></td>
+<td>한 번만 되어야 할 동작이 연속 2~20번 되는가</td>
+</tr>
+<tr>
+<td><strong>Move</strong></td>
+<td>서버가 순서를 확인하는가</td>
+</tr>
+<tr>
+<td><strong>Send as</strong></td>
+<td>한 단계를 다른 <a href="/ko/guide/authorize/#session-slots-one-list-two-readers">세션 슬롯</a>으로 보내도 되는가. 예를 들어 다른 사용자가 이 주문을 확정할 수 있는가</td>
+</tr>
+</tbody>
+</table>
+<p>단계는 실행할 때 Repeater 서브탭에 들어 있는 요청을 보냅니다. <code>g</code>를 누르면 그 요청으로 이동해 고칠 수 있습니다.</p>
+<h2 id="reading-the-grid">표 읽기</h2>
+<p>행은 단계, 열은 변형입니다. <code>base</code>는 원래 흐름입니다. <code>≠</code>는 응답이 원래 흐름과 다르다는 뜻이고, 그 칸을 고르면 무엇이 달라졌는지 보입니다.</p>
+<pre><code class="language-text hljs">confirm · no pay vs base
+- paid: true
++ paid: false
+
+ignored  order (different on every run)
+</code></pre>
+<p><code>≠</code>는 살펴볼 단서이지 판정이 아닙니다. 위에서는 결제 없이 주문이 확정됐으므로 결함입니다. 다른 흐름에서는 올바른 오류 메시지 때문에 같은 표시가 나올 수도 있습니다.</p>
+<ul>
+<li>gori는 원래 흐름을 두 번 보냅니다. 주문 번호나 시각처럼 두 실행 사이에 달라진 값은 비교에서 빼고 <code>ignored</code>에 적습니다.</li>
+<li>매번 앞선 실행이 로그인한 세션 없이 시작합니다. 그래서 로그인을 뺀 변형은 정말로 세션이 없습니다. 이미 로그인한 상태로 시작하는 흐름은 매번 그 세션을 그대로 씁니다.</li>
+<li>원래 흐름이 4xx나 5xx를 받으면 변형은 보내지 않습니다. 다음에 실행할 때 그래도 보낼지 고를 수 있습니다.</li>
+<li><code>p</code>를 누르면 지난 실행을 볼 수 있습니다. 시나리오마다 최근 20개를 보관합니다.</li>
+</ul>
+<p>변형의 칸에서 <code>⇧F</code>를 누르면 이슈로 등록합니다. <code>≠</code>가 없는 칸도 등록할 수 있습니다. 다른 사용자가 정상 응답을 받았다면 그 자체가 결함일 때가 많기 때문입니다. 고친 서버가 돌려줄 응답을 gori가 미리 채워 주며, 바꿀 수 있습니다.</p>
+<p>이슈에는 그 단계까지 변형을 다시 보내는 <a href="/ko/guide/scanning/#retest-the-check-a-finding-carries">리테스트</a>가 붙습니다. 단계를 다른 세션 슬롯으로 보내는 변형과 흐름이 로그인한 세션 없이 실행되는 변형에는 리테스트가 붙지 않습니다. 리테스트는 항상 프로젝트의 세션으로 보내기 때문입니다.</p>
+<h2 id="keys">키</h2>
+<table>
+<thead>
+<tr>
+<th>키</th>
+<th>동작</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Ctrl-R</code> · <code>⇧R</code></td>
+<td>전부 실행 · 커서가 있는 변형만 실행</td>
+</tr>
+<tr>
+<td><code>Ctrl-X</code></td>
+<td>지금 보낸 요청까지만 하고 중지</td>
+</tr>
+<tr>
+<td><code>m</code></td>
+<td>이 단계의 변형 추가</td>
+</tr>
+<tr>
+<td><code>⇧A</code></td>
+<td>Repeater 서브탭을 단계로 추가</td>
+</tr>
+<tr>
+<td><code>⇧K</code> · <code>⇧J</code></td>
+<td>단계를 위로 · 아래로 이동</td>
+</tr>
+<tr>
+<td><code>g</code> · <code>o</code></td>
+<td>단계의 요청으로 이동 · 이 칸이 보낸 플로우 열기</td>
+</tr>
+<tr>
+<td><code>p</code></td>
+<td>지난 실행 보기</td>
+</tr>
+<tr>
+<td><code>⇧F</code></td>
+<td>이 응답을 이슈로 등록</td>
+</tr>
+<tr>
+<td><code>d</code></td>
+<td>변형 삭제. 단계 열에서는 단계 제거</td>
+</tr>
+<tr>
+<td><code>Ctrl-N</code> · <code>Ctrl-W</code></td>
+<td>새 시나리오 · 이 시나리오 삭제</td>
+</tr>
+</tbody>
+</table>
+<h2 id="limits">단계로 쓸 수 있는 것</h2>
+<p>단계는 Repeater 서브탭으로 저장된 HTTP 요청입니다. 나눠 보내는 요청이나 HTTP/2 필드 목록처럼 프로젝트에 저장되지 않는 서브탭, WebSocket 세션, <code>§…§</code> 마커가 남아 있는 요청은 단계로 쓸 수 없습니다.</p>
+<p>JSON 응답은 값마다, 페이지는 줄마다 비교합니다. 바이너리 응답, gRPC 메시지, 512 KB가 넘는 본문은 통째로 비교합니다. 그런 본문이 실행마다 달라지면 크기만 비교합니다.</p>
+<p>요청은 하나씩 나갑니다. 여러 요청을 동시에 보내려면 Repeater에서 표시한 뒤 <code>Ctrl-R</code>을 눌러 레이스를 고르세요.</p>
+<h2 id="headless">헤드리스와 에이전트</h2>
+<pre><code class="language-bash hljs">gori run steps create checkout --flows=11,14,15,17,20
+gori run steps vary 1 --skip-each
+gori run steps vary 1 --repeat=3:3
+gori run steps vary 1 --as=5:bob
+gori run steps run 1            # 무엇을 보낼지만 알려줍니다
+gori run steps run 1 --yes
+gori run steps issue 1 --variant=2 --step=5
+</code></pre>
+<p>모든 옵션은 <a href="/ko/reference/cli/#run-steps"><code>gori run steps</code></a>에 있습니다. MCP에서는 <code>create_steps</code>, <code>update_steps</code>, <code>run_steps</code>가 같은 일을 하고 <code>create_steps_issue</code>가 응답을 이슈로 등록합니다. 모든 요청은 scope 검사를 거치며 History에 <code>src:steps</code>로 남습니다.</p>
+<h2 id="next-steps">다음 단계</h2>
+<ul>
+<li><a href="/ko/guide/authorize/">접근 제어 테스트</a>: 요청 하나를 여러 아이덴티티로 보내기</li>
+<li><a href="/ko/guide/proxy/#session-bindings">세션 바인딩</a>: 응답의 값을 다음 요청으로 옮기는 방법</li>
+<li><a href="/ko/guide/repeater-and-fuzzer/">Repeater &amp; Fuzzer</a>: 요청을 고치거나 레이스로 보내기</li>
+</ul>
+</article>
+    
+
+
+<nav class="page-navigation" aria-label="이어서 읽기">
+  
+  <a href="https://gori.hahwul.com/ko/guide/oast/" rel="prev"><span>← 이전</span><strong>Blind 취약점 검증을 위한 OAST</strong></a>
+  
+  
+  <a href="https://gori.hahwul.com/ko/guide/authorize/" rel="next"><span>다음 →</span><strong>접근 제어 테스트</strong></a>
+  
+</nav>
+
+  </main>
+  <aside class="docs-toc-rail" id="tocRail" aria-label="이 페이지의 목차" data-title="이 페이지의 목차"></aside>
+</div>
+
+
+<footer class="docs-footer">
+  <p class="footer-meta">
+    <a class="footer-sig" href="https://www.hahwul.com" target="_blank" rel="noopener" aria-label="hahwul, Built with Love">
+      <span class="hahwul-img" aria-hidden="true"></span>
+      <span class="footer-love">Built with Love</span>
+    </a>
+    <span aria-hidden="true">·</span>
+    <span>Apache-2.0 · © HAHWUL</span>
+  </p>
+</footer>
+<script>
+  /* Theme toggle: flip data-theme, remember the choice, and swap the TUI
+     screenshots to the matching light/dark capture. */
+  (function () {
+    /* Point every TUI screenshot at its light or dark capture. The light set
+       lives under images/tui/light/; the theme gallery (theme-*.svg) is left
+       alone, and any shot without a light twin falls back to the dark one. */
+    function syncTuiShots() {
+      var light = document.documentElement.getAttribute("data-theme") === "light";
+      var imgs = document.querySelectorAll('img[src*="/images/tui/"]');
+      for (var i = 0; i < imgs.length; i++) {
+        var img = imgs[i];
+        if (img.dataset.noLight === "1") continue;
+        /* Decide from the ORIGINAL dark src, not the live one (which may already
+           be swapped to the light path from a previous toggle). */
+        var orig = img.dataset.darkSrc || img.getAttribute("src");
+        if (orig.indexOf("/images/tui/light/") !== -1 || /\/images\/tui\/theme-/.test(orig)) continue;
+        if (!img.dataset.darkSrc) img.dataset.darkSrc = orig;
+        var want = light ? orig.replace("/images/tui/", "/images/tui/light/") : orig;
+        if (img.getAttribute("src") === want) continue;
+        if (light) {
+          img.onerror = function () { this.onerror = null; this.dataset.noLight = "1"; this.setAttribute("src", this.dataset.darkSrc); };
+        } else {
+          img.onerror = null;
+        }
+        img.setAttribute("src", want);
+      }
+    }
+
+    var btn = document.getElementById("themeToggle");
+    if (btn) {
+      btn.addEventListener("click", function () {
+        var next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", next);
+        try { localStorage.setItem("gori-theme", next); } catch (e) {}
+        syncTuiShots();
+      });
+    }
+    syncTuiShots();
+  })();
+
+  /* The search tooltip ships as ⌘K; outside Apple platforms say Ctrl K
+     instead (search.js already answers to both modifiers). */
+  (function () {
+    var st = document.querySelector(".search-trigger");
+    if (st && !/Mac|iPhone|iPad|iPod/.test(navigator.platform || "")) {
+      st.title = st.title.replace("⌘K", "Ctrl K");
+      st.querySelector("kbd").textContent = "Ctrl K";
+    }
+  })();
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
+<script>hljs.highlightAll();</script>
+<script src="https://gori.hahwul.com/js/search.js" defer></script>
+<script src="https://gori.hahwul.com/js/toc.js" defer></script>
+
+<script src="https://gori.hahwul.com/js/docs.js" defer></script>
+
+<dialog class="shot-viewer" aria-labelledby="shot-title" data-open="스크린샷 확대">
+  <div class="shot-toolbar">
+    <span id="shot-title">여러 단계로 된 흐름 테스트</span>
+    <button type="button" data-zoom="-1" aria-label="축소">−</button>
+    <output>100%</output>
+    <button type="button" data-zoom="1" aria-label="확대">+</button>
+    <button type="button" autofocus aria-label="닫기">×</button>
+  </div>
+  <div class="shot-stage" tabindex="0"><img alt=""></div>
+</dialog>
+<script src="https://gori.hahwul.com/js/shot-viewer.js" defer></script>
+
+
+<script src="https://gori.hahwul.com/js/codecopy.js" defer></script>
+<script src="https://gori.hahwul.com/js/logo-menu.js" defer></script>
+
+</body>
+</html>
