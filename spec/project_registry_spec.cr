@@ -412,6 +412,38 @@ describe Gori::ProjectRegistry do
     end
   end
 
+  it "reads just the winning name for an exact ID, including ties and a competing slug" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      alpha = reg.create("Alpha Display")
+      beta = reg.create("Beta Display")
+      other = reg.create("abcd1234")
+      time = Time.utc(2025, 1, 1)
+      [alpha, beta, other].each { |project| File.touch(project.db_path, time) }
+      [alpha, beta].each { |project| File.write(File.join(project.dir, Gori::ProjectRegistry::ID_FILE), "abcd1234") }
+      File.write(File.join(other.dir, Gori::ProjectRegistry::ID_FILE), "00000000")
+      reg.find("abcd1234").should eq(alpha)
+      File.touch("#{beta.db_path}-wal", time + 1.second)
+      observed = ObservedRegistry.new(root)
+      observed.find("  ABCD1234 ").should eq(beta)
+      observed.names.should eq([reg.slug_of(beta)])
+      observed.ids.sort.should eq(%w[abcd1234 alpha-display beta-display])
+    end
+  end
+
+  it "keeps the listing order in a refusal for ambiguous display names" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      %w[Alpha Gamma Beta].each_with_index do |name, i|
+        project = reg.create(name)
+        File.touch(project.db_path, Time.utc(2025, 1, i + 1))
+        File.write(File.join(project.dir, Gori::ProjectRegistry::NAME_FILE), "Team")
+      end
+      ex = expect_raises(Gori::ProjectRegistry::Ambiguous) { reg.find("team") }
+      ex.candidates.should eq(reg.list)
+    end
+  end
+
   it "returns nil for an ambiguous id prefix rather than guessing" do
     with_root do |root|
       reg = Gori::ProjectRegistry.new(root)

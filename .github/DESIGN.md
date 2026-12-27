@@ -8634,3 +8634,17 @@ two untested, and the run counts them as such.
   disk does, so the terminal is asked again. `nohup` still keeps a run going.
 - **A POST that got part of an answer is not sent again by `--retries`.** The target had acted on it. A retry also
   takes a rate slot like any other request.
+
+### 2026-12-27 — Project selection and the MCP catalogue at startup
+
+`gori run --project` and `gori mcp --project` share the registry's lookup order. An exact ID wins
+even when another project has that slug. Lookup reads each candidate's ID first and loads only the
+winning display name on a hit. A copied ID or two slugs that differ only in case still need the
+listing's activity order, as do the names in an ambiguity error. Only those matches need timestamps.
+
+The catalogue measurement recorded on 2026-09-23 now uses the serving `Tools` instance. Each
+instance keeps its own `tools` array for its lifetime, since the startup filters and permissions
+stay fixed across project switches. The banner, `tools/list` and usage log share those bytes.
+Argument validation uses the property names collected as the filtered schemas are emitted,
+including aliases. A call before the first listing builds the same catalogue. Request IDs and
+protocol-specific cache hints are written separately for every response.

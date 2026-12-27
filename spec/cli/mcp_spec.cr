@@ -10,7 +10,9 @@ private def banner(spec : String?, read_only = false) : String
     Gori::MCP::ToolFilter.parse(sp, Gori::MCP::Tools::TOOL_NAMES,
       Gori::MCP::Tools::TOOL_DEPENDENCIES).as(Gori::MCP::ToolFilter)
   end
-  Gori::CLI.mcp_catalogue_banner(filter, read_only)
+  server = Gori::MCP::Server.new(allow_actions: !read_only, verify_upstream: true, tool_filter: filter)
+  advertised = Gori::MCP::Tools.served_names(filter, !read_only)
+  Gori::CLI.mcp_catalogue_banner(filter, read_only, advertised, server.catalogue_bytes)
 end
 
 private def kb_of(spec : String?, allow_actions = true) : Int32

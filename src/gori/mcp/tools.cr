@@ -726,9 +726,8 @@ module Gori
         TOOL_NAMES.select { |name| serves?(filter, allow_actions, name, denied, disabled_features) }
       end
 
-      # The `tools` array of `tools/list`, byte for byte, under these flags — what the
-      # start-up banner weighs and what the guide's catalogue table is checked against
-      # (#1137). Built on a detached, storeless instance, which is exact rather than an
+      # The guide's catalogue table is checked against the `tools/list` array under
+      # these flags (#1137). Built on a detached, storeless instance, which is exact rather than an
       # approximation: the listing may not vary with anything on the connection (the
       # 2026-07-28 MUST that `Tools#list` already keeps), so which project is bound cannot
       # change a byte of it. A storeless `Tools` opens nothing and announces nothing.
@@ -737,7 +736,7 @@ module Gori
                               disabled_features : Set(String)? = nil) : String
         tools = new(nil, allow_actions, true, tool_filter: filter,
           denied_permissions: denied, disabled_features: disabled_features)
-        JSON.build { |j| tools.list(j) }
+        tools.catalogue_json
       end
 
       # The ONE rounding of a catalogue's size into the KB the banner prints and the guide's
@@ -749,10 +748,7 @@ module Gori
       # `tools/list ~203 KB`, or the bytes when there is less than half a KB of it: a
       # one-tool `--tools` spec used to be reported as "~0 KB", the one line whose job is the
       # cost saying there is none.
-      def self.catalogue_weight(filter : ToolFilter?, allow_actions : Bool,
-                                denied : Set(String)? = nil,
-                                disabled_features : Set(String)? = nil) : String
-        bytes = catalogue_json(filter, allow_actions, denied, disabled_features).bytesize
+      def self.catalogue_weight(bytes : Int32) : String
         kb = catalogue_kb(bytes)
         kb.zero? ? "tools/list #{bytes} bytes" : "tools/list ~#{kb} KB"
       end
@@ -1883,31 +1879,36 @@ module Gori
             "Everything available is in tools/list.", "UNKNOWN_TOOL")
       end
 
-      # tool name → declared property names, harvested from `list` itself so the validator
-      # cannot drift from the advertised schema (a hand-maintained second list would).
-      # Built once per process, on the first call that needs it.
+      # A call can arrive before tools/list. Build the whole catalogue first,
+      # including aliases and withheld arguments, regardless of who asks first.
       private def declared_args : Hash(String, Set(String))
-        @declared_args ||= begin
-          map = {} of String => Set(String)
-          JSON.parse(JSON.build { |j| list(j) }).as_a.each do |t|
-            next unless tname = t["name"]?.try(&.as_s?)
-            props = t.dig?("inputSchema", "properties").try(&.as_h?)
-            map[tname] = (props ? props.keys.to_set : Set(String).new)
-          end
-          map
-        end
+        catalogue_json
+        @declared_args
       end
 
-      @declared_args : Hash(String, Set(String))? = nil
+      @declared_args = {} of String => Set(String)
       # tool → the aliased arguments its handler requires, recorded by `tool` as it drops them
       # from the advertised `required` list (see `ARG_ALIASES`).
       @aliased_required = {} of String => Array(String)
+
+      # The server's filters and permissions are fixed at startup. Keep only the
+      # tools array here, local to this instance. Protocol hints and request IDs
+      # still belong to the individual response.
+      @catalogue_json : String?
+
+      def catalogue_json : String
+        @catalogue_json ||= JSON.build { |j| emit_catalogue(j) }
+      end
+
+      def list(j : JSON::Builder) : Nil
+        j.raw(catalogue_json)
+      end
 
       # Emits the tools/list array. Every schema lives in its own domain file next to the
       # handler it describes (`tools/*.cr`, one `list_*_tools` each) — this method is only
       # the running order. It used to hold all 131 declarations inline, at which point it
       # was a 1,300-line method and the single biggest merge-conflict surface in the tree.
-      def list(j : JSON::Builder) : Nil
+      private def emit_catalogue(j : JSON::Builder) : Nil
         j.array do
           list_flows_tools j
           list_intercept_tools j
@@ -3617,7 +3618,16 @@ module Gori
             j.object do
               j.field "type", "object"
               j.field "properties" do
-                j.object { sb.properties.each { |pname, schema| j.field(pname) { schema.to_json(j) } } }
+                # Record precisely the names sent to the client, after filtering
+                # and alias expansion, without parsing the catalogue back.
+                names = Set(String).new(sb.properties.size)
+                j.object do
+                  sb.properties.each do |pname, schema|
+                    names << pname
+                    j.field(pname) { schema.to_json(j) }
+                  end
+                end
+                @declared_args[name] = names
               end
               # The advertised contract, spelled the way `unknown_args` enforces it (#1140).
               # Omitting `additionalProperties` means "extras are fine" in JSON Schema, and
@@ -3664,7 +3674,9 @@ module Gori
       # `desc` should carry the MEANING and the default; it no longer has to repeat the list,
       # and repeating it is how the list came to drift in the first place.
       private def enumprop(desc : String, values : Enumerable(String)) : JSON::Any
-        JSON.parse(%({"type":"string","description":#{desc.to_json},"enum":#{values.to_a.to_json}}))
+        schema = prop("string", desc)
+        schema.as_h["enum"] = JSON::Any.new(values.map { |value| JSON::Any.new(value) }.to_a)
+        schema
       end
 
       # For an argument that is genuinely fractional (`rate` — see `optional_float_arg`).
@@ -3684,8 +3696,12 @@ module Gori
       # `minimum: 1` is the documentation of what the clamp does to a 0 or a negative — and
       # the tools that echo a clamped value (`emit_clamp`) still say so per call.
       private def limitprop(desc : String, limit : PageLimit) : JSON::Any
-        JSON.parse(%({"type":"integer","description":#{desc.to_json},) +
-                   %("default":#{limit.default},"minimum":1,"maximum":#{limit.max}}))
+        schema = intprop(desc)
+        fields = schema.as_h
+        fields["default"] = JSON::Any.new(limit.default)
+        fields["minimum"] = JSON::Any.new(1)
+        fields["maximum"] = JSON::Any.new(limit.max)
+        schema
       end
 
       private def boolprop(desc : String) : JSON::Any
@@ -3756,8 +3772,10 @@ module Gori
         JSON.parse(%({"description":#{desc.to_json},"oneOf":[{"type":"object"},{"type":"string"}]}))
       end
 
+      # Hundreds of properties share this shape. Keep their original strings
+      # and let the catalogue builder escape them once on output.
       private def prop(type : String, desc : String) : JSON::Any
-        JSON.parse(%({"type":#{type.to_json},"description":#{desc.to_json}}))
+        JSON::Any.new({"type" => JSON::Any.new(type), "description" => JSON::Any.new(desc)})
       end
 
       # Collects a tool's input-schema properties + required list.
