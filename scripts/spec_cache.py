@@ -180,7 +180,7 @@ def run(files, mode):
         else:
             print("Spec cache miss", flush=True)
             # The compiler flags live in run_specs.sh, included in snapshot().
-            build = ["scripts/run_specs.sh", "compile", str(len(files)), target, COMPILER_KEY]
+            build = ["scripts/run_specs.sh", "compile", target, COMPILER_KEY, *files]
             result = subprocess.run(build, input=source)
             if result.returncode:
                 return result.returncode

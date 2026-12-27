@@ -4,7 +4,7 @@
 # Usage: run_specs.sh local|debug|ci (PATH... | changed BASE | shard INDEX TOTAL)
 #        run_specs.sh windows ...     (internal, called by build-windows.sh --specs)
 #        run_specs.sh batch FILE...   (internal, already ordered, uncached)
-#        run_specs.sh compile N OUT [EXPECTED_DRIVER] (internal, source on stdin)
+#        run_specs.sh compile OUT EXPECTED_DRIVER FILE... (internal, source on stdin)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -32,15 +32,28 @@ exec_compiler() {
   exec "$@"
 }
 
+# Runner and controller specs reach more of the application than the
+# other dense UI batches. Keep mixed selections on the tighter budget.
+ui_without_runner() {
+  local file
+  for file in "${files[@]}"; do
+    case $file in
+      spec/tui/runner_spec.cr|spec/tui/runner/*|spec/tui/controllers/*) return 1 ;;
+      spec/tui/*) ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
 # Keep the compiler flags and GC policy identical on cache misses and CI.
 # Set GC and allocator options only on the compiler process.
 compile_specs() (
-  local count=$1 output=$2 divisor=8 driver
+  local count=${#files[@]} output=$1 divisor=8 driver
   local flags=(--single-module --threads 1) driver_flags=()
   driver=$(spec_compiler "$count")
   # A concurrent tool installation must not populate a cache entry for
   # a different compiler. The empty string identifies stock Crystal.
-  if [[ $# == 3 && $3 != "$driver" ]]; then
+  if [[ $# == 2 && $2 != "$driver" ]]; then
     echo "Spec compiler changed after cache lookup. Rerun the specs." >&2
     exit 1
   fi
@@ -63,8 +76,9 @@ compile_specs() (
           if (( count > 128 )); then
             divisor=10
             driver_flags=(--codegen-gc 32)
+          elif (( count > 88 && count <= 108 )) && ui_without_runner; then
+            driver_flags=(--codegen-gc 24)
           elif (( count > 88 )); then
-            # Dense UI builds retain more of the typed program than controllers.
             divisor=22
             driver_flags=(--codegen-gc 64)
           else
@@ -103,8 +117,9 @@ compile_specs() (
 line=
 case $mode in
   compile)
-    [[ ( $# == 2 || $# == 3 ) && $1 =~ ^[1-9][0-9]*$ ]] || exit 2
-    compile_specs "$@"
+    (( $# >= 3 )) || exit 2
+    files=("${@:3}")
+    compile_specs "$1" "$2"
     exit ;;
   batch)
     # The small-batch planner or a cache fallback already selected and
@@ -171,7 +186,7 @@ run_batch() {
   fi
   if [[ $mode == windows ]]; then
     requires ../.. > "$tmp/main.cr"
-    compile_specs "${#files[@]}" "$tmp/spec.exe"
+    compile_specs "$tmp/spec.exe"
     GORI_SPEC_JUNIT_DIR="$report" scripts/windows_specs.sh "$tmp/spec.exe" "${files[@]}" || status=$?
   elif [[ $mode == local && ${GORI_SPEC_CACHE:-1} == 1 && -z ${CI:-} ]] && command -v python3 >/dev/null; then
     # Pay for a dependency query only when there are other batches to reuse.
@@ -180,7 +195,7 @@ run_batch() {
     driver=$(spec_compiler "${#files[@]}")
     GORI_SPEC_COMPILER_KEY="$driver" python3 scripts/spec_cache.py "$@" "${files[@]}"
   else
-    requires . | compile_specs "${#files[@]}" "$tmp/spec"
+    requires . | compile_specs "$tmp/spec"
     if [[ -n $line ]]; then set -- -l "$line"; fi
     if [[ -n $report ]]; then set -- --junit_output "$report"; fi
     CRYSTAL_SPEC_COMPILER_BIN=${CRYSTAL_SPEC_COMPILER_BIN:-$(command -v crystal)} "$tmp/spec" "$@" || status=$?
