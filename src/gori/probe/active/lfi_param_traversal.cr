@@ -37,6 +37,10 @@ module Gori
       # shape reads the whole decoded body the rule keeps (ANSWER_CAP), not the fuzz window, so a
       # long shared layout cannot hide the part that differs. Each value the rule sent, and the
       # captured one, is masked as a needle, so a page that prints its own URL still matches.
+      # A timestamp is ten digits or more, and folding it is what lets two renders of one page
+      # match. An ordinary number is content: two reports that differ only in their figures are
+      # different files, and a shape that folded those figures away read the fold's other report
+      # as the capture. Those shorter runs are compared as written, after the same needles.
       # The control is judged by the SAME comparator, so a catch-all whose renders differ only by
       # such tokens, or that echoes the value, stays suppressed. A control answered with another
       # status than the capture's is a different answer whatever its body.
@@ -64,11 +68,10 @@ module Gori
       # that answer it is Medium when the value names a directory that systems really have, and
       # nothing when it does not, since `/docs/a.pdf` is then most likely a page of the site.
       #
-      # Known false positive: a fold refused with another document that differs from the capture only
-      # in numbers reads as the same file.
-      # Known misses: a control that differs from the capture only in numbers under the same
-      # status suppresses the finding; and on a real filesystem `x/../doc` answers ENOENT, because
-      # the kernel looks `x` up before applying `..`. So the fold goes through the value's OWN
+      # Known misses: a control that differs from the capture only in a timestamp or another
+      # ten-digit run, under the same status, suppresses the finding; and on a real filesystem
+      # `x/../doc` answers ENOENT, because the kernel looks `x` up before applying `..`. So the
+      # fold goes through the value's OWN
       # first directory when it has one (`docs/a.pdf` -> `docs/../docs/a.pdf`), which exists. A
       # bare file name has no such directory: only the AGGRESSIVE legs below can test that on a
       # real filesystem, and `limits` says so.
@@ -368,13 +371,59 @@ module Gori
 
         # The body's shape alone, over all of it: status and head are held fixed, since only
         # content is compared, and `decoded_body` already capped it at ANSWER_CAP. A token that the
-        # page draws anew for every request is no content.
+        # page draws anew for every request is no content. Digit runs shorter than a timestamp
+        # stay in the key: `Fuzz::Shape` folds every number, and two reports of one layout differ
+        # in nothing else.
         private def shape(body : Bytes?, needles : Array(Bytes)) : Int64?
           return nil unless body
           SHAPES.fetch({needles, body}) do
             shown = Differential.without_tokens(Utf8.text(body)).to_slice
-            Fuzz::Shape.compute(200, nil, nil, false, false, Bytes.empty, shown, needles, Int32::MAX)
+            base = Fuzz::Shape.compute(200, nil, nil, false, false, Bytes.empty, shown, needles, Int32::MAX)
+            mix_short_digits(base, shown, needles)
           end
+        end
+
+        # Unix seconds are 10 digits and milliseconds are 13. A shorter run is a figure the
+        # document is about, so two bodies that disagree on one are different files.
+        SHORT_DIGITS = 10
+
+        private def mix_short_digits(base : Int64, body : Bytes, needles : Array(Bytes)) : Int64
+          text = mask_needles(String.new(body), needles)
+          h = base.to_u64! ^ 0x9e3779b97f4a7c15_u64
+          i = 0
+          bytes = text.to_slice
+          while i < bytes.size
+            unless bytes[i].unsafe_chr.ascii_number?
+              i += 1
+              next
+            end
+            start = i
+            while i < bytes.size && bytes[i].unsafe_chr.ascii_number?
+              i += 1
+            end
+            # A timestamp stays folded. A digit run inside an id (`a1b2c3d4`, a UUID) stays
+            # folded too: `Fuzz::Shape` already treats that token as one value, and mixing
+            # its digits would split two renders of the same page.
+            next if i - start >= SHORT_DIGITS || letter_beside?(bytes, start, i)
+            h = h &* 0x100000001b3_u64
+            (start...i).each { |k| h = (h ^ bytes[k]) &* 0x100000001b3_u64 }
+            h = (h ^ 0xff) &* 0x100000001b3_u64
+          end
+          h.to_i64!
+        end
+
+        private def letter_beside?(bytes : Bytes, start : Int32, stop : Int32) : Bool
+          (start > 0 && bytes[start - 1].unsafe_chr.ascii_letter?) ||
+            (stop < bytes.size && bytes[stop].unsafe_chr.ascii_letter?)
+        end
+
+        private def mask_needles(text : String, needles : Array(Bytes)) : String
+          needles.sort_by { |needle| -needle.size }.each do |needle|
+            next if needle.size < Fuzz::Shape::MIN_NEEDLE
+            piece = String.new(needle)
+            text = text.gsub(piece, "") if text.includes?(piece)
+          end
+          text
         end
 
         # `needless?` and the verdict read every answer again.

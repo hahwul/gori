@@ -856,7 +856,7 @@ describe "Gori::Probe::Active::LfiParamTraversal on served pages" do
     end
   end
 
-  it "misses a control that differs from the capture only in numbers under the same status (known miss)" do
+  it "fires when the control differs from the capture in ordinary numbers under the same status" do
     with_store do |store|
       origin = ProbeSimOrigin.new(->(req : String) {
         found = Path.posix(lfi_query(req, "file")).normalize.to_s == "doc.pdf"
@@ -864,7 +864,37 @@ describe "Gori::Probe::Active::LfiParamTraversal on served pages" do
          found ? %({"exists":1,"size":48213,"mtime":1734300000}) : %({"exists":0,"size":0,"mtime":0})}
       })
       detail = lfi_capture(store, "/api/stat?file=doc.pdf", %({"exists":1,"size":48213,"mtime":1734300000}))
+      lfi_run(detail, origin).should eq(["lfi_param_traversal"])
+    end
+  end
+
+  it "misses a control that differs from the capture only in a timestamp under the same status (known miss)" do
+    with_store do |store|
+      origin = ProbeSimOrigin.new(->(req : String) {
+        found = Path.posix(lfi_query(req, "file")).normalize.to_s == "doc.pdf"
+        {"200 OK", "Content-Type: application/json\r\n",
+         found ? %({"ok":true,"mtime":1734300000}) : %({"ok":true,"mtime":1734300001})}
+      })
+      detail = lfi_capture(store, "/api/stat?file=doc.pdf", %({"ok":true,"mtime":1734300000}))
       lfi_run(detail, origin).should be_empty
+    end
+  end
+
+  it "fires when the folded page differs from the capture only by a fresh hex request id" do
+    with_store do |store|
+      page = ->(id : String) { "About acme: we sell anvils\nrequest #{id}\n" }
+      n = 0
+      origin = ProbeSimOrigin.new(->(req : String) {
+        v = lfi_query(req, "page")
+        if Path.posix(v).normalize.to_s == "about.html" || v == "about.html"
+          n += 1
+          {"200 OK", LFI_HTML, page.call("a1b2c3d#{n}")}
+        else
+          {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"}
+        end
+      })
+      detail = lfi_capture(store, "/view?page=about.html", page.call("a1b2c3d0"))
+      lfi_run(detail, origin).should eq(["lfi_param_traversal"])
     end
   end
 
@@ -891,6 +921,27 @@ describe "Gori::Probe::Active::LfiParamTraversal on served pages" do
         v = "2024.csv" if v.includes?("..")
         data = reports[v]?
         data ? {"200 OK", "Content-Type: text/csv\r\n", data} : {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"}
+      })
+      detail = lfi_capture(store, "/export?file=2023.csv", reports["2023.csv"])
+      lfi_run(detail, origin).should be_empty
+    end
+  end
+
+  # The climb is refused, so the rule cannot call the path confined. The fold answered
+  # with the other year's report, whose figures are not the capture's.
+  it "refuses a fold whose other report differs only in numbers and whose climb is refused" do
+    with_store do |store|
+      reports = {"2023.csv" => "month,orders,revenue\n1,118,20450.10\n2,131,22871.55\n",
+                 "2024.csv" => "month,orders,revenue\n1,164,31022.40\n2,170,32990.05\n"}
+      origin = ProbeSimOrigin.new(->(req : String) {
+        v = lfi_query(req, "file")
+        if v.includes?("..") && v.scan("..").size > 1
+          {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"}
+        else
+          v = "2024.csv" if v.includes?("..")
+          data = reports[v]?
+          data ? {"200 OK", "Content-Type: text/csv\r\n", data} : {"404 Not Found", LFI_HTML, "<h1>Not Found</h1>"}
+        end
       })
       detail = lfi_capture(store, "/export?file=2023.csv", reports["2023.csv"])
       lfi_run(detail, origin).should be_empty

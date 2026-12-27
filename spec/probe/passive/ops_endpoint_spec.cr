@@ -307,6 +307,22 @@ describe Ops do
     end
   end
 
+  it "leaves a public code host or paste site alone, and still reports a self-hosted forge" do
+    with_store do |store|
+      seen = ->(host : String) {
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+          host: host, content_type: "text/plain", body: NGINX)
+        probe_check(Ops.new, detail).map(&.evidence)
+      }
+      seen.call("raw.githubusercontent.com").should be_empty
+      seen.call("gitlab.com").should be_empty
+      seen.call("pastebin.com").should be_empty
+      seen.call("git.acme.test").should eq(["nginx stub_status"])
+      seen.call("notgithub.com").should eq(["nginx stub_status"])
+      seen.call("github.com.evil.test").should eq(["nginx stub_status"])
+    end
+  end
+
   it "reads metrics sent as plain text at the path a scraper asks for" do
     with_store do |store|
       seen = ->(target : String, type : String, body : String) {
