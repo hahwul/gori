@@ -1,4 +1,5 @@
 require "json"
+require "../../json_skip"
 require "../../discover/url"
 
 module Gori

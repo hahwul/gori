@@ -266,6 +266,16 @@ describe Gori::LlmCall do
       Gori::LlmCall.transcript(REQ_HEAD, req.to_slice, nil, nil).not_nil!.should contain(%([tool call t] {"id":#{big}}))
     end
 
+    # `input` or `content` as the FIRST member, after a block or a message that is stepped over.
+    it "shows it whatever the member order is" do
+      c = llm(ANTHROPIC_REQ, %({"type":"message","content":[7,{"input":{"id":#{big}},"type":"tool_use","name":"a"}]})).not_nil!
+      c.tool_calls[0].arguments.should contain(big)
+      c.tool_calls[0].arguments.should_not contain(%("#{big}"))
+      req = %({"model":"claude-x","messages":[{"role":"user","content":"hi"},) +
+            %({"content":[{"type":"tool_use","name":"t","input":{"id":#{big}}}],"role":"assistant"}]})
+      Gori::LlmCall.transcript(REQ_HEAD, req.to_slice, nil, nil).not_nil!.should contain(%([tool call t] {"id":#{big}}))
+    end
+
     it "keeps both members of a duplicated key in chat tool-call arguments" do
       resp = %({"choices":[{"index":0,"message":{"tool_calls":[{"function":{"name":"f","arguments":"{\\"a\\":1,\\"a\\":2}"}}]}}]})
       args = llm(CHAT_REQ, resp).not_nil!.tool_calls[0].arguments

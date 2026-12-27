@@ -1,4 +1,5 @@
 require "json"
+require "../json_skip"
 
 module Gori::Tui
   # The wire form of the Decoder tab's open sub-tabs, stored per project under
@@ -20,12 +21,8 @@ module Gori::Tui
         case pull.kind
         when .begin_object?
           sessions << read_session(pull)
-        when .begin_array?
-          pull.read_array { pull.skip }
-        when .null?, .bool?, .int?, .float?, .string?
-          # PullParser#skip suppresses the first key of a following
-          # object when used directly on an array element (Crystal 1.22).
-          pull.read_next
+        when .begin_array?, .null?, .bool?, .int?, .float?, .string?
+          pull.skip
         else
           pull.raise("Expected a session value")
         end

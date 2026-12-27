@@ -1,4 +1,5 @@
 require "json"
+require "./json_skip"
 require "./raw_json"
 
 module Gori
@@ -119,14 +120,7 @@ module Gori
       found = nil.as(String?)
       pull = JSON::PullParser.new(array)
       pull.read_array do
-        # The element before it is read as well. A lexer that is skipping has already looked at
-        # what follows, so the first string of the element after came out as an older one.
-        if at == idx || at == idx - 1
-          raw = pull.read_raw
-          found = raw if at == idx
-        else
-          pull.skip
-        end
+        at == idx ? (found = pull.read_raw) : pull.skip
         at += 1
       end
       found
