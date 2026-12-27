@@ -161,6 +161,44 @@ describe "MCP reply budget" do
     end
   end
 
+  it "counts every JSON escape and the quotes at the exact text budget" do
+    with_store do |store|
+      unit = (0..127).map(&.chr).join + "한🌍"
+      exact = unit * 80
+      exact += "x" * (BUDGET - exact.to_json.bytesize)
+      exact.to_json.bytesize.should eq(BUDGET)
+      id = mcp_seed_flow(store, "a.test", "GET", "/text", 200, resp_body: (exact + "!").to_slice)
+      full = call(store, "get_response_body_chunk", %({"flow_id":#{id},"limit":#{exact.bytesize}}))
+      full["text"].as_s.should eq(exact)
+      full["cut_by"]?.should be_nil
+      full["next_offset"].as_i.should eq(exact.bytesize)
+      cut = call(store, "get_response_body_chunk", %({"flow_id":#{id},"limit":#{exact.bytesize + 1}}))
+      cut["cut_by"].as_s.should eq("bytes")
+      cut["text"].as_s.to_json.bytesize.should be <= BUDGET
+      cut["next_offset"].as_i.should eq(cut["text"].as_s.bytesize)
+    end
+  end
+
+  it "advances a short page even when its limit splits the first character" do
+    with_store do |store|
+      body = "🌍abc".to_slice
+      id = mcp_seed_flow(store, "a.test", "GET", "/short", 200, resp_body: body)
+      page = call(store, "get_response_body_chunk", %({"flow_id":#{id},"limit":2}))
+      Base64.decode(page["base64"].as_s).should eq(body[0, 2])
+      page["next_offset"].as_i.should eq(2)
+    end
+  end
+
+  it "checks the final prefix when the binary cap drops the invalid tail" do
+    with_store do |store|
+      prefix = "a" * Gori::MCP::Tools::BASE64_CHUNK_MAX
+      id = mcp_seed_flow(store, "a.test", "GET", "/tail", 200, resp_body: prefix.to_slice + Bytes[0xff])
+      page = call(store, "get_response_body_chunk", %({"flow_id":#{id}}))
+      page["text"].as_s.should eq(prefix)
+      page["next_offset"].as_i.should eq(prefix.bytesize)
+    end
+  end
+
   it "sends text that JSON-escapes past the budget as budgeted base64" do
     with_store do |store|
       id = mcp_seed_flow(store, "a.test", "GET", "/nul", 200, resp_body: Bytes.new(60_000, 0_u8))

@@ -75,6 +75,14 @@ describe Gori::MCP::Serialize do
     end
   end
 
+  it "trims a split first character only for an inline preview, preserving earlier invalid bytes" do
+    clipped = "🌍".to_slice[0, 2]
+    Gori::MCP::Serialize.body_sample(clipped, true).should eq({Bytes.empty, true})
+    Gori::MCP::Serialize.body_sample(clipped, false).should eq({clipped, false})
+    damaged = Bytes[0xff] + clipped
+    Gori::MCP::Serialize.body_sample(damaged, true).should eq({damaged, false})
+  end
+
   it "still base64s a binary body the cap cuts" do
     body = Bytes[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xe2, 0x82]
     out = JSON.parse(JSON.build { |j| j.object { Gori::MCP::Serialize.emit_body(j, "body", "target", nil, body, false, 4) } })

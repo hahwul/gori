@@ -2014,15 +2014,7 @@ module Gori
         bytes = decoded || body
         cut = bytes.size > inline_cap
         sample = cut ? bytes[0, inline_cap] : bytes
-        # Construct a String only AFTER the byte cap. A cap that splits a codepoint leaves an
-        # incomplete sequence at the end of an otherwise-text prefix: drop those ≤3 bytes
-        # rather than call the whole body binary (the body continues past the cut anyway).
-        s = String.new(sample)
-        if cut && !s.valid_encoding? && (whole = utf8_whole_prefix(sample)) < sample.size
-          trimmed = String.new(sample[0, whole])
-          sample, s = sample[0, whole], trimmed if trimmed.valid_encoding?
-        end
-        valid = s.valid_encoding?
+        sample, valid = body_sample(sample, cut)
         decoded_applied = !decoded.nil? && !Proxy::Codec::ContentDecode.decode_failed?(note)
         decode_truncated = !decode_complete || (decoded_applied && cut)
         trailers_redacted = false
@@ -2040,7 +2032,7 @@ module Gori
               j.field "omitted", true
               j.field "truncated", wire_truncated || source_truncated || decode_truncated
             else
-              emit_body_payload(j, s, sample, valid,
+              emit_body_payload(j, sample, valid,
                 cut || wire_truncated || source_truncated || decode_truncated)
             end
             # `truncated` (above) is true for either cause (back-compat); these two fields
@@ -2137,12 +2129,24 @@ module Gori
         n - i < width ? i : n
       end
 
+      # A byte cap can split the final codepoint. Trim only when the
+      # remaining prefix is valid. A page must advance even if its limit
+      # is smaller than one character, so it can disallow an empty prefix.
+      def self.body_sample(bytes : Bytes, cut : Bool, *, allow_empty : Bool = true) : {Bytes, Bool}
+        if cut && (whole = utf8_whole_prefix(bytes)) < bytes.size
+          prefix = bytes[0, whole]
+          return {prefix, true} if (allow_empty || whole > 0) && Utf8.valid?(prefix)
+          return {bytes, false}
+        end
+        {bytes, Utf8.valid?(bytes)}
+      end
+
       # Emit bytes that were already capped before String/base64 construction.
-      private def self.emit_body_payload(j : JSON::Builder, s : String, bytes : Bytes,
+      private def self.emit_body_payload(j : JSON::Builder, bytes : Bytes,
                                          valid : Bool, truncated : Bool) : Nil
         j.field "truncated", truncated
         if valid
-          j.field "text", s
+          j.field("text") { j.string(&.write(bytes)) }
         else
           j.field "base64", Base64.strict_encode(bytes)
         end

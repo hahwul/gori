@@ -746,43 +746,8 @@ module Gori
         start = Math.min(requested, total).to_i
         offset_out_of_range = requested > total
         count = Math.min(options.limit, bytes.size - start)
-        chunk = count.zero? ? Bytes.new(0) : bytes[start, count]
-        text = String.new(chunk)
-        # A page boundary through a multibyte codepoint: end this page before it so the page
-        # stays text, and `next_offset` picks the split sequence up — pages still tile the bytes.
-        if !text.valid_encoding? && start + count < bytes.size &&
-           (whole = Serialize.utf8_whole_prefix(chunk)) < count && whole > 0 &&
-           (trimmed = String.new(chunk[0, whole])).valid_encoding?
-          count = whole
-          chunk = chunk[0, whole]
-          text = trimmed
-        end
-        # JSON escaping grows text past the budget: a `\n` or `"` costs one more byte, so nearly
-        # every full page of HTML or JSON did, and went out whole as base64 a model cannot read.
-        # Such a page is cut to fit and stays text; only text that escapes to several bytes a byte
-        # (NUL padding is valid UTF-8, six bytes each) goes out as budgeted base64.
-        force_base64 = false
-        text_cut = false
-        if text.valid_encoding?
-          while (escaped = text.to_json.bytesize) > REPLY_ROWS_BUDGET
-            fit = Serialize.utf8_whole_prefix(chunk[0, (count.to_i64 * REPLY_ROWS_BUDGET // escaped).to_i - 16])
-            if fit < REPLY_ROWS_BUDGET // 4
-              force_base64 = true
-              break
-            end
-            count = fit
-            chunk = chunk[0, count]
-            text = String.new(chunk)
-            text_cut = true
-          end
-        end
-        base64_cut = (force_base64 || !text.valid_encoding?) && count > BASE64_CHUNK_MAX
-        if base64_cut
-          count = BASE64_CHUNK_MAX
-          chunk = chunk[0, count]
-          text = String.new(chunk)
-        end
-        next_offset = start.to_i64 + count
+        page = body_page(bytes[start, count], start + count < bytes.size)
+        next_offset = start.to_i64 + page.bytes.size
 
         Result.new(JSON.build do |j|
           j.object do
@@ -794,9 +759,9 @@ module Gori
             j.field "offset", start
             j.field "offset_out_of_range", true if offset_out_of_range
             j.field "warning", "requested offset #{requested} is past the #{total}-byte body; clamped to the end" if offset_out_of_range
-            j.field "returned_bytes", count
+            j.field "returned_bytes", page.bytes.size
             j.field "total_bytes", total
-            emit_cut(j, base64_cut || text_cut)
+            emit_cut(j, page.cut)
             if head_omitted
               j.field "head_omitted", true
               j.field "head_omitted_note",
@@ -833,17 +798,59 @@ module Gori
                 "Paging to the end of this range is NOT the whole body, which is why `complete` stays false. " \
                 "Re-send the request (send_request) to capture it again under a larger cap"
             end
-            if text.valid_encoding? && !force_base64
+            if page.as_text
               j.field "encoding", "text"
-              j.field "text", text
+              j.field("text") { j.string(&.write(page.bytes)) }
             else
               j.field "encoding", "base64"
-              j.field "base64", Base64.strict_encode(chunk)
+              j.field "base64", Base64.strict_encode(page.bytes)
             end
           end
         end)
       rescue ex : Gori::Error
         Result.new(ex.message || "invalid response-body arguments", is_error: true)
+      end
+
+      private record BodyPage, bytes : Bytes, as_text : Bool, cut : Bool
+
+      # Keep ordinary escaped text readable and use base64 for dense controls.
+      # Measure only the length here. The reply builder escapes the bytes once.
+      private def body_page(bytes : Bytes, more : Bool) : BodyPage
+        chunk, valid = Serialize.body_sample(bytes, more, allow_empty: false)
+        force_base64 = false
+        cut = false
+        if valid
+          # Even a six-byte escape per byte fits for small pages.
+          while chunk.size > (REPLY_ROWS_BUDGET - 2) // 6 && (escaped = json_string_size(chunk)) > REPLY_ROWS_BUDGET
+            fit = Serialize.utf8_whole_prefix(chunk[0, (chunk.size.to_i64 * REPLY_ROWS_BUDGET // escaped).to_i - 16])
+            if fit < REPLY_ROWS_BUDGET // 4
+              force_base64 = true
+              break
+            end
+            chunk = chunk[0, fit]
+            cut = true
+          end
+        end
+        if (force_base64 || !valid) && chunk.size > BASE64_CHUNK_MAX
+          chunk = chunk[0, BASE64_CHUNK_MAX]
+          # The invalid byte may have been in the discarded tail.
+          valid = Utf8.valid?(chunk) unless force_base64
+          cut = true
+        end
+        BodyPage.new(chunk, valid && !force_base64, cut)
+      end
+
+      # JSON::Builder's two quotes, short escapes and six-byte control escapes.
+      # The input is bounded by BODY_CHUNK_LIMIT, so the count fits in Int32.
+      private def json_string_size(bytes : Bytes) : Int32
+        size = bytes.size + 2
+        bytes.each do |byte|
+          case byte.chr
+          when '"', '\\', '\b', '\t', '\n', '\f', '\r' then size += 1
+          when .ascii_control?                         then size += 5
+          end
+        end
+        size
       end
 
       private def body_chunk_options(h) : BodyChunkOptions
@@ -965,11 +972,12 @@ module Gori
           # get_repeater_context's cap wants.
           {nil, repeater.request, false}
         elsif id = options.flow_id
-          detail = store.get_flow(id)
-          return not_found("no flow with id #{id}") unless detail
+          parts = store.request_parts_with_truncation(id)
+          return not_found("no flow with id #{id}") unless parts
+          head, body, truncated = parts
           # `get_flow` already returns a captured request head with a base64 companion; this
           # is the paged route to the same bytes plus the body, for a request too big to inline.
-          {nil, Serialize.request_wire(detail.request_head, detail.request_body), detail.request_body_truncated?}
+          {nil, Serialize.request_wire(head, body), truncated}
         else
           Result.new("pass exactly one of flow_id or repeater_id", is_error: true)
         end
@@ -1023,12 +1031,13 @@ module Gori
           return not_found("no response captured for flow #{id}") unless parts[0]
           parts
         elsif id = repeater_id
-          repeater = store.get_repeater_full(id)
-          return not_found("no repeater with id #{id}") unless repeater
-          return not_found("no response captured for repeater #{id} (never sent)") unless repeater.response_head
+          parts = store.repeater_response_parts(id)
+          return not_found("no repeater with id #{id}") unless parts
+          head, body = parts
+          return not_found("no response captured for repeater #{id} (never sent)") unless head
           # A repeater response is a send this process made and kept whole; nothing capped it
           # on the way in, so there is no capture cut to report.
-          {repeater.response_head, repeater.response_body, false}
+          {head, body, false}
         else
           Result.new("pass exactly one of flow_id or repeater_id", is_error: true)
         end
