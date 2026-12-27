@@ -3,7 +3,8 @@ require "../support/fake_context"
 
 # src/gori/verbs/discover.cr — the Discover sub-tab (under Target) run controls.
 describe "Gori::Verbs.register_discover" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "controls the current run from the Discover scope" do
     {"discover.run"   => :discover_run,

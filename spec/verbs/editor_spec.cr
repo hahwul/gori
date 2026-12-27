@@ -13,7 +13,8 @@ require "../support/fake_context"
 #      respell, and listed in Hotkeys::FIXED_IDS so the per-verb rebind editor never offers
 #      to move a chord a hardcoded handler answers first.
 describe "Gori::Verbs.register_editor" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   ids = %w[editor.insert editor.insert-enter editor.append editor.exit-insert
     editor.undo editor.redo editor.redo-ctrl editor.top editor.bottom editor.goto-line editor.find

@@ -887,6 +887,28 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   ' plan
 )
 
+# Two overflow files leave two slots. Skip a file that exceeds the
+# remaining byte budget and keep the earlier full batch intact.
+(
+  mkdir -p spare/{scripts,spec/tui}
+  cp scripts/spec_shard.sh spare/scripts/
+  cd spare
+  touch spec/{000..353}_spec.cr spec/tui/app-{00..87}_spec.cr spec/tui/light-{000..171}_spec.cr
+  printf '%s\t1\t0\n' spec/175_spec.cr spec/{348..353}_spec.cr spec/tui/light-* > scripts/spec_weights.tsv
+  for file in spec/351_spec.cr spec/tui/light-000_spec.cr; do
+    dd if=/dev/zero of="$file" bs=1048576 count=0 seek=1 2>/dev/null
+  done
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(printf '0\t%s\n' spec/{000..175}_spec.cr
+            printf '1\t%s\n' spec/{176..348}_spec.cr spec/351_spec.cr
+            printf '2\t%s\n' spec/tui/app-*
+            printf '3\t%s\n' spec/{349,350,352,353}_spec.cr spec/tui/light-*) plan
+  for i in 0 1 2 3; do
+    scripts/spec_shard.sh --windows --plan "$i" 4 | groups
+  done > assigned
+  diff -u <(groups < plan | sort) <(sort assigned)
+)
+
 # Reserve one compact build for integration controllers. Only the
 # smallest other integration files should accompany them.
 (

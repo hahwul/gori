@@ -10,7 +10,8 @@ private def in_rewriter(rule : Bool = false) : FakeExecContext
 end
 
 describe "Gori::Verbs.register_rewriter" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "gates every rule action on a SELECTED rule, but leaves add and reload open" do
     empty = in_rewriter

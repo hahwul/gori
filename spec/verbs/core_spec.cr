@@ -5,7 +5,8 @@ require "../support/fake_context"
 # intercept/tab nav). Two things are asserted per verb: the INTENT it dispatches on the
 # recording ExecContext, and its `available?` gate (P4), which had no test at all.
 describe "Gori::Verbs.register_core" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   describe "app lifecycle" do
     it "keeps 'q' → projects on the tab bar only, with the palette entry Global" do

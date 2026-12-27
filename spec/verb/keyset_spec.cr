@@ -17,7 +17,8 @@ private alias Keyset = Gori::Verb::Keyset
 private alias Keymap = Gori::Verb::Keymap
 
 describe Gori::Verb::Keyset do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "ships helix as a no-op, so the default keymap IS what the verb files declare" do
     Keyset.overrides_for(Keyset::Kind::Helix).should be_empty

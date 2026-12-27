@@ -10,7 +10,8 @@ private def in_notes(sessions : Int32 = 0) : FakeExecContext
 end
 
 describe "Gori::Verbs.register_notes" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "gates every Notes verb on the Notes tab" do
     elsewhere = FakeExecContext.new # :history

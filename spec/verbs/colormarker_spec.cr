@@ -21,7 +21,8 @@ private def in_colors(color : Bool = false) : FakeExecContext
 end
 
 describe "Gori::Verbs.register_colormarker" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "gates every rule action on a SELECTED rule, but leaves add and reload open" do
     empty = in_colormarker

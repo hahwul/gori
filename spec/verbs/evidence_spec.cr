@@ -2,7 +2,8 @@ require "../spec_helper"
 
 # src/gori/verbs/evidence.cr — the Evidence archive's verbs.
 describe "Gori::Verbs.register_evidence" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   # The cross-tool send reads the same on every tab; the description still says it copies
   # the frozen request, and the old title's word still finds the row in the palette.

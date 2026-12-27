@@ -10,7 +10,8 @@ end
 # Kept out of the per-file specs on purpose: a failure here names the offending verb id,
 # and filing it under any single register_* group would send the reader to the wrong file.
 describe "Gori::Verbs.registry (every verb)" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "registers a non-trivial number of verbs" do
     # Guards the two sweeps below: if the registry ever came back empty (or nearly so),

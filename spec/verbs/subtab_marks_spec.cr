@@ -6,7 +6,8 @@ require "../support/fake_context"
 # that each dispatches an intent; what is pinned here is the SHAPE the nine registrations must
 # keep in step — mirroring `spec/verbs/sitemap_spec.cr`'s mark block.
 describe "sub-tab mark verbs" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   # {verb id prefix, the tab symbol the `available` gate reads}
   strips = {

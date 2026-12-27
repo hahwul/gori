@@ -4,7 +4,8 @@ require "../support/fake_context"
 # src/gori/verbs/host_overrides.cr — the Project tab's HOST OVERRIDES pane. Its own scope,
 # so a/e/d act on the override list and never on the SCOPE rules right above it.
 describe "Gori::Verbs.register_host_overrides" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "keeps a/e/d in the HostOverrides scope, distinct from the scope-rule list" do
     {"hostoverride.add-entry"    => "a",

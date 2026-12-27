@@ -3,7 +3,8 @@ require "../support/fake_context"
 
 # src/gori/verbs/issues.cr — the Issues list, the issue detail, and the two export verbs.
 describe "Gori::Verbs.register_issues" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   describe "creating from a flow" do
     it "gates issue.create on the History tab AND a selected flow" do

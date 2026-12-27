@@ -4,7 +4,8 @@ require "../support/fake_context"
 # src/gori/verbs/env.cr — the Project tab's ENVIRONMENT pane. Its own scope, so a/e/d
 # act on the env-var list and never on the SCOPE rules or HOST OVERRIDES stacked above it.
 describe "Gori::Verbs.register_env" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "keeps a/e/d in the Env scope, distinct from the panes above it" do
     {"env.add-var" => "a", "env.edit-var" => "e", "env.delete-var" => "d"}.each do |id, key|

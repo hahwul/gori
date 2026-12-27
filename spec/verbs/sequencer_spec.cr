@@ -4,7 +4,8 @@ require "../support/fake_context"
 # src/gori/verbs/sequencer.cr — "Send to Sequencer" from four surfaces, plus the
 # Sequencer tab's own run/stop/configure.
 describe "Gori::Verbs.register_sequencer" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "sends from History only with a flow selected, and from the detail unconditionally" do
     ctx = FakeExecContext.new # :history, nothing selected

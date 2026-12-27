@@ -13,7 +13,8 @@ private def in_decoder(read : Bool = false, sessions : Int32 = 0) : FakeExecCont
 end
 
 describe "Gori::Verbs.register_decoder" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "gates every Decoder verb on the Decoder tab" do
     elsewhere = FakeExecContext.new # :history
