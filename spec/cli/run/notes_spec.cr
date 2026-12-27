@@ -428,6 +428,9 @@ describe "note revisions" do
       before = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args) })
       full = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(args + ["--all"]) })
       full["revision"].should eq(before["revision"])
+      before["notes"].as_a.map(&.["id"].as_i).should eq([2, 3, 4])
+      before["notes"][0]["text"]?.should be_nil
+      full["notes"].as_a.map(&.["text"].as_s).should eq(%w[beta gamma delta])
       before["project_id"].should eq(before["notes"][0]["project_id"])
       with_shifted_notes do |other|
         peer = JSON.parse(stdout_captured { Gori::CLI::Run.dispatch(%w[notes --json --meta --db] << other) })

@@ -46,8 +46,7 @@ module Gori
         end
 
         @note_snapshot = nil
-        doc, raw = Notes.load_with_source(store)
-        revision = Notes.revision(doc, project)
+        doc, raw, revision = Notes.load_with_revision(store, project)
         if raw && raw.bytesize <= NOTE_CACHE_BYTES && doc.size <= NOTE_CACHE_ENTRIES
           @note_snapshot = NoteSnapshot.new(project, raw, doc, revision)
         end

@@ -152,6 +152,13 @@ describe Gori::CLI::Output do
       full = Gori::CLI::Output.notes_array_json(doc, with_text: true)
       (GC.stats.total_bytes - before).should be < body_bytes * 3
       JSON.parse(full).as_a.map(&.["text"].as_s).should eq(notes.map(&.text))
+
+      # The metadata envelope must not build a second copy of the whole array.
+      before = GC.stats.total_bytes
+      wrapped = Gori::CLI::Output.notes_metadata_json(doc, true, "p", "rev")
+      (GC.stats.total_bytes - before).should be < body_bytes * 3
+      rows = Gori::CLI::Output.notes_array_json(doc, with_text: true, project_id: "p")
+      wrapped.should eq(%({"project_id":"p","revision":"rev","notes":#{rows}}))
     end
 
     it "grows past the estimate when JSON escaping expands the body" do

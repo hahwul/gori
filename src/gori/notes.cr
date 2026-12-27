@@ -58,10 +58,27 @@ module Gori
     # Only a successfully parsed DOCS_KEY can stand in for the whole document
     # on a later read. A missing or malformed row also depends on LEGACY_KEY.
     def self.load_with_source(store : Store) : {Doc, String?}
-      if (raw = store.setting(DOCS_KEY)) && (doc = parse(raw))
-        return {doc, raw}
+      doc, raw, _ = read_stored(store)
+      {doc, raw}
+    end
+
+    # Compute the revision before handing out the mutable entries. Only the
+    # exact format written by serialize can supply the revision bytes directly.
+    def self.load_with_revision(store : Store, project_id : String) : {Doc, String?, String}
+      doc, raw, canonical = read_stored(store)
+      token = canonical && raw ? revision_bytes(raw, project_id) : revision(doc, project_id)
+      {doc, raw, token}
+    end
+
+    private def self.read_stored(store : Store) : {Doc, String?, Bool}
+      if raw = store.setting(DOCS_KEY)
+        if doc = StoredReader.new(raw).read
+          return {doc, raw, true}
+        elsif doc = parse(raw)
+          return {doc, raw, false}
+        end
       end
-      {doc_from(nil, store.setting(LEGACY_KEY)), nil}
+      {doc_from(nil, store.setting(LEGACY_KEY)), nil, false}
     end
 
     # A document build from the two raw rows `load` reads, with the same legacy fallback.
@@ -123,8 +140,11 @@ module Gori
     # A revision covers the whole note set, including the selection and next ID.
     # Keep the CLI wire format so a reader on either surface can guard a write.
     def self.revision(doc : Doc, project_id : String) : String
-      Digest::SHA256.new.update(project_id).update(":")
-        .update(serialize(doc.cur, doc.notes, doc.next_id)).hexfinal
+      revision_bytes(serialize(doc.cur, doc.notes, doc.next_id), project_id)
+    end
+
+    private def self.revision_bytes(bytes : String, project_id : String) : String
+      Digest::SHA256.new.update(project_id).update(":").update(bytes).hexfinal
     end
 
     def self.expected(doc : Doc, project_id : String, revision : String?) : Doc?
@@ -368,6 +388,105 @@ module Gori
         candidate = candidate == Int64::MAX ? 1_i64 : candidate + 1
       end
       candidate
+    end
+
+    # Read the common output of serialize without a JSON tree. The first
+    # escape in a JSON string sends the rest of it through a character buffer,
+    # even for megabytes of plain text after a title and its newline.
+    #
+    # Every successful read must serialize back to the same bytes. A different
+    # layout, an ID needing repair or any unfamiliar escape goes through parse,
+    # which also handles legacy documents and malformed input.
+    private struct StoredReader
+      @pos = 0
+
+      def initialize(@raw : String)
+      end
+
+      def read : Doc?
+        return unless take(%({"cur":)) && @raw.valid_encoding?
+        cur = number || return
+        return unless cur <= Int32::MAX && take(%(,"next_id":))
+        next_id = number || return
+        return unless next_id > 0 && take(%(,"notes":[))
+        notes = entries(next_id) || return
+        Doc.new(cur.to_i, notes, next_id) if @pos == @raw.bytesize
+      end
+
+      private def entries(next_id : Int64) : Array(NoteEntry)?
+        notes = [] of NoteEntry
+        previous = 0_i64
+        until take("]}")
+          return unless notes.empty? || take(",")
+          return unless take(%({"id":))
+          id = number || return
+          # Increasing IDs below the high-water mark need no renumbering.
+          return unless previous < id < next_id && take(%(,"text":"))
+          text = body || return
+          return unless take("}")
+          notes << NoteEntry.new(id, text)
+          previous = id
+        end
+        notes
+      end
+
+      private def take(literal : String) : Bool
+        return false unless @raw.to_slice[@pos, literal.bytesize]? == literal.to_slice
+        @pos += literal.bytesize
+        true
+      end
+
+      private def number : Int64?
+        start = @pos
+        while (b = @raw.byte_at?(@pos)) && 0x30 <= b <= 0x39
+          @pos += 1
+        end
+        length = @pos - start
+        return unless 1 <= length <= 19
+        return if length > 1 && @raw.byte_at(start) == '0'.ord
+        @raw.byte_slice(start, length).to_i64?
+      end
+
+      # Copy the runs between escapes in bulk. Leave Unicode escapes and
+      # noncanonical spellings (including an unescaped DEL) to the JSON reader.
+      private def body : String?
+        start = @pos
+        buffer = nil
+        while b = @raw.byte_at?(@pos)
+          case b
+          when '"'
+            last = @pos
+            @pos += 1
+            return @raw.byte_slice(start, last - start) unless buffer
+            buffer.write @raw.to_slice[start, last - start]
+            return buffer.to_s
+          when '\\'
+            escaped = @raw.byte_at?(@pos + 1) || return
+            decoded = unescape(escaped) || return
+            buffer ||= String::Builder.new
+            buffer.write @raw.to_slice[start, @pos - start]
+            buffer.write_byte(decoded)
+            @pos += 2
+            start = @pos
+          when .<(0x20), 0x7f
+            return
+          else
+            @pos += 1
+          end
+        end
+        nil
+      end
+
+      private def unescape(byte : UInt8) : UInt8?
+        case byte
+        when '"', '\\' then byte
+        when 'n'       then '\n'.ord.to_u8
+        when 'r'       then '\r'.ord.to_u8
+        when 't'       then '\t'.ord.to_u8
+        when 'b'       then '\b'.ord.to_u8
+        when 'f'       then '\f'.ord.to_u8
+        end
+      end
     end
 
     # Serialize a note set back to the "notes.docs" JSON value.
