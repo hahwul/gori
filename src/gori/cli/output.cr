@@ -1176,19 +1176,36 @@ module Gori
       # The whole note set as a JSON array. `with_text` adds each note's full body
       # (the `--all` view); without it the array is a summary (the listing view).
       def self.notes_array_json(doc : Notes::Doc, with_text : Bool, project_id : String? = nil) : String
+        build_notes_json(doc, with_text) { |j| note_items(j, doc, with_text, project_id) }
+      end
+
+      # Emit --meta into the same sized buffer as the notes, including --all.
+      def self.notes_metadata_json(doc : Notes::Doc, with_text : Bool, project_id : String, revision : String) : String
+        build_notes_json(doc, with_text) do |j|
+          j.object do
+            j.field "project_id", project_id
+            j.field "revision", revision
+            j.field("notes") { note_items(j, doc, with_text, project_id) }
+          end
+        end
+      end
+
+      private def self.note_items(j : JSON::Builder, doc : Notes::Doc, with_text : Bool, project_id : String?) : Nil
+        j.array do
+          doc.notes.each_with_index do |entry, i|
+            note_object_fields(j, i, entry, current: doc.cur == i, with_text: with_text, project_id: project_id)
+          end
+        end
+      end
+
+      private def self.build_notes_json(doc : Notes::Doc, with_text : Bool, &) : String
         # Estimate 128 bytes of fields per row and allow for escapes as in Notes.serialize.
         # Only full exports need the body bytes. The 32 MiB cap limits the initial allocation.
         size = doc.notes.size.to_i64 * 128
         size += doc.notes.sum(0_i64, &.text.bytesize.to_i64) if with_text
         capacity = (size + size // 16 + 64).clamp(64, 32 * 1024 * 1024).to_i
         String.build(capacity) do |io|
-          JSON.build(io) do |j|
-            j.array do
-              doc.notes.each_with_index do |entry, i|
-                note_object_fields(j, i, entry, current: doc.cur == i, with_text: with_text, project_id: project_id)
-              end
-            end
-          end
+          JSON.build(io) { |j| yield j }
         end
       end
 

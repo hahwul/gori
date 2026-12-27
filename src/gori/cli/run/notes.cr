@@ -91,10 +91,13 @@ module Gori
         project = resolve_read_project(proj.name, proj.db)
         with_store(project, read_only: true) do |store|
           project_id = Notes.project_id(project)
-          doc = Notes.load(store)
           if meta
-            puts note_list_metadata(doc, project_id, all)
-          elsif index || note_id
+            doc, _, revision = Notes.load_with_revision(store, project_id)
+            puts CLI::Output.notes_metadata_json(doc, all, project_id, revision)
+            next
+          end
+          doc = Notes.load(store)
+          if index || note_id
             # The resolver `update` and `delete` use, so a script passing the id `--json` printed
             # is refused rather than shown another note.
             show_note(doc, resolve_note_index(store, doc, index, note_id, "gori run notes", format, !position.nil?), format, project_id)
@@ -114,16 +117,6 @@ module Gori
         usage_abort("gori run notes: --meta requires --json") if meta && format != :json
         usage_abort("gori run notes: --all and --meta are list options, omit the note selector") if (index || note_id) && (all || meta)
         index
-      end
-
-      private def self.note_list_metadata(doc : Notes::Doc, project_id : String, all : Bool) : String
-        JSON.build do |j|
-          j.object do
-            j.field "project_id", project_id
-            j.field "revision", Notes.revision(doc, project_id)
-            j.field("notes") { j.raw CLI::Output.notes_array_json(doc, with_text: all, project_id: project_id) }
-          end
-        end
       end
 
       private def self.cmd_notes_create(args : Array(String)) : Nil

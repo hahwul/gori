@@ -19,6 +19,44 @@ describe Gori::Notes do
     end
   end
 
+  it "reads saved bodies and computes the same project revision as a fresh serialization" do
+    with_store do |store|
+      texts = ["", "제목\n" + "word 📝\t" * 4096, "a\b\f\r\n\t\"\\", %q("}],"cur":1), "tail\\"]
+      entries = texts.map_with_index { |text, i| Gori::Notes::NoteEntry.new(2_i64 * i + 1, text) }
+      raw = Gori::Notes.serialize(3, entries, Int64::MAX)
+      store.set_setting("notes.docs", raw)
+      doc, source, token = Gori::Notes.load_with_revision(store, "project")
+      source.should eq(raw)
+      doc.should eq(Gori::Notes::Doc.new(3, entries, Int64::MAX))
+      doc.should eq(Gori::Notes.parse(raw))
+      token.should eq(Gori::Notes.revision(doc, "project"))
+      doc.notes.clear
+      Gori::Notes.revision(doc, "project").should_not eq(token)
+    end
+  end
+
+  it "applies the original normalization and legacy fallback before computing a revision" do
+    with_store do |store|
+      store.set_setting("notes", "legacy")
+      raw = %({"cur":0,"next_id":3,"notes":[{"id":1,"text":"A"},{"id":2,"text":"B"}]})
+      [
+        raw, raw.sub("A", %q(\u0041)), raw.sub("B", %q(\/)), raw.sub("B", "\x7f"),
+        raw.sub("A", "\xff"), raw.sub("B", "\n"), raw.sub("B", %q(\q)), raw + "junk",
+        raw.sub(":0", ":01"), raw.sub(":0", ":2147483648"), raw.sub(":3", ":2"),
+        raw.sub(":2", ":1"), raw.sub(":1", ":-1"), raw.sub(":2", ":9223372036854775807"),
+        raw.sub(":3", ":9223372036854775808"), raw.sub(":3", ":0"), raw.sub("},{", "},,{"),
+        raw.sub("}]}", "},]}"), raw.byte_slice(0, raw.bytesize - 1), %({"notes":["old"]}),
+      ].each do |row|
+        store.set_setting("notes.docs", row)
+        expected = Gori::Notes.doc_from(row, "legacy")
+        doc, source, token = Gori::Notes.load_with_revision(store, "p")
+        doc.should eq(expected), row.inspect
+        source.should eq(Gori::Notes.parse(row) ? row : nil), row.inspect
+        token.should eq(Gori::Notes.revision(expected, "p")), row.inspect
+      end
+    end
+  end
+
   describe "Doc#texts" do
     it "strips terminal control sequences from note bodies but preserves newlines/tabs and leaves stored text raw" do
       # `gori run notes` (and --all) print doc.texts straight to STDOUT. A note body carrying an

@@ -258,6 +258,20 @@ describe "MCP note previews" do
 end
 
 describe "MCP note revisions" do
+  it "keeps the revision across equivalent encodings and invalidates it on a peer edit" do
+    with_store do |store|
+      reader = tools_for(store, allow_actions: false)
+      raw = Gori::Notes.serialize(0, [Gori::Notes::NoteEntry.new(4_i64, "A\n가")], 6_i64)
+      store.set_setting("notes.docs", raw)
+      revision = mcp_ok_json(reader, "list_notes", "{}")["revision"]
+      guard = {id: 4, if_revision: revision}.to_json
+      store.set_setting("notes.docs", raw.sub("A", %q(\u0041)))
+      mcp_ok_json(reader, "get_note", guard)["text"].should eq("A\n가")
+      store.set_setting("notes.docs", raw.sub("A", "B"))
+      reader.call("get_note", JSON.parse(guard)).error_code.should eq("REVISION_CONFLICT")
+    end
+  end
+
   it "checks selection, next ID and deletions even after repeated reads" do
     with_store do |store|
       reader = tools_for(store, allow_actions: false)
