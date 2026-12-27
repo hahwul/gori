@@ -14,6 +14,7 @@ end
 require "./gori/error"
 require "./gori/win32_signal"
 require "./gori/json_nesting"
+require "./gori/json_skip"
 require "./gori/local_time"
 require "./gori/proxy/socks5"
 require "./gori/proxy/codec/message"

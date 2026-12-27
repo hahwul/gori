@@ -44,6 +44,11 @@ describe Gori::Export::OpenApi::Schema do
     infer(%([]))["items"].should eq(JSON.parse("{}"))
   end
 
+  it "names the members of an object that follows a number in a list" do
+    objects = infer(%({"items":[1,{"id":"x","n":2}]}))["properties"]["items"]["items"]["oneOf"].as_a
+    objects.find!(&.["type"].==("object"))["properties"].as_h.keys.sort!.should eq(["id", "n"])
+  end
+
   it "states a string format only when every string matched it" do
     infer(%({"u":"3f1c9ab4-0000-4000-8000-00000000abcd"}))["properties"]["u"]["format"].should eq("uuid")
     infer(%({"d":"2026-07-19T10:00:00Z"}), %({"d":"2026-07-20T11:30:00.5+09:00"}))["properties"]["d"]["format"].should eq("date-time")

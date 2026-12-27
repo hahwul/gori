@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Parameters, the OpenAPI export and LLM call details read a JSON list that mixes numbers with objects correctly. In `{"items":[1,{"id":"x"}]}` the parameter was named `items[].items` instead of `items[].id`, and a tool call could lose its input (#2452).
 - In **Settings → Tabs**, choose a left sidebar for each tool or keep the default horizontal sub-tabs. Use ↑/↓ or drag the scrollbar to switch sub-tabs, then → to enter the pane (#2432).
 
 - Authorize calls fewer requests a bypass that are not one, and misses fewer that are. An expired baseline session, a single-page app's empty shell, an answer without data and a static file no longer read `same`, and a page that only carries a fresh token no longer reads `review`. A refusal at `200` now reads `different`: an error or an empty list in JSON, a denial page, a script that sends the browser to sign in, a gRPC status. A busy server's `429`, a bot check, a CSRF failure or a refusal that still holds some of the baseline's data no longer counts as `enforced` (#2390, #2405).

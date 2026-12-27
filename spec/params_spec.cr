@@ -166,6 +166,16 @@ describe Gori::Params do
       paths.map { |pa| Gori::Params.json_segments(pa) }.should eq([["a.b", "[]", nil, %(q"])], [""]])
     end
 
+    # The first key of an object that followed a number was reported as an older one, and so was
+    # the first string of an array.
+    it "reads an array that mixes numbers with objects and arrays" do
+      body = %({"items":[1,{"id":"x","n":2},3.5,{"id":true},4,["y"]]})
+      leaves = [] of {String, String}
+      Gori::Params.each_json_leaf(body.to_slice) { |path, value, _| leaves << {path, value} }
+      leaves.should eq([{"items[]", "1"}, {"items[].id", "x"}, {"items[].n", "2"},
+                        {"items[]", "3.5"}, {"items[].id", "true"}, {"items[]", "4"}, {"items[][]", "y"}])
+    end
+
     it "answers nothing for a path the walk never produces" do
       Gori::Params.json_segments(%(a["unclosed)).should be_empty
       Gori::Params.json_segments("a[x]").should be_empty
