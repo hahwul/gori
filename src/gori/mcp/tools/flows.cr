@@ -709,7 +709,7 @@ module Gori
       # the one that had no home before: gori records `response_body_truncated` on the row —
       # the proxy stops storing at 2 MiB — and this tool never read it, so a body cut at 2 KB
       # of a 2.5 GB transfer paged to its end and reported `complete:true`.
-      alias ChunkSource = {Bytes?, Bytes?, Bool}
+      alias ChunkSource = Store::BodyParts
 
       # The ceiling is the default (#1649): a 256 KiB page JSON-encoded past the size a client
       # hands a model, and a larger request is clamped rather than refused.
@@ -722,15 +722,27 @@ module Gori
       private def get_response_body_chunk(h) : Result
         options = body_chunk_options(h)
 
-        loaded = load_chunk_source(options)
+        loaded = stored_window(options) unless options.find
+        loaded ||= load_chunk_source(options)
         return loaded if loaded.is_a?(Result)
-        head, body, source_truncated = loaded
-        view = Serialize.page_view(head, body || Bytes.new(0), request: options.request?, raw: options.raw,
-          include_sensitive: options.include_sensitive) { |hd, stored| decode_for_chunk(hd, stored) }
+        if loaded.is_a?(Store::BodyWindow)
+          window_total = loaded.total
+          source_truncated = loaded.truncated
+          view = Serialize::PageView.new(loaded.bytes, false, nil, loaded.skipped > 0, false, true)
+          @body_chunk_memo = nil unless options.raw || options.request?
+        else
+          head, body, source_truncated = loaded
+          if options.request? && head
+            body = Serialize.request_wire(head, body)
+            head = nil
+          end
+          view = Serialize.page_view(head, body || Bytes.empty, request: options.request?, raw: options.raw,
+            include_sensitive: options.include_sensitive) { |hd, stored| decode_for_chunk(hd, stored) }
+        end
         bytes = view.bytes
         decoded = view.decoded? ? bytes : nil
         decode_note, head_omitted, trailers_omitted = view.decode_note, view.head_omitted?, view.trailers_omitted?
-        total = bytes.size.to_i64
+        total = (window_total || bytes.size).to_i64
         # The decoded view is capped at ContentDecode::MAX_OUT (decompression-bomb ceiling).
         # Hitting it, or a stream that ends early, is not the whole body: `decode_complete`
         # is false and `complete` stays false with it. `decode_capped` names the ceiling.
@@ -745,8 +757,8 @@ module Gori
         requested = options.offset
         start = Math.min(requested, total).to_i
         offset_out_of_range = requested > total
-        count = Math.min(options.limit, bytes.size - start)
-        page = body_page(bytes[start, count], start + count < bytes.size)
+        chunk = window_total ? bytes : bytes[start, Math.min(options.limit, bytes.size - start)]
+        page = body_page(chunk, start.to_i64 + chunk.size < total)
         next_offset = start.to_i64 + page.bytes.size
 
         Result.new(JSON.build do |j|
@@ -809,6 +821,25 @@ module Gori
         end)
       rescue ex : Gori::Error
         Result.new(ex.message || "invalid response-body arguments", is_error: true)
+      end
+
+      # Only page directly when the stored bytes have the same offsets as
+      # the view. Both decoding and trailer withholding use this encoding
+      # gate. A partial head cannot decide either question.
+      private def stored_window(options : BodyChunkOptions) : (Store::BodyWindow | ChunkSource)?
+        id = options.flow_id || options.repeater_id || return nil
+        store.body_window(id, request: options.request?, repeater: !options.repeater_id.nil?,
+          offset: options.offset, limit: options.limit) do |prefix|
+          next 0 if options.include_sensitive && (options.raw || options.request?)
+          head = prefix
+          if options.request?
+            sep = Env.head_body_separator(prefix)
+            next nil unless sep
+            head = prefix[0, sep[0] + sep[1]]
+          end
+          next nil if Proxy::Codec::ContentDecode.head_has_encoding?(head)
+          options.request? && Serialize.drop_sensitive_head(head)[1] ? head.size : 0
+        end
       end
 
       private record BodyPage, bytes : Bytes, as_text : Bool, cut : Bool
@@ -974,10 +1005,7 @@ module Gori
         elsif id = options.flow_id
           parts = store.request_parts_with_truncation(id)
           return not_found("no flow with id #{id}") unless parts
-          head, body, truncated = parts
-          # `get_flow` already returns a captured request head with a base64 companion; this
-          # is the paged route to the same bytes plus the body, for a request too big to inline.
-          {nil, Serialize.request_wire(head, body), truncated}
+          parts
         else
           Result.new("pass exactly one of flow_id or repeater_id", is_error: true)
         end
