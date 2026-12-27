@@ -86,6 +86,12 @@ module Gori
             # GitLab's stable rules cover classic and routable PATs, with an optional version field on routable tokens.
             {/pat-(?<=\bglpat-)(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{27,300}\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})(?![0-9A-Za-z_\-])/, "GitLab token"},
             {/tt-(?<=\bglptt-)(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{40})(?![0-9A-Za-z_\-])/, "GitLab pipeline trigger token"},
+            # The other tokens GitLab issues to a machine, in the lengths its own secret detection rules
+            # give (a routable one ends in `.01.` and nine more). A random one has a digit or a capital
+            # early, a CSS class has none. The feed, incoming mail and feature flag tokens (`glft-`,
+            # `glimt-`, `glffct-`) are left out: GitLab prints the first two in its own pages, and the
+            # last goes to clients.
+            {/\bgl(?=[a-z]{2,5}-[a-z_\-]{0,19}[0-9A-Z])(?:(?:rtr?|rct|dt)-(?:(?:t\d_)?[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{23,300}+\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})|soat-[0-9A-Za-z_\-]{20}|agent-(?:[0-9A-Za-z_\-]{50}|[0-9A-Za-z_\-]{27,300}+\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})|oas-[0-9A-Za-z_\-]{64})(?![0-9A-Za-z_\-])/, "GitLab runner, deploy, agent, SCIM or app token"},
             # Every issued Slack token carries numeric team/user/bot id segments, so a body with no
             # digit at all is the docs placeholder (`xoxb-your-bot-token`, `xoxb-xxxxxxxx-xxxx`).
             # The lookahead is BOUNDED (≤32, no digits in its own class): an unbounded `[0-9A-Za-z\-]*\d`
@@ -183,6 +189,16 @@ module Gori
             {/\bgsk_[A-Za-z0-9]{52}\b/, "Groq API key"},
             {/\bsk-or-v1-[0-9a-f]{64}\b/, "OpenRouter API key"},
             {/\bxai-[A-Za-z0-9]{80}\b/, "xAI API key"},
+            # The key that took over from `AIza…` for Gemini in 2026. It acts as a service account, and
+            # Google says to keep it out of the page, so it is none of the public keys below.
+            {/\bAQ\.Ab[A-Za-z0-9_\-]{48}(?![A-Za-z0-9_\-])/, "Google Gemini API key"},
+            # A run of prefixes would be read again from each, so a key ends at the next one.
+            {/\bnvapi-(?:[A-Za-z0-9_]|-(?<!nvapi-)){64}(?![A-Za-z0-9_\-])/, "NVIDIA API key"},
+            {/\bpcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}\b/, "Pinecone API key"},
+            {/v2_(?<=\blsv2_)(?:pt|sk)_[0-9a-f]{32}_[0-9a-f]{10}\b/, "LangSmith API key"},
+            # A user's, an integration's or a service account's, and an organization's, which is a JSON
+            # object and a secret in base64. The DSN a page carries is public.
+            {/\bsntry(?:[uaim]_[0-9a-f]{64}\b|s_eyJ(?:[A-Za-z0-9+\/]|\\\/){40,500}+={0,2}_(?:[A-Za-z0-9+\/]|\\\/){43}(?![A-Za-z0-9+\/]))/, "Sentry auth token"},
             {/\bxkeysib-[0-9a-f]{64}-[A-Za-z0-9]{16}\b/, "Brevo API key"},
             {/\bdiscord(?:app)?\.com\\?\/api\\?\/(?:v\d{1,2}\\?\/)?webhooks\\?\/\d{17,20}\\?\/[A-Za-z0-9_\-]{60,}/, "Discord webhook url", /webhooks\\?\/\d/},
             # A database/broker URI carrying inline credentials — the single most common shape a

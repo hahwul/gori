@@ -161,6 +161,63 @@ describe Gori::Probe::Passive::Secrets do
     }.each { |value, label| hits.call(value).should eq([label]), value }
   end
 
+  it "recognizes GitLab's machine tokens and the keys AI and monitoring services issue" do
+    hits = ->(value : String) do
+      Gori::Probe::Passive::Secrets.patterns.select { |pat, _, gate| Gori::Probe::Passive::Secrets.leaked?(pat, gate, value) }.map(&.[1])
+    end
+    gitlab = "GitLab runner, deploy, agent, SCIM or app token"
+    {
+      "glrt-#{"a1" * 10}"                                  => gitlab,
+      "glrt-t1_#{"a1" * 10}"                               => gitlab,
+      "glrt-#{"a1" * 23}.01.#{"a1" * 4}a"                  => gitlab,
+      "glrt-t3_#{"a1" * 20}.#{"a1" * 4}a"                  => gitlab,
+      "glrtr-#{"a1" * 10}"                                 => gitlab,
+      "glrct-#{"a1" * 10}"                                 => gitlab,
+      "gldt-#{"a1" * 10}"                                  => gitlab,
+      "acme-gldt-#{"a1" * 20}.01.#{"a1" * 4}a"             => gitlab,
+      "glsoat-#{"a1" * 10}"                                => gitlab,
+      "glagent-#{"a1" * 25}"                               => gitlab,
+      "glagent-#{"a1" * 30}.01.#{"a1" * 4}a"               => gitlab,
+      "gloas-#{"a1" * 32}"                                 => gitlab,
+      "AQ.Ab8RN6#{"a1" * 22}"                              => "Google Gemini API key",
+      "https://a.test/v1beta/models?key=AQ.Ab#{"_-" * 24}" => "Google Gemini API key",
+      "nvapi-#{"a1" * 31}-_"                               => "NVIDIA API key",
+      "pcsk_a1B2c_#{"a1" * 31}b"                           => "Pinecone API key",
+      "pcsk_a1B2c3_#{"a1" * 31}b"                          => "Pinecone API key",
+      "lsv2_pt_#{"a1" * 16}_#{"b2" * 5}"                   => "LangSmith API key",
+      "lsv2_sk_#{"a1" * 16}_#{"b2" * 5}"                   => "LangSmith API key",
+      "sntryu_#{"a1" * 32}"                                => "Sentry auth token",
+      "sntryi_#{"a1" * 32}"                                => "Sentry auth token",
+      "sntrys_eyJpYXQiOjE3#{"a1" * 60}==_#{"b/" * 21}b"    => "Sentry auth token",
+      # As PHP's JSON writes it.
+      "sntrys_eyJpYXQiOjE3#{"a1" * 60}_#{"b\\/" * 21}b" => "Sentry auth token",
+    }.each { |value, label| hits.call(value).should eq([label]), value }
+  end
+
+  # A longer or shorter run of the same characters is something else, and so are the tokens and ids
+  # that GitLab and Sentry put in their own clients' pages, the CSS classes and the docs' examples.
+  it "does not take what only begins like one of those for a key" do
+    hits = ->(value : String) do
+      Gori::Probe::Passive::Secrets.patterns.select { |pat, _, gate| Gori::Probe::Passive::Secrets.leaked?(pat, gate, value) }.map(&.[1])
+    end
+    ["glrt-#{"a1" * 9}", "glrt-#{"a1" * 11}", "glrt-table-header-wrapper", "gldt-list-item-content-ab", "glagent-#{"ab-c" * 12}de",
+     "glrt-#{"x" * 20}", "gldt-your-deploy-token-12", "xglrt-#{"a1" * 10}", "glft-#{"a1" * 10}", "glimt-#{"a1" * 12}a",
+     "glffct-#{"a1" * 10}", "AQ.Ab#{"a1" * 23}", "AQ.Ab#{"a1" * 25}", "AQ.Ab#{"x" * 48}", "eAQ.Ab#{"a1" * 24}",
+     "AQxAb#{"a1" * 24}", "nvapi-#{"a1" * 31}", "nvapi-#{"x" * 64}", "nvapi-your-api-key-here", "pcsk_#{"a1" * 34}b",
+     "pcsk_a1B2c_#{"a1" * 30}b", "lsv2_pt_#{"a1" * 16}", "lsv2_tr_#{"a1" * 16}_#{"b2" * 5}", "lsv2_pt_#{"x" * 32}_#{"x" * 10}",
+     "sntryu_#{"a1" * 31}", "sntrys_eyJ#{"a1" * 60}", "https://#{"a1" * 16}@o1234.ingest.sentry.io/42"].each { |value| hits.call(value).should be_empty, value }
+  end
+
+  it "reports a Gemini key in a page as High, unlike the public Google key beside it" do
+    with_store do |store|
+      found = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
+        content_type: "application/javascript", body: %(init({ai:"AQ.Ab#{"a1" * 24}",maps:"AIza#{"a1" * 17}b"});))
+        .select(&.code.in?("secret_in_body", "google_api_key_in_body")).map { |d| {d.code, d.severity, d.evidence} }
+      found.should eq([{"secret_in_body", Gori::Store::Severity::High, "Google Gemini API key"},
+                       {"google_api_key_in_body", Gori::Store::Severity::Low, nil}])
+    end
+  end
+
   # The format with its random part written as a run, as docs and input hints print it.
   it "does not read a vendor's placeholder as a key" do
     hits = ->(value : String) do
