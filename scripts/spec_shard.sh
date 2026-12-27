@@ -52,7 +52,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       integration_cap = 108
       # Match the file pool in windows_specs.py.
       hosted_windows = windows && ENVIRON["RUNNER_ENVIRONMENT"] == "github-hosted"
-      windows_workers = hosted_windows ? 6 : 4
+      windows_workers = hosted_windows ? 5 : 4
       # This snapshot is only a hint. find remains the source of all paths.
       hints = "scripts/spec_weights.tsv"
       while ((getline row < hints) > 0) {

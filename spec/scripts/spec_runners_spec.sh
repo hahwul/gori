@@ -308,7 +308,7 @@ import os
 from pathlib import Path
 import windows_specs as win
 
-for runner, expected in [("github-hosted", 6), ("self-hosted", 4), ("", 4)]:
+for runner, expected in [("github-hosted", 5), ("self-hosted", 4), ("", 4)]:
     os.environ["RUNNER_ENVIRONMENT"] = runner
     assert importlib.reload(win).WORKERS == expected
 
@@ -768,7 +768,7 @@ diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 2 3)
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh --windows 0 3)
 diff -u <(tail -2 measured-plan | cut -f2) <(RUNNER_ENVIRONMENT=github-hosted scripts/spec_shard.sh --windows 0 3)
 # The two full batches have equal source bytes. The first has 88 short
-# files and the second one long file. Six workers reverse their order.
+# files and the second one long file. Five workers reverse their order.
 check_windows_order() {
   local runner=$1 longest=$2 first=$3
   printf '%s\t1\t0\t0\n' spec/tui/y_spec.cr 'spec/tui/z light_spec.cr' > scripts/spec_weights.tsv
@@ -779,10 +779,10 @@ check_windows_order() {
   diff -u <(awk -F '\t' -v first="$first" '$1 == first { print $2 }' measured-plan) \
     <(RUNNER_ENVIRONMENT=$runner scripts/spec_shard.sh --windows 0 3)
 }
-check_windows_order self-hosted 55 0
-check_windows_order github-hosted 55 1
-# Six workers need 44 seconds plus the cost of starting 88 processes.
-check_windows_order github-hosted 45 0
+check_windows_order self-hosted 57 0
+check_windows_order github-hosted 57 1
+# Five workers need 52.8 seconds plus the cost of starting 88 processes.
+check_windows_order github-hosted 54 0
 printf 'spec/tui/z light_spec.cr\t1\t240\nspec/tui/y_spec.cr\t1\t0\n' > scripts/spec_weights.tsv
 diff -u measured-plan <(scripts/spec_shard.sh --batches spec)
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 0 3)

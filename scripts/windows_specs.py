@@ -12,8 +12,8 @@ import time
 
 
 # Keep the planner's estimate in spec_shard.sh in sync. Many long Windows
-# examples wait on I/O. Only the hosted pool overlaps two extra files.
-WORKERS = 6 if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" else 4
+# examples wait on I/O. Only the hosted pool overlaps one extra file.
+WORKERS = 5 if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" else 4
 TIMEOUT = 400
 EXAMPLE = re.compile(rb"^\s*it(?:\(|\s+[^=\s])")
 

@@ -189,7 +189,7 @@ When comparing CI runs, check the `Restore the native CI compiler` step on
 each Windows runner. A full cache hit lets all seven use the same driver.
 
 After compilation, Windows uses Python 3 to run one process per file.
-GitHub-hosted runners overlap up to six files to cover time spent waiting
+GitHub-hosted runners overlap up to five files to cover time spent waiting
 on I/O. Local and self-hosted runs keep the four-process limit.
 The longest recorded files start first, with ties in source order.
 This changes only the execution queue. Failed files run once more, one at a
