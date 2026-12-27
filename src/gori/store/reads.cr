@@ -507,6 +507,14 @@ module Gori
       nil
     end
 
+    # A paged request also needs to know whether capture stopped early.
+    # Read that flag with the bytes so a later update cannot mix two rows.
+    def request_parts_with_truncation(id : Int64) : {Bytes, Bytes?, Bool}?
+      @db.query_one?("SELECT request_head, request_body, request_body_truncated FROM flows WHERE id = ?", id) do |rs|
+        {rs.read(Bytes), rs.read(Bytes?), rs.read(Int64) != 0}
+      end
+    end
+
     # The RESPONSE side's mirror of `request_parts`: head, body and the capture-truncation flag,
     # without the request BLOBs — what a pager over one response body needs on every page,
     # where `get_flow` would also materialize the request body only to drop it. The outer nil

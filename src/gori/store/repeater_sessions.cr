@@ -61,14 +61,19 @@ module Gori
       nil
     end
 
-    # One full Repeater row including its persisted response body. MCP uses this
-    # for explicit, paged body reads; unlike `repeaters`, it never materializes all
-    # repeater response BLOBs just to retrieve one continuation chunk.
+    # One full Repeater row including its persisted response body.
     def get_repeater_full(id : Int64) : RepeaterRecord?
       @db.query("SELECT #{FULL_COLS} FROM repeaters WHERE id = ?", id) do |rs|
         return read_full(rs) if rs.move_next
       end
       nil
+    end
+
+    # The pager needs only the saved answer. A missing row and an
+    # existing tab with no answer (nil head) have different diagnostics.
+    def repeater_response_parts(id : Int64) : {Bytes?, Bytes?}?
+      @db.query_one?("SELECT response_head, response_body FROM repeaters WHERE id = ?", id,
+        as: {Bytes?, Bytes?})
     end
 
     # The request side of every row, and whether it was answered (`response_body_size` or

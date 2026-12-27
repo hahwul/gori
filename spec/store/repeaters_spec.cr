@@ -14,6 +14,18 @@ private def with_store(&)
 end
 
 describe "Gori::Store repeater tabs (v9)" do
+  it "distinguishes a missing tab, an unanswered tab and a stored answer" do
+    with_store do |store|
+      id = store.insert_repeater("https://a.test", "GET / HTTP/1.1\r\n\r\n".to_slice, false, true, nil, 0)
+      store.repeater_response_parts(id + 1).should be_nil
+      store.repeater_response_parts(id).should eq({nil, nil})
+      head = "HTTP/1.1 200 OK\r\n\r\n".to_slice
+      body = Bytes[0, 0xff, 0x41]
+      store.update_repeater_response(id, head, body, nil, 1_i64, request_sha256: nil)
+      store.repeater_response_parts(id).should eq({head, body})
+    end
+  end
+
   it "round-trips insert → load" do
     with_store do |store|
       store.repeaters.should be_empty
