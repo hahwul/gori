@@ -64,8 +64,8 @@ compile_specs() (
             divisor=10
             driver_flags=(--codegen-gc 32)
           else
-            # Dense UI builds retain as much memory as the controllers.
-            divisor=20
+            # Leave room for the UI heap during code generation.
+            divisor=12
             driver_flags=(--codegen-gc 46)
           fi
         fi

@@ -122,7 +122,8 @@ For example, `GORI_SPEC_BATCH_FILES=64 just test-shard 2` still runs every file
 in shard 2. The runner applies the lower limit after assigning batches to CI.
 Use `scripts/spec_shard.sh --batches spec` to see the local plan without compiling.
 Inspect the third Linux shard with `scripts/spec_shard.sh --plan 2 6` or the third
-Windows CI shard with `GORI_WINDOWS_SMOKE_SHARD=6 scripts/spec_shard.sh --windows --plan 2 7`.
+Windows CI shard with
+`RUNNER_ENVIRONMENT=github-hosted GORI_WINDOWS_SMOKE_SHARD=6 scripts/spec_shard.sh --windows --plan 2 7`.
 
 Batches over 20 files can use the compiler prepared by `just build light`
 or `just spec-compiler`. Test runs only look for an existing installation.
@@ -140,9 +141,9 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | Files per batch | Type inference | Code generation |
 | --- | ---: | ---: |
 | 21–23 | 8 | 8 |
-| 24–28 (reserved for controllers) | 20 | 46 |
+| 24–28 (reserved for controllers) | 12 | 46 |
 | 29–88 | 12 | 16 |
-| 89–128 | 20 | 46 |
+| 89–128 | 12 | 46 |
 | 129 or more | 10 | 32 |
 
 For the controller range and batches above 88 files the prepared compiler
@@ -187,16 +188,20 @@ caches. Each platform ignores the other platform's setup scripts.
 When comparing CI runs, check the `Restore the native CI compiler` step on
 each Windows runner. A full cache hit lets all seven use the same driver.
 
-After compilation, Windows uses Python 3 to start up to four file processes
-at a time. The longest recorded files start first, with ties in source order.
+After compilation, Windows uses Python 3 to run one process per file.
+GitHub-hosted runners overlap up to six files to cover time spent waiting
+on I/O. Local and self-hosted runs keep the four-process limit.
+The longest recorded files start first, with ties in source order.
 This changes only the execution queue. Failed files run once more, one at a
 time, after the initial queue finishes.
 
 When separating isolated TUI specs saves a full application compile, the
 planner gives them their own batches. They share the regular file limit
 and the TUI byte limit. The planner shifts the boundaries between
-neighbouring integration specs to reduce the largest TUI batch, keeping
-the paths in each batch sorted.
+neighbouring integration specs within the byte limit. It minimizes the
+largest sum of weighted source size in 64 KiB units and half the recorded
+example time. This keeps large UI imports apart. All platforms use the
+shared `seconds` column for this step. Paths stay sorted within each batch.
 
 If regular specs just exceed a multiple of 176, the planner can save another
 build by moving that many regular specs without the application entry point
@@ -206,14 +211,16 @@ enough batches for all requested runners.
 
 The planner assigns whole batches to runners. Its fixed estimate for a
 shared application build is 90 seconds on Linux and 100 on Windows.
-For TUI integration batches above 88 files it uses 140 seconds on Linux
-and 115 on Windows. A reserved controller batch costs 160 seconds
+For TUI integration batches above 88 files it uses 115 seconds on both
+platforms. A reserved controller batch costs 130 seconds
 on Linux and 155 on Windows. Isolated batches skip this charge.
 The planner adds one second per 64 KiB of weighted
 source and the recorded example times. TUI and mixed batches count
 bytes twice. Linux and Windows use separate timings to assign the same batches
 to runners. For Windows the estimate is the greater of the longest file
-time and the total divided by four, since each worker runs a whole file.
+time and the total divided by the file worker count. On GitHub-hosted
+Windows runners the planner adds 0.16 seconds per file to the total
+before division to account for work outside the JUnit timer.
 The on-disk file list determines which specs run.
 
 Compiling shared code several times can take longer. To diagnose an unexpected
@@ -331,8 +338,9 @@ Windows runners the build step asks Windows to cap each large Crystal
 process at a 4,352 MiB resident working set. Private memory can be larger
 and Windows may page it out. Twice a second the step checks individual
 process peaks and samples private bytes and the sum of the current
-compiler working sets. This sum can count shared pages more than once
-and excludes other programs on the runner.
+compiler working sets. It records the combined working set of the test
+processes separately. These sums can count shared pages more than once
+and exclude other programs on the runner.
 
 To refresh `scripts/spec_weights.tsv`, generate an inventory for each full
 run as above, then pass the Linux inventories in chronological order. For

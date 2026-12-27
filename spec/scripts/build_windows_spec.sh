@@ -25,6 +25,20 @@ $env:RUNNER_ENVIRONMENT = 'github-hosted'
 function Get-Process {
     param([string[]] $Name)
     if ('crystal' -notin $Name -or 'gori-crystal' -notin $Name) { throw "Missing compiler" }
+    if ('spec' -notin $Name) { throw "Missing test processes" }
+    foreach ($size in 2KB, 9KB) {
+        [pscustomobject]@{
+            ProcessName = 'spec'
+            StartTime = [DateTime]::Now
+            WorkingSet64 = $size
+            PeakWorkingSet64 = 1GB
+        }
+    }
+    [pscustomobject]@{
+        ProcessName = 'spec'
+        StartTime = [DateTime]::MinValue
+        WorkingSet64 = 1GB
+    }
     foreach ($size in 3KB, 4KB) {
         [pscustomobject]@{
             StartTime = [DateTime]::Now
@@ -47,7 +61,8 @@ exit $LASTEXITCODE
 PS
   pwsh -NoProfile -File "$tmp/workers.ps1" "$BASH" 2>"$tmp/metrics" || { cat "$tmp/metrics"; exit 1; }
   diff -u <(printf 'Windows compiler: %s\n' 'peak working set 524288 KiB' \
-    'sampled private bytes 6 KiB' 'sampled combined working set 7 KiB') "$tmp/metrics"
+    'sampled private bytes 6 KiB' 'sampled combined working set 7 KiB'
+    echo 'Windows tests: sampled combined working set 11 KiB') "$tmp/metrics"
 fi
 
 cd "$tmp"
