@@ -128,6 +128,33 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       other_count = n
       for (path in move) isolated[path] = 1
     }
+    # After packing, spare room in a single isolated build can relieve
+    # the last full regular batch without shifting any earlier boundary.
+    function fill_spare(   slots, room, path, first, i, kept) {
+      if (b < 0 || count[b] != max_files) return
+      slots = max_files
+      room = max_bytes / ui_weight
+      for (path in isolated) {
+        slots--
+        room -= sizes[path]
+      }
+      if (slots == max_files || slots <= 0 || room <= 0) return
+
+      first = used - count[b] + 1
+      for (i = used; i >= first && slots; i--) {
+        path = files[i]
+        if (!(path in light) || sizes[path] > room) continue
+        isolated[path] = 1
+        group_bytes[b] -= weight_bytes[path]
+        room -= sizes[path]
+        slots--
+      }
+      kept = first - 1
+      for (i = first; i <= used; i++)
+        if (!(files[i] in isolated)) files[++kept] = files[i]
+      count[b] -= used - kept
+      used = kept
+    }
     # Controller tests share a large import graph. When a UI group would
     # split at the 44-file cap, reserve a small build for them instead.
     # Fill the remaining slots with the smallest integration specs by
@@ -216,6 +243,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       # Use the same batch boundaries in a local run and on every runner.
       fill_light(builds, cap)
       pack(regular, other_count, 1, 1)
+      fill_spare()
 
       for (i = 0; i < heavy_count; i++)
         slot[i] = ui_slot(i, best, groups)

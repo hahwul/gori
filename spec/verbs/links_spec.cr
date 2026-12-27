@@ -5,7 +5,8 @@ require "../support/fake_context"
 # (Repeater's and the Fuzzer's own registration lives in verbs/history.cr so their COMMON
 # menu order lands after Fuzz/Mine — asserted in spec/verbs/history_spec.cr.)
 describe "Gori::Verbs.register_links" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "registers ONE attach verb per linkable scope, on the same menu key" do
     # One verb, not the `to-issue`/`to-note` pair it replaced: the owner kind is a row in

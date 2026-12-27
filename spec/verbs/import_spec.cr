@@ -4,7 +4,8 @@ require "../support/fake_context"
 # src/gori/verbs/import.cr — the palette-only import entries. Each maps to ONE ExecContext
 # method; the CLI mirror of the same sources is covered in spec/cli/run/import_spec.cr.
 describe "Gori::Verbs.register_import" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
   # id → the dispatch it must make: the path-prompt kinds share `open_import`, each with its
   # own literal kind; cURL is a paste box with its own intent.
   verbs = {

@@ -5,7 +5,8 @@ require "../support/fake_context"
 # sub-tab. Triage keys are one-press and destructive-adjacent, so the exact chord each
 # action claims is part of the contract.
 describe "Gori::Verbs.register_probe" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   describe "the issue list" do
     it "moves the selection with a signed delta" do

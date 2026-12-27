@@ -4,7 +4,8 @@ require "../support/fake_context"
 # src/gori/verbs/activity.cr — the Project tab's ACTIVITY pane (#864), a read-only window over
 # the event feed plus one destructive verb.
 describe "Gori::Verbs.register_activity" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "registers every activity verb in its own pane scope" do
     {"activity.open"          => :activity_open,

@@ -11,7 +11,8 @@ private def in_jwt(read : Bool = false, sessions : Int32 = 0) : FakeExecContext
 end
 
 describe "Gori::Verbs.register_jwt" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "keeps the lens toggles in :common and files session management on :subtab" do
     # New/Close moved to :subtab with the rest of the chip family (#1055) — the SUB-TABS

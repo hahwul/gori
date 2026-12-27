@@ -9,7 +9,8 @@ require "../support/fake_context"
 #      keybinding fallback), and the space menu shows COMMON ∪ ONE section — tagging it
 #      to a section would hide it while another pane has focus, leaving no way to invoke it.
 describe "Gori::Verbs.register_read_edit" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   # {verb prefix, scope, the section select-line/clear-selection are tagged into}
   per_scope = [

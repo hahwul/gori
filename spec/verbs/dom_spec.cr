@@ -3,7 +3,8 @@ require "../support/fake_context"
 
 # src/gori/verbs/dom.cr
 describe "Gori::Verbs.register_dom" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "routes each action to its own intent" do
     {"dom.hooks"       => :dom_hooks,

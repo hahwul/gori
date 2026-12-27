@@ -4,7 +4,8 @@ require "../support/fake_context"
 # src/gori/verbs/oast.cr — the OAST tab's two sub-tabs (Callbacks / Providers) and the
 # cross-tab "insert a fresh payload" actions.
 describe "Gori::Verbs.register_oast" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "splits Callbacks and Providers into distinct scopes" do
     # a/e/t/d on the Providers list must never reach the Callbacks list (and vice versa);

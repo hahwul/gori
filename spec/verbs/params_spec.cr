@@ -3,7 +3,8 @@ require "../support/fake_context"
 
 # src/gori/verbs/params.cr — the Params sub-tab (under Target), plus the Sitemap's `p` into it.
 describe "Gori::Verbs.register_params" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "routes the Params verbs to their own intents" do
     {"params.run"          => :params_run,

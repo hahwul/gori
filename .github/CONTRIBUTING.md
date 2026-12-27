@@ -202,6 +202,11 @@ The longest recorded files start first, with ties in source order.
 This changes only the execution queue. Failed files run once more, one at a
 time, after the initial queue finishes.
 
+Crystal evaluates every `describe` block before it applies the file filter.
+Use `before_all` for expensive fixtures shared by a group, such as building
+and validating the verb registry. This keeps the fixture local to the group
+and avoids repeating the work when Windows runs an unrelated file.
+
 When separating isolated TUI specs saves a full application compile, the
 planner gives them their own batches. They share the regular file limit
 and the TUI byte limit. The planner shifts the boundaries between
@@ -212,7 +217,9 @@ If regular specs just exceed a multiple of 176, the planner can save another
 build by moving that many regular specs without the application entry point
 into the isolated batches. It checks the combined batches against the stricter TUI
 limits, the remaining regular batches against their byte limit, and keeps
-enough batches for all requested runners.
+enough batches for all requested runners. When a single isolated batch has
+room left, it can also take isolated files from the last full regular batch.
+The planner checks both limits and preserves earlier batch boundaries.
 
 The planner assigns whole batches to runners. Its fixed estimate for a
 shared application build is 90 seconds on Linux and 100 on Windows.

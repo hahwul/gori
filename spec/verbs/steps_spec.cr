@@ -3,7 +3,8 @@ require "../support/fake_context"
 
 # src/gori/verbs/steps.cr
 describe "Gori::Verbs.register_steps" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "routes each action to its own intent" do
     {"history.steps"       => :steps_selected,

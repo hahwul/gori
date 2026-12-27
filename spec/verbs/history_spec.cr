@@ -22,7 +22,8 @@ private def marked(*ids : Int64) : FakeExecContext
 end
 
 describe "Gori::Verbs.register_history" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   # #1630: offered only while the proxy still relays the open flow's h1 WebSocket (the Runner
   # asks `Proxy::WS::Live`); an h2 socket and a closed one are never in it.
@@ -478,7 +479,8 @@ describe "Gori::Verbs.register_history" do
 end
 
 describe "Gori::Verbs.register_cache_checks" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   # The palette's typed search from `scope` with `ctx` on its tab (what ^P lists there).
   palette_ids = ->(scope : Gori::Verb::Scope, ctx : FakeExecContext, query : String) {

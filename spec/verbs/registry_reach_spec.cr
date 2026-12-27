@@ -101,7 +101,8 @@ end
 # on hex — one keystroke away from a pane where the same letter reveals whitespace — while its
 # own chord for hex was ^X all along.
 describe "hex and whitespace letters" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "never spends `b` on hex" do
     r.each do |v|
@@ -134,7 +135,8 @@ end
 # missing, so Miner's `:subtab` menu group held Duplicate alone and the Sequencer had no
 # `:subtab` group at all, and neither key could be rebound in either.
 describe "sub-tab verbs" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   # {tab prefix, close verb id} — Decoder and JWT spell theirs `*.close` in `:common` while
   # the rest use `*.close-subtab` in `:subtab`. NOT unified here on purpose: a verb id is what
@@ -279,7 +281,8 @@ end
 # The Rewriter's rule list moved onto the keymap — with ONE key held back, for a structural
 # reason worth pinning so nobody "fixes" it later.
 describe "Rewriter rule keys" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "binds every rule action, and leaves the two that shadow a Global key to the menu" do
     plain = ->(k : String) { typed_chord(k) }
@@ -348,7 +351,8 @@ end
 # A letter that changes meaning one `↵` into a drill-in is the sharpest kind of drift: the
 # list and its detail are the same workflow, and nothing on screen says the vocabulary moved.
 describe "list vs drill-in letters" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "keeps `O` meaning OAST payload, and only that" do
     # Three scopes agree; HistoryDetail carries no OAST verb, so its `O` (Copy flow) was the

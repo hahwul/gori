@@ -10,7 +10,8 @@ private def in_comparer(sessions : Int32 = 0) : FakeExecContext
 end
 
 describe "Gori::Verbs.register_comparer" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "passes the slot symbol through to comparer_pick, one verb per slot" do
     # One handler taking :a/:b — a copy-paste slip here silently makes 'b' overwrite A.

@@ -3,7 +3,8 @@ require "../support/fake_context"
 
 # src/gori/verbs/sitemap.cr — the Sitemap sub-tab (under Target).
 describe "Gori::Verbs.register_sitemap" do
-  r = Gori::Verbs.registry
+  r = Gori::Verb::Registry.new
+  before_all { r = Gori::Verbs.registry }
 
   it "navigates the tree, leaving `space` free for the action menu" do
     ctx = FakeExecContext.new
