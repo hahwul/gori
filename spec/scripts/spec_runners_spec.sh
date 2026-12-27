@@ -654,9 +654,9 @@ driver 29 12 16
 run
 driver 88 12 16
 run
-driver 89 16 52 unmap=1
+driver 89 22 64 unmap=1
 run
-driver 128 16 52 unmap=1
+driver 128 22 64 unmap=1
 run
 driver 129 10 32 unmap=3
 driver 125 13 unchanged
@@ -759,17 +759,6 @@ for i in 0 1 2; do
   groups < "measured-$i"
 done > measured-groups
 diff -u <(groups < measured-plan | sort) <(sort measured-groups)
-
-# Split slow neighbours when the byte cap permits. Windows has a different
-# slow pair but must compile the same files, in the same order.
-printf '%s\t0\t60\t0\n' spec/tui/{030,044}_spec.cr >> scripts/spec_weights.tsv
-printf '%s\t0\t0\t60\n' spec/tui/{050,060}_spec.cr >> scripts/spec_weights.tsv
-scripts/spec_shard.sh --batches spec > timed-plan
-diff -u timed-plan <(scripts/spec_shard.sh --windows --batches spec)
-diff -u <(printf '0\n1\n') <(grep -E '/(030|044)_spec' timed-plan | cut -f1)
-# Separating this pair would put both large files together.
-printf '%s\t0\t500\t0\n' spec/tui/{002,007}_spec.cr >> scripts/spec_weights.tsv
-diff -u <(printf '0\n1\n') <(scripts/spec_shard.sh --batches spec | grep -E '/(022|066)_spec' | cut -f1)
 
 # A full compilation outweighs a two-minute isolated suite. On Windows
 # one eight-minute file still takes eight minutes with either pool size.
@@ -891,7 +880,8 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
 
   # A minute-long file puts the regular batch ahead of both UI builds.
-  # At 28 seconds on Linux it still follows the controllers and dense UI.
+  # With another 14 seconds of tests, dense UI outweighs the controller
+  # build on Linux but follows it on Windows.
   (
     mkdir -p costs/scripts
     cp -R spec plan costs/
@@ -904,11 +894,11 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
       scripts/spec_shard.sh --windows "$i" 4 > "windows-$i"
     done
     diff -u <(echo spec/app_spec.cr) linux-0
-    diff -u <(awk -F '\t' '$1 == 1 { print $2 }' plan) linux-1
-    diff -u <(awk -F '\t' '$1 == 0 { print $2 }' plan) linux-2
-    for i in 0 1 2; do diff -u "linux-$i" "windows-$i"; done
-    printf 'spec/app_spec.cr\t0\t28\t60\n' >> scripts/spec_weights.tsv
-    diff -u linux-0 <(scripts/spec_shard.sh 2 4)
+    diff -u <(awk -F '\t' '$1 == 0 { print $2 }' plan) linux-1
+    diff -u <(awk -F '\t' '$1 == 1 { print $2 }' plan) linux-2
+    diff -u linux-0 windows-0
+    diff -u linux-1 windows-2
+    diff -u linux-2 windows-1
   )
 
   # Use at most four extra controller slots to avoid another UI build.

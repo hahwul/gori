@@ -143,7 +143,7 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 21–23 | 8 | 8 |
 | 24–28 (reserved for controllers) | 12 | 46 |
 | 29–88 | 12 | 16 |
-| 89–128 | 16 | 52 |
+| 89–128 | 22 | 64 |
 | 129 or more | 10 | 32 |
 
 For the controller range and batches above 88 files the prepared compiler
@@ -198,10 +198,8 @@ time, after the initial queue finishes.
 When separating isolated TUI specs saves a full application compile, the
 planner gives them their own batches. They share the regular file limit
 and the TUI byte limit. The planner shifts the boundaries between
-neighbouring integration specs within the byte limit. It minimizes the
-largest sum of weighted source size in 64 KiB units and half the recorded
-example time. This keeps large UI imports apart. All platforms use the
-shared `seconds` column for this step. Paths stay sorted within each batch.
+neighbouring integration specs to reduce the largest TUI batch, keeping
+the paths in each batch sorted.
 
 If regular specs just exceed a multiple of 176, the planner can save another
 build by moving that many regular specs without the application entry point
@@ -211,8 +209,8 @@ enough batches for all requested runners.
 
 The planner assigns whole batches to runners. Its fixed estimate for a
 shared application build is 90 seconds on Linux and 100 on Windows.
-For TUI integration batches above 88 files it uses 115 seconds on both
-platforms. A reserved controller batch costs 130 seconds
+For TUI integration batches above 88 files it uses 135 seconds on Linux
+and 115 on Windows. A reserved controller batch costs 130 seconds
 on Linux and 155 on Windows. Isolated batches skip this charge.
 The planner adds one second per 64 KiB of weighted
 source and the recorded example times. TUI and mixed batches count

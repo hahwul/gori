@@ -50,7 +50,6 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       controller_target = 24
       controller_cap = 28
       integration_cap = 108
-      bytes_per_second = 65536
       # Match the file pool in windows_specs.py.
       hosted_windows = windows && ENVIRON["RUNNER_ENVIRONMENT"] == "github-hosted"
       windows_workers = hosted_windows ? 6 : 4
@@ -59,12 +58,11 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       while ((getline row < hints) > 0) {
         columns = split(row, fields, "\t")
         if (fields[2] == 1) light[fields[1]] = 1
-        shared_seconds[fields[1]] = fields[3] + 0
         # Older inventories only have a single shared time estimate.
         if (windows && columns >= 4) {
           serial[fields[1]] = fields[4] + 0
           seconds[fields[1]] = fields[4] / windows_workers
-        } else seconds[fields[1]] = shared_seconds[fields[1]]
+        } else seconds[fields[1]] = fields[3] + 0
       }
       close(hints)
     }
@@ -172,28 +170,20 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     function ui_slot(i, start, groups) {
       return int(((i + heavy_count - start) % heavy_count) * groups / heavy_count)
     }
-    # Use the same time column on every platform so a local run builds
-    # the same files. Give timings half weight when choosing boundaries:
-    # the full weight can cluster large UI imports in one build.
-    function best_cut(groups,   start, best, low, high, i, j, bytes, elapsed, estimate) {
-      best = -1
+    # Rotate cuts in path order to minimize the largest source footprint.
+    function best_cut(groups,   start, best, low, high, i, j, bytes) {
+      low = max_bytes + 1
       for (start = 0; start * groups < heavy_count; start++) {
-        for (j = 0; j < groups; j++) bytes[j] = elapsed[j] = 0
+        for (j = 0; j < groups; j++) bytes[j] = 0
+        high = 0
         for (i = 0; i < heavy_count; i++) {
           j = ui_slot(i, start, groups)
           bytes[j] += sizes[heavy[i]] * ui_weight
-          if (bytes[j] > max_bytes) break
-          elapsed[j] += shared_seconds[heavy[i]]
+          if (bytes[j] > high) high = bytes[j]
         }
-        if (i < heavy_count) continue
-        high = 0
-        for (j = 0; j < groups; j++) {
-          estimate = elapsed[j] / 2 + bytes[j] / bytes_per_second
-          if (estimate > high) high = estimate
-        }
-        if (best < 0 || high < low) { best = start; low = high }
+        if (high < low) { best = start; low = high }
       }
-      return best
+      return low <= max_bytes ? best : -1
     }
     # Separating controllers lets the remaining integrations share larger
     # builds. Keep the byte limit, the required number of runners and the
@@ -261,7 +251,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
             if (!(path in light)) full = 1
             elapsed += seconds[path]
             if (serial[path] > longest) longest = serial[path]
-            cost[last] += weight_bytes[path] / bytes_per_second
+            cost[last] += weight_bytes[path] / 65536
           }
           # JUnit omits process startup and teardown, even for short files.
           if (hosted_windows) elapsed += 0.16 * batch_size[last] / windows_workers
@@ -271,7 +261,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
           # Dense UI and controller builds cost more even at smaller sizes.
           if (full) {
             if (controllers[g] && count[g] == controller_target) cost[last] += (windows ? 155 : 130)
-            else if (dense[g]) cost[last] += 115
+            else if (dense[g]) cost[last] += (windows ? 115 : 135)
             else cost[last] += (windows ? 100 : 90)
           }
         }
