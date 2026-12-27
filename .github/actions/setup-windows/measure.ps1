@@ -28,12 +28,21 @@ $build = [System.Diagnostics.Process]::Start($start)
 $peak = 0L
 $privatePeak = 0L
 $combinedPeak = 0L
+$specPeak = 0L
 $seen = @{}
 while (!$build.WaitForExit(500)) {
     $combined = 0L
-    foreach ($compiler in Get-Process -Name crystal,gori-crystal -ErrorAction SilentlyContinue) {
-        $started = $compiler.StartTime
+    $specs = 0L
+    foreach ($process in Get-Process -Name crystal,gori-crystal,spec -ErrorAction SilentlyContinue) {
+        $started = $process.StartTime
         if ($null -eq $started -or $started -lt $build.StartTime) { continue }
+        # The test pool runs after compilation. Measure it separately and
+        # never apply the compiler's working set limit to test processes.
+        if ($process.ProcessName -eq 'spec') {
+            $specs += $process.WorkingSet64
+            continue
+        }
+        $compiler = $process
         $combined += $compiler.WorkingSet64
         $bytes = $compiler.PeakWorkingSet64
         if ($bytes -gt $peak) { $peak = $bytes }
@@ -53,10 +62,14 @@ while (!$build.WaitForExit(500)) {
         }
     }
     if ($combined -gt $combinedPeak) { $combinedPeak = $combined }
+    if ($specs -gt $specPeak) { $specPeak = $specs }
 }
 if ($peak) {
     [Console]::Error.WriteLine("Windows compiler: peak working set $([math]::Ceiling($peak / 1KB)) KiB")
     [Console]::Error.WriteLine("Windows compiler: sampled private bytes $([math]::Ceiling($privatePeak / 1KB)) KiB")
     [Console]::Error.WriteLine("Windows compiler: sampled combined working set $([math]::Ceiling($combinedPeak / 1KB)) KiB")
+}
+if ($specPeak) {
+    [Console]::Error.WriteLine("Windows tests: sampled combined working set $([math]::Ceiling($specPeak / 1KB)) KiB")
 }
 exit $build.ExitCode

@@ -50,16 +50,18 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       controller_target = 24
       controller_cap = 28
       integration_cap = 108
+      # Match the file pool in windows_specs.py.
+      hosted_windows = windows && ENVIRON["RUNNER_ENVIRONMENT"] == "github-hosted"
+      windows_workers = hosted_windows ? 5 : 4
       # This snapshot is only a hint. find remains the source of all paths.
       hints = "scripts/spec_weights.tsv"
       while ((getline row < hints) > 0) {
         columns = split(row, fields, "\t")
         if (fields[2] == 1) light[fields[1]] = 1
-        # windows_specs.sh runs four files at once. Older inventories
-        # only have a single shared time estimate.
+        # Older inventories only have a single shared time estimate.
         if (windows && columns >= 4) {
           serial[fields[1]] = fields[4] + 0
-          seconds[fields[1]] = fields[4] / 4
+          seconds[fields[1]] = fields[4] / windows_workers
         } else seconds[fields[1]] = fields[3] + 0
       }
       close(hints)
@@ -251,13 +253,15 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
             if (serial[path] > longest) longest = serial[path]
             cost[last] += weight_bytes[path] / 65536
           }
+          # JUnit omits process startup and teardown, even for short files.
+          if (hosted_windows) elapsed += 0.16 * batch_size[last] / windows_workers
           # A Windows worker must finish the longest file on its own.
           cost[last] += (elapsed > longest ? elapsed : longest)
           # Approximate compiler seconds from full runs on each platform.
           # Dense UI and controller builds cost more even at smaller sizes.
           if (full) {
-            if (controllers[g] && count[g] == controller_target) cost[last] += (windows ? 155 : 160)
-            else if (dense[g]) cost[last] += (windows ? 115 : 140)
+            if (controllers[g] && count[g] == controller_target) cost[last] += (windows ? 155 : 130)
+            else if (dense[g]) cost[last] += (windows ? 115 : 135)
             else cost[last] += (windows ? 100 : 90)
           }
         }

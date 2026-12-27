@@ -303,8 +303,14 @@ chmod +x bin/sleeper
 # Timing hints affect the queue only. Use the Windows column, preserve
 # ties and keep unmeasured files even when the snapshot is out of date.
 PYTHONPATH=scripts python3 - <<'PY'
+import importlib
+import os
 from pathlib import Path
 import windows_specs as win
+
+for runner, expected in [("github-hosted", 5), ("self-hosted", 4), ("", 4)]:
+    os.environ["RUNNER_ENVIRONMENT"] = runner
+    assert importlib.reload(win).WORKERS == expected
 
 weights = Path("scripts/spec_weights.tsv")
 files = ["new", "slow here", "same", "slow elsewhere"]
@@ -638,19 +644,19 @@ run
 run
 driver 23 8 unchanged
 run
-driver 24 20 46 unmap=1
+driver 24 12 46 unmap=1
 run
-driver 25 20 46 unmap=1
+driver 25 12 46 unmap=1
 run
-driver 28 20 46 unmap=1
+driver 28 12 46 unmap=1
 run
 driver 29 12 16
 run
 driver 88 12 16
 run
-driver 89 20 46 unmap=1
+driver 89 22 64 unmap=1
 run
-driver 128 20 46 unmap=1
+driver 128 22 64 unmap=1
 run
 driver 129 10 32 unmap=3
 driver 125 13 unchanged
@@ -706,7 +712,7 @@ GC_FREE_SPACE_DIVISOR=6 scripts/run_specs.sh debug "$PWD/spec/demo/nested/c d_sp
 [[ -e debug-ran && $(cat debug-imports) == 'require "./spec/demo/nested/c d_spec.cr"' ]]
 
 # Build hints from the newest dependency graph and the median of successive
-# runs. Windows runs four files concurrently. A stale path must disappear.
+# runs. A stale path must disappear.
 mkdir -p measured/{scripts,spec/tui}
 cp scripts/{spec_shard.sh,spec_profile.py} measured/scripts/
 cd measured
@@ -755,11 +761,28 @@ done > measured-groups
 diff -u <(groups < measured-plan | sort) <(sort measured-groups)
 
 # A full compilation outweighs a two-minute isolated suite. On Windows
-# one eight-minute file still takes eight minutes with four workers.
+# one eight-minute file still takes eight minutes with either pool size.
 printf 'spec/tui/z light_spec.cr\t1\t120\t480\n' > scripts/spec_weights.tsv
 printf 'spec/tui/y_spec.cr\t1\t0\nspec/missing_spec.cr\t0\t999\n' >> scripts/spec_weights.tsv
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 2 3)
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh --windows 0 3)
+diff -u <(tail -2 measured-plan | cut -f2) <(RUNNER_ENVIRONMENT=github-hosted scripts/spec_shard.sh --windows 0 3)
+# The two full batches have equal source bytes. The first has 88 short
+# files and the second one long file. Five workers reverse their order.
+check_windows_order() {
+  local runner=$1 longest=$2 first=$3
+  printf '%s\t1\t0\t0\n' spec/tui/y_spec.cr 'spec/tui/z light_spec.cr' > scripts/spec_weights.tsv
+  awk -F '\t' -v longest="$longest" '
+    $1 == 0 { print $2 "\t0\t0\t3" }
+    $1 == 1 && !seen++ { print $2 "\t0\t0\t" longest }
+  ' measured-plan >> scripts/spec_weights.tsv
+  diff -u <(awk -F '\t' -v first="$first" '$1 == first { print $2 }' measured-plan) \
+    <(RUNNER_ENVIRONMENT=$runner scripts/spec_shard.sh --windows 0 3)
+}
+check_windows_order self-hosted 57 0
+check_windows_order github-hosted 57 1
+# Five workers need 52.8 seconds plus the cost of starting 88 processes.
+check_windows_order github-hosted 54 0
 printf 'spec/tui/z light_spec.cr\t1\t240\nspec/tui/y_spec.cr\t1\t0\n' > scripts/spec_weights.tsv
 diff -u measured-plan <(scripts/spec_shard.sh --batches spec)
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 0 3)
@@ -856,8 +879,9 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   done
   diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
 
-  # A minute-long file puts the regular batch ahead of both UI builds
-  # on Windows. On Linux it still follows the controllers and dense UI.
+  # A minute-long file puts the regular batch ahead of both UI builds.
+  # With another 14 seconds of tests, dense UI outweighs the controller
+  # build on Linux but follows it on Windows.
   (
     mkdir -p costs/scripts
     cp -R spec plan costs/
@@ -869,12 +893,12 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
       scripts/spec_shard.sh "$i" 4 > "linux-$i"
       scripts/spec_shard.sh --windows "$i" 4 > "windows-$i"
     done
-    diff -u <(awk -F '\t' '$1 == 1 { print $2 }' plan) linux-0
+    diff -u <(echo spec/app_spec.cr) linux-0
     diff -u <(awk -F '\t' '$1 == 0 { print $2 }' plan) linux-1
-    diff -u <(echo spec/app_spec.cr) linux-2
-    diff -u linux-0 windows-1
+    diff -u <(awk -F '\t' '$1 == 1 { print $2 }' plan) linux-2
+    diff -u linux-0 windows-0
     diff -u linux-1 windows-2
-    diff -u linux-2 windows-0
+    diff -u linux-2 windows-1
   )
 
   # Use at most four extra controller slots to avoid another UI build.
