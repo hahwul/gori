@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Probe reports fewer false positives. Parameter path traversal no longer treats two files that differ only in ordinary numbers as the same file, and the source-code and operations-endpoint checks leave public code-host and paste-site raw views alone.
 - Parameters, the OpenAPI export and LLM call details read a JSON list that mixes numbers with objects correctly. In `{"items":[1,{"id":"x"}]}` the parameter was named `items[].items` instead of `items[].id`, and a tool call could lose its input (#2452).
 - In **Settings → Tabs**, choose a left sidebar for each tool or keep the default horizontal sub-tabs. Use ↑/↓ or drag the scrollbar to switch sub-tabs, then → to enter the pane (#2432).
 

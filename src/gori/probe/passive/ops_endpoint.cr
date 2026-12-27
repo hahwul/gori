@@ -64,8 +64,9 @@ module Gori
       # discovery page (its links sit at the root, not under `self`, and it predates the
       # `templated` member). Apache `server-status`
       # is also asked for by the active `exposed_files_active`, which reports it here.
-      # Known FP: a code host that serves a raw nginx or PHP-FPM fixture as `text/plain` with no
-      # download header or sandbox CSP.
+      # A public code host or paste site serving that fixture as a raw view is not the
+      # operator's deployment: `code_host?` leaves those hosts alone. A self-hosted forge is
+      # an ordinary host and is still reported.
       #
       # P6: this reads every texty 2xx body. Dispatch is on the first byte after an optional BOM
       # and whitespace, so a body that is none of these costs one comparison, and an HTML page
@@ -128,6 +129,7 @@ module Gori
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
           return unless text = ctx.body_text
           return unless kind = OpsEndpoint.kind(text, ctx.ct_low) || plain_metrics(ctx, text)
+          return if OpsEndpoint.code_host?(ctx.host)
           return if kind != HEAP_DUMP && OpsEndpoint.user_file?(resp.headers)
           acc << Detection.new("ops_endpoint_exposed", Category::INFOLEAK, ctx.host, ctx.url,
             TITLE, kind.severity, kind.label, ctx.fid)
@@ -189,6 +191,22 @@ module Gori
           when PPROF, APACHE, APACHE_INFO         then Gori::MediaType.html_document?(ct_low)
           else                                         true
           end
+        end
+
+        # Hosts whose job is serving somebody's repository or paste as a raw file. A fixture
+        # there is the site doing that, not an operations endpoint of the host under test.
+        # A suffix match covers the raw subdomains; a look-alike that merely contains the name
+        # does not.
+        CODE_HOSTS = %w[
+          github.com githubusercontent.com gitlab.com bitbucket.org
+          pastebin.com paste.ee dpaste.com dpaste.org
+        ]
+
+        def self.code_host?(host : String) : Bool
+          name = host.downcase.rchop('.')
+          return false if name.starts_with?('[') || name.count(':') > 1
+          name = name.split(':', 2)[0]
+          CODE_HOSTS.any? { |known| name == known || name.ends_with?(".#{known}") }
         end
 
         # A response that declares itself a downloaded or sandboxed user file: what a code host's

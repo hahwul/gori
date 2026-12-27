@@ -197,4 +197,21 @@ describe Src do
         content_type: "text/plain", body: PHP)).should contain("source_code_disclosed")
     end
   end
+
+  it "leaves a public code host or paste site alone, and still reports a self-hosted forge" do
+    with_store do |store|
+      seen = ->(host : String) {
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n",
+          host: host, content_type: "text/plain; charset=utf-8", body: PHP)
+        probe_check(Src.new, detail).map(&.code)
+      }
+      seen.call("raw.githubusercontent.com").should be_empty
+      seen.call("gist.github.com").should be_empty
+      seen.call("gitlab.com").should be_empty
+      seen.call("pastebin.com").should be_empty
+      seen.call("git.acme.test").should eq(["source_code_disclosed"])
+      seen.call("notgithub.com").should eq(["source_code_disclosed"])
+      seen.call("github.com.evil.test").should eq(["source_code_disclosed"])
+    end
+  end
 end

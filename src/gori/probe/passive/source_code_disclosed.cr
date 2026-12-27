@@ -42,10 +42,10 @@ module Gori
       # first `<?php`, JSP or ASP files with no directive, ColdFusion and the other server
       # template languages, source served under a type outside the list above, and anything
       # past the first 64 KiB of the decoded body (`Context::BODY_CAP`), which is all it reads.
-      # Known FPs: a code host's or paste site's raw view that sends neither an attachment
-      # header nor a sandbox CSP, and a CMS that stores a raw `<?php` in page markup. A served
-      # `wp-config.php` also fires `exposed_config` for its credentials; the two findings are
-      # kept apart because each has its own fix.
+      # Known FP: a CMS that stores a raw `<?php` in page markup. A public code host or paste
+      # site is left alone by host, including a raw view that sends neither an attachment
+      # header nor a sandbox CSP. A served `wp-config.php` also fires `exposed_config` for its
+      # credentials; the two findings are kept apart because each has its own fix.
       #
       # Evidence names the language and where it was found, never the code.
       class SourceCodeDisclosed < Rule
@@ -87,6 +87,7 @@ module Gori
           essence = MediaType.essence(ctx.content_type)
           return unless essence.nil? || PAGE_TYPES.includes?(essence)
           return if resp.headers.has?("Content-Disposition") || OpsEndpoint.user_file?(resp.headers)
+          return if OpsEndpoint.code_host?(ctx.host)
           return if SourceCodeDisclosed.echoed?(ctx)
           acc << Detection.new("source_code_disclosed", Category::INFOLEAK, ctx.host, ctx.url,
             "Server-side source code disclosed", found[1], found[0], ctx.fid)
