@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/mcp_harness"
 
 # `Serialize.emit_head_base64` states the rule the byte-exact head falls under: "base64 is
 # encoding, not redaction … redacting INSIDE the base64 is not an option — it would no longer
