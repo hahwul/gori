@@ -176,19 +176,41 @@ module Gori
     def find(name_or_slug : String) : Project?
       q = name_or_slug.strip.downcase
       return nil if q.empty?
-      # Read each id once (a small sidecar per project) and reuse across the passes.
-      entries = list.map { |project| {project, id_of(project).try(&.downcase)} }
+      # Both `run --project` and `mcp --project` come through here. An exact ID
+      # needs only the winner's display name. Keep the other candidates for
+      # the lower tiers without reading every DB and WAL timestamp to sort them.
+      projects = [] of Project
+      exact = [] of Project
+      prefixes = [] of Int32
+      each_candidate(with_names: false) do |project|
+        if id = id_of(project).try(&.downcase)
+          exact << project if id == q
+          prefixes << projects.size if id.starts_with?(q)
+        end
+        projects << project
+      end
+      return named(first_match(exact)) unless exact.empty?
 
-      # Exact short id — the opaque, name-independent handle; most specific, so first.
-      entries.each { |project, id| return project if id == q }
-      by_slug = entries.find { |project, _| slug_of(project).downcase == q }.try(&.[0])
-      by_name = entries.compact_map { |project, _| project if project.name.downcase == q }
-      return by_slug if by_slug && (by_name.empty? || by_name.any? { |p| p.dir == by_slug.dir })
-      return by_name.first if by_slug.nil? && by_name.size == 1
-      raise ambiguous(name_or_slug.strip, by_slug, by_name) unless by_name.empty?
+      projects.map! { |project| named(project) }
       # Git-style abbreviation: a prefix that uniquely identifies ONE project's id.
-      prefixed = entries.select { |_, id| id && id.starts_with?(q) }
-      prefixed.size == 1 ? prefixed.first[0] : nil
+      find_by_name(projects, name_or_slug.strip, q) || (projects[prefixes.first] if prefixes.size == 1)
+    end
+
+    private def find_by_name(projects : Array(Project), query : String, q : String) : Project?
+      slugs = projects.select { |project| slug_of(project).downcase == q }
+      by_slug = first_match(slugs) unless slugs.empty?
+      by_name = projects.select { |project| project.name.downcase == q }
+      return by_slug if by_slug && (by_name.empty? || by_name.any? { |p| p.dir == by_slug.dir })
+      return by_name.first? if by_slug.nil? && by_name.size <= 1
+      by_name.sort_by! { |project| activity_key(project) }
+      raise ambiguous(query, by_slug, by_name)
+    end
+
+    # Duplicate IDs (copied projects) and case-folded slug collisions
+    # resolve to the same row as the first match in #list.
+    private def first_match(matches : Array(Project)) : Project
+      return matches.first if matches.size == 1
+      matches.min_by { |project| activity_key(project) }
     end
 
     private def ambiguous(query : String, by_slug : Project?, by_name : Array(Project)) : Ambiguous

@@ -212,14 +212,6 @@ module Gori::CLI
       Log.info { "mcp: usage log on — each tool call's name, argument names, outcome and size (never a value) is appended to #{log.path}; read it with `gori mcp --usage`" }
     end
 
-    # The catalogue is the first thing this server spends, and it spends it on the operator's
-    # behalf before a question is asked: an MCP client loads every tool description into the
-    # model's context and keeps it there for the session. Said on EVERY start — which is why
-    # it is HERE and not beside the bound server below: an unbound start (outside a git
-    # workspace, `--no-project`, or a database that would not open) spends exactly the same
-    # context and used to say nothing at all.
-    Log.info { mcp_catalogue_banner(tool_filter, read_only, denied, disabled_features) }
-
     selection, bind_error = if no_project
                               {MCP::ProjectResolver::Selection.new(nil, nil, nil, "unbound"), nil}
                             else
@@ -238,8 +230,7 @@ module Gori::CLI
         selection_source: selection.source, workspace_root: nil, project_id: nil,
         bind_error: bind_error, tool_filter: tool_filter, denied_permissions: denied, asked_permissions: asked,
         disabled_features: disabled_features, usage_log: usage_log)
-      server.trap_shutdown_signals
-      server.run
+      serve_mcp(server, tool_filter, read_only, advertised)
       server.current_store.try(&.close) # bound later by create/switch_project
       server.signalled.try { |s| exit 128 + s.value }
       return
@@ -289,8 +280,7 @@ module Gori::CLI
           selection_source: "unbound", workspace_root: nil, project_id: nil,
           bind_error: reason, tool_filter: tool_filter, denied_permissions: denied, asked_permissions: asked,
           disabled_features: disabled_features, usage_log: usage_log)
-        server.trap_shutdown_signals
-        server.run
+        serve_mcp(server, tool_filter, read_only, advertised)
         server.current_store.try(&.close) # bound later by create/switch_project
         server.signalled.try { |s| exit 128 + s.value }
         return
@@ -302,8 +292,7 @@ module Gori::CLI
         selection_source: selection.source, workspace_root: selection.workspace_root,
         project_id: project_id, tool_filter: tool_filter, denied_permissions: denied, asked_permissions: asked,
         disabled_features: disabled_features, usage_log: usage_log)
-      server.trap_shutdown_signals
-      server.run # blocks until STDIN EOF (client closed), or INT/TERM
+      serve_mcp(server, tool_filter, read_only, advertised)
     ensure
       # A `switch_project` left another store live; it closes too (its budget lease goes back).
       server.try(&.current_store).try(&.close)
@@ -348,20 +337,19 @@ module Gori::CLI
     end
   end
 
-  # The start-up line that says what this server's catalogue costs.
-  #
-  # Said on EVERY start, bound or not (see the call site), and the count is what this process
-  # will actually advertise, gate included; "all 179 tools (--read-only)" overstated a
-  # 62-tool catalogue by threefold, on the one line whose whole job is that number. The
-  # WEIGHT is measured from the very listing the client will be handed, rather than written
-  # into help or docs, for the reason `mcp_tools_help` gives. One JSON build per start — the
-  # same work the server's first `declared_args` does again, off any hot path.
+  # A bound, unbound or degraded start spends the same context. Weigh the
+  # server's own catalogue once, before it accepts requests on stdin.
+  private def self.serve_mcp(server : MCP::Server, tool_filter : MCP::ToolFilter?,
+                             read_only : Bool, advertised : Array(String)) : Nil
+    Log.info { mcp_catalogue_banner(tool_filter, read_only, advertised, server.catalogue_bytes) }
+    server.trap_shutdown_signals
+    server.run
+  end
+
   def self.mcp_catalogue_banner(tool_filter : MCP::ToolFilter?, read_only : Bool,
-                                denied : Set(String)? = nil,
-                                disabled_features : Set(String)? = nil) : String
-    advertised = MCP::Tools.served_names(tool_filter, !read_only, denied, disabled_features)
+                                advertised : Array(String), bytes : Int32) : String
     total = MCP::Tools::TOOL_NAMES.size
-    weight = MCP::Tools.catalogue_weight(tool_filter, !read_only, denied, disabled_features)
+    weight = MCP::Tools.catalogue_weight(bytes)
     if f = tool_filter
       "mcp: #{f.flags} advertises #{advertised.size} of #{total} tools (#{weight}): #{advertised.sort.join(", ")}"
     else

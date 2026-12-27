@@ -168,6 +168,11 @@ module Gori
         @tools.current_store
       end
 
+      # The banner and usage log both weigh the exact array served by tools/list.
+      def catalogue_bytes : Int32
+        @tools.catalogue_json.bytesize
+      end
+
       # Runs queued requests in arrival order until the reader closes the channel and the
       # backlog is empty. The rescue is the session's structural guarantee: ONE request can
       # never end it.
@@ -1162,7 +1167,6 @@ module Gori
         end
         if @usage_log
           record_usage_delivery(written) do |delivered|
-            # Measuring the catalogue builds it a second time. Only do it after delivery.
             note_usage_list if delivered
           end
         end
@@ -1304,10 +1308,8 @@ module Gori
         Log.warn { "usage log: #{ex.class}: #{ex.message}" }
       end
 
-      # What the catalogue cost. Built a second time to be measured, and only with the log on:
-      # the frame `write_result` sends is not kept, and a client lists tools once a session.
       private def note_usage_list : Nil
-        usage(&.list(JSON.build { |j| @tools.list(j) }.bytesize, @tools.served_count))
+        usage(&.list(catalogue_bytes, @tools.served_count))
       end
 
       # A buffered reply counts as delivered only once the entire batch reaches stdout.

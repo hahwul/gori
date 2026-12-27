@@ -83,6 +83,26 @@ private def table_cells(line : String) : Array(String)
 end
 
 describe "MCP catalogue size" do
+  it "uses the advertised properties for validation, even when a call comes first" do
+    full = JSON.parse(Gori::MCP::Tools.catalogue_json(nil, true)).as_a
+    restricted = Gori::MCP::Tools.new(nil, true, true, denied_permissions: Set{"scope", "write"},
+      disabled_features: Set{"issues"})
+    restricted.declares_arg?("list_projects", "query").should be_true
+    [restricted, Gori::MCP::Tools.new(nil, false, true),
+     Gori::MCP::Tools.new(nil, true, true, tool_filter: filter_for("@recon")),
+     Gori::MCP::Tools.new(nil, true, true)].each do |tools|
+      json = tools.catalogue_json
+      listed = JSON.parse(json).as_a.to_h { |t| {t["name"].as_s, t["inputSchema"]["properties"].as_h.keys.sort!} }
+      full.each do |tool|
+        name = tool["name"].as_s
+        props = tool["inputSchema"]["properties"]
+        accepted, _ = tools.usage_args(name, props)
+        accepted.should eq(listed[name]? || [] of String), name
+      end
+      tools.catalogue_json.should be(json)
+    end
+  end
+
   # The banner's number is only worth printing if it is the one the client is handed. A bound
   # server lists through the same `Tools#list` — the claim `catalogue_json` rests on is that
   # nothing about the binding reaches the listing, so hold it to that, byte for byte.

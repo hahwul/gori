@@ -347,7 +347,7 @@ describe Gori::MCP::UsageLog do
 
     it "records the session, the catalogue and each call" do
       with_usage_file do |path|
-        drive_with_usage(path, USAGE_HANDSHAKE, rpc(1, "tools/list"), call(2, "ql_reference"), tools: "@recon")
+        replies = drive_with_usage(path, USAGE_HANDSHAKE, rpc(1, "tools/list"), call(2, "ql_reference"), tools: "@recon")
         session, listing, called = usage_rows(path)
         session["t"].as_s.should eq("s")
         session["client"].as_s.should eq("probe-client")
@@ -355,7 +355,7 @@ describe Gori::MCP::UsageLog do
         session["tools"].as_s.should eq("@recon")
         listing["t"].as_s.should eq("l")
         listing["tools"].as_i.should eq(session["advertised"].as_i)
-        listing["bytes"].as_i.should be > 1_000
+        listing["bytes"].as_i.should eq(replies[1]["result"]["tools"].to_json.bytesize)
         called["tool"].as_s.should eq("ql_reference")
         called["result"].as_s.should eq("ok")
         called["bytes"].as_i.should be > 0
