@@ -629,9 +629,12 @@ grep -q 'Spec compiler changed' lookup-error
 GORI_SPEC_COMPILER=0 GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"
 for i in 1 2; do GORI_SPEC_CACHE=1 scripts/run_specs.sh local "${many[@]:0:129}"; done
 for count in 23 24 25 28 29 88 89 128; do scripts/run_specs.sh ci "${many[@]:0:count}"; done
-printf '%s\n' "${many[@]:0:129}" | GC_UNMAP_THRESHOLD=3 scripts/run_specs.sh compile 129 "$tmp/overridden"
-printf '%s\n' "${many[@]:0:125}" | GC_FREE_SPACE_DIVISOR=13 scripts/run_specs.sh compile 125 "$tmp/overridden"
-printf '%s\n' "${many[@]:0:24}" | GC_FREE_SPACE_DIVISOR=8 scripts/run_specs.sh compile 24 "$tmp/overridden"
+compile_fixture() {
+  printf '%s\n' "$@" | scripts/run_specs.sh compile "$tmp/overridden" bin/spec-compiler/fixture "$@"
+}
+GC_UNMAP_THRESHOLD=3 compile_fixture "${many[@]:0:129}"
+GC_FREE_SPACE_DIVISOR=13 compile_fixture "${many[@]:0:125}"
+GC_FREE_SPACE_DIVISOR=8 compile_fixture "${many[@]:0:24}"
 scripts/run_specs.sh ci "${many[@]:0:21}"
 scripts/run_specs.sh ci "${many[@]:0:20}"
 CRYSTAL_OPTS=--error-trace scripts/run_specs.sh ci "${many[@]:0:21}"
@@ -669,6 +672,36 @@ build
 run
 driver 21 8 unchanged
 EXPECTED
+
+# A cache miss and a direct build must select the same GC settings.
+# Keep the conservative settings for mixed batches and the runner tree.
+(
+  : > steps
+  touch spec/tui/many/{89..108}_spec.cr
+  ui=(spec/tui/many/*)
+  scripts/run_specs.sh batch "${ui[@]:0:89}"
+  scripts/run_specs.sh batch "${ui[@]:0:108}"
+  GORI_SPEC_COMPILER_KEY=bin/spec-compiler/fixture python3 scripts/spec_cache.py "${ui[@]:0:108}"
+  GC_FREE_SPACE_DIVISOR=13 compile_fixture "${ui[@]:0:108}"
+  compile_fixture "${ui[@]}"
+  for extra in spec/tui/{runner_spec.cr,runner/project_spec.cr,controllers/history_spec.cr} spec/app_spec.cr; do
+    compile_fixture "${ui[@]:0:107}" "$extra"
+  done
+  diff -u - steps <<'EXPECTED'
+driver 89 8 24 unmap=1
+run
+driver 108 8 24 unmap=1
+run
+driver 108 8 24 unmap=1
+run
+driver 108 13 unchanged
+driver 109 22 64 unmap=1
+driver 108 22 64 unmap=1
+driver 108 22 64 unmap=1
+driver 108 22 64 unmap=1
+driver 108 22 64 unmap=1
+EXPECTED
+)
 
 # A Windows shard must compile only what its per-file driver receives.
 cat > bin/crystal <<'EOF_BUILD'

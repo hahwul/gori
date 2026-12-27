@@ -143,8 +143,15 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 21–23 | 8 | 8 |
 | 24–28 (reserved for controllers) | 12 | 46 |
 | 29–88 | 12 | 16 |
-| 89–128 | 22 | 64 |
+| 89–108, TUI only, excluding runner and controller specs | 8 | 24 |
+| Other batches of 89–128 | 22 | 64 |
 | 129 or more | 10 | 32 |
+
+The TUI runner exercises multiple views and controllers in one build.
+Batches containing `spec/tui/runner_spec.cr`, files under `spec/tui/runner/`
+or `spec/tui/controllers/`, or any files outside `spec/tui/` keep the
+tighter settings in the 89–108 range. Cache misses and CI use the same
+file list to make this choice.
 
 For the controller range and batches above 88 files the prepared compiler
 also defaults to `GC_UNMAP_THRESHOLD=1` to return free pages sooner.
