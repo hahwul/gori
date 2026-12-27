@@ -91,3 +91,76 @@ describe "MCP get_response_body_chunk find over a request head" do
     end
   end
 end
+
+describe "MCP get_response_body_chunk large stored bodies" do
+  it "pages relative to a withheld head in both storage layouts" do
+    with_store do |store|
+      head = "POST /x HTTP/1.1\nCookie: private\n\n"
+      body = "a" * 80_000 + "한🌍"
+      flow = seed_request(store, head, body)
+      tab = store.insert_repeater("https://api.test", (head + body).to_slice, false, true, nil, 0)
+      tools = tools_for(store)
+      [{"flow_id", flow}, {"repeater_id", tab}].each do |key, id|
+        args = %("#{key}":#{id},"part":"request")
+        page = mcp_ok_json(tools, "get_response_body_chunk", %({#{args},"offset":80000,"limit":4}))
+        page["text"].as_s.should eq("한")
+        page["next_offset"].as_i.should eq(80_003)
+        page["total_bytes"].as_i.should eq(body.bytesize)
+        page["head_omitted"].as_bool.should be_true
+        full = mcp_ok_json(tools, "get_response_body_chunk",
+          %({#{args},"offset":#{head.bytesize - 2},"limit":4,"include_sensitive":true}))
+        full["text"].as_s.should eq("\n\naa")
+        full["total_bytes"].as_i.should eq(head.bytesize + body.bytesize)
+      end
+    end
+  end
+
+  it "checks the whole head if a tab's separator is beyond the initial prefix" do
+    with_store do |store|
+      head = "POST /x HTTP/1.1\r\nX-Name: " + "a" * 10_000 + "\r\nCookie: private\r\n\r\n"
+      tab = store.insert_repeater("https://api.test", (head + "b" * 80_000).to_slice, false, true, nil, 0)
+      page = call_json(store, "get_response_body_chunk", %({"repeater_id":#{tab},"part":"request","limit":3}))
+      page["text"].as_s.should eq("bbb")
+      page["total_bytes"].as_i.should eq(80_000)
+      page["head_omitted"].as_bool.should be_true
+    end
+  end
+
+  it "keeps response offsets byte-exact at the end and past the end" do
+    with_store do |store|
+      body = Bytes.new(80_000, 0x61_u8) + Bytes[0xff, 0, 0x62]
+      flow = mcp_seed_flow(store, "api.test", "GET", "/", 200, resp_body: body)
+      tab = store.insert_repeater("https://api.test", "GET / HTTP/1.1\r\n\r\n".to_slice, false, true, nil, 0)
+      store.update_repeater_response(tab, "HTTP/1.1 200 OK\r\n\r\n".to_slice, body, nil, 1_i64, request_sha256: nil)
+      tools = tools_for(store)
+      [{"flow_id", flow}, {"repeater_id", tab}].each do |key, id|
+        page = mcp_ok_json(tools, "get_response_body_chunk", %({"#{key}":#{id},"offset":80000}))
+        Base64.decode(page["base64"].as_s).should eq(body[80_000..])
+        page["total_bytes"].as_i.should eq(body.size)
+        page["complete"].as_bool.should be_true
+        page["next_offset"].raw.should be_nil
+        beyond = mcp_ok_json(tools, "get_response_body_chunk", %({"#{key}":#{id},"offset":#{Int64::MAX}}))
+        beyond["offset"].as_i.should eq(body.size)
+        beyond["returned_bytes"].as_i.should eq(0)
+        beyond["offset_out_of_range"].as_bool.should be_true
+      end
+    end
+  end
+
+  it "withholds a sensitive trailer past the page and still decodes the whole entity" do
+    with_store do |store|
+      head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+      entity = "a" * 80_000
+      visible = "#{entity.bytesize.to_s(16)}\r\n#{entity}\r\n0\r\n"
+      wire = visible + "Set-Cookie: private\r\n\r\n"
+      id = mcp_seed_flow(store, "api.test", "GET", "/", 200, resp_head: head, resp_body: wire.to_slice)
+      first = call_json(store, "get_response_body_chunk", %({"flow_id":#{id},"limit":16,"raw":true}))
+      first["trailers_omitted"].as_bool.should be_true
+      first["total_bytes"].as_i.should eq(visible.bytesize)
+      last = call_json(store, "get_response_body_chunk", %({"flow_id":#{id},"offset":79999}))
+      last["text"].as_s.should eq("a")
+      last["total_bytes"].as_i.should eq(entity.bytesize)
+      last["representation"].as_s.should eq("decoded")
+    end
+  end
+end
