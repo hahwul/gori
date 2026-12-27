@@ -143,7 +143,7 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 21–23 | 8 | 8 |
 | 24–28 (reserved for controllers) | 12 | 46 |
 | 29–88 | 12 | 16 |
-| 89–128 | 12 | 46 |
+| 89–128 | 16 | 52 |
 | 129 or more | 10 | 32 |
 
 For the controller range and batches above 88 files the prepared compiler

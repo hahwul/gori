@@ -63,8 +63,11 @@ compile_specs() (
           if (( count > 128 )); then
             divisor=10
             driver_flags=(--codegen-gc 32)
+          elif (( count > 88 )); then
+            # Dense UI builds retain more of the typed program than controllers.
+            divisor=16
+            driver_flags=(--codegen-gc 52)
           else
-            # Leave room for the UI heap during code generation.
             divisor=12
             driver_flags=(--codegen-gc 46)
           fi
