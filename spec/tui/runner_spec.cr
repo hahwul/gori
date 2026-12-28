@@ -182,7 +182,11 @@ end
 describe Gori::Tui::Runner do
   it "keeps the keyboard free and reports a delayed browser failure or handoff" do
     posix_only!("a #!/bin/sh stand-in browser")
+    previous_port = Gori::Settings.cli_bind_port
     TuiContract.with_session("browser-startup") do |session|
+      session.config.port.should eq(0)
+      session.bind_error.should be_nil
+      Gori::Settings.cli_bind_port.should eq(previous_port)
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
       path = File.join(File.dirname(session.project.db_path), "browser-stub")
       found = Gori::Browser::Found.new("stub", "Test Browser", Gori::Browser::Kind::Chromium, path)

@@ -227,7 +227,10 @@ When separating isolated TUI specs saves a full application compile, the
 planner gives them their own batches. They share the regular file limit
 and the TUI byte limit. The planner shifts the boundaries between
 neighbouring integration specs to reduce the largest TUI batch, keeping
-the paths in each batch sorted.
+the paths in each batch sorted. Above 88 files per integration batch,
+the planner scores the batch containing `spec/tui/runner_spec.cr` as 25%
+larger because it compiles every controller. The byte limit still applies
+to the actual file sizes.
 
 If regular specs just exceed a multiple of 176, the planner can save another
 build by moving that many regular specs without the application entry point
