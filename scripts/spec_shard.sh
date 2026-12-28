@@ -198,19 +198,26 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       return int(((i + heavy_count - start) % heavy_count) * groups / heavy_count)
     }
     # Rotate cuts in path order to minimize the largest source footprint.
-    function best_cut(groups,   start, best, low, high, i, j, bytes) {
-      low = max_bytes + 1
+    function best_cut(groups,   start, best, low, high, i, j, bytes, runner) {
+      best = -1
       for (start = 0; start * groups < heavy_count; start++) {
         for (j = 0; j < groups; j++) bytes[j] = 0
         high = 0
+        runner = -1
         for (i = 0; i < heavy_count; i++) {
           j = ui_slot(i, start, groups)
           bytes[j] += sizes[heavy[i]] * ui_weight
           if (bytes[j] > high) high = bytes[j]
+          if (heavy[i] ~ /\/runner_spec[.]cr$/) runner = j
         }
-        if (high < low) { best = start; low = high }
+        if (high > max_bytes) continue
+        # The runner pulls in every controller. In dense builds give its
+        # source 25% extra weight when ranking cuts that fit the byte cap.
+        if (runner >= 0 && heavy_count > groups * max_files / ui_weight)
+          if (bytes[runner] * 1.25 > high) high = bytes[runner] * 1.25
+        if (best < 0 || high < low) { best = start; low = high }
       }
-      return low <= max_bytes ? best : -1
+      return best
     }
     # Separating controllers lets the remaining integrations share larger
     # builds. Keep the byte limit, the required number of runners and the

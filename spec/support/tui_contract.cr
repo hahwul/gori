@@ -54,15 +54,21 @@ module TuiContract
   private def self.open_session(name : String) : {Gori::Session, String}
     root = File.tempname("gori-#{name}")
     Dir.mkdir(root, 0o700)
+    previous_port = Gori::Settings.cli_bind_port
     begin
       project = Gori::ProjectRegistry.new(root).temp(name)
       EmptyStoreFixture.seed(project.db_path)
+      # Session.open replaces Config.port with the effective settings.
+      # Ask the OS for a free port even when another worker holds 8070.
+      Gori::Settings.cli_bind_port = 0
       session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
         Gori::Proxy::Tls::CertAuthority.load_or_create(CA_ROOT), Gori::Verbs.registry, project)
       {session, root}
     rescue ex
       FileUtils.rm_rf(root)
       raise ex
+    ensure
+      Gori::Settings.cli_bind_port = previous_port
     end
   end
 
