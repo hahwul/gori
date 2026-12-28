@@ -84,8 +84,8 @@ compile_specs() (
               views) driver_flags=(--codegen-gc 24) ;;
               runner)
                 # The runner keeps more of the typed program alive beside LLVM.
-                divisor=15
-                driver_flags=(--codegen-gc 80)
+                divisor=18
+                driver_flags=(--codegen-gc 96)
                 ;;
               *)
                 divisor=22

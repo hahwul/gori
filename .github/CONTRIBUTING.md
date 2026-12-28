@@ -144,7 +144,7 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 24–28 (reserved for controllers) | 12 | 46 |
 | 29–88 | 12 | 16 |
 | 89–108, TUI only, excluding runner and controller specs | 8 | 24 |
-| 89–108, TUI only, including runner specs but no controller specs | 15 | 80 |
+| 89–108, TUI only, including runner specs but no controller specs | 18 | 96 |
 | Other batches of 89–128 | 22 | 64 |
 | 129 or more | 10 | 32 |
 
@@ -226,7 +226,7 @@ The planner checks both limits and preserves earlier batch boundaries.
 The planner assigns whole batches to runners. Its fixed estimate for a
 shared application build is 90 seconds on Linux and 100 on Windows.
 For TUI integration batches above 88 files it uses 135 seconds on Linux
-and 115 on Windows. A reserved controller batch costs 130 seconds
+and 115 on Windows. A reserved controller batch costs 115 seconds
 on Linux and 155 on Windows. Isolated batches skip this charge.
 The planner adds one second per 64 KiB of weighted
 source and the recorded example times. TUI and mixed batches count
