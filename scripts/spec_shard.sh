@@ -45,6 +45,8 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       # Bound shared application builds even for small files. The TUI
       # weight halves both the file and byte budgets.
       max_files = 176
+      isolated_cap = 192
+      runner_weight = 1.6
       max_bytes = 3584 * 1024
       ui_weight = 2
       controller_target = 24
@@ -132,13 +134,13 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     # the last full regular batch without shifting any earlier boundary.
     function fill_spare(   slots, room, path, first, i, kept) {
       if (b < 0 || count[b] != max_files) return
-      slots = max_files
+      slots = isolated_cap
       room = max_bytes / ui_weight
       for (path in isolated) {
         slots--
         room -= sizes[path]
       }
-      if (slots == max_files || slots <= 0 || room <= 0) return
+      if (slots == isolated_cap || slots <= 0 || room <= 0) return
 
       first = used - count[b] + 1
       for (i = used; i >= first && slots; i--) {
@@ -211,13 +213,47 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
           if (heavy[i] ~ /\/runner_spec[.]cr$/) runner = j
         }
         if (high > max_bytes) continue
-        # The runner pulls in every controller. In dense builds give its
-        # source 25% extra weight when ranking cuts that fit the byte cap.
+        # Reserve space for the controllers pulled in by the runner.
         if (runner >= 0 && heavy_count > groups * max_files / ui_weight)
-          if (bytes[runner] * 1.25 > high) high = bytes[runner] * 1.25
+          if (bytes[runner] * runner_weight > high) high = bytes[runner] * runner_weight
         if (best < 0 || high < low) { best = start; low = high }
       }
       return best
+    }
+    # A rotation alone can leave the runner too full. Trade a large
+    # neighbour for a smaller file when that lowers the weighted peak.
+    # Keep counts, runner specs and the unweighted byte cap intact.
+    function lighten_runner(slot,   i, j, r, bytes, large, small, delta, peak, best) {
+      r = -1
+      for (i = 0; i < heavy_count; i++) {
+        bytes[slot[i]] += sizes[heavy[i]]
+        if (heavy[i] ~ /\/runner_spec[.]cr$/) r = slot[i]
+      }
+      if (r < 0) return
+      while (1) {
+        large = small = -1
+        for (i = 0; i < heavy_count; i++)
+          if (slot[i] == r && heavy[i] !~ /\/runner(_spec[.]cr$|\/)/ &&
+              (large < 0 || sizes[heavy[i]] > sizes[heavy[large]])) large = i
+        if (large < 0) return
+        best = bytes[r] * runner_weight
+        for (i = 0; i < heavy_count; i++) {
+          j = slot[i]
+          if (j == r || heavy[i] ~ /\/runner\//) continue
+          delta = sizes[heavy[large]] - sizes[heavy[i]]
+          if (delta <= 0 || (bytes[j] + delta) * ui_weight > max_bytes) continue
+          peak = (bytes[r] - delta) * runner_weight
+          if (peak < bytes[j] + delta) peak = bytes[j] + delta
+          if (peak < best) { best = peak; small = i }
+        }
+        if (small < 0) return
+        j = slot[small]
+        delta = sizes[heavy[large]] - sizes[heavy[small]]
+        bytes[r] -= delta
+        bytes[j] += delta
+        slot[large] = j
+        slot[small] = r
+      }
     }
     # Separating controllers lets the remaining integrations share larger
     # builds. Keep the byte limit, the required number of runners and the
@@ -254,6 +290,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
 
       for (i = 0; i < heavy_count; i++)
         slot[i] = ui_slot(i, best, groups)
+      if (heavy_count > groups * cap) lighten_runner(slot)
       for (j = 0; j < groups; j++) {
         b++
         for (i = 0; i < heavy_count; i++)
@@ -264,8 +301,8 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       for (i = 1; i <= NR; i++)
         if (all[i] in isolated) small[++n] = all[i]
       # These files do not import the application. Keep the TUI byte
-      # budget but allow the regular file limit, leaving no worker idle.
-      pack(small, n, ui_weight, total - b - 1, max_files)
+      # budget and leave enough batches for all requested workers.
+      pack(small, n, ui_weight, total - b - 1, isolated_cap)
       return 1
     }
     # Controller integration specs import much of the UI. Split those
@@ -273,7 +310,8 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     function make_batches(   g, cap, remaining, n, k, path, full, elapsed, longest) {
       last = -1
       for (g = 0; g <= b; g++) {
-        cap = controllers[g] ? max_files / 4 : max_files
+        # Packing already applied the appropriate file and byte limits.
+        cap = controllers[g] ? max_files / 4 : count[g]
         remaining = count[g]
         while (remaining) {
           last++

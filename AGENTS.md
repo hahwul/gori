@@ -237,8 +237,10 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 | packaging/nix/shards.nix drift | `just nix-shards-check` (`scripts/nix_shards_check.cr`) |
 
 `just test`, `just test-changed` and `just test-shard` use the CI runner.
-Builds under `spec/tui/` take up to 88 files or 1.75 MiB of spec source.
-Batches that include TUI controller integration specs take up to 44 files.
+Builds under `spec/tui/` normally take up to 88 files or 1.75 MiB of spec source.
+With controllers in a separate batch of at most 44 files, TUI integration
+batches can take 108 files. Separate isolated batches can take 192 files
+under the same 1.75 MiB limit.
 Other builds take up to 176 files or 3.5 MiB. Oversized files build alone.
 Use `GORI_SPEC_BATCH_FILES=64 just test` to reduce compiler load further.
 Stock builds use `--no-debug --single-module --threads 1`. Linux CI

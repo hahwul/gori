@@ -98,7 +98,7 @@ limits still builds once.
 | --- | ---: | ---: |
 | Batches with TUI controller integration specs | 44 | 1.75 MiB |
 | TUI integration specs after reserving controllers | 108 | 1.75 MiB |
-| Isolated specs in separate TUI builds | 176 | 1.75 MiB |
+| Isolated specs in separate TUI builds | 192 | 1.75 MiB |
 | Other `spec/tui/` batches | 88 | 1.75 MiB |
 | Other specs | 176 | 3.5 MiB |
 
@@ -141,18 +141,18 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | Files per batch | Type inference | Code generation |
 | --- | ---: | ---: |
 | 21–23 | 8 | 8 |
-| 24–28 (reserved for controllers) | 12 | 46 |
+| 24–28 (reserved for controllers) | 16 | 64 |
 | 29–88 | 12 | 16 |
-| 89–108, TUI only, excluding runner and controller specs | 8 | 24 |
+| 89–108, TUI only, excluding runner and controller specs | 16 | 64 |
 | 89–108, TUI only, including runner specs but no controller specs | 18 | 96 |
 | Other batches of 89–128 | 22 | 64 |
-| 129 or more, including `spec/cli_spec.cr` or files under `spec/cli/` | 12 | 48 |
+| 129 or more, including `spec/cli_spec.cr`, `spec/cli/` or `spec/env_send_paths_spec.cr` | 12 | 48 |
 | Other batches of 129 or more | 10 | 32 |
 
 The TUI runner exercises multiple views and controllers in one build.
 For `spec/tui/runner_spec.cr` and files under `spec/tui/runner/`, the
-compiler collects less often during inference and more often as LLVM
-grows. A file under `spec/tui/controllers/` or outside `spec/tui/` keeps
+compiler collects more often during both inference and code generation.
+A file under `spec/tui/controllers/` or outside `spec/tui/` keeps
 the batch at 22/64 in the 89–108 range. Cache misses and CI use the same
 file list to make this choice.
 
@@ -224,13 +224,14 @@ and validating the verb registry. This keeps the fixture local to the group
 and avoids repeating the work when Windows runs an unrelated file.
 
 When separating isolated TUI specs saves a full application compile, the
-planner gives them their own batches. They share the regular file limit
-and the TUI byte limit. The planner shifts the boundaries between
-neighbouring integration specs to reduce the largest TUI batch, keeping
-the paths in each batch sorted. Above 88 files per integration batch,
-the planner scores the batch containing `spec/tui/runner_spec.cr` as 25%
-larger because it compiles every controller. The byte limit still applies
-to the actual file sizes.
+planner gives them their own batches of up to 192 files. These specs omit
+the application entry point and keep the TUI byte limit. The planner
+shifts the boundaries between neighbouring integration specs to reduce
+the largest TUI batch. Above 88 files per integration batch, the planner
+scores the batch containing `spec/tui/runner_spec.cr` as 60% larger because
+it compiles every controller. It can then trade large files from that batch
+for smaller ones in other batches. Runner specs stay in place. Each batch
+keeps its file count, sorted paths and byte limit on actual source sizes.
 
 If regular specs just exceed a multiple of 176, the planner can save another
 build by moving that many regular specs without the application entry point

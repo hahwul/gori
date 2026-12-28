@@ -733,11 +733,11 @@ run
 run
 driver 23 8 unchanged
 run
-driver 24 12 46 unmap=1
+driver 24 16 64 unmap=1
 run
-driver 25 12 46 unmap=1
+driver 25 16 64 unmap=1
 run
-driver 28 12 46 unmap=1
+driver 28 16 64 unmap=1
 run
 driver 29 12 16
 run
@@ -781,11 +781,11 @@ EXPECTED
     compile_fixture "${runner[@]:0:107}" "$extra"
   done
   diff -u - steps <<'EXPECTED'
-driver 89 8 24 unmap=1
+driver 89 16 64 unmap=1
 run
-driver 108 8 24 unmap=1
+driver 108 16 64 unmap=1
 run
-driver 108 8 24 unmap=1
+driver 108 16 64 unmap=1
 run
 driver 108 13 unchanged
 driver 109 22 64 unmap=1
@@ -803,13 +803,15 @@ driver 108 22 64 unmap=1
 EXPECTED
 )
 
-# Large CLI batches use the same budget on a direct build and a cache miss.
+# Large CLI and send-path batches use the same budget on a direct build and a cache miss.
 (
   : > steps
   cli=("${many[@]:0:128}" spec/cli/run_spec.cr)
   scripts/run_specs.sh batch "${cli[@]}"
   GORI_SPEC_COMPILER_KEY=bin/spec-compiler/fixture python3 scripts/spec_cache.py "${cli[@]}"
   compile_fixture spec/cli_spec.cr "${many[@]:0:128}"
+  compile_fixture spec/env_send_paths_spec.cr "${many[@]:0:128}"
+  compile_fixture spec/env_send_paths_spec.cr "${many[@]:0:127}"
   compile_fixture spec/cli/run_spec.cr "${many[@]:0:127}"
   compile_fixture spec/client_spec.cr "${many[@]:0:128}"
   GC_FREE_SPACE_DIVISOR=13 compile_fixture "${cli[@]}"
@@ -819,6 +821,8 @@ run
 driver 129 12 48 unmap=1
 run
 driver 129 12 48 unmap=1
+driver 129 12 48 unmap=1
+driver 128 22 64 unmap=1
 driver 128 22 64 unmap=1
 driver 129 10 32 unmap=1
 driver 129 13 unchanged
@@ -1003,19 +1007,19 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   scripts/spec_shard.sh --batches spec > plan
   diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
   awk -F '\t' '
-    /\/light-/ { if ($1 < 2 || ++sizes[$1] > 176) exit 1 }
+    /\/light-/ { if ($1 < 2 || ++sizes[$1] > 192) exit 1 }
     /\/light-0[01]_/ { if (++big[$1] > 1) exit 1 }
     /\/app-/ { if ($1 != 1) exit 1 }
   ' plan
 )
 
-# Two overflow files leave two slots. Skip a file that exceeds the
+# Two overflow files leave two slots in the isolated build. Skip a file that exceeds the
 # remaining byte budget and keep the earlier full batch intact.
 (
   mkdir -p spare/{scripts,spec/tui}
   cp scripts/spec_shard.sh spare/scripts/
   cd spare
-  touch spec/{000..353}_spec.cr spec/tui/app-{00..87}_spec.cr spec/tui/light-{000..171}_spec.cr
+  touch spec/{000..353}_spec.cr spec/tui/app-{00..87}_spec.cr spec/tui/light-{000..187}_spec.cr
   printf '%s\t1\t0\n' spec/175_spec.cr spec/{348..353}_spec.cr spec/tui/light-* > scripts/spec_weights.tsv
   for file in spec/351_spec.cr spec/tui/light-000_spec.cr; do
     dd if=/dev/zero of="$file" bs=1048576 count=0 seek=1 2>/dev/null
@@ -1106,7 +1110,24 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
   awk -F '\t' '
     { n[$1]++ }
-    END { if (n[0] != 57 || n[1] != 56 || n[2] != 24 || n[3] != 89 || n[4] != 88) exit 1 }
+    END { if (n[0] != 57 || n[1] != 56 || n[2] != 24 || n[3] != 177 || n[4]) exit 1 }
+  ' plan
+  # The separate isolated batch can grow to 192 files. Keep the override
+  # and split evenly when it no longer fits.
+  touch spec/tui/light-extra-{089..103}_spec.cr
+  printf '%s\t1\t0\n' spec/tui/light-extra-{089..103}_spec.cr >> scripts/spec_weights.tsv
+  scripts/spec_shard.sh --batches spec > plan
+  awk '$1 == 3 { n++ } END { if (n != 192) exit 1 }' plan
+  GORI_SPEC_BATCH_FILES=176 scripts/spec_shard.sh --batches spec > smaller
+  diff -u <(cut -f2 plan) <(cut -f2 smaller)
+  awk '$1 >= 3 { n[$1]++ } END { if (n[3] != 96 || n[4] != 96) exit 1 }' smaller
+  touch spec/tui/light-extra-104_spec.cr
+  printf '%s\t1\t0\n' spec/tui/light-extra-104_spec.cr >> scripts/spec_weights.tsv
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
+  awk '
+    { n[$1]++ }
+    END { if (n[3] != 97 || n[4] != 96) exit 1 }
   ' plan
   mkdir extra
   mv spec/tui/{096..112}_spec.cr spec/tui/light-extra-* extra/
@@ -1137,6 +1158,18 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   printf '%9s' '' > spec/tui/runner_spec.cr
   scripts/spec_shard.sh --batches spec > plan
   diff -u <(printf '1\t%s\n' spec/tui/b-* spec/tui/runner_spec.cr) <(awk '$1 == 1' plan)
+  # A rotation cannot trade two files in the middle of their groups.
+  printf x > spec/tui/a-050_spec.cr
+  printf '%19s' '' > spec/tui/b-050_spec.cr
+  scripts/spec_shard.sh --batches spec > traded
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 traded | sort)
+  awk -F '\t' '
+    $2 ~ /a-050/ && $1 != 1 { exit 1 }
+    $2 ~ /b-050/ && $1 != 0 { exit 1 }
+    $2 ~ /runner_spec/ && $1 != 1 { exit 1 }
+    { if (prev[$1] > $2) exit 1; prev[$1] = $2; n[$1]++ }
+    END { if (n[0] != 96 || n[1] != 96) exit 1 }
+  ' traded
   for file in spec/tui/{a-*,b-*,runner_spec.cr}; do printf '%16384s' '' > "$file"; done
   scripts/spec_shard.sh --batches spec > plan
   diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
