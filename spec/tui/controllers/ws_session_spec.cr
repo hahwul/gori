@@ -1,6 +1,4 @@
-require "../../spec_helper"
-require "../../support/fake_host"
-require "../../support/memory_backend"
+require "../../support/tui_contract"
 require "socket"
 require "digest/sha1"
 require "base64"
@@ -14,9 +12,6 @@ private alias WsEngine = Gori::Repeater::WsEngine
 # `^R` connects + keeps the socket open and sends every line, `↵` sends the cursor line, the
 # TRANSCRIPT streams both directions, and disconnect / tab close / project exit spawn the
 # (blocking) close off the UI fiber. Driven against a local 127.0.0.1 origin.
-
-private WS_HANDSHAKE_CA = File.tempname("gori-ws-sess-ca")
-Spec.after_suite { FileUtils.rm_rf(WS_HANDSHAKE_CA) }
 
 # A local WS origin that upgrades, then runs `handler` with the connection. Records the
 # client frames it reads and counts handshakes.
@@ -92,18 +87,10 @@ private def echo_origin : LiveOrigin
 end
 
 private def with_ws_controller(&)
-  root = File.tempname("gori-ws-sess")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("ws-session")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(WS_HANDSHAKE_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("ws-session") do |session|
     host = FakeHost.new(session)
     host.active_tab = :repeater
     yield RepeaterController.new(host), host
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

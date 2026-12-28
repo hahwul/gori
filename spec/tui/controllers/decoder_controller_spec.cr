@@ -1,23 +1,10 @@
-require "../../spec_helper"
-require "../../support/fake_host"
-require "file_utils"
+require "../../support/tui_contract"
 
 include Gori::Tui
 
-private DECODER_CTL_CA = File.tempname("gori-decoder-ctl-ca")
-Spec.after_suite { FileUtils.rm_rf(DECODER_CTL_CA) }
-
 private def with_decoder_controller(&)
-  root = File.tempname("gori-decoder-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("decoder")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(DECODER_CTL_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("decoder") do |session|
     yield DecoderController.new(FakeHost.new(session))
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

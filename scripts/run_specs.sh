@@ -32,17 +32,20 @@ exec_compiler() {
   exec "$@"
 }
 
-# Runner and controller specs reach more of the application than the
-# other dense UI batches. Keep mixed selections on the tighter budget.
-ui_without_runner() {
-  local file
+# Only the planner's dense TUI batches have measured budgets. Check every
+# path because a runner spec can precede a controller or a non-TUI file.
+dense_ui_kind() {
+  local file kind=views
+  (( ${#files[@]} <= 108 )) || return 0
   for file in "${files[@]}"; do
     case $file in
-      spec/tui/runner_spec.cr|spec/tui/runner/*|spec/tui/controllers/*) return 1 ;;
+      spec/tui/runner_spec.cr|spec/tui/runner/*) kind=runner ;;
+      spec/tui/controllers/*) return 0 ;;
       spec/tui/*) ;;
-      *) return 1 ;;
+      *) return 0 ;;
     esac
   done
+  printf '%s' "$kind"
 }
 
 # Keep the compiler flags and GC policy identical on cache misses and CI.
@@ -76,11 +79,19 @@ compile_specs() (
           if (( count > 128 )); then
             divisor=10
             driver_flags=(--codegen-gc 32)
-          elif (( count > 88 && count <= 108 )) && ui_without_runner; then
-            driver_flags=(--codegen-gc 24)
           elif (( count > 88 )); then
-            divisor=22
-            driver_flags=(--codegen-gc 64)
+            case $(dense_ui_kind) in
+              views) driver_flags=(--codegen-gc 24) ;;
+              runner)
+                # The runner keeps more of the typed program alive beside LLVM.
+                divisor=18
+                driver_flags=(--codegen-gc 96)
+                ;;
+              *)
+                divisor=22
+                driver_flags=(--codegen-gc 64)
+                ;;
+            esac
           else
             divisor=12
             driver_flags=(--codegen-gc 46)

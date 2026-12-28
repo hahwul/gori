@@ -1,25 +1,11 @@
-require "../../spec_helper"
-require "../../support/fake_host"
-require "../../support/memory_backend"
-require "file_utils"
+require "../../support/tui_contract"
 require "../../support/tui_probes"
 
 include Gori::Tui
 
-private MINER_CA = File.tempname("gori-miner-ca")
-Spec.after_suite { FileUtils.rm_rf(MINER_CA) }
-
 private def with_miner_controller(&)
-  root = File.tempname("gori-miner-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("miner")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(MINER_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("miner") do |session|
     yield MinerController.new(FakeHost.new(session)), session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 
@@ -60,12 +46,7 @@ end
 # One restored miner session holding 50 findings, on FINDINGS. The session row needs real
 # request bytes: `insert_miner_session` binds them to a `BLOB NOT NULL` column.
 private def with_findings(&)
-  root = File.tempname("gori-miner-page")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("miner-page")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(MINER_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("miner-page") do |session|
     session.store.insert_miner_session("https://shop.test",
       "GET /login HTTP/1.1\r\nHost: shop.test\r\n\r\n".to_slice, false, nil, "{}", nil, 0).should be > 0
     ctl = MinerController.new(FakeHost.new(session))
@@ -76,9 +57,6 @@ private def with_findings(&)
     end
     view.focus_pane(:results)
     yield ctl, view
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 
@@ -213,12 +191,7 @@ describe MinerController do
   # empty run then said nothing there at all.
   describe "a finished run with nothing found" do
     it "says so on the bottom bar under the default notify mode" do
-      root = File.tempname("gori-miner-done")
-      Dir.mkdir_p(root)
-      project = Gori::ProjectRegistry.new(root).temp("miner-done")
-      session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-        Gori::Proxy::Tls::CertAuthority.load_or_create(MINER_CA), Gori::Verbs.registry, project)
-      begin
+      TuiContract.with_session("miner-done") do |session|
         session.store.insert_miner_session("https://shop.test",
           "GET /login HTTP/1.1\r\nHost: shop.test\r\n\r\n".to_slice, false, nil, "{}", nil, 0).should be > 0
         host = FakeHost.new(session)
@@ -231,9 +204,6 @@ describe MinerController do
         ctl.drain_events.should be_true
         host.statuses.last.should start_with("Miner: done — nothing found on ")
         host.notifications.all.should be_empty # the notification centre stays gated
-      ensure
-        session.close
-        FileUtils.rm_rf(root) if Dir.exists?(root)
       end
     end
   end

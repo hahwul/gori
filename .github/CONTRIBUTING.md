@@ -144,13 +144,15 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 24–28 (reserved for controllers) | 12 | 46 |
 | 29–88 | 12 | 16 |
 | 89–108, TUI only, excluding runner and controller specs | 8 | 24 |
+| 89–108, TUI only, including runner specs but no controller specs | 18 | 96 |
 | Other batches of 89–128 | 22 | 64 |
 | 129 or more | 10 | 32 |
 
 The TUI runner exercises multiple views and controllers in one build.
-Batches containing `spec/tui/runner_spec.cr`, files under `spec/tui/runner/`
-or `spec/tui/controllers/`, or any files outside `spec/tui/` keep the
-tighter settings in the 89–108 range. Cache misses and CI use the same
+For `spec/tui/runner_spec.cr` and files under `spec/tui/runner/`, the
+compiler collects less often during inference and more often as LLVM
+grows. A file under `spec/tui/controllers/` or outside `spec/tui/` keeps
+the batch at 22/64 in the 89–108 range. Cache misses and CI use the same
 file list to make this choice.
 
 For the controller range and batches above 88 files the prepared compiler
@@ -224,7 +226,7 @@ The planner checks both limits and preserves earlier batch boundaries.
 The planner assigns whole batches to runners. Its fixed estimate for a
 shared application build is 90 seconds on Linux and 100 on Windows.
 For TUI integration batches above 88 files it uses 135 seconds on Linux
-and 115 on Windows. A reserved controller batch costs 130 seconds
+and 115 on Windows. A reserved controller batch costs 115 seconds
 on Linux and 155 on Windows. Isolated batches skip this charge.
 The planner adds one second per 64 KiB of weighted
 source and the recorded example times. TUI and mixed batches count
@@ -265,10 +267,11 @@ both. Each helper shares the test home and the default environment syntax.
 The production modules still reference each other. These helpers keep the
 application entry point out of the build.
 
-`with_store` and `with_store_env` copy the same closed, migrated database image
-into a separate file per call. Use `with_store_env` when changing project variables
-or the environment layer. Open a new database directly to test initial creation
-or migrations.
+`with_store`, `with_store_env` and `TuiContract.with_session` each copy a closed,
+migrated database image into a separate file per call. Use `with_store_env`
+when changing project variables or the environment layer. For TUI controllers,
+`TuiContract.with_session` yields a fresh session and its temporary root.
+Open a new database directly to test initial creation or migrations.
 
 `just test-isolated AREA` selects files that directly require the unit, settings
 or store helper. `just test-isolated settings` also includes the top-level

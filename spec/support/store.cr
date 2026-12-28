@@ -44,7 +44,12 @@ end
 # the closed database bytes. Every example still opens its own file, pool
 # and writer, including nested calls and examples that change the schema.
 # Tests of the migration path itself create their databases directly.
-private module EmptyStoreFixture
+module EmptyStoreFixture
+  # Session.open needs a path so it can open the store with its own channels.
+  def self.seed(path : String) : Nil
+    File.write(path, image.to_slice, perm: 0o600)
+  end
+
   def self.open : {Gori::Store, String}
     bytes = image.to_slice
     file = File.tempfile("gori-spec", ".db")

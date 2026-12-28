@@ -1,6 +1,5 @@
-require "../../spec_helper"
+require "../../support/tui_contract"
 require "../../support/tui_probes"
-require "../../support/fake_host"
 
 include Gori::Tui
 
@@ -8,21 +7,10 @@ include Gori::Tui
 # spec/tui/sitemap_view_spec.cr; this file owns what the controller adds on top: the export
 # runs off the event loop, writes the file, and lands ONE toast through `drain_export`.
 
-private SITEMAP_CTL_CA = File.tempname("gori-sitemap-ctl-ca")
-Spec.after_suite { FileUtils.rm_rf(SITEMAP_CTL_CA) }
-
 private def with_sitemap_controller(&)
-  root = File.tempname("gori-sitemap-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("sitemap")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(SITEMAP_CTL_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("sitemap") do |session, root|
     host = FakeHost.new(session)
     yield SitemapController.new(host), host, session, root
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 
