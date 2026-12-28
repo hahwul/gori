@@ -121,9 +121,9 @@ The path-specific limits still apply.
 For example, `GORI_SPEC_BATCH_FILES=64 just test-shard 2` still runs every file
 in shard 2. The runner applies the lower limit after assigning batches to CI.
 Use `scripts/spec_shard.sh --batches spec` to see the local plan without compiling.
-Inspect the third Linux shard with `scripts/spec_shard.sh --plan 2 6` or the third
+Inspect the third Linux shard with `scripts/spec_shard.sh --plan 2 8` or the third
 Windows CI shard with
-`RUNNER_ENVIRONMENT=github-hosted GORI_WINDOWS_SMOKE_SHARD=6 scripts/spec_shard.sh --windows --plan 2 7`.
+`RUNNER_ENVIRONMENT=github-hosted GORI_WINDOWS_SMOKE_SHARD=10 scripts/spec_shard.sh --windows --plan 2 11`.
 
 Batches over 20 files can use the compiler prepared by `just build light`
 or `just spec-compiler`. Test runs only look for an existing installation.
@@ -168,10 +168,23 @@ compiler working set at 4.25 GiB. The logged private bytes can exceed this
 limit. The native Windows smoke build uses 8 for inference and 12 for
 code generation.
 
-All compiler processes exit before the test starts. Batches run
-sequentially on each machine. Full CI uses six dedicated test runners per
-platform. Windows assigns a seventh shard to the existing application
-runner after the smoke checks, reusing the same libraries and dependencies.
+All compiler processes exit before the tests start. Batches run sequentially
+on each machine. Full CI uses eight Linux runners. For batches over 20 files,
+each runner executes one compiled binary in up to three processes. A dry
+run lists the current examples. The runner keeps whole files together, runs
+files with tight timing checks first on their own and uses the Linux timing
+weights to balance the rest. Each worker gets its own temporary directory.
+The batch fails if any worker reports a different number of examples at
+any file and line, including repeated locations.
+
+Local execution defaults to one process. On Linux with Python 3, use
+`GORI_SPEC_WORKERS=3 just test` or `GORI_SPEC_WORKERS=2 just test-shard 2` to
+opt in. This works on cache hits and misses. Debug and small batches stay
+serial. When GNU time is installed the runner logs the sum of the parallel
+workers' individual peak RSS values, which can occur at different times.
+
+Windows uses ten dedicated test runners and assigns an eleventh shard to
+the application runner after its smoke checks, reusing its dependencies.
 The planner budgets 165 seconds for the extra build and smoke checks. Windows
 prepares native dependencies once per runner and builds one static executable
 per batch. The Windows workflow reuses installed vcpkg libraries on an exact

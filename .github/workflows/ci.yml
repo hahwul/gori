@@ -26,6 +26,7 @@ on:
       - scripts/spec_cache.py
       - scripts/spec_order.py
       - scripts/spec_profile.py
+      - scripts/linux_specs.py
       - scripts/windows_specs.sh
       - scripts/windows_specs.py
       - spec/scripts/spec_runners_spec.sh
@@ -366,14 +367,12 @@ jobs:
   tests:
     needs: [test-scope, spec-compiler, spec-libraries]
     if: ${{ needs.test-scope.outputs.mode == 'full' }}
-    # Each runner builds only its share. Keep executions sequential within
-    # a runner because some specs bind the same loopback port.
+    # Keep batches sequential. Only run files concurrently once the
+    # single compiler on this runner has exited.
     strategy:
-      # Collect all failures. The six runners share the same batches as a
-      # local run, with at most one compiler active per runner.
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     name: tests (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
     steps:
@@ -391,6 +390,7 @@ jobs:
         # spec/support/unit.cr loads linux_link.cr, which supplies the
         # --no-export-dynamic workaround for large Linux binaries.
         env:
+          GORI_SPEC_WORKERS: '3'
           GORI_SPEC_TIMINGS_DIR: bin/timings/${{ matrix.shard }}
         run: scripts/run_specs.sh ci shard "${{ matrix.shard }}" "${{ strategy.job-total }}"
       - name: Save example timings

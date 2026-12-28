@@ -11,6 +11,15 @@ cd "$(dirname "$0")/.."
 mode=${1:?expected a spec runner mode}
 shift
 
+workers=1
+if [[ $OSTYPE == linux* && ( $mode == ci || $mode == local || $mode == batch ) ]]; then
+  workers=${GORI_SPEC_WORKERS:-1}
+  case $workers in
+    1|2|3) ;;
+    *) echo 'GORI_SPEC_WORKERS must be 1, 2 or 3' >&2; exit 2 ;;
+  esac
+fi
+
 # Locate the prepared compiler without ever building it on a test run.
 # The small-batch commands promise a single compiler thread.
 spec_compiler() {
@@ -207,7 +216,8 @@ run_batch() {
   if [[ $mode != batch ]]; then
     echo "Spec batch $((batch + 1)): ${#files[@]} files starting at ${files[0]}"
   fi
-  local report="" status=0
+  local report="" status=0 count=$workers
+  if (( ${#files[@]} <= 20 )); then count=1; fi
   if [[ ( $mode == ci || $mode == windows ) && -n ${GORI_SPEC_TIMINGS_DIR:-} ]]; then
     report="$tmp/junit-$batch"
   fi
@@ -220,12 +230,19 @@ run_batch() {
     if [[ $plan == *$'\n1\t'* ]]; then set -- --batch; fi
     local driver
     driver=$(spec_compiler "${#files[@]}")
+    if (( count > 1 )); then set -- --workers "$count" "$@"; fi
     GORI_SPEC_COMPILER_KEY="$driver" python3 scripts/spec_cache.py "$@" "${files[@]}"
   else
     requires . | compile_specs "$tmp/spec"
-    if [[ -n $line ]]; then set -- -l "$line"; fi
-    if [[ -n $report ]]; then set -- --junit_output "$report"; fi
-    CRYSTAL_SPEC_COMPILER_BIN=${CRYSTAL_SPEC_COMPILER_BIN:-$(command -v crystal)} "$tmp/spec" "$@" || status=$?
+    set -- "$tmp/spec"
+    if (( count > 1 )); then
+      set -- python3 scripts/linux_specs.py "$tmp/spec" "$count" "$report"
+    elif [[ -n $line ]]; then
+      set -- "$@" -l "$line"
+    elif [[ -n $report ]]; then
+      set -- "$@" --junit_output "$report"
+    fi
+    CRYSTAL_SPEC_COMPILER_BIN=${CRYSTAL_SPEC_COMPILER_BIN:-$(command -v crystal)} "$@" || status=$?
   fi
 
   # Keep reports in the temporary build directory. Only publish complete
