@@ -132,4 +132,19 @@ describe Gori::Probe::Passive::Cspt do
       cspt_dets(store, %q(function f(e){fetch("/a/"+e.data.id)})).should be_empty
     end
   end
+
+  it "tells jQuery's load of a URL from its load event and from another loader's" do
+    with_store do |store|
+      {
+        %q($("#box").load("/p/"+location.hash.slice(1));), %q(e(t).empty().load("/p/"+location.hash.slice(1));),
+        %q((window||self).fetch("/api/"+location.hash.slice(1));),
+      }.each { |code| cspt_dets(store, code).size.should eq(1), code }
+      {
+        %q($(window).load(function(){var h=location.hash.substring(1);$("#"+h).show()});),
+        %q(jQuery(window).load(()=>{go(location.hash.slice(1))});),
+        %q($(window).load(async e=>{go(location.hash.slice(1))});),
+        %q(new T.TextureLoader().load("tex/"+location.hash.slice(1),f);),
+      }.each { |code| cspt_dets(store, code).should be_empty, code }
+    end
+  end
 end

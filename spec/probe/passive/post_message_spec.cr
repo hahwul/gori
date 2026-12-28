@@ -384,4 +384,42 @@ describe Gori::Probe::Passive::PostMessage do
       }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
     end
   end
+
+  it "judges the function a handler gives the event to, only where it is that one" do
+    with_store do |store|
+      listen = %q(window.addEventListener("message",e=>%s);)
+      {
+        listen % "this.dispatch(e,e.data)" + "class A{dispatch(e,t){run(t)}}",
+        listen % "{read(e)}" + "function read(e){const{data:t}=e;run(t)}",
+        listen % "{read(e)}" + "function read(e,t){run(JSON.parse(e.data),t)}",
+        %q(window.addEventListener("message",read);function read(e){let {data}=e;run(data)}),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+      {
+        # What the caller of `use` gave, and not the function of that name.
+        "function n(e){return e.data}function use(n){#{listen % "n(e)"}}",
+        # Another object's method, or one of two.
+        listen % "this.props.onMessage(e)" + "x({onMessage:function(e){log(e.data)}})",
+        listen % "this.onMessage(e)" + "class A{onMessage({origin:o,data:t}){o===H&&run(t)}}class B{onMessage(e){run(e.data)}}",
+        listen % "console.log(e)" + "class A{log(e){run(e.data)}}",
+        # It gives the event to one more, which may check it.
+        listen % "this.onMessage(e)" + "class A{onMessage(e){if(!e.isTrusted||!this.ours(e))return;run(e.data)}}",
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+    end
+  end
+
+  it "takes a parameter for its own function's alone" do
+    with_store do |store|
+      code = %q(function C(e){hook(()=>{let e=e=>{"x"===e.data.type&&run(1)};return window.addEventListener("message",e),()=>{}})})
+      js(store, code).should contain("postmessage_no_origin")
+    end
+  end
+
+  it "excuses the handler of a consent stub and not the one beside it" do
+    with_store do |store|
+      stub = %q(!function(){window.__tcfapi=function(c,v,cb){f.postMessage({__tcfapiCall:{command:c,callId:1}},"*")}}();)
+      js(store, %q(window.addEventListener("message",function(e){box.innerHTML=e.data.html});) + stub).should contain("postmessage_no_origin")
+      js(store, %q(window.addEventListener("message",function(e){var r=e.data[n];r&&api(r.command,function(v){e.source.postMessage({callId:r.callId},"*")})});) + stub)
+        .should_not contain("postmessage_no_origin")
+    end
+  end
 end

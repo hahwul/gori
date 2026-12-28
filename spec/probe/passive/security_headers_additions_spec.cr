@@ -646,4 +646,18 @@ describe Gori::Probe::Passive::SecurityHeaders do
       {"camera=(self \"https://*.a.test\")", "camera=self;report-to=x"}.each { |value| codes.call(value).should_not contain(wide[0]), value }
     end
   end
+
+  it "sets a weak header against a policy of the page's own only where a browser reads one" do
+    with_store do |store|
+      meta = %(<meta http-equiv="Content-Security-Policy" content="script-src 'self'; base-uri 'none'">)
+      codes = ->(html : String) {
+        sec(store, body: html, resp_head: "HTTP/1.1 200 OK\r\nContent-Security-Policy: script-src * 'unsafe-inline'\r\n\r\n").map(&.code)
+      }
+      codes.call("<html><head><title>x</title>#{meta}</head><body></body></html>").should_not contain("weak_csp")
+      {
+        "<html><head><script>var t='#{meta}'</script></head></html>", "<html><head><noscript>#{meta}</noscript></head></html>",
+        "<html><p>x</p>#{meta}</html>", "<html><head></head><body>#{meta}</body></html>",
+      }.each { |html| codes.call(html).should contain("weak_csp"), html }
+    end
+  end
 end

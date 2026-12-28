@@ -42,8 +42,9 @@ module Gori
         # hygiene note. Matched as a substring of the downcased name, so `__Host-session_id`,
         # `XSRF-TOKEN` and `remember_me` all land here.
         # Also Drupal's `SESS` and a hash, GitHub's `_gh_sess`, WordPress's `wordpress_logged_in_…` and
-        # ASP.NET's own; not the `sId` of `anonymousId`.
-        class_getter session_ish : Regex { /session|sess_|_sess\b|sess[0-9a-f]{16}|sessid|auth(?!or)|token|jwt|login|logged_?in|remember|csrf|xsrf|\.aspnet|(?-i:sid|SID|Sid)\b/i }
+        # ASP.NET's own; not the `sId` of `anonymousId`. Koa's is `koa.sess`, and those of CAS, OpenAM,
+        # Mellon and TYPO3 say nothing of the kind.
+        class_getter session_ish : Regex { /session|sess_|(?:_|\b)sess\b|(?:_|\b)sso\b|(?:\A|keycloak)_identity\b|\b(?:castgc|tgc|iplanetdirectorypro|mellon-cookie|fe_typo_user|li_at)\b|sess[0-9a-f]{16}|sessid|auth(?!or)|token|jwt|login|logged_?in|remember|csrf|xsrf|\.aspnet|(?-i:sid|SID|Sid)\b/i }
 
         MAX_COOKIE_NAMES = 3
 
@@ -73,12 +74,12 @@ module Gori
 
         # The cookies a CDN or a load balancer adds (`__cf_bm`, `AWSALB`) are put on the answer
         # after its own cache, on every static file of the site.
-        # Nor is a cookie that is being taken away anyone's session, or one that no browser takes.
+        # Nor is a cookie that is being taken away anyone's session.
         private def kept_cookies(cookies : Array(String), ctx : Context) : Array(String)
           cookies.compact_map do |c|
             next unless CacheableApi.app_cookie?(c.to_slice, first_only: true)
             segs = c.split(';')
-            cookie_name(c) unless Cookies.deletion?(segs, ctx) || Cookies.refused?(segs, ctx.host)
+            cookie_name(c) unless Cookies.deletion?(segs, ctx)
           end
         end
 

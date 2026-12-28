@@ -316,19 +316,19 @@ module Gori
         # header pays nothing extra; any other pays one literal-anchored scan of its body text.
         class_getter meta_csp_tag : Regex { Utf8.tolerant(/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["'\s\/>][^>]*>?/i) }
         class_getter meta_content : Regex { /(?<![-\w])content\s*=\s*(?:"([^"]*)"|'([^']*)')/i }
-        class_getter body_open : Regex { Utf8.tolerant(/<body[\s>]/i) }
+        # The first tag that no head holds, where a browser starts the body.
+        class_getter body_open : Regex { Utf8.tolerant(/<(?!\/?(?:html|head|meta|link|base|script|style|noscript|template|title)\b)\/?[a-z]/i) }
+        # An element whose content is no markup of the page's.
+        class_getter head_raw : Regex { Utf8.tolerant(/<(script|style|noscript|template|title)\b/i) }
         META_IGNORED = {"frame-ancestors", "report-uri", "sandbox"}
 
         private def meta_csps(ctx : Context) : Array(String)
           policies = [] of String
           text = ctx.body_text || return policies
           return policies unless SecurityHeaders.meta_csp_tag.matches?(text)
-          text = Passive.without_comments(text) # a policy that is commented out is none
-          body_at = nil.as(Int32?)
-          text.scan(SecurityHeaders.meta_csp_tag) do |tag|
-            # Located only once a tag matched, so a page without a meta policy pays one scan.
-            body_at ||= SecurityHeaders.body_open.match(text).try(&.byte_begin(0)) || text.bytesize
-            next if tag.byte_begin(0) > body_at
+          # Read only once a tag matched, so a page without a meta policy pays one scan. A policy that is
+          # commented out is none.
+          head_markup(Passive.without_comments(text)).scan(SecurityHeaders.meta_csp_tag) do |tag|
             content = SecurityHeaders.meta_content.match(tag[0]).try { |c| c[1]? || c[2]? } || next
             kept = HTML.unescape(content).split(';').reject do |directive|
               META_IGNORED.includes?(directive.strip.split(/[ \t]/, 2).first.downcase)
@@ -337,6 +337,21 @@ module Gori
             policies << policy unless policy.strip.empty?
           end
           policies
+        end
+
+        # The tags of the head: without what its scripts, its `<noscript>` and the like hold, and up to where
+        # the body starts.
+        private def head_markup(text : String) : String
+          bytes = text.to_slice
+          io = String::Builder.new
+          at = 0
+          while m = SecurityHeaders.head_raw.match_at_byte_index(text, at)
+            io.write(bytes[at, m.byte_begin(0) - at])
+            at = AsciiBytes.index_ci(bytes, "</#{m[1]}".to_slice, m.byte_end(0)) || bytes.size
+          end
+          io.write(bytes[at, bytes.size - at])
+          head = io.to_s
+          (stop = SecurityHeaders.body_open.match(head).try(&.byte_begin(0))) ? head.byte_slice(0, stop) : head
         end
 
         private def check_referrer_policy(ctx : Context, h, acc : Array(Detection)) : Nil

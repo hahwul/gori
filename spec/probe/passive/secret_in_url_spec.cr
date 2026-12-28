@@ -137,6 +137,8 @@ describe Gori::Probe::Passive::SecretInUrl do
       sent.call("Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n").should eq(Severity::High)
       sent.call("Sec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\n").should eq(Severity::Medium)
       sent.call("Sec-Fetch-Mode: no-cors\r\nSec-Fetch-Dest: script\r\n").should eq(Severity::Low)
+      # An app that gives its users keys of their own.
+      sent.call("Sec-Fetch-Site: same-origin\r\nSec-Fetch-Dest: empty\r\nCookie: sessionid=1\r\n").should eq(Severity::High)
     end
   end
 
@@ -150,6 +152,7 @@ describe Gori::Probe::Passive::SecretInUrl do
       }.each { |target| {target, rate(store, target)}.should eq({target, nil}) }
       rate(store, "/rest/v1/orders?client=acme&sessionId=72291e190e4144979dce1d3a").should_not be_nil
       rate(store, "/v2/profile?apikey=k7Qx2Rv9Tz4WmNb3").should eq(Severity::High)
+      rate(store, "/v2/profile?apikey=internal.master.key").should eq(Severity::High)
     end
   end
 

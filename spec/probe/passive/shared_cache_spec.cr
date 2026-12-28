@@ -233,17 +233,18 @@ describe Gori::Probe::Passive::SharedCache do
       severity = ->(name : String) {
         dets(store, "cacheable_set_cookie", resp_headers: "Cache-Control: public, max-age=600\r\nSet-Cookie: #{name}=abc; Path=/\r\n").first?.try(&.severity)
       }
-      {"_gh_sess", "SESS49960de5880e8c687434170f6476605b", "wordpress_logged_in_ab", ".AspNetCore.Identity", "connect.sid", "SID"}.each do |name|
+      {"_gh_sess", "SESS49960de5880e8c687434170f6476605b", "wordpress_logged_in_ab", ".AspNetCore.Identity", "connect.sid", "SID", "koa.sess", "CASTGC", "_identity"}.each do |name|
         severity.call(name).should eq(Gori::Store::Severity::High), name
       end
-      severity.call("anonymousId").should eq(Gori::Store::Severity::Medium)
+      {"anonymousId", "kndctr_1_AdobeOrg_identity"}.each { |name| severity.call(name).should eq(Gori::Store::Severity::Medium), name }
     end
   end
 
-  it "passes over a cookie the browser refuses, and an answer Akamai handles" do
+  it "reads a cookie the browser refuses, and passes over an answer Akamai handles" do
     with_store do |store|
       cached = "Cache-Control: public, max-age=600\r\n"
-      dets(store, "cacheable_set_cookie", resp_headers: cached + "Set-Cookie: sessionid=abc; Domain=other.test\r\n").should be_empty
+      # The value is in the cache for everyone, whether or not a browser keeps it.
+      dets(store, "cacheable_set_cookie", resp_headers: cached + "Set-Cookie: sessionid=abc; Domain=other.test\r\n").size.should eq(1)
       hit = "Set-Cookie: sessionid=abc; Path=/\r\nX-Cache: TCP_HIT from a1.deploy.akamaitechnologies.com\r\nAge: 812\r\n"
       dets(store, "cacheable_set_cookie", resp_headers: hit).size.should eq(1)
       dets(store, "cacheable_set_cookie", resp_headers: hit + "Akamai-GRN: 0.1.2\r\n").should be_empty

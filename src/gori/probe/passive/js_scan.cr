@@ -800,14 +800,15 @@ module Gori
         # `window.open` is excluded from `.open(` — it is a navigation sink, and SINKS has it.
         class_getter request_sinks : Array({Regex, String, Int32}) do
           ([
-            {/\bfetch\s*\((?<!\)\.fetch\()/, "fetch", 0}, # not the method of an object made on the spot
+            # Not the method of an object made on the spot, but that of `(window||self)`.
+            {/\bfetch\s*\((?:(?<!\)\.fetch\()|(?<=window\)\.fetch\(|self\)\.fetch\())/, "fetch", 0},
             {/(?<!window)\.open\s*\(/, "XMLHttpRequest.open", 1},
             {/\baxios(?:\.(?:get|post|put|patch|delete|request))?\s*\(/, "axios", 0},
             {/(?:\$|\bjQuery)\.(?:ajax|get|post|getJSON)\s*\(/, "jQuery.ajax", 0},
             {/\bnew\s+Request\s*\(/, "Request", 0},
-            # `$("#box").load(url)`, whose answer goes into the page. Any other object's `load` is not behind
-            # a call.
-            {/\.load\s*\((?<=\)\.load\()/, "jQuery.load", 0},
+            # `$("#box").load(url)`, whose answer goes into the page. `$(window).load(function(){…})` waits for
+            # the page.
+            {/\.load\s*\((?<=\)\.load\()(?!\s*+(?:async\b\s*+)?(?:function\b|(?:\([\w$,\s]*+\)|[\w$]++)\s*+=>))/, JQUERY_LOAD, 0},
           ] of {Regex, String, Int32}).map { |(re, label, arg)| {Utf8.tolerant(re), label, arg} }
         end
 
@@ -862,7 +863,7 @@ module Gori
           all = nil
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
           JsScan.request_sinks.each do |(sink_re, sink_label, arg)|
-            next if arg == 1 && !JsScan.xhr.matches?(code)
+            next if no_sink?(code, arg)
             found = hits = 0
             # End of the last URL span read: a call nested in it was already read (keeps the walk
             # linear). Only the URL span: a call in a config's `success:` callback is its own request.
@@ -870,6 +871,7 @@ module Gori
             code.scan(sink_re) do |m|
               next if m.byte_begin(0) < past
               break if (hits += 1) > MAX_SINK_HITS
+              next if other_load?(sink_label, code.to_slice, m.byte_begin(0))
               # Router sources are scanned on the first sink hit, so a script with no request
               # sink pays nothing for them, and one with no source at all returns here.
               all ||= LiveSources.new(code, sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
@@ -888,6 +890,40 @@ module Gori
             end
           end
           pairs
+        end
+
+        JQUERY_LOAD = "jQuery.load"
+        JQUERY      = "jQuery".to_slice
+
+        # The second argument is that of `.open(`, which is a request only next to XMLHttpRequest.
+        private def self.no_sink?(code : String, arg : Int32) : Bool
+          arg == 1 && !JsScan.xhr.matches?(code)
+        end
+
+        # Is the `.load(` at `at` not jQuery's?
+        private def self.other_load?(label : String, bytes : Bytes, at : Int32) : Bool
+          label == JQUERY_LOAD && !jquery?(bytes, at)
+        end
+
+        # Do the calls that end at `at` begin with `$(…)`, as in `$("#box").empty()`? A minifier leaves `$` a
+        # name of one or two letters. `new THREE.TextureLoader()` is something else.
+        private def self.jquery?(bytes : Bytes, at : Int32) : Bool
+          floor = {at - WINDOW, 0}.max
+          while at > floor && bytes[at - 1] == ')'.ord
+            depth = 0
+            while (at -= 1) >= floor
+              depth += 1 if bytes[at] == ')'.ord
+              break if bytes[at] == '('.ord && (depth -= 1) == 0
+            end
+            return false if at < floor
+            start = word_start(bytes, at, floor)
+            unless start > floor && bytes[start - 1] == '.'.ord
+              word = bytes[start, at - start]
+              return (word.size.in?(1..2) || word == JQUERY) && !word_before?(bytes, floor, start, "new".to_slice)
+            end
+            at = start - 1
+          end
+          false
         end
 
         # The first source (in `all`'s order) whose value lands unencoded in the path the URL span

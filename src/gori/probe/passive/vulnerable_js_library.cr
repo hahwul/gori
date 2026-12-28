@@ -220,7 +220,7 @@ module Gori
             {"DOMPurify", /\.version\s*=\s*["']#{VER}["']\s*[,;]\s*[\w$]+\.removed\s*=/},
             {"lodash", /\.VERSION\s*=\s*["']#{VER}["']\s*,\s*[\w$]+\(\[\s*["']bind["']\s*,\s*["']bindKey["']/},
             {"AngularJS", /\bfull\s*:\s*["']#{VER}["']\s*,\s*major\s*:\s*\d+\s*,\s*minor\s*:\s*\d+\s*,\s*dot\s*:\s*\d+\s*,\s*codeName\s*:/},
-            {"Bootstrap", /\.VERSION\s*=\s*["']#{VER}["']\s*[,;]\s*[\w$]+\.TRANSITION_DURATION\s*=\s*150\b/},
+            {"Bootstrap", /\.VERSION\s*=\s*["'](?=3\.)#{VER}["']\s*[,;]\s*[\w$]+\.TRANSITION_DURATION\s*=\s*150\b/},
             {"PDF.js", /\bdocId(?:\s*:\s*[\w$.]{1,30}+)?\s*,\s*apiVersion\s*:\s*["'](?=\d+\.\d+\.)#{VER}["']/},
           ].map { |(name, re)| {name, Utf8.tolerant(re)} }
         end

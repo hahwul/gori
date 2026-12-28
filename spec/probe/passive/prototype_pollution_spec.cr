@@ -664,6 +664,7 @@ describe Gori::Probe::Passive::PrototypePollution do
       with_store do |store|
         proto_sink_count(js_dets(store, %q(_.set("User-Agent",v,!1);))).should eq(0)
         proto_sink_count(js_dets(store, %q(_.set(o,path,v);))).should eq(1)
+        proto_sink_count(js_dets(store, %q(_.set("undefined"!=typeof window?window:{},path,v);))).should eq(1)
       end
     end
   end

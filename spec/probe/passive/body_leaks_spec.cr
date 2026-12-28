@@ -453,6 +453,23 @@ describe Gori::Probe::Passive::BodyLeaks do
       leaks(store, "Stack trace:\n#0 /srv/a.php(3): f()\n", 200).should contain("stack trace")
       leaks(store, "Order code ORA-10250 (orange)", 200).should be_empty
       leaks(store, "ORA-00933: SQL command not properly ended", 200).should eq(["Oracle error"])
+      leaks(store, %q({"code":"ORA-00942"})).should eq(["Oracle error"])
+      leaks(store, "Message: x\nStack trace:\r\n   at Acme.Orders.Service.Load(Int32 id)\n").should contain("stack trace")
+    end
+  end
+
+  # A list of errors to leave out of a report, as Sentry's loader has it, on the page of a 404.
+  it "reads the message of an exception outside of scripts only" do
+    with_store do |store|
+      page = ->(body : String, type : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 404 X\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: body, status: 404)
+          .select(&.code.==("error_stack_leak")).map(&.evidence)
+      }
+      list = %q(ignoreErrors:["Cannot read property 'x' of undefined"])
+      page.call("<html><script>S.init({#{list}})</script><p>Not found</p></html>", "text/html").should be_empty
+      page.call("S.init({#{list}})", "application/javascript").should be_empty
+      page.call("<html><script>a()</script><p>Cannot read property 'x' of undefined</p></html>", "text/html")
+        .should eq(["JavaScript exception message"])
     end
   end
 end

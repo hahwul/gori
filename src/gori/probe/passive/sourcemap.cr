@@ -87,7 +87,7 @@ module Gori
           type, comma, payload = data.partition(',')
           return false if comma.empty?
           json = type.includes?(";base64") ? Base64.decode_string(payload) : URI.decode(payload)
-          json.scrub.matches?(/"mappings"\s*:\s*"[;,]*"/) && !json.includes?(%("sourcesContent":["))
+          json.scrub.matches?(/"mappings"\s*:\s*"[;,]*"/) && !json.scrub.matches?(/"sources(?:Content)?"\s*:\s*\[\s*"/)
         rescue Base64::Error
           false
         end

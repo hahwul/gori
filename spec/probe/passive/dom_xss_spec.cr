@@ -1025,5 +1025,27 @@ describe Gori::Probe::Passive::DomXss do
         dom(store, body: html_script(%q((0,medieval)(location.hash.slice(1));))).should be_empty
       end
     end
+
+    it "reads the event of an inner handler whose name an outer value has too" do
+      with_store do |store|
+        {
+          %q(const e=window.parent;window.addEventListener("message",(e=>{box.innerHTML=e.data.html}));),
+          %q(function n(t){var e=t.options;window.addEventListener("message",function(e){box.innerHTML=e.data})}),
+          # A name its author chose for what it holds.
+          %q(window.addEventListener("message",t=>{var n=JSON.parse(t.data);var msg=n.params;box.innerHTML=msg.data});),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
+
+    it "tells a library's replace and split from a string's own" do
+      with_store do |store|
+        {
+          %q(box.innerHTML=_.replace(location.hash,"#","");), %q(document.write(_.split(location.search,"q=")[1]);),
+          %q(box.innerHTML=S.replace(location.hash,"#","");), %q(box.innerHTML=a.default.split(location.hash,"#")[1];),
+          %q(box.innerHTML=tpl.replace(/[^[]+/,location.hash);),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+        dom(store, body: html_script(%q(box.innerHTML=tpl.replace(location.hash,"");))).should be_empty
+      end
+    end
   end
 end

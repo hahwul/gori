@@ -33,6 +33,21 @@ module Gori
         io.write(bytes[pos, bytes.size - pos])
         io.to_s
       end
+
+      # An HTML page without its scripts, one that never closes running to the end.
+      def self.without_scripts(text : String) : String
+        bytes = text.to_slice
+        script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN) || return text
+        io = String::Builder.new(bytes.size)
+        pos = 0
+        while script
+          io.write(bytes[pos, script - pos])
+          pos = AsciiBytes.index_ci(bytes, SCRIPT_CLOSE, script) || bytes.size
+          script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN, pos)
+        end
+        io.write(bytes[pos, bytes.size - pos])
+        io.to_s
+      end
     end
   end
 end

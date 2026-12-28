@@ -321,4 +321,10 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
       script_hits(store, "/js/app.js", %q(c.VERSION="3.3.7",c.DURATION=150;)).should be_empty
     end
   end
+
+  it "does not take a plugin in the shape of Bootstrap's for Bootstrap" do
+    with_store do |store|
+      script_hits(store, "/js/app.js", %q(O.VERSION="1.2.0",O.TRANSITION_DURATION=150,O.p={};)).should be_empty
+    end
+  end
 end

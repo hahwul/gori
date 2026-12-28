@@ -65,11 +65,17 @@ module Gori
         # an app's cookies too, and nearly every one of the answers a CDN keeps for all is asked for with
         # some such.
         private def signed_in?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          return true if ctx.req.headers.get?("Authorization")
+          return true if AUTH_HEADERS.any? { |name| ctx.req.headers.get?(name) }
           return true if resp.headers.get_all("Set-Cookie").any? { |line| CacheableApi.session_cookie?(line.partition(';')[0]) }
           # Kept under the cookie it came with, the answer is nobody else's (a CDN may not ask, so Low).
           return false if resp.headers.get_all("Vary").any? { |v| v.split(',').any?(&.strip.compare("cookie", case_insensitive: true).==(0)) }
-          ctx.req.headers.get_all("Cookie").any?(&.split(';').any? { |pair| CacheableApi.session_cookie?(pair) })
+          CacheableApi.session_sent?(ctx)
+        end
+
+        AUTH_HEADERS = {"Authorization", "X-Auth-Token", "X-Access-Token"}
+
+        def self.session_sent?(ctx : Context) : Bool
+          ctx.req.headers.get_all("Cookie").any?(&.split(';').any? { |pair| session_cookie?(pair) })
         end
 
         def self.session_cookie?(pair : String) : Bool

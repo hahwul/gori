@@ -148,6 +148,7 @@ describe Gori::Probe::Passive::SourceMap do
       maps(store, body: "x\n//# sourceMappingURL=data:application/json,#{URI.encode_path(empty)}".to_slice).should be_empty
       maps(store, body: map.call(%({"version":3,"sources":["a.ts"],"names":[],"mappings":"AAAA"}))).size.should eq(1)
       maps(store, body: map.call(%({"version":3,"sources":["a.ts"],"sourcesContent":["let a"],"mappings":""}))).size.should eq(1)
+      maps(store, body: map.call(%({"version": 3, "sources": ["a.ts"], "sourcesContent": ["let a"], "mappings": ""}))).size.should eq(1)
     end
   end
 end

@@ -67,7 +67,7 @@ module Gori
             name = (eq ? nv[0...eq] : nv).strip
             next if eq.nil? || name.empty?
             # A cookie being deleted holds no secret — skip its hygiene (avoids logout/reset FPs).
-            next if Cookies.deletion?(segs, ctx) || Cookies.refused?(segs, ctx.host)
+            next if Cookies.deletion?(segs, ctx) || Cookies.refused?(segs, ctx)
             flags = {} of String => String
             # Attribute names are exact and case-insensitive; values retain case (Path is
             # case-sensitive).
@@ -139,10 +139,11 @@ module Gori
 
         # Whether every browser drops the cookie because its `Domain` is neither the host nor a parent of
         # it (RFC 6265 §5.3): Azure App Service names its own host there on an answer that a proxy serves
-        # under another. Not asked of an address or a bare machine name, where a tester reaches a
-        # production configuration by the side door.
-        def self.refused?(segs : Array(String), host : String) : Bool
-          return false if !host.includes?('.') || Socket::IPAddress.valid?(host)
+        # under another. Not asked of an address, a bare machine name or a test domain, where a tester
+        # reaches a production configuration by the side door, and a request may name the site in its
+        # `Host` and go somewhere else.
+        def self.refused?(segs : Array(String), ctx : Context) : Bool
+          return false if side_door?(ctx.host)
           domain = nil.as(String?)
           segs.each_with_index do |seg, index|
             next if index == 0
@@ -150,9 +151,20 @@ module Gori
             domain = val.strip.lchop('.').downcase if key.strip.compare("domain", case_insensitive: true) == 0
           end
           return false if domain.nil? || domain.empty?
-          host = host.downcase
-          host != domain && !host.ends_with?(".#{domain}")
+          named = ctx.req.headers.get?("Host").try(&.strip.partition(':')[0])
+          !covers?(domain, ctx.host) && !(named && covers?(domain, named))
         end
+
+        private def self.covers?(domain : String, host : String) : Bool
+          host = host.downcase
+          host == domain || host.ends_with?(".#{domain}")
+        end
+
+        private def self.side_door?(host : String) : Bool
+          !host.includes?('.') || Socket::IPAddress.valid?(host) || TEST_DOMAINS.any? { |domain| host.downcase.ends_with?(domain) }
+        end
+
+        TEST_DOMAINS = {".localhost", ".test", ".local", ".internal"}
 
         # Whether a `Set-Cookie`, split at its semicolons, takes the cookie away: an empty value, or an
         # expiry that has passed. The last valid expiry attribute wins and Max-Age takes precedence

@@ -225,13 +225,15 @@ module Gori
         end
 
         # The name of a site, which some services take for a key (`apikey=nasa.gov`).
-        class_getter domain_name : Regex { /\A(?:[a-z][a-z\-]{0,40}\.){1,3}[a-z]{2,12}\z/ }
+        class_getter domain_name : Regex { /\A(?:[a-z][a-z\-]{0,40}\.){1,3}(?:[a-z]{2}|com|org|net|gov|edu|mil|int|info|biz|app|dev|news|shop|store|site|online|tech|cloud)\z/ }
 
         # A key that the page's own script sent from the browser is one that every visitor is given. It may
         # still have been meant for the server alone, so it stays Medium, and Low for the address of a
-        # script, which stands in the page itself.
+        # script, which stands in the page itself. An app that sends its own users' keys to its own host
+        # (Jellyfin, Redash) does so in a session.
         private def sent_by_page(ctx : Context, name : String, severity : Store::Severity) : Store::Severity
           return severity unless name.in?("apikey", "xapikey") && severity.high?
+          return severity if ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && CacheableApi.session_sent?(ctx)
           case ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase)
           when "script" then Store::Severity::Low
           when "empty"  then ctx.req.headers.get?("Sec-Fetch-Mode").try(&.strip.downcase) == "navigate" ? severity : Store::Severity::Medium

@@ -150,13 +150,13 @@ describe Gori::Probe::Passive::Cookies do
 
   it "passes over a cookie that no browser keeps for its Domain" do
     with_store do |store|
-      cookie_codes(store, "a=1; Domain=other.test", host: "www.acme.test").should_not contain("cookie_no_secure")
-      cookie_codes(store, "a=1; Domain=api.www.acme.test", host: "www.acme.test").should_not contain("cookie_no_secure")
-      {"a=1; Domain=acme.test", "a=1; Domain=.WWW.acme.test", "a=1; Domain=", "a=1; Domain=other.test; Domain=acme.test"}.each do |cookie|
-        cookie_codes(store, cookie, host: "www.acme.test").should contain("cookie_no_secure"), cookie
+      cookie_codes(store, "a=1; Domain=other.com", host: "www.acme.com").should_not contain("cookie_no_secure")
+      cookie_codes(store, "a=1; Domain=api.www.acme.com", host: "www.acme.com").should_not contain("cookie_no_secure")
+      {"a=1; Domain=acme.com", "a=1; Domain=.WWW.acme.com", "a=1; Domain=", "a=1; Domain=other.com; Domain=acme.com"}.each do |cookie|
+        cookie_codes(store, cookie, host: "www.acme.com").should contain("cookie_no_secure"), cookie
       end
-      # The server reached by its address or a bare name, with its real name in the cookie.
-      {"203.0.113.7", "localhost"}.each { |host| cookie_codes(store, "a=1; Domain=acme.test", host: host).should contain("cookie_no_secure"), host }
+      # The server reached by its address, a bare name or a test domain, with its real name in the cookie.
+      {"203.0.113.7", "localhost", "shop.localhost", "acme.internal"}.each { |host| cookie_codes(store, "a=1; Domain=acme.com", host: host).should contain("cookie_no_secure"), host }
     end
   end
 end
