@@ -201,7 +201,7 @@ module Gori
       "cookie_invalid_samesite", "cookie_partitioned_insecure",
       "oauth_redirect_unchecked", "jwt_weak_secret", "cookie_weak_secret", "cache_poisoning",
       "second_order_reflection", "auth_secret_in_response", "baas_anonymous_read", "session_cookie_in_body",
-      "azure_sas_overbroad",
+      "azure_sas_overbroad", "upload_policy_open", "predictable_token",
     }
 
     def self.accumulate_evidence?(code : String) : Bool

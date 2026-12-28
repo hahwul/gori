@@ -4,8 +4,7 @@ require "./types"
 require "./evidence"
 require "./graphql_batching"
 require "./graphql_introspection"
-require "../passive/cacheable_api"
-require "../secret_params"
+require "./cross_site"
 require "../../graphql"
 require "../../raw_json"
 require "../../fuzz/content_length"
@@ -38,17 +37,6 @@ module Gori
       # must be the one key asked for, under `data`, by a name nothing else holds. A server that reports
       # an error, answers from the query root of a schema without mutations or echoes the request has none.
       class GraphqlCsrf < Rule
-        PROBE_ORIGIN = "https://gori-csrf-probe.example"
-
-        # What a browser adds to a request of its own accord.
-        BROWSER_HEADERS = Set{"host", "user-agent", "cookie", "accept-language"}
-
-        # A header that holds a credential, unless it is a CSRF token. An author or the index of a signed-in
-        # account (`X-Goog-AuthUser`) is none.
-        CREDENTIAL = /auth(?!or(?!i[sz])|user)|token|secret|session|credential|jwt|api[-_]?key|access[-_]?key/i
-        # A CSRF token that `SecretParams` does not know, as ASP.NET Core and Nextcloud name theirs.
-        ANTI_FORGERY = /forgery|request-?(?:verification-?)?token/i
-
         # A captured query longer than this is not put in a URL.
         MAX_URL_QUERY = 6000
 
@@ -218,20 +206,8 @@ module Gori
           return nil if Proxy::Codec::Http1.obfuscated_header?(head)
           req = Proxy::Codec::Http1.parse_request_head(head)
           return nil if req.malformed? || !req.method.upcase.in?("GET", "HEAD", "POST")
-          return nil unless req.headers.get_all("Cookie").any? { |line| line.split(';').any? { |crumb| session?(crumb) } }
-          return nil if req.headers.any? { |header| credential?(header.name) && !header.value.strip.empty? }
-          return nil unless GraphqlIntrospection.endpoint?(detail, req.target)
+          return nil unless CrossSite.cookie_signs_in?(req) && GraphqlIntrospection.endpoint?(detail, req.target)
           path_only(Active.origin_form(req.target))
-        end
-
-        private def credential?(name : String) : Bool
-          name = name.scrub
-          name.compare("cookie", case_insensitive: true) != 0 && CREDENTIAL.matches?(name) &&
-            !SecretParams.anti_csrf?(name) && !ANTI_FORGERY.matches?(name)
-        end
-
-        private def session?(crumb : String) : Bool
-          Passive::CacheableApi.app_cookie?(crumb.to_slice) && !SecretParams.anti_csrf?(crumb.partition('=')[0].strip.scrub)
         end
 
         private def request(head : Bytes, path : String, way : Way, members : Hash(String, String)) : Bytes
@@ -248,7 +224,7 @@ module Gori
                        end
           bytes = rebuild(head, nil) do |lines|
             version = GraphqlIntrospection.request_version(lines[0])
-            kept = lines[1..].select { |line| BROWSER_HEADERS.includes?(header_name(line)) }
+            kept = lines[1..].select { |line| CrossSite::BROWSER_HEADERS.includes?(header_name(line)) }
             lines.clear
             lines << (way.get? ? "GET #{path}?#{encoded} #{version}" : "POST #{path} #{version}")
             lines.concat(kept)
@@ -263,7 +239,7 @@ module Gori
         # those of a `no-cors` fetch.
         NAVIGATION = ["Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                       "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document"]
-        FETCH = [GraphqlIntrospection::ACCEPT, "Origin: #{PROBE_ORIGIN}",
+        FETCH = [GraphqlIntrospection::ACCEPT, "Origin: #{CrossSite::ORIGIN}",
                  "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: no-cors", "Sec-Fetch-Dest: empty"]
 
         private def parts(boundary : String, fields : Hash(String, String)) : String

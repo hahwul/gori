@@ -376,9 +376,9 @@ module Gori
           end
         end
 
-        # One part of a multipart body: its slot, whether it is a file, and the byte spans of its
-        # name and content.
-        private record Part, slot : Slot, file : Bool, name_at : {Int32, Int32}, content_at : {Int32, Int32}
+        # One part of a multipart body: its slot, whether it is a file, the byte spans of its name and
+        # content, and where its delimiter starts.
+        private record Part, slot : Slot, file : Bool, name_at : {Int32, Int32}, content_at : {Int32, Int32}, from : Int32 = 0
 
         # A body past this is an upload; its fields are not read.
         MULTIPART_CAP = 1024 * 1024
@@ -401,7 +401,7 @@ module Gori
             blank = AsciiBytes.index(body, "\r\n\r\n".to_slice, open) || return
             close = AsciiBytes.index(body, "\r\n#{delimiter}".to_slice, blank + 2) || return
             if close >= blank + 4 && (part = part_at(body, index, open + 2, blank, blank + 4, close))
-              yield part
+              yield part.copy_with(from: at)
             end
             at = close + 2
           end
@@ -423,6 +423,20 @@ module Gori
         # `body` with `suffix` added to the names of the given multipart slots.
         def self.rename_parts(head : Bytes, body : Bytes, slots : Array(Slot), suffix : String) : Bytes
           rebuild_parts(head, body, slots.map { |slot| {slot, Change.new(rename: suffix)} })
+        end
+
+        # `body` without the given multipart slots.
+        def self.drop_parts(head : Bytes, body : Bytes, slots : Array(Slot)) : Bytes
+          gone = slots.map(&.index).to_set
+          io = IO::Memory.new(body.size)
+          pos = 0
+          each_part(head, body) do |part|
+            next unless gone.includes?(part.slot.index)
+            io.write(body[pos, part.from - pos])
+            pos = part.content_at[1] + 2
+          end
+          io.write(body[pos, body.size - pos])
+          io.to_slice
         end
 
         # The multipart body with the chosen parts' names or values changed, every other byte kept.

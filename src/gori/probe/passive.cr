@@ -57,6 +57,8 @@ require "./passive/session_cookie_in_body"
 require "./passive/azure_sas_overbroad"
 require "./passive/oauth_client_secret"
 require "./passive/ai_endpoints"
+require "./passive/upload_policy_open"
+require "./passive/predictable_token"
 require "./custom_rule"
 
 module Gori
@@ -124,6 +126,8 @@ module Gori
         AzureSasOverbroad.new,
         OAuthClientSecret.new,
         AiEndpoints.new,
+        UploadPolicyOpen.new,
+        PredictableToken.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.

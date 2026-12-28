@@ -699,6 +699,7 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["jwt_signature_not_verified"].should eq(2..7)
     by_id["jwt_key_confusion"].should eq(1..11)
     by_id["graphql_csrf"].should eq(1..5)
+    by_id["csrf_token_unchecked"].should eq(1..3)
     by_id["backend_request_injection"].should eq(2..43)
     by_id["lfi_param_traversal"].should eq(2..11)
     by_id["ssti"].should eq(1..12)
