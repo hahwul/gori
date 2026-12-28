@@ -13,7 +13,7 @@
       {% for p in sec.pages | rejectattr("is_index") | sort(attribute="weight") %}{% if p.url == page.url %}
       <p class="chapter-label">{% if page_language != "ko" %}{{ "docs.chapter" | t }}{% endif %} <span>{{ loop.index }}</span>{% if page_language == "ko" %}{{ "docs.chapter" | t }}{% endif %} <span class="chapter-total">/ {{ loop.length }}</span></p>
       {% endif %}{% endfor %}{% endif %}{% endfor %}
-      {% else %}<p class="doc-kicker">{% if page.section == "guide" %}{{ "nav.guide" | t }}{% elif page.section == "reference" %}{{ "nav.reference" | t }}{% else %}{{ "nav.start" | t }}{% endif %}</p>{% endif %}
+      {% endif %}
       <h1>{{ page.title | e }}</h1>
     </header>
     <div class="toc-placeholder" aria-hidden="true"></div>

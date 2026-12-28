@@ -1,6 +1,6 @@
 +++
-title = "Install gori and Capture Your First Request"
-description = "Install gori, trust its CA, and capture your first HTTP request with the terminal proxy."
+title = "Getting Started"
+description = "Install gori, trust the root CA, and capture your first HTTP request in the terminal."
 weight = 10
 +++
 
@@ -29,5 +29,5 @@ The TUI, `gori run`, and the built-in [MCP server](/guide/mcp/) share the same e
 - [Installation](/getting-started/installation/) lists packages, prebuilt binaries, and instructions for building from source.
 - [Quick Start](/getting-started/quick-start/) covers keyboard shortcuts, your first capture, and replaying a request in Repeater.
 - [Playbooks](/playbooks/) cover tasks from defining scope to writing a report.
-- [AI Setup](/getting-started/ai-setup/) explains how to connect an agent to your project over MCP.
+- [AI Agent Setup](/getting-started/ai-setup/) explains how to connect an agent to your project over MCP.
 - [Configuration](/getting-started/configuration/) covers storage locations, preferences, and the CA.

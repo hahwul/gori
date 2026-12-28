@@ -1,6 +1,6 @@
 +++
-title = "gori MCP and AI Agent Setup"
-description = "Connect an AI agent to gori over MCP: install the server into your client, pin the project, and drive your first request."
+title = "AI Agent Setup"
+description = "Connect an AI agent to your project over MCP and send your first request."
 weight = 30
 +++
 

@@ -1,7 +1,10 @@
 +++
-title = "Install gori"
+title = "Installation"
 description = "Install gori via curl, DEB, RPM, Chocolatey, Homebrew, the AUR, Snap, Nix, Docker, a pre-built binary (Linux, macOS, Windows), or from source."
 weight = 10
+
+[extra]
+card_description = "Install with a package manager, download a binary, or build from source."
 +++
 
 gori is written in [Crystal](https://crystal-lang.org/). Pick a pre-built channel below, or [build from source](#build-from-source) if none fits your platform. Once `gori` is on your `PATH`, jump to [Verify the Installation](#verify-the-installation).

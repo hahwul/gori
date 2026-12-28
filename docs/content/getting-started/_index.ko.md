@@ -1,6 +1,6 @@
 +++
-title = "gori 설치와 첫 요청 캡처"
-description = "gori를 설치하고 루트 CA를 신뢰하도록 설정한 뒤 첫 HTTP 요청을 캡처합니다."
+title = "시작하기"
+description = "gori를 설치하고 루트 CA를 신뢰하도록 설정한 뒤 터미널에서 첫 HTTP 요청을 캡처합니다."
 weight = 10
 +++
 
@@ -29,5 +29,5 @@ TUI와 `gori run`, 내장 [MCP 서버](/ko/guide/mcp/)는 같은 엔진을 사�
 - [설치](/ko/getting-started/installation/)에서 패키지, 바이너리, 소스 빌드 중 환경에 맞는 방법을 고르세요.
 - [빠른 시작](/ko/getting-started/quick-start/)에서 첫 요청을 캡처하고 Repeater로 다시 보내 보세요.
 - [플레이북](/ko/playbooks/)에서 테스트 범위 설정부터 보고서 작성까지 실습할 수 있습니다.
-- [AI 설정](/ko/getting-started/ai-setup/)에서는 MCP로 에이전트를 연결하는 방법을 설명합니다.
+- [AI 에이전트 설정](/ko/getting-started/ai-setup/)에서는 MCP로 에이전트를 연결하는 방법을 설명합니다.
 - [설정](/ko/getting-started/configuration/)에서 데이터 저장 위치와 CA 설정을 확인하세요.

@@ -3,13 +3,29 @@
 {% set ordered = sec.pages | rejectattr("is_index") | sort(attribute="weight") %}
 {% for p in ordered %}
 {% if loop.first or (p.extra.group | default("")) != (ordered[loop.index0 - 1].extra.group | default("")) %}
-<section class="catalog-group">
-  {% if p.extra.group %}<h2 id="group-{{ p.weight }}">{{ p.extra.group | e }}</h2>{% else %}<h2>{{ "section.in_this_section" | t }}</h2>{% endif %}
+<section class="catalog-group{% if not p.extra.group %} catalog-grid{% endif %}"{% if not p.extra.group %} aria-label="{{ "section.in_this_section" | t }}"{% endif %}>
+  {% if p.extra.group %}<h2 id="group-{{ p.weight }}">{{ p.extra.group | e }}</h2>{% endif %}
   <div class="catalog-links">
 {% endif %}
     {# A page with `extra.shot` shows that TUI capture as its tile art (the
-       footer's theme swap loads the light twin); the rest are type-only tiles. #}
-    <a class="catalog-card{% if p.extra.shot %} has-shot{% endif %}" href="{{ base_url }}{{ p.url }}">{% if p.extra.shot %}<span class="catalog-shot"><img src="{{ base_url }}/images/tui/{{ p.extra.shot }}.svg" alt="" loading="lazy" decoding="async"></span>{% endif %}<span class="catalog-text"><span class="catalog-title">{{ p.title | e }}<span aria-hidden="true">↗</span></span><span class="catalog-description">{{ p.description | e }}</span></span></a>
+       footer's theme swap loads the light twin); Start uses pixel icons. #}
+    <a class="catalog-card{% if p.extra.shot %} has-shot{% endif %}" href="{{ base_url }}{{ p.url }}">
+      {% if page.section == "getting-started" %}
+      <svg class="catalog-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        {% if "/installation/" in p.url %}
+        <path d="M7 1h2v6h2v2H9v2H7V9H5V7h2zM3 5h2v2H3zm8 0h2v2h-2zM1 10h2v3h10v-3h2v5H1z"/>
+        {% elif "/quick-start/" in p.url %}
+        <path d="M1 3h2v2H1zm2 2h2v2H3zm2 2h2v2H5zM3 9h2v2H3zm-2 2h2v2H1zm6 0h8v2H7z"/>
+        {% elif "/ai-setup/" in p.url %}
+        <path d="M5 3h2v3h2v2h2v2H9v2H7v3H5v-3H3v-2H1V8h2V6h2zM11 0h2v2h2v2h-2v2h-2V4H9V2h2z"/>
+        {% else %}
+        <path d="M1 3h3V1h2v6H4V5H1zm7 0h7v2H8zM1 11h7v2H1zm9-2h2v2h3v2h-3v2h-2z"/>
+        {% endif %}
+      </svg>
+      {% endif %}
+      {% if p.extra.shot %}<span class="catalog-shot"><img src="{{ base_url }}/images/tui/{{ p.extra.shot }}.svg" alt="" loading="lazy" decoding="async"></span>{% endif %}
+      <span class="catalog-text"><span class="catalog-title">{{ p.title | e }}<span aria-hidden="true">↗</span></span><span class="catalog-description">{{ p.extra.card_description | default(p.description, true) | e }}</span></span>
+    </a>
 {% if loop.last or (p.extra.group | default("")) != (ordered[loop.index0 + 1].extra.group | default("")) %}</div></section>{% endif %}
 {% endfor %}{% endif %}{% endfor %}
 </div>

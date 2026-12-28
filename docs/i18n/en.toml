@@ -145,13 +145,11 @@ book_parts = "4 parts"
 book_chapters = "14 chapters"
 book_workflows = "From capture to report"
 book_return = "Return to the contents"
-catalog = "Explore the workbench"
 browse_reference = "Browse reference"
 learn_by_doing = "Learn by doing"
 read_playbooks = "Read the Playbooks"
 path = "You are here"
 page_nav = "Continue reading"
-reference_kicker = "Commands / Configuration / Queries"
 
 [playground]
 preview_failed = "Could not load the preview. You can still edit and download themes."
