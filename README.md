@@ -80,6 +80,11 @@ Update with `gori update`. On a Chocolatey, Homebrew, Snap, or AUR install it pr
 
 On Windows, use [Chocolatey](#chocolatey), or download `gori-windows-x86_64.exe` from [Releases](https://github.com/hahwul/gori/releases/latest), rename it to `gori.exe`, and put it on your `PATH`.
 
+### Linux packages
+
+Download the `.deb` or `.rpm` for x86_64 or ARM64 from [Releases](https://github.com/hahwul/gori/releases/latest).
+Follow the [package installation guide](https://gori.hahwul.com/getting-started/installation/#linux-packages) to verify the checksum and install or upgrade with `apt` or `dnf`.
+
 ### Chocolatey
 
 The [Chocolatey package](https://community.chocolatey.org/packages/gori) installs the Windows x86_64 binary:

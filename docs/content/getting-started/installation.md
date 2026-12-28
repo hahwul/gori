@@ -1,6 +1,6 @@
 +++
 title = "Install gori"
-description = "Install gori via curl, Chocolatey, Homebrew, the AUR, Snap, Nix, Docker, a pre-built binary (Linux, macOS, Windows), or from source."
+description = "Install gori via curl, DEB, RPM, Chocolatey, Homebrew, the AUR, Snap, Nix, Docker, a pre-built binary (Linux, macOS, Windows), or from source."
 weight = 10
 +++
 
@@ -33,7 +33,7 @@ curl -fsSL https://gori.hahwul.com/install.sh | bash
 
 ### Direct download (Dockerfiles, CI)
 
-Every release also carries a version-less copy of each asset, so you can pull the latest build from a stable URL with no version lookup and no API call. These start at v0.2.0, and earlier releases carry only the versioned names:
+Every release also carries a version-less copy of each standalone binary or archive, so you can pull the latest build from a stable URL with no version lookup and no API call. These start at v0.2.0, and earlier releases carry only the versioned names:
 
 ```bash
 # Linux x86_64 / arm64: a static binary
@@ -48,13 +48,29 @@ curl -fsSL -o gori.exe https://github.com/hahwul/gori/releases/latest/download/g
 
 The versioned names (`gori-v0.12.0-linux-x86_64`) stay published alongside them. Use those when you want to pin a build.
 
-Each release also publishes a `SHA256SUMS` listing every asset under both naming schemes. The installer and `gori update` check against it automatically. The installer prints `sha256 verified` when the check passed, and refuses to install when it cannot check: no `SHA256SUMS` (a release can be visible for a few minutes before its files finish uploading), no line for the asset, or no `sha256sum`/`shasum` on the machine. Set `GORI_INSTALL_ALLOW_UNVERIFIED=1` to install anyway, with a warning. A checksum that does not match is always refused. To verify a direct download yourself:
+Each release also publishes a `SHA256SUMS` listing the versioned assets and any version-less copies. The installer and `gori update` check against it automatically. The installer prints `sha256 verified` when the check passed, and refuses to install when it cannot check: no `SHA256SUMS` (a release can be visible for a few minutes before its files finish uploading), no line for the asset, or no `sha256sum`/`shasum` on the machine. Set `GORI_INSTALL_ALLOW_UNVERIFIED=1` to install anyway, with a warning. A checksum that does not match is always refused. To verify a direct download yourself:
 
 ```bash
 curl -fsSL -O https://github.com/hahwul/gori/releases/latest/download/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS       # Linux
 shasum -a 256 -c --ignore-missing SHA256SUMS   # macOS
 ```
+
+## Linux packages
+
+Download `SHA256SUMS` and one package from the same [GitHub Release](https://github.com/hahwul/gori/releases/latest).
+For x86_64, choose `amd64.deb` or `x86_64.rpm`. For ARM64, choose `arm64.deb` or `aarch64.rpm`.
+
+In a directory containing only those two files, verify that the package reports `OK`, then run the install command for your distribution.
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+sudo apt install ./gori_*.deb    # Debian or Ubuntu
+sudo dnf install ./gori-*.rpm    # Fedora or RHEL
+```
+
+The package manager owns `/usr/bin/gori`. Installing a release file does not add a package repository.
+To upgrade, repeat these steps with the new release. `gori update` prints instructions and leaves the installed file in place.
 
 ## Homebrew
 
