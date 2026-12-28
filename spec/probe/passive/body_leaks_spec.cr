@@ -455,6 +455,7 @@ describe Gori::Probe::Passive::BodyLeaks do
       leaks(store, "ORA-00933: SQL command not properly ended", 200).should eq(["Oracle error"])
       leaks(store, %q({"code":"ORA-00942"})).should eq(["Oracle error"])
       leaks(store, "Message: x\nStack trace:\r\n   at Acme.Orders.Service.Load(Int32 id)\n").should contain("stack trace")
+      leaks(store, "Error\nStack trace:\n  main.main\n").should contain("stack trace")
     end
   end
 

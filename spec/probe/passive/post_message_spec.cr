@@ -393,6 +393,10 @@ describe Gori::Probe::Passive::PostMessage do
         listen % "{read(e)}" + "function read(e){const{data:t}=e;run(t)}",
         listen % "{read(e)}" + "function read(e,t){run(JSON.parse(e.data),t)}",
         %q(window.addEventListener("message",read);function read(e){let {data}=e;run(data)}),
+        # Told of the event, nobody judges it, and the `e` of a `catch` or a callback is another.
+        listen % "this.on(e)" + %q(class A{on(e){run(e.data),this.emit("message",e)}}),
+        listen % "this.on(e)" + "class A{on(e){try{run(JSON.parse(e.data))}catch(e){const r=this.fail(e)}}}",
+        "this.on=this.on.bind(this);" + listen % "this.on(e)" + "class A{on(e){e.data.map(function(e){return!f(e)})}}",
       }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
       {
         # What the caller of `use` gave, and not the function of that name.
@@ -400,6 +404,9 @@ describe Gori::Probe::Passive::PostMessage do
         # Another object's method, or one of two.
         listen % "this.props.onMessage(e)" + "x({onMessage:function(e){log(e.data)}})",
         listen % "this.onMessage(e)" + "class A{onMessage({origin:o,data:t}){o===H&&run(t)}}class B{onMessage(e){run(e.data)}}",
+        listen % "bus.handle(e)" + "class A{handle(e){run(e.data)}}",
+        listen % "this.handle(e)" + "class A{handle=e=>this.run(e)}class B{handle(e){run(e.data)}}",
+        "this.handle=o.handle;" + listen % "this.handle(e)" + "class B{handle(e){run(e.data)}}",
         listen % "console.log(e)" + "class A{log(e){run(e.data)}}",
         # It gives the event to one more, which may check it.
         listen % "this.onMessage(e)" + "class A{onMessage(e){if(!e.isTrusted||!this.ours(e))return;run(e.data)}}",

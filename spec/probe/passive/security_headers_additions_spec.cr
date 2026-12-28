@@ -653,7 +653,10 @@ describe Gori::Probe::Passive::SecurityHeaders do
       codes = ->(html : String) {
         sec(store, body: html, resp_head: "HTTP/1.1 200 OK\r\nContent-Security-Policy: script-src * 'unsafe-inline'\r\n\r\n").map(&.code)
       }
-      codes.call("<html><head><title>x</title>#{meta}</head><body></body></html>").should_not contain("weak_csp")
+      {
+        "<html><head><title>x</title>#{meta}</head><body></body></html>", "<!DOCTYPE HTML><HTML><HEAD><STYLE>a{}</STYLE>#{meta}</HEAD></HTML>",
+        "<html><head><meta name=\"description\" content=\"one<br>two <script>\">#{meta}</head></html>",
+      }.each { |html| codes.call(html).should_not contain("weak_csp"), html }
       {
         "<html><head><script>var t='#{meta}'</script></head></html>", "<html><head><noscript>#{meta}</noscript></head></html>",
         "<html><p>x</p>#{meta}</html>", "<html><head></head><body>#{meta}</body></html>",

@@ -39,7 +39,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `cacheable_api` | Cacheable API responses | `headers` | 브라우저나 공유 캐시가 저장할 수 있는 JSON/API 응답을 표시합니다. 토큰이나 개인정보가 남을 수 있습니다. 로그인한 요청의 응답을 공유 캐시가 저장할 수 있으면 Medium이고, 그 밖에는 Low입니다. |
 | `cookies` | Cookie flags | `cookies` | Set-Cookie 플래그, SameSite 값, Partitioned, 보안 접두사(`__Http-` 포함), 상위 Domain 범위를 확인합니다. `Secure`가 없으면 Medium이고, CDN·봇 차단·로드밸런서가 넣는 쿠키(`AWSALB`, `__cf_bm`)면 Low입니다. |
 | `cors` | CORS misconfiguration | `cors` | 와일드카드, null origin, 반사된 origin을 돌려주는 CORS 응답을 표시합니다. 자격 증명과 함께 반사된 origin은 High이고, 브라우저가 `same-site`로 표시한 요청(`app.example.com`에서 `api.example.com` 호출)이거나 양쪽이 한 도메인 아래의 평문 http이면 Low입니다. 폰트와 스타일시트, 그리고 공유 캐시가 하루 이상 저장할 수 있는 스크립트와 이미지에서는 Info입니다. |
-| `body_leaks` | Response body leaks | `infoleak` | 응답 본문에서 사설 IP, 스택 트레이스, 비밀 값, 혼합 콘텐츠, 안전하지 않은 폼 action을 찾습니다. 스택 트레이스는 4xx/5xx 응답이면 Medium, 그 밖의 응답이면 페이지가 인용한 것일 수 있어 Low입니다. 트레이스 없이 런타임 예외 메시지만 있으면(`Cannot read properties of undefined`) 4xx/5xx 응답에서만 표시합니다. |
+| `body_leaks` | Response body leaks | `infoleak` | 응답 본문에서 사설 IP, 스택 트레이스, 비밀 값, 혼합 콘텐츠, 안전하지 않은 폼 action을 찾습니다. 스택 트레이스는 4xx/5xx 응답이면 Medium, 그 밖의 응답이면 페이지가 인용한 것일 수 있어 Low입니다. 트레이스 없이 런타임 예외 메시지만 있으면(`Cannot read properties of undefined`) 4xx/5xx 응답의 스크립트 바깥에서만 표시합니다. |
 | `auth` | Insecure authentication | `headers` | 평문 http://로 보내는 Basic 인증과 Bearer 토큰을 표시합니다. |
 | `graphql_introspection` | GraphQL introspection | `infoleak` | 켜져 있는 GraphQL introspection을 탐지합니다. API 스키마 전체가 드러납니다. |
 | `jwt` | JWT weaknesses | `headers` | Authorization, Cookie, Set-Cookie 또는 토큰 헤더(`x-access-token`)에 실린 JWT를 디코드해 alg:none, 비표준 알고리즘, 키 주입 헤더 파라미터(jku/x5u/jwk), 만료 누락(Keycloak의 `KC_RESTART` 쿠키 제외), 민감한 클레임 이름을 표시합니다. |

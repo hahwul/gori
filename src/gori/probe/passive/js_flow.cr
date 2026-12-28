@@ -212,7 +212,7 @@ module Gori
           while (i -= 1) > from
             case code[i]
             when ')'.ord, ']'.ord, '}'.ord then depth += 1
-            when ','.ord, ';'.ord          then ended = true if depth == 0
+            when ','.ord, ';'.ord          then ended ||= depth == 0
             when '('.ord, '['.ord, '{'.ord
               if depth > 0
                 depth -= 1
@@ -258,7 +258,8 @@ module Gori
         end
 
         HEAD_WINDOW = 200
-        class_getter parameters : Regex { Utf8.tolerant(/([\w$]*)\s*\(([^()]*)\)\z|([\w$]+)\z/) }
+        # With a call among the defaults, `(e,t=now())`.
+        class_getter parameters : Regex { Utf8.tolerant(/([\w$]*+)\s*+\(((?:[^()]|\([^()]*+\))*+)\)\z|([\w$]++)\z/) }
 
         # `new Promise(r=>addEventListener("message",r)).then(e=>…)`: is the call that the `.then` at
         # `at` follows one that waits for a message?

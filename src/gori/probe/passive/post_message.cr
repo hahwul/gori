@@ -201,7 +201,7 @@ module Gori
 
           def unchecked? : Bool
             return false if destructured || PostMessage.checks_sender?(body) || PostMessage.event_judged?(body, param)
-            return false if relayed && PostMessage.passed_on?(body, param)
+            return false if relayed && PostMessage.asks_about?(body, param)
             return false if param == "data" && PostMessage.data_origin.matches?(body)
             named ? PostMessage.reads_message?(body, param) : !PostMessage.hands_event_on?(body, param)
           end
@@ -354,12 +354,18 @@ module Gori
             worker_request.matches?(String.new(ctx.detail.request_head).scrub)
         end
 
-        # Does the function give the event to one more, which may be where the sender is checked
-        # (`if(!e.isTrusted||!this.fromParent(e))return`)? A log is none.
-        class_getter given_event : Regex { Utf8.tolerant(/(?<![\w$.])(?!(?:function|if|for|while|switch|catch|return|typeof)\b)([\w$.]++)\s*+\((?:[^()]{0,100},)?\s*+([\w$]++)\s*+[,)]/) }
+        # Does the function ask another about the event, which may be where the sender is checked:
+        # `if(!e.isTrusted||!this.fromParent(e))return`, `const t=this.unwrap(e)`? One that is only told of
+        # it (`this.emit("message",e)`) checks nothing, and the `e` of a `catch(e)` or a callback is another.
+        class_getter event_asked : Regex { Utf8.tolerant(/([!&|(=]\s*+)?(?<![\w$.])(?!(?:function|if|for|while|switch|catch|return|typeof)\b)([\w$.]++)\s*+\((?:[^()]{0,100},)?\s*+([\w$]++)\s*+(?:,[^()]{0,100}+)?\)(\s*+(?:&&|\|\||\?(?!\.)))?/) }
 
-        def self.passed_on?(body : String, param : String?) : Bool
-          body.scan(given_event).any? { |m| m[2] == param && !logger.matches?(m[1]) }
+        def self.asks_about?(body : String, param : String?) : Bool
+          return false if param.nil? || param.empty?
+          body.scan(event_asked) do |m|
+            next unless (m[1]? || m[4]?) && m[3] == param && !logger.matches?(m[2])
+            return true if JsScan.declared_at(body.to_slice, 0, m.byte_begin(0), param) == 0
+          end
+          false
         end
 
         # `e.data`, `e?.data` or `let{data:t}=e` of the event `param`.
@@ -392,17 +398,38 @@ module Gori
           callee = m[1].chomp("?.") # `this.cb?.(e)`
           return if logger.matches?(callee)
           return definition(live, at, callee) unless callee.includes?('.')
-          return if callee.count('.') > 1 # `this.props.onMessage(e)`: the method of an object made elsewhere
-          name = callee.rpartition('.')[2]
+          object, _, name = callee.rpartition('.')
+          return unless own_object?(live, at, object.chomp('?'))
           return methods[name] if methods.has_key?(name)
           methods.size < MAX_NAMED ? (methods[name] = method(live, name)) : nil
         end
 
+        # Is `name` the object that the handler at `at` stands in: `this`, or what the script keeps it in
+        # (`var t=this`), or one written out by name (`var app={init(){…app.onMessage(e)…}`)? The method of another (`this.props.onMessage(e)`) is made elsewhere.
+        private def self.own_object?(live : Bytes, at : Int32, name : String) : Bool
+          return true if name == "this"
+          from = {at - DEFINITION_WINDOW, 0}.max
+          Utf8.text(live[from, at - from]).scan(kept_this).any? { |m| m[1] == name }
+        end
+
+        class_getter kept_this : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=\s*+(?:this\b(?!\s*+[.\[(])|\{)/) }
+
         # The rest of a method behind its name: `onMessage(e){`, `onMessage=e=>{`, `onMessage:function(e){`.
-        class_getter method_head : Regex { Utf8.tolerant(/\A\s*+(?:[=:]\s*+)?(?:async\b\s*+)?(?:function\b[^(){}]{0,80}+)?(?:\(\s*+([\w$]++)\s*+(?:,[^(){}]{0,80}+)?\)|\([^()]{0,160}+\)|([\w$]++)(?=\s*+=>))\s*+(?:=>\s*+)?(?=\{)/) }
+        class_getter method_head : Regex { Utf8.tolerant(/\A\s*+(?:[=:]\s*+)?(?:async\b\s*+)?(?:function\b[^(){}]{0,80}+)?(?:\(\s*+([\w$]++)\s*+(?:,[^(){}]{0,80}+)?\)|\([^()]{0,160}+\)|([\w$]++)(?=\s*+=>))\s*+(?:=>\s*+(?!\{)()|(?:=>\s*+)?(?=\{))/) }
+        # `this.onMessage=t.onMessage`, but not `this.onMessage=this.onMessage.bind(this)`.
+        class_getter method_given : Regex { Utf8.tolerant(/\A\s*+=(?![=>])\s*+([\w$.]++)/) }
         METHOD_WINDOW = 240
         # Places a method's name is read at. A bundle that has it more often is not told apart anyway.
         MAX_MENTIONS = 512
+
+        # Is a value that is given to a method the method: `this.on.bind` or `t.on.bind`?
+        private def self.itself?(value : Array(String), name : String) : Bool
+          value[1]? == name && (value[2]? == "bind" || (value.size == 2 && value[0] == "this"))
+        end
+
+        private def self.whole_word?(live : Bytes, start : Int32, stop : Int32) : Bool
+          (start == 0 || !JsScan.ident_char?(live[start - 1].unsafe_chr)) && !JsScan.ident_char?((live[stop]? || 0_u8).unsafe_chr)
+        end
 
         # Where the body of the one method called `name` starts, and its parameter. Of two by that name
         # nobody can tell here which it is.
@@ -411,12 +438,16 @@ module Gori
           i = mentions = 0
           while i = AsciiBytes.index(live, name.to_slice, i)
             stop = i + name.bytesize
-            if (i == 0 || !JsScan.ident_char?(live[i - 1].unsafe_chr)) && !JsScan.ident_char?((live[stop]? || 0_u8).unsafe_chr)
+            if whole_word?(live, i, stop)
               return if (mentions += 1) > MAX_MENTIONS
-              if m = method_head.match(Utf8.text(live[stop, {METHOD_WINDOW, live.size - stop}.min]))
-                # One whose parameters say nothing here, `handle({data:t}){`, is one more by that name.
-                return if found || (param = m[1]? || m[2]?).nil?
+              rest = Utf8.text(live[stop, {METHOD_WINDOW, live.size - stop}.min])
+              if m = method_head.match(rest)
+                # One that cannot be read here, `handle({data:t}){` or `handle=e=>go(e)`, is one more by that
+                # name.
+                return if found || m[3]? || (param = m[1]? || m[2]?).nil?
                 found = {stop + m.byte_end(0), param}
+              elsif given = method_given.match(rest)
+                return unless itself?(given[1].split('.'), name)
               end
             end
             i = stop

@@ -905,20 +905,26 @@ module Gori
           label == JQUERY_LOAD && !jquery?(bytes, at)
         end
 
+        # The `(` of the `)` at `at`, not before `floor`.
+        private def self.open_of(bytes : Bytes, at : Int32, floor : Int32) : Int32?
+          depth = 0
+          at.downto(floor) do |i|
+            depth += 1 if bytes[i] == ')'.ord
+            return i if bytes[i] == '('.ord && (depth -= 1) == 0
+          end
+          nil
+        end
+
         # Do the calls that end at `at` begin with `$(…)`, as in `$("#box").empty()`? A minifier leaves `$` a
         # name of one or two letters. `new THREE.TextureLoader()` is something else.
         private def self.jquery?(bytes : Bytes, at : Int32) : Bool
           floor = {at - WINDOW, 0}.max
           while at > floor && bytes[at - 1] == ')'.ord
-            depth = 0
-            while (at -= 1) >= floor
-              depth += 1 if bytes[at] == ')'.ord
-              break if bytes[at] == '('.ord && (depth -= 1) == 0
-            end
-            return false if at < floor
+            at = open_of(bytes, at - 1, floor) || return false
             start = word_start(bytes, at, floor)
             unless start > floor && bytes[start - 1] == '.'.ord
               word = bytes[start, at - start]
+              return false if bytes[at + 1].unsafe_chr.ascii_number? # a bundler's `n(1234)`
               return (word.size.in?(1..2) || word == JQUERY) && !word_before?(bytes, floor, start, "new".to_slice)
             end
             at = start - 1

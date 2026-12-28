@@ -191,8 +191,9 @@ module Gori
             # A Go panic dump: the `goroutine N [state]:` header is the runtime's exact shape,
             # so a prose mention of "goroutine" does not match. No `\b`, for the escaped newline again.
             {/goroutine \d+ \[[\w ,]+\]:/, "Go stack trace", Shown::OnError},
-            # One by its first frame (PHP's `#0`, .NET's `at`, Lua's `[C]:`), since the words alone head a
-            # field of every bug report.
+            # One by its first frame (PHP's `#0`, .NET's `at`, Lua's `[C]:`), since on a page that is no error
+            # the words alone head a field of every bug report.
+            {/^Stack trace:\s*(?:\n|#\d)/m, "stack trace", Shown::ErrorOnly},
             {/^Stack trace:\s*+(?:#\d|at [\w.$<>`+]{1,200}\(|[\w$]{1,80}(?:\.[\w$<>]{1,80})++\(|\[C\]:|\S{1,200}:\d+: in )/m, "stack trace", Shown::Inline},
             # The seam .NET prints between a trace and that of the exception inside it.
             {/--- End of (?:inner exception )?stack trace/, ".NET stack frame", Shown::OnError},
