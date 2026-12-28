@@ -50,6 +50,13 @@ require "./passive/ops_endpoint"
 require "./passive/source_code_disclosed"
 require "./passive/weak_signing_secret"
 require "./passive/second_order_reflection"
+require "./passive/auth_secret_in_response"
+require "./passive/redirect_body_leak"
+require "./passive/baas_anonymous_read"
+require "./passive/session_cookie_in_body"
+require "./passive/azure_sas_overbroad"
+require "./passive/oauth_client_secret"
+require "./passive/ai_endpoints"
 require "./custom_rule"
 
 module Gori
@@ -110,6 +117,13 @@ module Gori
         SourceCodeDisclosed.new,
         WeakSigningSecret.new,
         SecondOrderReflection.new,
+        AuthSecretInResponse.new,
+        RedirectBodyLeak.new,
+        BaasAnonymousRead.new,
+        SessionCookieInBody.new,
+        AzureSasOverbroad.new,
+        OAuthClientSecret.new,
+        AiEndpoints.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.

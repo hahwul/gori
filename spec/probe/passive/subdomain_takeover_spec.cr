@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/probe_harness"
 
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow) ---
 
@@ -137,6 +138,37 @@ describe Gori::Probe::Passive::SubdomainTakeover do
       body = "<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist.</Message></Error>"
       takeovers(store, content_type: "application/xml", body: body, resp_headers: "X-GUploader-UploadID: ABgVH8\r\n")
         .map(&.severity).should eq([Gori::Store::Severity::Medium])
+    end
+  end
+
+  # What each provider answered in December 2026 to a host it does not know, cut to the marker.
+  it "flags the unknown-host page of the smaller hosting services" do
+    with_store do |store|
+      {
+        "<title>404 - Unknown site</title><p>The page could not be loaded properly.</p>"                                                  => "unclaimed Pantheon site",
+        %(<h1>project not found</h1></div><ul><li>powered by <a href="https://surge.sh">surge.sh</a></li></ul>)                           => "unclaimed Surge project",
+        "Not Found - Request ID: 01MAYAGN34WCY1N8XX1RPYTHN8"                                                                              => "unclaimed Netlify site",
+        "<title>Domain error</title><h2>Failed to resolve DNS path for this host</h2>"                                                    => "unclaimed Ghost site",
+        "<p>No settings were found for this company: {0}</p>"                                                                             => "unclaimed Help Scout docs site",
+        "<div>There&#x27;s no Canny workspace at this address.<!-- --> Check the URL</div>"                                               => "unclaimed Canny workspace",
+        %(<p class="subtitle">This domain is not configured for link redirection.<br>)                                                    => "domain not configured on Short.io",
+        "<p>The application you're trying to access doesn't seem to exist.</p><title>clever cloud</title>"                                => "unclaimed Clever Cloud app",
+        "<h2>Sorry, couldn&rsquo;t find the status page</h2>"                                                                             => "unclaimed Pingdom status page",
+        "<p>The URL you've accessed does not provide a hub. Please check</p>"                                                             => "unclaimed Uberflip hub",
+        "<title>404 Not Found | Launchrock</title>"                                                                                       => "unclaimed LaunchRock site",
+        %(<link href="https://cargo.site/type/css?family=X"><div class="notfound">\n404 Not Found<br>)                                    => "unclaimed Cargo site",
+        %(<div>App not found\n </div>\n<div>This app may not be published yet</div><button onclick="location.href = 'https://softr.io'">) => "unclaimed Softr app",
+        %(This domain isn't connected to any <br>account on the <a href="https://flexbe.com/?utm_source=clients">Flexbe</a>)              => "domain not configured on Flexbe",
+      }.each do |body, label|
+        takeovers(store, body: body).map(&.evidence).should eq([label]), label
+      end
+    end
+  end
+
+  it "does not flag a Netlify name of Netlify's own, nor a site's own missing page" do
+    with_store do |store|
+      takeovers(store, host: "x.netlify.app", body: "Not Found - Request ID: 01MAYAGN34WCY1N8XX1RPYTHN8\n\nBuild and deploy").should be_empty
+      takeovers(store, body: "<h1>Page not found</h1><p>project not found</p>").should be_empty
     end
   end
 end

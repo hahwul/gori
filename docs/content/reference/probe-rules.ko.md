@@ -46,10 +46,10 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `sourcemap` | Source map exposure | `infoleak` | 소스맵을 가리키는 프로덕션 JavaScript를 표시합니다. 소스맵이 있으면 원본 소스를 복원할 수 있습니다. 잘 알려진 공개 라이브러리의 소스맵과 내용이 없는 인라인 소스맵은 제외합니다. |
 | `sri` | Missing Subresource Integrity | `headers` | 지원되는 integrity 메타데이터 없이 불러오는 크로스 오리진 스크립트와 스타일시트를 표시합니다(공급망 노출). Google Fonts 스타일시트는 브라우저마다 CSS가 달라 하나의 해시로 고정할 수 없으므로 표시하지 않습니다. |
 | `directory_listing` | Directory listing | `infoleak` | 웹 서버(Apache, nginx, IIS, Tomcat, Jetty, Python, `serve`, `serve-index`)가 자동 생성한 디렉터리 인덱스를 탐지합니다. 누구에게나 파일 목록을 보여 줍니다. |
-| `exposed_config` | Exposed configuration files | `infoleak` | 클라이언트에 제공되는 서버 설정·진단 파일을 탐지합니다(.env, .git/config, phpinfo(), .htpasswd, wp-config 자격 증명, Spring actuator env). |
+| `exposed_config` | Exposed configuration files | `infoleak` | 클라이언트에 제공되는 서버 파일을 탐지합니다. .env, `.git/config`, `.git/HEAD`, `.git/index`, phpinfo(), .htpasswd, wp-config 자격 증명, Spring actuator env, SQL 덤프와 SQLite 데이터베이스, Terraform state, kubeconfig, AWS·npm·Docker·`.netrc` 자격 증명, PHP·Laravel·Symfony·Rails·웹 서버 로그가 대상입니다. 공개 코드 호스트에 있거나 다운로드로 보내는 데이터베이스, 자격 증명 파일, 로그는 표시하지 않습니다. |
 | `serialized_object` | Serialized object exposure | `infoleak` | 쿠키, 파라미터, hidden 필드에 실린 네이티브 직렬화 블롭(Java, .NET BinaryFormatter/ViewState, PHP)을 탐지합니다. 안전하지 않은 역직렬화의 공격 표면입니다. ASP.NET ViewState는 MAC이 있으면 Low이고, 끝까지 파싱되는데 뒤에 MAC이 없으면 High입니다(`viewstate_mac_disabled`). |
 | `debug_mode_exposed` | Debug mode exposed | `infoleak` | 프로덕션에서 접근할 수 있는 프레임워크 디버그 모드, 대화형 디버거, 프로파일러(Symfony, Werkzeug/Flask, Django, Starlette, Laravel, Rails, ASP.NET, IIS)와 Vite, Next.js 개발 서버를 탐지합니다. |
-| `subdomain_takeover` | Subdomain takeover (suspected) | `infoleak` | 호스팅 제공자가 백엔드 리소스의 주인이 없다고 알리는 오류 페이지를 표시합니다(S3/GCS 버킷, GitHub Pages, Heroku, Pantheon, Shopify, Fastly, Azure, Zendesk, Vercel, Tumblr). 공격자가 가져갈 수 있는 dangling DNS 형태입니다. Google Cloud Storage 버킷은 Medium입니다. 도메인 이름을 딴 버킷은 소유권을 확인한 사람에게만 만들어 주기 때문입니다. |
+| `subdomain_takeover` | Subdomain takeover (suspected) | `infoleak` | 호스팅 제공자가 백엔드 리소스의 주인이 없다고 알리는 오류 페이지를 표시합니다(S3/GCS 버킷, GitHub Pages, Heroku, Pantheon, Shopify, Surge, Fastly, Azure, Zendesk, Vercel, Netlify, Tumblr, Ghost, Help Scout, Canny, Short.io, Clever Cloud, Pingdom, Uberflip, LaunchRock, Cargo, Softr, Flexbe). 공격자가 가져갈 수 있는 dangling DNS 형태입니다. Google Cloud Storage 버킷은 Medium입니다. 도메인 이름을 딴 버킷은 소유권을 확인한 사람에게만 만들어 주기 때문입니다. |
 | `cleartext_credentials` | Cleartext credential submission | `headers` | http://로 요청 본문에 실려 제출된 비밀번호와, http://로 제공된 비밀번호 입력 필드를 표시합니다. |
 | `shared_cache` | Shared-cache exposure | `headers` | 공개적으로 캐시 가능한 응답의 Set-Cookie와, Vary: Origin 없이 캐시된 반사 CORS origin을 표시합니다. 공유 캐시에서 나온 응답(`X-Cache: HIT`와 `Age`)에 세션 쿠키가 있으면 캐시 헤더와 관계없이 High입니다. Cloudflare, Vercel, Netlify, Akamai, Fastly는 캐시 뒤의 엣지 코드가 쿠키를 붙이므로 제외합니다. |
 | `internal_host_leak` | Internal host disclosed in a response header | `infoleak` | 응답 헤더에서 RFC 1918 주소와 내부 전용 호스트명(.local, .internal, .corp 등과 EC2의 `ip-10-0-12-34`)을 찾습니다. |
@@ -77,6 +77,13 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `source_code_disclosed` | Server-side source code disclosed | `infoleak` | 실행되지 않고 그대로 제공된 PHP, JSP, ASP.NET 소스를 탐지합니다. 본문이 해당 언어의 여는 태그나 페이지 지시문으로 시작하거나, HTML 페이지에 PHP 태그가 그대로 남은 경우입니다. 공개 코드 호스트와 붙여넣기 사이트는 건너뛰고, 직접 운영하는 포지는 그대로 보고합니다. |
 | `weak_signing_secret` | Weak token signing secret | `headers` | HMAC으로 서명된 JWT와 Flask·Django·Rack 세션 쿠키를 잘 알려진 기본 시크릿 목록으로 검증합니다. JWT는 흔한 기본값을 Base64로 디코드한 값으로도 확인합니다. 많은 Java 라이브러리가 키를 그렇게 읽습니다. |
 | `second_order_reflection` | Second-order reflection | `active` | 액티브 체크가 앞서 보낸 마커가, 그 마커를 싣지 않은 요청의 응답에 나타나는 경우를 표시합니다(저장형 XSS, 2차 인젝션). 함께 보낸 `"'<>`를 HTML 페이지가 이스케이프 없이 출력하면 Medium, 아니면 Low입니다. |
+| `auth_secret_in_response` | Authentication secret in response | `infoleak` | JSON 응답으로 돌아온 일회용 코드, 비밀번호 재설정 토큰·링크, TOTP 시드, 평문 비밀번호를 표시합니다. 요청에 이미 있던 값, 코드를 확인한 대가로 주는 재설정 토큰, 등록할 때 보여 주는 TOTP 시드는 표시하지 않습니다. 비밀번호는 사용자 이름이나 이메일 주소와 함께 있을 때만 세고, 약한 비밀번호나 기본 비밀번호는 저장된 사용자 행에 있을 때만 셉니다. |
+| `redirect_body_leak` | Page content in a redirect | `infoleak` | 본문에 전체 페이지가 남아 있는 리다이렉트를 표시합니다(execution after redirect). 로그인이나 접근 거부 페이지로 보내면 Medium, 아니면 Low입니다. JSON 레코드는 로그인이나 접근 거부 페이지로 보낼 때만 셉니다. |
+| `baas_anonymous_read` | Firebase or Supabase data readable without sign-in | `infoleak` | 사용자 신원이 없는 요청에 데이터를 돌려주는 Firebase Realtime Database, Firestore, Supabase 응답을 표시합니다. 행에 자격 증명이나 신분 번호가 있으면 High, 연락처가 있거나 데이터베이스 전체면 Medium, 아니면 Low입니다. 일부러 공개한 테이블일 수 있기 때문입니다. |
+| `session_cookie_in_body` | Session cookie echoed in a response body | `infoleak` | 응답 본문에 찍힌 세션 쿠키 값을 표시합니다. `HttpOnly`여도 스크립트가 본문에서 읽을 수 있습니다. |
+| `azure_sas_overbroad` | Over-permissive Azure SAS token | `infoleak` | URL이나 본문에 있는 Azure Storage SAS 토큰이 컨테이너, 공유, 디렉터리, 계정 전체에 쓰기, 삭제, 목록 조회를 허용하면 표시합니다. blob 하나만 여는 토큰, 읽기 전용 토큰, 만료된 토큰은 표시하지 않습니다. |
+| `oauth_client_secret` | OAuth client secret exposed to the browser | `infoleak` | 페이지, 스크립트, 공개 설정 파일에 있는 OAuth `client_secret`과, 브라우저가 토큰 요청에 실어 보내고 서버가 받아들인 시크릿을 표시합니다. 시크릿만으로 토큰을 받는 `client_credentials` grant면 High입니다. |
+| `ai_endpoints` | LLM and MCP endpoint exposure | `infoleak` | 브라우저가 LLM 시스템 프롬프트를 실어 보내는 요청(`llm_client_prompt`)과, 자격 증명 없이 도구 목록을 내주는 MCP 서버(`mcp_open_tools`)를 표시합니다. 무언가를 바꾸거나 코드를 실행하는 도구가 있으면 Medium입니다. |
 
 ## 액티브 룰 {#active}
 

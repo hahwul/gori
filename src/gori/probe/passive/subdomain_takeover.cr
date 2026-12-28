@@ -28,7 +28,8 @@ module Gori
         def info : RuleInfo
           RuleInfo.new("subdomain_takeover", "Subdomain takeover (suspected)",
             "Flags an error page in which the hosting provider says the backing resource is unclaimed " \
-            "(S3/GCS bucket, GitHub Pages, Heroku, Pantheon, Shopify, Fastly, Azure, Zendesk, Vercel, Tumblr) — " \
+            "(S3/GCS bucket, GitHub Pages, Heroku, Pantheon, Surge, Shopify, Fastly, Azure, Zendesk, Vercel, Netlify, " \
+            "Ghost and others) — " \
             "the dangling-DNS shape an attacker can claim.",
             Category::INFOLEAK)
         end
@@ -40,7 +41,7 @@ module Gori
         # of /" is ordinary prose and needs a second marker). Apostrophes are written as a class so
         # the typographic form a provider's HTML actually ships (’) matches alongside the ASCII one.
         #
-        # High is reserved for the four whose page means "this name is unregistered on this
+        # High is reserved for the five whose page means "this name is unregistered on this
         # platform, create it and it is yours" — the takeover is one signup away. The rest are
         # Medium: the resource is unclaimed, but claiming the HOSTNAME on those platforms takes an
         # account-level step (a verified domain, a paid plan) that this response does not evidence.
@@ -60,8 +61,12 @@ module Gori
             # Heroku's 404 for an app that does not exist is served from its CDN error page.
             {/herokucdn\.com\/error-pages\/no-such-app\.html/, "unclaimed Heroku app",
              ["herokuapp.com", "herokudns.com"], Store::Severity::High},
-            {/The gods are wise, but do not know of the site which you seek/, "unclaimed Pantheon site",
+            # The second is what Pantheon answers since it dropped the gods.
+            {/The gods are wise, but do not know of the site which you seek|<title>404 - Unknown site<\/title>(*COMMIT)[\s\S]{0,2000}?The page could not be loaded properly/, "unclaimed Pantheon site",
              ["pantheonsite.io"], Store::Severity::High},
+            # `surge --domain <name>` publishes to any name that points here.
+            {/<h1>project not found<\/h1>(*COMMIT)[\s\S]{0,8000}?href="https:\/\/surge\.sh"/, "unclaimed Surge project",
+             ["surge.sh"], Store::Severity::High},
             {/Sorry, this shop is currently unavailable/, "unclaimed Shopify store",
              ["myshopify.com"], Store::Severity::Medium},
             {/Fastly error: unknown domain/, "domain not configured on Fastly",
@@ -74,6 +79,35 @@ module Gori
              ["vercel.app", "vercel.com", "now.sh"], Store::Severity::Medium},
             {/Whatever you were looking for doesn[’']t currently exist at this address/, "unclaimed Tumblr blog",
              ["tumblr.com"], Store::Severity::Medium},
+            # `(*COMMIT)` gives a marker of two parts one try: a page that repeats the first part would
+            # otherwise be read again from each of them.
+            #
+            # Each of these is what the service answered in December 2026 to a `Host` it does not know.
+            # Netlify's 404 for a page missing from a site it does have is another text.
+            {/\ANot Found - Request ID: [0-9A-Z]{26}/, "unclaimed Netlify site",
+             ["netlify.app", "netlify.com"], Store::Severity::Medium},
+            {/Failed to resolve DNS path for this host/, "unclaimed Ghost site",
+             ["ghost.io", "ghost.org"], Store::Severity::Medium},
+            {/No settings were found for this company:/, "unclaimed Help Scout docs site",
+             ["helpscoutdocs.com", "helpscout.net", "helpscout.com"], Store::Severity::Medium},
+            {/There(?:'|’|&#x27;|&#39;)s no Canny workspace at this address/, "unclaimed Canny workspace",
+             ["canny.io"], Store::Severity::Medium},
+            {/This domain is not configured for link redirection\./, "domain not configured on Short.io",
+             ["short.io", "short.cm"], Store::Severity::Medium},
+            {/The application you're trying to access doesn't seem to exist\.(*COMMIT)[\s\S]{0,8000}?clever cloud/, "unclaimed Clever Cloud app",
+             ["cleverapps.io", "clever-cloud.com"], Store::Severity::Medium},
+            {/Sorry, couldn(?:'|’|&rsquo;)t find the status page/, "unclaimed Pingdom status page",
+             ["pingdom.com"], Store::Severity::Medium},
+            {/The URL you've accessed does not provide a hub\./, "unclaimed Uberflip hub",
+             ["uberflip.com"], Store::Severity::Medium},
+            {/App not found\s*<\/div>(*COMMIT)[\s\S]{0,1000}?This app may not be published yet[\s\S]{0,8000}?https:\/\/softr\.io/, "unclaimed Softr app",
+             ["softr.app", "softr.io"], Store::Severity::Medium},
+            {/<title>404 Not Found \| Launchrock<\/title>/, "unclaimed LaunchRock site",
+             ["launchrock.com"], Store::Severity::Medium},
+            {/https:\/\/cargo\.site\/type\/css(*COMMIT)[\s\S]{0,8000}?<div class="notfound">/, "unclaimed Cargo site",
+             ["cargo.site", "cargocollective.com"], Store::Severity::Medium},
+            {/This domain isn't connected to any\s+<br>\s*account on the <a href="https:\/\/flexbe\.com/, "domain not configured on Flexbe",
+             ["flexbe.com"], Store::Severity::Medium},
           ].map { |(marker, label, suffixes, severity)| {Utf8.tolerant(marker), label, suffixes, severity} }
         end
 
@@ -83,8 +117,8 @@ module Gori
           return unless text = ctx.body_text
           host = ctx.host.downcase
           return if other_name?(ctx, host)
-          # Ten anchored scans, with no alternation gate in front: the miss is every ordinary 404,
-          # and one eleven-way alternation cost three times what the ten cost (23µs against 7µs
+          # One anchored scan each, with no alternation gate in front: the miss is every ordinary 404,
+          # and one eleven-way alternation cost three times what ten scans cost (23µs against 7µs
           # over an 18 KB page).
           SubdomainTakeover.signatures.each do |(marker, service, own, sev)|
             next unless marker.matches?(text)
