@@ -1,11 +1,6 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
-
-private EXPORT_ERROR_CA = File.tempname("gori-export-errors-ca")
-Spec.after_suite { FileUtils.rm_rf(EXPORT_ERROR_CA) }
 
 private class ExportErrorHost < FakeHost
   getter kinds = [] of Symbol
@@ -17,16 +12,8 @@ private class ExportErrorHost < FakeHost
 end
 
 private def with_export_error_host(&)
-  root = File.tempname("gori-export-errors")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("export-errors")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(EXPORT_ERROR_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("export-errors") do |session, root|
     yield ExportErrorHost.new(session), root
-  ensure
-    session.close
-    FileUtils.rm_rf(root)
   end
 end
 

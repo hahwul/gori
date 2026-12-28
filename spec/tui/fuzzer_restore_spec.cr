@@ -1,21 +1,10 @@
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "../support/fake_host"
-require "file_utils"
 
 include Gori::Tui
 
-private FUZZ_RESTORE_CA = File.tempname("gori-fuzz-restore-ca")
-Spec.after_suite { FileUtils.rm_rf(FUZZ_RESTORE_CA) }
-
 private def with_fuzz_restore_project(session_count : Int32 = 1, &)
-  root = File.tempname("gori-fuzz-restore")
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("restore")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(FUZZ_RESTORE_CA),
-      Gori::Verbs.registry, project)
+  TuiContract.with_session("restore") do |session|
     ids = Array(Int64).new(session_count)
     session_count.times do |i|
       ids << session.store.insert_fuzz_session("https://#{i}.test",
@@ -23,9 +12,6 @@ private def with_fuzz_restore_project(session_count : Int32 = 1, &)
         %({"mode":"sniper"}), nil, i)
     end
     yield FakeHost.new(session), ids
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

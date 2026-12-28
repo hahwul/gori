@@ -1,8 +1,5 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
+require "../support/tui_contract"
 require "../support/history_search"
-require "file_utils"
 require "../../src/gori/tui/controllers/history_controller"
 
 include Gori::Tui
@@ -10,9 +7,6 @@ include Gori::Tui
 # The detail drill-in's footer strip (status · sizes · latency · provenance) is a readout,
 # not text. A click on it must not reach the read cursor: the text rect the hit-test walks
 # stops above the strip, and a pointer past the rect used to clamp to the last text row.
-
-private CLICK_FOOTER_CA = File.tempname("gori-click-footer-ca")
-Spec.after_suite { FileUtils.rm_rf(CLICK_FOOTER_CA) }
 
 # The shell keeps the detail OPEN state; the controller only asks which overlay is up.
 private class DetailHost < FakeHost
@@ -22,12 +16,7 @@ private class DetailHost < FakeHost
 end
 
 private def with_detail(&)
-  root = File.tempname("gori-click-footer")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("clickfooter")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(CLICK_FOOTER_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("clickfooter") do |session|
     host = DetailHost.new(session)
     ctl = HistoryController.new(host)
     id = session.store.insert_flow(Gori::Store::CapturedRequest.new(
@@ -43,9 +32,6 @@ private def with_detail(&)
     settle_history(ctl)
     ctl.view.open_detail(session.store).should be_true
     yield ctl
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

@@ -5,17 +5,10 @@ require "../support/tui_probes"
 include Gori::Tui
 
 private def tmp_interceptor(&)
-  path = File.tempname("gori-icv", ".db")
-  store = Gori::Store.open(path)
-  begin
+  with_store do |store|
     ic = Gori::Interceptor.new(Gori::Scope.load(store))
     ic.toggle # enable
     yield ic
-  ensure
-    store.close
-    File.delete?(path)
-    File.delete?("#{path}-wal")
-    File.delete?("#{path}-shm")
   end
 end
 

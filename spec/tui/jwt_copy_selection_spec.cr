@@ -1,6 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -20,27 +18,9 @@ include Gori::Tui
 # `editor_footer_copy_key_spec`), which is what makes the old behaviour a lie rather than
 # merely a gap.
 
-# The CA is the one slow part of standing a Session up (a root keypair), and nothing here
-# asserts on it, so it is built once for the file.
-private JWT_COPY_CA = File.tempname("gori-jwt-copy-ca")
-Spec.after_suite { FileUtils.rm_rf(JWT_COPY_CA) }
-
 private def with_jwt_copy_controller(&)
-  root = File.tempname("gori-jwt-copy")
-  # `begin` opens BEFORE the tree exists, not after `Session.open`: a raise from the store
-  # migration, the CA load or the bind would otherwise leave the project directory behind,
-  # since the `after_suite` hook above covers only the shared CA. `session` is nilable for
-  # the same reason — the ensure runs on a failure that happened before it was assigned.
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("jwtcopy")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(JWT_COPY_CA), Gori::Verbs.registry, project)
+  TuiContract.with_session("jwtcopy") do |session|
     yield JwtController.new(FakeHost.new(session, :jwt))
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

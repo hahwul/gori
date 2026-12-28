@@ -1,5 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
+require "../support/tui_contract"
 require "file_utils"
 
 include Gori::Tui
@@ -17,23 +16,10 @@ include Gori::Tui
 # `session.store.close` is the lever: `apply_custom_rule` reaches the write with no store READ
 # in between, so nothing refuses earlier.
 
-# The CA is the one slow part of standing a Session up (a root keypair) and no example asserts
-# anything about it, so it is built once.
-private RULE_EDIT_CA_ROOT = File.tempname("gori-probe-rule-edit-ca")
-Spec.after_suite { FileUtils.rm_rf(RULE_EDIT_CA_ROOT) }
-
 private def with_probe_controller(&)
-  root = File.tempname("gori-probe-rule-edit")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("ruleedit")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(RULE_EDIT_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("ruleedit") do |session|
     host = FakeHost.new(session, :probe)
     yield ProbeController.new(host), host, session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

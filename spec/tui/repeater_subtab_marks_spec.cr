@@ -1,6 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -32,30 +30,15 @@ private class MarksHost < FakeHost
   end
 end
 
-private CA_ROOT = File.tempname("gori-marks-ca")
-Spec.after_suite { FileUtils.rm_rf(CA_ROOT) }
-
-private def shared_ca : Gori::Proxy::Tls::CertAuthority
-  Gori::Proxy::Tls::CertAuthority.load_or_create(CA_ROOT)
-end
-
 # A project holding `names.size` saved repeater sessions, one per name, in that order.
 private def with_repeaters(names : Array(String), &)
-  root = File.tempname("gori-marks")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("marks")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    shared_ca, Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("marks") do |session|
     names.each_with_index do |name, i|
       req = "GET /#{name} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
       session.store.insert_repeater("http://127.0.0.1:9/", req.to_slice, false, true, nil, i)
     end
     host = MarksHost.new(session)
     yield RepeaterController.new(host), host, session.store
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

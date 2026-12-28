@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/memory_backend"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -24,20 +21,9 @@ private def grouped_fuzzer(window : FuzzerResultWindow = FuzzerResultWindow.new)
   view
 end
 
-private FUZZ_GROUP_CA = File.tempname("gori-fuzz-group-ca")
-Spec.after_suite { FileUtils.rm_rf(FUZZ_GROUP_CA) }
-
 private def with_group_host(&)
-  root = File.tempname("gori-fuzz-group")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("groups")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(FUZZ_GROUP_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("groups") do |session|
     yield FakeHost.new(session)
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

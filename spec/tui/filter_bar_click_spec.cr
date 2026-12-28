@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 require "socket"
 require "../../src/gori/tui/controllers/history_controller"
 require "../../src/gori/tui/controllers/sitemap_controller"
@@ -128,22 +125,10 @@ describe "SitemapView — filter bar chips are clickable" do
   end
 end
 
-# The CA is the slow part of standing a Session up and no example asserts anything about it.
-private FILTER_BAR_CA_ROOT = File.tempname("gori-filter-bar-ca")
-Spec.after_suite { FileUtils.rm_rf(FILTER_BAR_CA_ROOT) }
-
 private def with_controllers(&)
-  root = File.tempname("gori-filter-bar")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("filterbar")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(FILTER_BAR_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("filterbar") do |session|
     host = FilterBarFakeHost.new(session, :history)
     yield Gori::Tui::HistoryController.new(host), Gori::Tui::SitemapController.new(host), host
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

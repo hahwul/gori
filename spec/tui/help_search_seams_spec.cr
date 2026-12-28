@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
-require "../support/memory_backend"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -24,23 +21,10 @@ include Gori::Tui
 #     first chip?" by whether the index moved), so cancelling on the call rather than on the
 #     change loses a query to a ← that switched nothing.
 
-# The CA is the slow part of standing a Session up and nothing here asserts about it.
-private HELP_SEARCH_CA = File.tempname("gori-help-search-ca")
-Spec.after_suite { FileUtils.rm_rf(HELP_SEARCH_CA) }
-
 private def with_help_controller(&)
-  root = File.tempname("gori-help-search")
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("helpsearch")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(HELP_SEARCH_CA), Gori::Verbs.registry, project)
+  TuiContract.with_session("helpsearch") do |session|
     host = FakeHost.new(session)
     yield Gori::Tui::HelpController.new(host), host
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "file_utils"
-require "../support/memory_backend"
-require "../support/fake_host"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -17,23 +14,9 @@ include Gori::Tui
 # what puts the remediation text on the clipboard through `y` and the space menu's Copy. It
 # takes no edit at all; `ReadPane` has no edit path, which is the point rather than a limit.
 
-private PROBE_DESC_CA = File.tempname("gori-probe-desc-ca")
-Spec.after_suite { FileUtils.rm_rf(PROBE_DESC_CA) }
-
 private def with_session(&)
-  root = File.tempname("gori-probe-desc")
-  Dir.mkdir_p(root)
-  begin
-    project = Gori::ProjectRegistry.new(root).temp("probedesc")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(PROBE_DESC_CA), Gori::Verbs.registry, project)
-    begin
-      yield FakeHost.new(session), session
-    ensure
-      session.close
-    end
-  ensure
-    FileUtils.rm_rf(root) if Dir.exists?(root)
+  TuiContract.with_session("probedesc") do |session|
+    yield FakeHost.new(session), session
   end
 end
 

@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "file_utils"
-require "../support/memory_backend"
-require "../support/fake_host"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -18,23 +15,9 @@ include Gori::Tui
 # The click branch also never took focus: with the tab bar focused, a click into the detail
 # placed the notes caret and then sent the typing to the tab bar.
 
-private ISSUE_MOUSE_CA = File.tempname("gori-issue-mouse-ca")
-Spec.after_suite { FileUtils.rm_rf(ISSUE_MOUSE_CA) }
-
 private def with_session(&)
-  root = File.tempname("gori-issue-mouse")
-  Dir.mkdir_p(root)
-  begin
-    project = Gori::ProjectRegistry.new(root).temp("issuemouse")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(ISSUE_MOUSE_CA), Gori::Verbs.registry, project)
-    begin
-      yield FakeHost.new(session), session
-    ensure
-      session.close
-    end
-  ensure
-    FileUtils.rm_rf(root) if Dir.exists?(root)
+  TuiContract.with_session("issuemouse") do |session|
+    yield FakeHost.new(session), session
   end
 end
 

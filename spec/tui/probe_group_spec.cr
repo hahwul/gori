@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 
 # src/gori/tui/probe_group.cr — Probe's Group by rows. By check: a code on 2+ hosts folds into
 # one row, a code on one host stays the row it always was. By site: every host folds.
@@ -39,21 +36,10 @@ private def render_probe(view, width : Int32, height : Int32 = 20) : Array(Strin
   (0...height).map { |y| b.row(y) }
 end
 
-private PROBE_GROUP_CA = File.tempname("gori-probe-group-ca")
-Spec.after_suite { FileUtils.rm_rf(PROBE_GROUP_CA) }
-
 private def with_probe_group_controller(&)
-  root = File.tempname("gori-probe-group")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("probegroup")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(PROBE_GROUP_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("probegroup") do |session|
     host = FakeHost.new(session, :probe)
     yield Gori::Tui::ProbeController.new(host), host, session.store
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

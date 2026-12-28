@@ -347,8 +347,11 @@ module H2FlowRig
       @servers = [origin_srv, front]
       origin_port = origin_srv.local_address.port
       sink = @sink
+      # As in stream_pair, send small frames promptly on both loopback hops.
+      # A delayed ACK per hop adds up over 1,024 sequential streams.
       spawn do
         next unless conn = origin_srv.accept?
+        conn.tcp_nodelay = true
         conn.read_timeout = 15.seconds
         peer = Peer.new(conn, true, origin_window, lag)
         peer.on_complete = ->(stream : UInt32) do
@@ -364,10 +367,13 @@ module H2FlowRig
       end
       spawn do
         next unless conn = front.accept?
+        conn.tcp_nodelay = true
         upstream = TCPSocket.new("127.0.0.1", origin_port)
+        upstream.tcp_nodelay = true
         Gori::Proxy::H2::Relay.run(conn, upstream, host, origin_port, sink, rewriter: rules, interceptor: ic, extractor: extractor)
       end
       socket = TCPSocket.new("127.0.0.1", front.local_address.port)
+      socket.tcp_nodelay = true
       socket.read_timeout = 15.seconds
       @client = Peer.new(socket, false, client_window)
       @client.start

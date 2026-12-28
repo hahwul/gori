@@ -1,23 +1,10 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
-private EXIT_SAVE_CA = File.tempname("gori-exit-save-ca")
-Spec.after_suite { FileUtils.rm_rf(EXIT_SAVE_CA) }
-
 private def with_exit_save_host(&)
-  root = File.tempname("gori-exit-save")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("exit-save")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(EXIT_SAVE_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("exit-save") do |session|
     yield FakeHost.new(session)
-  ensure
-    session.close
-    FileUtils.rm_rf(root)
   end
 end
 

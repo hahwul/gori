@@ -1,6 +1,4 @@
-require "../spec_helper"
-require "../support/memory_backend"
-require "../support/fake_host"
+require "../support/tui_contract"
 require "../support/jose_keys"
 require "file_utils"
 
@@ -16,20 +14,10 @@ end
 
 private alias Key = Termisu::Input::Key
 
-private CARD_CA = File.tempname("gori-jwt-card-ca")
-
 private def with_jwt_tab(&)
-  root = File.tempname("gori-jwt-card")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("jwtcard")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(CARD_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("jwtcard") do |session, root|
     host = FakeHost.new(session, :jwt)
     yield JwtController.new(host), host, root
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 
