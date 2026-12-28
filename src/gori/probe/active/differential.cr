@@ -81,6 +81,18 @@ module Gori
             exact && like.same_shape?(page) && !unlike.same_shape?(page)
           end
 
+          # The same by the measures that these baselines allow.
+          def unlike?(unlike : Page) : Bool
+            return !unlike.same_outcome?(page) if by_outcome?(unlike)
+            !unlike.near?(page) || (exact && !unlike.same_shape?(page))
+          end
+
+          # Whether `like` can be the even leg of a pair, whatever the other one says.
+          def like?(like : Page) : Bool
+            return true if like.near?(page) || (exact && like.same_shape?(page))
+            (coarse || !exact) && like.same_outcome?(page)
+          end
+
           # Whether the `unlike` legs of two of a candidate's pairs are one page, by the measure that
           # told them from this one. A query that finds nothing finds it twice; two draws from a
           # page's own random block differ.

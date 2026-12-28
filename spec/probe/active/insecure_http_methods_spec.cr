@@ -118,6 +118,22 @@ describe Gori::Probe::Active::InsecureHttpMethods do
     end
   end
 
+  it "asks once for the paths of one directory that were not found" do
+    with_store do |store|
+      key = ->(target : String, status : Int32, method : String) {
+        flow = probe_capture_flow(store, "HTTP/1.1 #{status} X\r\n\r\n", target: target, status: status, method: method, content_type: nil)
+        probe.dedup_key(flow).should eq(probe.plan(flow).not_nil!.dedup_key)
+        probe.dedup_key(flow)
+      }
+      key.call("/admin/backup", 404, "GET").should eq(key.call("/admin/old.zip", 404, "GET"))
+      key.call("/admin/backup", 404, "GET").should_not eq(key.call("/api/backup", 404, "GET"))
+      key.call("/admin/backup", 404, "GET").should_not eq(key.call("/admin/users", 200, "GET"))
+      key.call("/admin/a", 200, "GET").should_not eq(key.call("/admin/b", 200, "GET"))
+      # A record that is not there says that the route is.
+      key.call("/api/items/a", 404, "PUT").should_not eq(key.call("/api/items/b", 404, "GET"))
+    end
+  end
+
   it "asks once for the static files of one directory" do
     with_store do |store|
       key = ->(target : String, type : String) {

@@ -117,4 +117,93 @@ describe A::OpenRedirect do
       rule.plan(go_flow(store, "/login?next=/&to=/", "/")).not_nil!.params.map(&.name).should eq(["next"])
     end
   end
+
+  # "You are being redirected" pages, which answer 200.
+  it "follows a page that refreshes to the parameter, by a header or a meta element" do
+    with_store do |store|
+      html = "Content-Type: text/html\r\n"
+      to = "https://app.example.com/cb"
+      pages = {
+        "header"          => ->(v : String) { {"200 OK", "Refresh: 0; url=#{v}\r\n", "moved"} },
+        "header, no url=" => ->(v : String) { {"200 OK", "Refresh: 1;#{v}\r\n", "moved"} },
+        "meta"            => ->(v : String) { {"200 OK", html, %(<head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=#{HTML.escape(v)}"></head>)} },
+        "meta, quoted"    => ->(v : String) { {"200 OK", html, %(<META content='.5; URL="#{v}"' HTTP-EQUIV=Refresh />)} },
+        "beside a script" => ->(v : String) { {"200 OK", html, %(<script>go()</script><noscript><meta http-equiv="refresh" content="0;url=#{HTML.escape(v)}"></noscript>)} },
+      }
+      pages.each do |label, page|
+        status, headers, body = page.call(to)
+        flow = probe_capture_flow(store, "HTTP/1.1 #{status}\r\n#{headers}\r\n", target: "/out?lang=en&next=#{to}", body: body)
+        rule = A::OpenRedirect.new
+        rule.dedup_key(flow).should eq(rule.plan(flow).not_nil!.dedup_key), label
+        answer = ->(allowed : Bool) {
+          ProbeSimOrigin.new(->(req : String) {
+            value = URI::Params.parse(req.lines.first.split(' ')[1].partition('?')[2])["next"]
+            page.call(allowed || value.starts_with?("https://app.example.com/") ? value : "/")
+          })
+        }
+        dets = probe_run_only("open_redirect", flow, answer.call(true))
+        dets.map { |d| {d.title, d.severity} }.should eq([{"Open redirect (parameter controls the page's refresh)", Gori::Store::Severity::High}]), label
+        probe_run_only("open_redirect", flow, answer.call(false)).should be_empty, label
+      end
+    end
+  end
+
+  it "takes no other mention of the address for a refresh" do
+    with_store do |store|
+      to = "https://app.example.com/cb"
+      {
+        {"text/html", %(<p>You are leaving us.</p><a href="#{to}">Go on</a>)},
+        {"text/html", %(<meta name="refresh" content="0;url=#{to}">)},
+        {"text/html", %(<meta property="og:url" content="#{to}"><meta http-equiv="refresh" content="300">)},
+        {"text/html", %(<!-- <meta http-equiv="refresh" content="0;url=#{to}"> -->)},
+        {"text/html", %(<script>var t = '<meta http-equiv="refresh" content="0;url=#{to}">'</script>)},
+        {"text/html", %(<template><p>x</p><meta http-equiv="refresh" content="0;url=#{to}"></template>)},
+        {"text/html", %(<textarea><meta http-equiv="refresh" content="0;url=#{to}"></textarea>)},
+        {"text/html", %(<xmp><meta http-equiv="refresh" content="0;url=#{to}"></xmp>)},
+        {"text/html", %(<iframe src="/ad"><meta http-equiv="refresh" content="0;url=#{to}"></iframe>)},
+        {"text/html", %(<pre>&lt;meta http-equiv="refresh" content="0;url=#{to}"&gt;</pre>)},
+        {"application/json", %({"html":"<meta http-equiv='refresh' content='0;url=#{to}'>"})},
+      }.each do |type, body|
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", target: "/out?next=#{to}", body: body, content_type: type)
+        A::OpenRedirect.new.plan(flow).should be_nil, body
+      end
+    end
+  end
+
+  it "rates a page that leaves time to read it as Low" do
+    with_store do |store|
+      flow = go_flow(store, "/out?next=https://acme.test/x", "https://acme.test/x")
+      notice = ProbeSimOrigin.new(->(req : String) {
+        value = URI::Params.parse(req.lines.first.split(' ')[1].partition('?')[2])["next"]
+        {"200 OK", "Content-Type: text/html\r\n", %(<p>You are leaving us.</p><meta http-equiv="refresh" content="15;url=#{value}">)}
+      })
+      det = probe_run_only("open_redirect", flow, notice).first
+      det.severity.should eq(Gori::Store::Severity::Low)
+      det.evidence.not_nil!.should contain("after 15 s")
+    end
+  end
+
+  # `/search?q=` in EUC-KR, which is no UTF-8.
+  it "reads a query and a page of any bytes" do
+    with_store do |store|
+      raw = String.new(Bytes[0xB0, 0xA1])
+      { {"/search?q=#{raw}&next=https://a.example/x", nil}, {"/go?next=/caf%E9", "/caf%E9"} }.each do |target, location|
+        flow = location ? go_flow(store, target, location) : probe_capture_flow(store,
+          "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", target: target, body: %(#{raw}<meta http-equiv="refresh" content="0;url=https://a.example/x">))
+        A::OpenRedirect.new.plan(flow).not_nil!.params.map(&.name).should eq(["next"]), target
+      end
+    end
+  end
+
+  # The gate reads every page with a query while the proxy waits.
+  it "reads a page made to hold it up in no time" do
+    with_store do |store|
+      gap = " " * 32_000
+      [%(<meta http-equiv=#{gap}>), %(<meta http-equiv="#{gap}), "<meta#{gap}>", "<meta " * 6000, "<!--" * 8000, "<script" * 5000,
+       "<meta http-equiv=refresh#{" content='" * 3000}>", %(<meta http-equiv=refresh content="0#{gap}">), %(<meta http-equiv=refresh content="#{"1" * 30_000}">), "<meta#{" http-equiv=" * 2500}>"].each do |body|
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", target: "/p?next=a.b", body: "refresh#{body}")
+        Time.measure { A::OpenRedirect.new.dedup_key(flow).should be_nil }.should be < 100.milliseconds, body[0, 30]
+      end
+    end
+  end
 end

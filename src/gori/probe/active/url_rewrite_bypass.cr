@@ -1,5 +1,7 @@
 require "./types"
+require "./breaker"
 require "./differential"
+require "./evidence"
 require "../../miner/inject"
 require "../../fuzz/content_length"
 require "../../proxy/codec/http1"
@@ -37,17 +39,50 @@ module Gori
       # The gated page often shares the site's layout with the root, so a root that repeats itself
       # exactly is compared by its shape, and only one that does not by the coarser SimHash.
       #
+      # On most sites the probe gets the root every time, for every refused path of a scan. So the root
+      # that a control saw is kept, and a probe that got that very page needs no control of its own.
+      # That can only clear a probe: against any other page a fresh control is asked.
+      #
       # Still Medium/"possible". Gated to body-comparable methods (GET by default,
       # HEAD out; Options#allow_unsafe widens).
       class UrlRewriteBypass < Rule
         def info : RuleInfo
           RuleInfo.new("url_rewrite_bypass", "Access-control bypass (URL-rewrite headers)",
-            "For a path that answered 401/403/404, requests / with X-Original-URL/X-Rewrite-URL naming it and flags a served 2xx.",
+            "For a path that answered 401/403/404, requests / with X-Original-URL/X-Rewrite-URL naming it and flags a served 2xx that is not the plain root.",
             Category::ACTIVE)
         end
 
         def requests_per_flow : Range(Int32, Int32)
           1..8 # probe, a control once it was served, a second one (root-stability check), then two rounds more
+        end
+
+        # The page of each origin's plain root, as the last control that was sent got it. One per user: what
+        # one of them gets at the root can be the very page that is kept from another.
+        ROOTS     = {} of {String, UInt64} => Differential::Page
+        ROOTS_MAX = 200
+
+        # The first control, where the probe got the root as it is known (`stop_after?` ends there).
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          return false unless results.size == 1
+          ROOTS[root_key(detail)]?.try(&.same_shape?(page(plan, results.first))) || false
+        end
+
+        private def root_key(detail : Store::FlowDetail) : {String, UInt64}
+          lines = String.new(detail.request_head).scrub.lines.skip(1)
+          {Breaker.origin(detail.row), lines.reject { |line| NO_IDENTITY.matches?(line) }.hash}
+        end
+
+        # The headers by which no server tells its sites or its users apart. Any other may be one that it
+        # does (`X-Forwarded-User`), and one too many costs a control, not a finding.
+        NO_IDENTITY = /\A(?:user-agent|accept(?:-[\w-]+)?|referer|if-[\w-]+|sec-(?:ch|fetch|gpc|purpose)[\w-]*|content-[\w-]+|connection|cache-control|pragma|priority|upgrade-insecure-requests|dnt|te|range)\s*:/i
+
+        private def remember_root(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Nil
+          control = results[1]? || return
+          return unless served?(control)
+          key = root_key(detail)
+          ROOTS.delete(key)
+          ROOTS[key] = page(plan, control)
+          ROOTS.shift if ROOTS.size > ROOTS_MAX
         end
 
         # Stops at a probe that was not served, or one that matches the plain root: `detections_all`
@@ -77,6 +112,7 @@ module Gori
 
         # results = [probe, control, control, probe, control, control, probe, control].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          remember_root(plan, results, detail)
           return [] of Detection unless results.size == 8 && rewritten?(plan, results)
           ps = probe_status(results.first)
           [Detection.new("url_rewrite_bypass", Category::ACTIVE, detail.row.host, detail.row.url,

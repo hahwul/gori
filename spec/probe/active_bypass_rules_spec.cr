@@ -165,6 +165,7 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
         text.scan("\r\n#{name}: 127.0.0.1").size.should eq(1), "expected exactly one #{name}"
       end
       text.should_not contain("9.9.9.9") # the browser's original X-Forwarded-For was replaced
+      text.scan("\r\nForwarded: for=127.0.0.1\r\n").size.should eq(1)
     end
   end
 
@@ -1399,6 +1400,71 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       ok = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/admin")
       probe.dedup_key(ok).should be_nil
       probe.plan(ok).should be_nil
+    end
+  end
+
+  # Every refused path of a site gets the same root, which one control is enough for.
+  it "knows the root of an origin from the control before" do
+    with_store do |store|
+      Gori::Probe::Active::UrlRewriteBypass::ROOTS.clear
+      flow = ->(target : String, host : String) { probe_capture_flow(store, "HTTP/1.1 403 F\r\n\r\n", target: target, status: 403, host: host) }
+      home = "<h1>Home</h1><p>Welcome to the shop.</p>"
+      sent = ->(target : String, host : String, body : String -> String) {
+        origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "", body.call(req)} })
+        {probe_run_only("url_rewrite_bypass", flow.call(target, host), origin).size, origin.wire.size}
+      }
+      ignored = ->(_req : String) { home }
+      sent.call("/admin", "acme.test", ignored).should eq({0, 2})
+      sent.call("/users", "acme.test", ignored).should eq({0, 1})
+      sent.call("/users", "other.test", ignored).should eq({0, 2})
+      # A page that is not that root is held against fresh ones.
+      routes = ->(req : String) { req.includes?("X-Original-URL") ? "<h1>Users</h1><p>alice, bob</p>" : home }
+      sent.call("/panel", "acme.test", routes).should eq({1, 8})
+      # And a root that has changed since is learned anew.
+      changed = ->(_req : String) { "<h1>Closed</h1><p>Back on Monday, thank you for your patience.</p>" }
+      sent.call("/a", "acme.test", changed).should eq({0, 2})
+      sent.call("/b", "acme.test", changed).should eq({0, 1})
+    end
+  end
+
+  # The admin's root is the dashboard, which is what the header opens to everyone else.
+  it "does not take the root of one user for that of another" do
+    with_store do |store|
+      Gori::Probe::Active::UrlRewriteBypass::ROOTS.clear
+      dashboard, landing = "<h1>Dashboard</h1><p>14 users, 3 alerts</p>", "<h1>Welcome</h1><p>Please sign in.</p>"
+      origin = ProbeSimOrigin.new(->(req : String) {
+        {"200 OK", "", req.includes?("sid=admin") || req.includes?("X-Original-URL: /dashboard") ? dashboard : landing}
+      })
+      admin = probe_capture_flow(store, "HTTP/1.1 404 N\r\n\r\n", target: "/old", status: 404, req_headers: "Cookie: sid=admin\r\n")
+      probe_run_only("url_rewrite_bypass", admin, origin).should be_empty
+      anonymous = probe_capture_flow(store, "HTTP/1.1 401 U\r\n\r\n", target: "/dashboard", status: 401)
+      probe_run_only("url_rewrite_bypass", anonymous, origin).size.should eq(1)
+    end
+  end
+
+  # A gateway names the user in a header of its own.
+  it "tells users apart by any header that may name one" do
+    with_store do |store|
+      dashboard, landing = "<h1>Dashboard</h1><p>14 users, 3 alerts</p>", "<h1>Welcome</h1><p>Please sign in.</p>"
+      origin = ProbeSimOrigin.new(->(req : String) {
+        {"200 OK", "", req.includes?(": admin") || req.includes?("X-Original-URL: /dashboard") ? dashboard : landing}
+      })
+      {"X-Forwarded-User", "X-User", "Remote-User", "X-Account-Id", "X-Tenant", "X-Forwarded-Email"}.each do |name|
+        Gori::Probe::Active::UrlRewriteBypass::ROOTS.clear
+        admin = probe_capture_flow(store, "HTTP/1.1 404 N\r\n\r\n", target: "/old", status: 404, req_headers: "#{name}: admin\r\n")
+        probe_run_only("url_rewrite_bypass", admin, origin).should be_empty, name
+        bob = probe_capture_flow(store, "HTTP/1.1 403 F\r\n\r\n", target: "/dashboard", status: 403, req_headers: "#{name}: bob\r\n")
+        probe_run_only("url_rewrite_bypass", bob, origin).size.should eq(1), name
+      end
+      # The browser's own headers change from page to page.
+      Gori::Probe::Active::UrlRewriteBypass::ROOTS.clear
+      plain = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", landing} })
+      {"/a", "/b"}.each do |path|
+        flow = probe_capture_flow(store, "HTTP/1.1 403 F\r\n\r\n", target: path, status: 403,
+          req_headers: "Referer: https://acme.test#{path}\r\nSec-Fetch-Dest: #{path.lchop}\r\nAccept: text#{path}\r\n")
+        probe_run_only("url_rewrite_bypass", flow, plain).should be_empty
+      end
+      plain.wire.size.should eq(3)
     end
   end
 

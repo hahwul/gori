@@ -1,3 +1,4 @@
+require "html"
 require "uri"
 require "./types"
 require "./look_alike"
@@ -5,7 +6,11 @@ require "./ssrf_oast"
 require "../../miner/inject"
 require "../../fuzz/content_length"
 require "../../proxy/codec/http1"
+require "../../ascii_bytes"
+require "../../media_type"
 require "../../url"
+require "../../utf8"
+require "../../proxy/codec/content_decode"
 
 module Gori
   module Probe
@@ -29,6 +34,11 @@ module Gori
       # front of the value, and `LookAlike`'s host where one was compared by how it starts, ends or what it
       # contains. A parameter that holds a bare host name (`to=example.com`) gets the probe
       # host bare, behind the allowed one, and after its `@`. 1..4 requests per flow.
+      #
+      # A page can send the browser on as well, by a `Refresh` header or `<meta http-equiv="refresh">`,
+      # which is what a "you are being redirected" page has. `destination` reads all three. One that
+      # leaves time to read the page is Low (`NOTICE`). A script that sets `location` is not read (a
+      # known miss).
       #
       # Low-FP by construction:
       #   * gated to a parameter whose value already accounts for the captured redirect target — a
@@ -73,7 +83,7 @@ module Gori
 
         def info : RuleInfo
           RuleInfo.new("open_redirect", "Open redirect",
-            "Replaces a redirect parameter with an external host (absolute, scheme-relative, then a look-alike) and flags a Location that follows it.",
+            "Replaces a redirect parameter with an external host (absolute, scheme-relative, then a look-alike) and flags a Location or a page refresh that follows it.",
             Category::ACTIVE)
         end
 
@@ -122,7 +132,7 @@ module Gori
           value.downcase if BARE_HOST_NAME.matches?(value)
         end
 
-        BARE_HOST_NAME = /\A(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}\z/i
+        BARE_HOST_NAME = Utf8.tolerant(/\A(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}\z/i)
 
         # The third leg's value: a host that looks like the captured absolute URL's (`alike`), else
         # ours behind `/\`.
@@ -167,27 +177,82 @@ module Gori
           param = plan.params.first? || return [] of Detection
           name = param.name
           label = LEGS[param.location]?.try(&.[leg]?)
+          delay = target(results[leg]).try(&.delay)
+          notice = delay && delay >= NOTICE
           [Detection.new("open_redirect", Category::ACTIVE, detail.row.host, detail.row.url,
-            "Open redirect (parameter controls Location)", Store::Severity::High,
-            "param `#{name}` redirected to #{redirects_to(plan, results[leg], detail.row.scheme)}#{label}"[0, 120], detail.row.id, leg: leg)]
+            "Open redirect (parameter controls #{delay ? "the page's refresh" : "Location"})",
+            notice ? Store::Severity::Low : Store::Severity::High,
+            "param `#{name}` redirected to #{redirects_to(plan, results[leg], detail.row.scheme)}#{label}#{" after #{delay} s" if notice}"[0, 120], detail.row.id, leg: leg)]
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
         end
 
+        private def target(result : Repeater::Result) : Destination?
+          destination(probe_status(result), result.head, result.body)
+        end
+
         # The host of OURS that a 3xx has as its `Location`'s own authority, as a browser resolves it.
         private def redirects_to(plan : Plan, result : Repeater::Result, page_scheme : String) : String?
           return nil unless result.ok?
-          resp = Proxy::Codec::Http1.parse_response_head(result.head)
-          return nil unless REDIRECT_STATUSES.includes?(resp.status)
-          loc = resp.headers.get?("Location") || return nil
-          to = Url.redirect_target(loc, page_scheme) || return nil
+          to = target(result).try { |found| Url.redirect_target(found.url, page_scheme) } || return nil
           return nil unless to[0].in?("http", "https")
           to[1] if to[1] == PROBE_HOST || to[1] == plan.params.first?.try(&.canary) || to[1].ends_with?(".#{PROBE_HOST}")
         rescue
           nil
         end
+
+        # Where an answer sends the browser, and after how many seconds when it is a page that does.
+        private record Destination, url : String, delay : Int32? = nil
+
+        # The `Location` of a 3xx, or the refresh of a page.
+        private def destination(status : Int32, head : Bytes, body : Bytes?) : Destination?
+          headers = Proxy::Codec::Http1.parse_response_head(head).headers
+          return headers.get?("Location").try { |url| Destination.new(url) } if REDIRECT_STATUSES.includes?(status)
+          return nil unless (200..299).includes?(status)
+          if refresh = headers.get?("Refresh")
+            return refresh(refresh)
+          end
+          return nil unless body && Gori::MediaType.essence(headers.get?("Content-Type")).in?(HTML_TYPES)
+          page = Proxy::Codec::ContentDecode.decode(head, body, META_WITHIN)[0] || body
+          page = page[0, {page.size, META_WITHIN}.min]
+          AsciiBytes.contains_ci?(page, REFRESH_NAME) ? meta_refresh(Utf8.text(page)) : nil
+        end
+
+        private def meta_refresh(page : String) : Destination?
+          page.scan(META) do |tag|
+            next unless REFRESH.matches?(tag[0])
+            content = CONTENT.match(tag[0]) || next
+            return refresh(HTML.unescape(content[1]? || content[2]? || content[3]? || ""))
+          end
+          nil
+        end
+
+        ADDRESS = Utf8.tolerant(/[.\/]|%2[EF]/i)
+
+        # How far into a page its refresh is looked for: it belongs in the head.
+        META_WITHIN  = 32 * 1024
+        HTML_TYPES   = {"text/html", "application/xhtml+xml"}
+        REFRESH_NAME = "refresh".to_slice
+        # A `<meta>`, or what can hold the text of one that is no element of the page. Not `<noscript>`: its
+        # refresh stands beside a script that does the same.
+        META    = /<!--.*?(?:-->|\z)|<(script|style|template|textarea|title|xmp|iframe|noframes)\b.*?(?:<\/\1|\z)|<meta\s[^<>]+>/im
+        REFRESH = /\A<meta\s(?:[^<>]*\s)?http-equiv\s*=\s*(?:["']\s*)?refresh["'\s\/>]/i
+        CONTENT = /\scontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i
+
+        # `0; url=/home` or `0;/home`, as HTML's "shared declarative refresh steps" read it. nil for a page
+        # that only loads itself again.
+        private def refresh(value : String) : Destination?
+          m = REFRESH_URL.match(value.scrub) || return nil
+          url = (m[2]? || m[3]? || m[4]?).try(&.strip).presence || return nil
+          Destination.new(url, m[1].to_i? || (m[1].empty? ? 0 : Int32::MAX))
+        end
+
+        REFRESH_URL = /\A\s*(?=[\d.])(\d*+)[\d.]*+(?:\s*[;,]\s*|\s+)(?:url\s*=\s*)?(?:"([^"]*)|'([^']*)|(.+))/im
+
+        # From this many seconds on, the page is one to read: "you are leaving us".
+        NOTICE = 3
 
         # Shared gate for plan + dedup_key. Returns {METHOD, path, query pairs, index of the param
         # whose value's authority == the captured Location's authority, that param's DECODED name,
@@ -198,11 +263,12 @@ module Gori
           return nil if malformed
           method_up = method.upcase
           return nil unless method_allowed?(method_up, opts)
-          return nil unless REDIRECT_STATUSES.includes?(detail.row.status)
+          status = detail.row.status || return nil
           rhead = detail.response_head || return nil
-          loc = Proxy::Codec::Http1.parse_response_head(rhead).headers.get?("Location") || return nil
           path, query = split_target(Active.origin_form(target))
-          return nil if query.empty?
+          # A page is read only where some value could be an address.
+          return nil if query.empty? || (status < 300 && !ADDRESS.matches?(query))
+          loc = destination(status, rhead, detail.response_body).try(&.url) || return nil
           pairs = query.split('&')
           found = first_driving_param(pairs, loc, detail.row.host) || return nil
           {method_up, path, pairs, found[0], found[1], Active.url_authority(loc).try(&.[0])}
@@ -269,7 +335,7 @@ module Gori
         # What tells a path from a word that happens to name one: `tab=home&next=/home` is driven by
         # `next`, and `client=acme.test&next=https://acme.test/cb` likewise. A word or a bare host
         # counts when no other parameter does.
-        PATH_LIKE = /[.\/]/
+        PATH_LIKE = Utf8.tolerant(/[.\/]/)
 
         # The path and query of an absolute `Location` on the request's own host, else nil.
         private def own_path(loc : String, host : String, own_host : String) : String?

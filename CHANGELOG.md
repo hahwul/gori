@@ -10,6 +10,7 @@
 ### Changes
 
 - Probe's passive rules report fewer false findings on static files, consent scripts, analytics ids and refused cookies, and find broken database constraints, exception messages and exposed IIS, Vite and Next.js pages. They use about 28% less memory (#2463)
+- Active Probe rules find template injection in Mako and Smarty, SQL injection between double quotes, traversal behind filters, redirects by page refresh and introspection on `POST`-only GraphQL servers. They no longer report file servers that keep to their root, and refused or missing paths cost fewer requests (#2466)
 
 ## v0.12.0
 

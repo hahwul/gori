@@ -24,7 +24,7 @@ module Gori
       # PATH): TRACE is server-wide, but the OPTIONS Allow list is per-resource — a write surface
       # like /api/upload advertising PUT/DELETE would be missed if only one path per host were
       # probed — so each captured path is checked once, `/users/1` and `/users/2` as one, and so
-      # are the static files of one directory.
+      # are the static files of one directory and the paths in it that were not found.
       class InsecureHttpMethods < Rule
         # A random header the TRACE request carries; a reflecting server echoes it into the body,
         # proving the echo is OURS.
@@ -69,10 +69,17 @@ module Gori
         end
 
         # One file of a kind stands for its directory: the web server that hands `/js/a.js` out allows
-        # on `/js/b.js` what it allows there, and a page load brings dozens.
+        # on `/js/b.js` what it allows there, and a page load brings dozens. So does one path that was not
+        # found, of which a crawl or a word list leaves hundreds: what a server would let a client create
+        # there is a setting of the directory. A route that only takes another method answers a GET with 404
+        # as well, so its `Allow` is missed behind such a path; not where that method was captured.
         private def key_string(detail : Store::FlowDetail, target : String) : String
           path = path_only(Active.origin_form(target))
-          path = "#{path.rpartition('/')[0]}/*.#{StaticAsset.extension(target)}" if static_file?(detail)
+          if detail.row.status == 404 && detail.row.method.in?("GET", "HEAD")
+            path = "#{path.rpartition('/')[0]}/*"
+          elsif static_file?(detail)
+            path = "#{path.rpartition('/')[0]}/*.#{StaticAsset.extension(target)}"
+          end
           "insecure_http_methods|#{detail.row.host}:#{detail.row.port}|#{fold_ids(path)}"
         end
 

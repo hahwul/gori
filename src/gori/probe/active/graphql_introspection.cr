@@ -2,6 +2,7 @@ require "json"
 require "../../raw_json"
 require "../../utf8"
 require "./types"
+require "./evidence"
 require "../../ascii_bytes"
 require "../../miner/inject"
 require "../../fuzz/content_length"
@@ -24,7 +25,8 @@ module Gori
       # (`{__schema{queryType{name}}}`), so the concrete hazard SAFE_METHODS guards against (a real
       # server-side mutation) does not apply. The probe method MIRRORS the captured one — a captured
       # GET graphql endpoint is probed with GET, a captured GraphQL POST with POST — so a POST-only
-      # server (the common production shape) is still covered by the automatic scan. This mirrors the
+      # server (the common production shape) is still covered by the automatic scan. A GET that is
+      # refused, or answered with the explorer page, is followed by the same POST. This mirrors the
       # sanctioned AGGRESSIVE-mode auto-unsafe override: a reasoned, documented exception, not a
       # blanket one.
       #
@@ -68,8 +70,40 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           g = gate(detail, opts) || return nil
           probe_method, path = g
-          request = probe_method == "POST" ? GraphqlIntrospection.post(detail.request_head, path, INTROSPECTION_POST_BODY) : build_get(detail.request_head, path)
-          Plan.new(request, [] of Param, key_string(detail, probe_method, path))
+          post = GraphqlIntrospection.post(detail.request_head, path, INTROSPECTION_POST_BODY)
+          key = key_string(detail, probe_method, path)
+          return Plan.new(post, [] of Param, key) if probe_method == "POST"
+          Plan.new(build_get(detail.request_head, path), [] of Param, key, [post])
+        end
+
+        def requests_per_flow : Range(Int32, Int32)
+          1..2
+        end
+
+        # No POST after a GET that was answered as GraphQL answers, or that was refused for who asked.
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          first = results.first
+          !Evidence.answered?(first) || probe_status(first).in?(401, 403) || graphql_answer?(first)
+        end
+
+        # A `data` or `errors` envelope under a status that speaks of the query, which `405` does not, and
+        # whose text speaks of it too: gqlgen answers a GET that it was not set up for with
+        # `{"errors":[{"message":"transport not supported"}],"data":null}`.
+        private def graphql_answer?(result : Repeater::Result) : Bool
+          return false unless probe_status(result) == 400 || (200..299).includes?(probe_status(result))
+          text = decoded_text(result)
+          ENVELOPE.matches?(text) && ANSWERED.matches?(text)
+        end
+
+        ENVELOPE = Utf8.tolerant(/\A\s*\{\s*"(?:data|errors|extensions)"\s*:/)
+        ANSWERED = Utf8.tolerant(/"data"\s*:\s*\{|__schema|introspect/i)
+
+        def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          results.each_with_index do |result, i|
+            found = detections(plan, result, detail)
+            return found.map(&.copy_with(leg: i)) unless found.empty?
+          end
+          [] of Detection
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
@@ -203,11 +237,13 @@ module Gori
 
         # Content-Length / Content-Type / Transfer-Encoding / Content-Encoding: the framing headers this
         # rule sets or drops itself; keeping a captured one would misframe the fixed probe body, which
-        # is not compressed either. And Accept.
+        # is not compressed either. And Accept, and the handshake of a subscription's WebSocket.
         def self.body_framing_header?(line : String) : Bool
           return false unless c = line.index(':')
           name = line[0...c].strip.downcase
-          name.in?("content-length", "content-type", "transfer-encoding", "content-encoding", "accept")
+          return line.downcase.includes?("upgrade") if name == "connection"
+          name.starts_with?("sec-websocket-") ||
+            name.in?("content-length", "content-type", "transfer-encoding", "content-encoding", "accept", "upgrade")
         end
       end
     end
