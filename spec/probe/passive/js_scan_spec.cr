@@ -128,7 +128,8 @@ describe Gori::Probe::Passive::JsScan do
     # The lexer stopped writing every char into two builders and now only blanks bytes in copies
     # of the source. Pinned to the digest the char-by-char lexer produced over a 1 MiB
     # bundle-sized soup, so the two views are byte-identical to before. The digest has since
-    # moved once, when `lex_interpolation` learned to skip a regex literal.
+    # moved twice, when `lex_interpolation` learned to skip a regex literal and when a string stopped
+    # at the end of its line.
     it "produces the same views as the char-by-char lexer over a 1 MiB script" do
       ascii = ['a', '/', '*', '\'', '"', '`', '$', '{', '}', '\\', '\n', ';', ' ', '=', '(', '+']
       soup = ->(alphabet : Array(Char)) do
@@ -139,7 +140,7 @@ describe Gori::Probe::Passive::JsScan do
       code, kept = JsScan.strip_both(src)
       code.size.should eq(src.size)
       {code, kept}.should eq({JsScan.strip(src), JsScan.strip_comments(src)})
-      Digest::SHA256.hexdigest("#{code}\0#{kept}").should eq("41cdcc276a54ffe4a735eddcd955422c9c6b98bcb70c93e9098770bf2128dbd7")
+      Digest::SHA256.hexdigest("#{code}\0#{kept}").should eq("8ee09c1119cd227af16e7545a5bc140d44ad42a215cc76e0ba5108fc836c4518")
 
       # A multi-byte character reads as any other character that opens nothing.
       wide = soup.call(ascii + ['한'])
@@ -302,5 +303,34 @@ describe Gori::Probe::Passive::JsScan do
       pairs.call(%(new XMLHttpRequest(); window.open("/a/" + location.hash);)).should be_empty
       pairs.call(%(// fetch("/a/" + location.hash)\nlog("fetch(location.hash)");)).should be_empty
     end
+  end
+
+  describe "a quote and a slash that open nothing" do
+    # `<!--` hides a script from browsers that died long ago, with prose behind it.
+    it "ends a string at the end of its line, unless the line goes on" do
+      JsScan.strip("<!-- browsers that don't\nel.innerHTML=location.hash").should contain("el.innerHTML=location.hash")
+      JsScan.strip("a='x\\\ny z';b=1").should eq("a='     ';b=1".sub("     ", "   \n   ").sub("   \n   ", " " * 6))
+      JsScan.strip("a='x\\\r\ny z';b=1").should end_with("';b=1")
+      JsScan.strip("a=`x\ny`;b=1").should end_with("`;b=1")
+    end
+
+    it "reads a regex behind a condition, `else` and `do`, and a division behind a call" do
+      [%q(if(x)/"/.test(y)&&go();el.innerHTML=location.hash),
+       %q(while (next(a, b)) /'/.exec(y);el.innerHTML=location.hash),
+       %q(if(x)go();else/"/.test(y)&&go();el.innerHTML=location.hash)].each do |src|
+        JsScan.source_sink_pairs(JsScan.strip(src)).should eq([{"location.hash", "innerHTML"}]), src
+      end
+      [%q(a=(b+c)/2;d="x";e=f/3), %q(a=f(b)/2;d="x";e=f/3), %q(a=o.if(b)/2;d="x";e=f/3), %q(a=o.do/2;d="x";e=f/3)].each do |src|
+        JsScan.strip(src).should eq(src.sub("x", " ")), src
+      end
+    end
+  end
+
+  # Found from their end, which must give the spans the plain patterns do.
+  it "spans the storage and history sources from where their names start" do
+    code = "a=localStorage.getItem(k);b=window.sessionStorage.getItem (k);c=history.state;d=myhistory.state;e=xlocalStorage.getItem(k);f=history.stated"
+    JsScan.source_spans(code).map { |(spans, label)| {label, spans.map { |(b, e)| code[b...e] }} }.to_h.should eq({
+      "history.state" => ["history.state"], "web storage" => ["localStorage.getItem", "sessionStorage.getItem"],
+    })
   end
 end

@@ -118,13 +118,25 @@ module Gori
         # A message handler written in place, up to its body, over STRIPPED code: `"message"` is seven
         # blanks there. Another event of seven letters has no `data`. The groups are its parameter.
         # Two patterns, each with a literal PCRE skips ahead on.
-        class_getter message_handlers : Array(Regex) do
+        class_getter message_handlers : Array({Regex, Regex?}) do
           function = /[\s(]*(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]+)[^)]{0,500}\)|([\w$]+)\s*(?:\)\s*)?=>)/
-          [Utf8.tolerant(/addEventListener\s*\(\s*["'`] {7}["'`]\s*,#{function}/), Utf8.tolerant(/onmessage\s*=(?!=)#{function}/),
-           Utf8.tolerant(/attachEvent\s*\(\s*["'`] {9}["'`]\s*,#{function}/), Utf8.tolerant(/\bmessageEvent\s*,#{function}/)]
+          [{Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`] {7}["'`]\s*,#{function}/), nil}, {Utf8.tolerant(/onmessage\s*=(?!=)#{function}/), on_message},
+           {Utf8.tolerant(/attachEvent\s*\(\s*["'`] {9}["'`]\s*,#{function}/), old_event}, {Utf8.tolerant(/\bmessageEvent\s*,#{function}/), old_event}]
         end
 
+        # Prefilters for the rarer ways to register a listener, a third of the time of the pattern each:
+        # the words themselves open on letters that every script is full of.
+        class_getter on_message : Regex { Utf8.tolerant(/message(?<=onmessage)\s*=(?!=)/) }
+        class_getter old_event : Regex { Utf8.tolerant(/Event\b(?<=attachEvent|\bmessageEvent)/) }
+
         class_getter data_member : Regex { Utf8.tolerant(/\.data\b/) }
+
+        # Two more that PCRE finds faster from their end, each with where its first name starts: a third of
+        # the time for the same spans.
+        class_getter from_the_end : Hash(String, Regex) do
+          {"history.state" => Utf8.tolerant(/y\.state\b(?<=\bhistory\.state)/),
+           "web storage"   => Utf8.tolerant(/Storage\.getItem\b(?<=\blocalStorage\.getItem|\bsessionStorage\.getItem)/)}
+        end
 
         # SOURCES entries no SOURCE_SCANS group covers, scanned individually. DERIVED, not
         # written out: a hardcoded index list is a silent-failure shape here, because a new
@@ -155,7 +167,7 @@ module Gori
             {/\.insertAdjacentHTML\s*\(/, "insertAdjacentHTML"},
             {/\bdocument\.write(?:ln)?\s*\(/, "document.write"},
             {/\.srcdoc\s*=(?!=)/, "iframe.srcdoc"},
-            {/\beval\s*\(/, "eval"},
+            {/\beval(?:\s*\)|\s*\?\.)?\s*\(/, "eval"}, # and `(0,eval)(…)`
             {/\bnew\s+Function\s*\(/, "Function"},
             {/\bset(?:Timeout|Interval)\s*\(/, TIMER},
             # With the prop's own `:{__html:` / `={{__html:`: a `{` ends a statement here, so without
@@ -205,10 +217,11 @@ module Gori
           end
 
           # The first byte at or after `from` that a string opened by `quote` cannot treat as plain
-          # content: an escape, the closing delimiter, or a template's `$`. The end if none.
+          # content: an escape, the closing delimiter, a template's `$` or the newline that ends any
+          # other. The end if none.
           def string_stop(from : Int32, quote : Char) : Int32
             close = quote.ord.to_u8
-            AsciiBytes.index_any(@bytes, from, close, 0x5C_u8, quote == '`' ? 0x24_u8 : close, close)
+            AsciiBytes.index_any(@bytes, from, close, 0x5C_u8, quote == '`' ? 0x24_u8 : 0x0A_u8, close)
           end
 
           # The index of the last non-space byte in [from, to), or nil.
@@ -454,13 +467,18 @@ module Gori
 
         # Code chars after which a `/` starts a regex literal rather than a division. A `)` or `]`
         # is not here (`(a)/b`, `x[0]/2`), and neither is an identifier other than REGEX_KEYWORDS:
-        # the usual heuristic, wrong on shapes like `if (x) /re/.test(y)`. Nor are `<` and `>`:
+        # the usual heuristic, but for the `)` of an `if (x) /re/.test(y)`. Nor are `<` and `>`:
         # raw JSX's `</div>` and `<b>/path</b>` are far commoner than `a < /re/`. The `>` of a `=>`
         # is one (`e=>/^https?:\/\//.test(e)`).
         REGEX_AFTER = "(,=:[!&|?{};+-*%~^"
 
         # Keywords after which a `/` opens a regex (`return/^a/.test(e)`, minified).
-        REGEX_KEYWORDS = %w[return typeof case delete void in of new throw yield await]
+        REGEX_KEYWORDS = %w[return typeof case delete void in of new throw yield await else do]
+
+        # Behind the `)` of these comes a statement, not a value that could be divided.
+        CONDITION_KEYWORDS = %w[if for while with]
+        # How far back the `(` of one is looked for.
+        CONDITION_WINDOW = 200
 
         # Can a `/` start a regex here? `last` is the index of the last non-space code char (-1
         # at the start of the fragment).
@@ -475,20 +493,51 @@ module Gori
           elsif REGEX_AFTER.includes?(p)
             true
           elsif ident_char?(p)
-            start = last
-            while start > 0 && ident_char?(chars[start - 1])
-              start -= 1
-            end
-            len = last - start + 1
-            REGEX_KEYWORDS.any? do |kw|
-              kw.bytesize == len && (0...len).all? { |k| chars[start + k] == kw.byte_at(k).unsafe_chr }
-            end
+            word_at?(chars, last, REGEX_KEYWORDS)
+          elsif p == ')'
+            condition_end?(chars, last)
           else
             false
           end
         end
 
-        private def self.ident_char?(ch : Char) : Bool
+        # Is the word whose last char is at `last` one of `words`, and no property?
+        private def self.word_at?(chars : ByteChars, last : Int32, words : Array(String)) : Bool
+          start = last
+          while start > 0 && ident_char?(chars[start - 1])
+            start -= 1
+          end
+          len = last - start + 1
+          return false if start > 0 && chars[start - 1] == '.'
+          words.any? do |kw|
+            kw.bytesize == len && (0...len).all? { |k| chars[start + k] == kw.byte_at(k).unsafe_chr }
+          end
+        end
+
+        # Does the `)` at `last` close an `if (…)` or its like? Read off the source, where a bracket in a
+        # string counts too: it is then only taken for the division it was before.
+        private def self.condition_end?(chars : ByteChars, last : Int32) : Bool
+          depth = 0
+          i = last
+          stop = {last - CONDITION_WINDOW, 0}.max
+          while i >= stop
+            case chars[i]
+            when ')' then depth += 1
+            when '('
+              if (depth -= 1) == 0
+                i -= 1
+                while i > stop && chars[i].ascii_whitespace?
+                  i -= 1
+                end
+                return i >= 0 && ident_char?(chars[i]) && word_at?(chars, i, CONDITION_KEYWORDS)
+              end
+            end
+            i -= 1
+          end
+          false
+        end
+
+        def self.ident_char?(ch : Char) : Bool
           ch.ascii_alphanumeric? || ch == '_' || ch == '$'
         end
 
@@ -572,8 +621,13 @@ module Gori
             break if i >= n
             ch = chars[i]
             if ch == '\\' && i + 1 < n
-              out_to.blank_code(i, i + 2) # escaped pair: blanked as two spaces, kept verbatim
-              i += 2
+              stop = escape_end(chars, i, n)
+              out_to.blank_code(i, stop) # escaped pair: blanked as two spaces, kept verbatim
+              i = stop
+            elsif ch == '\n' # never where a template stops
+              # No string goes on over a line: the quote was an apostrophe (`<!-- browsers that don't`),
+              # and what follows is code.
+              break
             elsif quote == '`' && ch == '$' && i + 1 < n && chars[i + 1] == '{'
               i = lex_interpolation(chars, i, n, out_to, depth)
             elsif ch == quote
@@ -585,6 +639,11 @@ module Gori
             end
           end
           i
+        end
+
+        # Just past the `\` at `i` and what it escapes: one character, or a line's end of two.
+        private def self.escape_end(chars : ByteChars, i : Int32, n : Int32) : Int32
+          chars[i + 1] == '\r' && i + 2 < n && chars[i + 2] == '\n' ? i + 3 : i + 2
         end
 
         # Consume a template-literal `${…}` interpolation, tracking brace depth to find the
@@ -741,11 +800,14 @@ module Gori
         # `window.open` is excluded from `.open(` — it is a navigation sink, and SINKS has it.
         class_getter request_sinks : Array({Regex, String, Int32}) do
           ([
-            {/\bfetch\s*\(/, "fetch", 0},
+            {/\bfetch\s*\((?<!\)\.fetch\()/, "fetch", 0}, # not the method of an object made on the spot
             {/(?<!window)\.open\s*\(/, "XMLHttpRequest.open", 1},
             {/\baxios(?:\.(?:get|post|put|patch|delete|request))?\s*\(/, "axios", 0},
             {/(?:\$|\bjQuery)\.(?:ajax|get|post|getJSON)\s*\(/, "jQuery.ajax", 0},
             {/\bnew\s+Request\s*\(/, "Request", 0},
+            # `$("#box").load(url)`, whose answer goes into the page. Any other object's `load` is not behind
+            # a call.
+            {/\.load\s*\((?<=\)\.load\()/, "jQuery.load", 0},
           ] of {Regex, String, Int32}).map { |(re, label, arg)| {Utf8.tolerant(re), label, arg} }
         end
 
@@ -763,6 +825,10 @@ module Gori
           ([
             {/\buseParams\s*+\)?\s*+\(/, "useParams()"}, # `(0,r.useParams)()` in a bundle
             {/\$?\broute\.params\b/, "route.params"},
+            {/\bmatch\.params\b/, "match.params"}, # React Router 4 and 5
+            # Angular's, and AngularJS's.
+            {/\bsnapshot\.(?:params|paramMap|queryParams|queryParamMap)\b/, "route.snapshot"},
+            {/\$(?:route|state)Params\b/, "$routeParams"},
             {/\brouter\.query\b/, "router.query"},
             {/\bsearchParams\.get\s*\(/, "searchParams.get()"},
           ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
@@ -1042,7 +1108,8 @@ module Gori
           buckets[LOCATION_SLOT].sort! # two of the scans fill it
           JsScan.solo_sources.each do |slot|
             re, label = JsScan.sources[slot]
-            next add_named_data(code, buckets[slot]) if label == MESSAGE_DATA
+            next add_named(code, JsScan.message_data_scan, buckets[slot]) if label == MESSAGE_DATA
+            next add_named(code, JsScan.from_the_end[label], buckets[slot]) if JsScan.from_the_end.has_key?(label)
             code.scan(re) { |m| buckets[slot] << {m.byte_begin(0), m.byte_end(0)} }
           end
           JsScan.sources.index { |(_, label)| label == MESSAGE_DATA }.try { |slot| add_message_data(code, buckets[slot]) }
@@ -1053,10 +1120,11 @@ module Gori
           index
         end
 
-        # Each `e.data` by the names of MESSAGE_VARS, as the SOURCES pattern would span it.
-        private def self.add_named_data(code : String, spans : Array({Int32, Int32})) : Nil
+        # Each match of `re`, which opens inside a name, from where that name starts: `e.data` by the names
+        # of MESSAGE_VARS, as the SOURCES pattern would span it.
+        private def self.add_named(code : String, re : Regex, spans : Array({Int32, Int32})) : Nil
           bytes = code.to_slice
-          code.scan(JsScan.message_data_scan) do |m|
+          code.scan(re) do |m|
             start = m.byte_begin(0)
             while start > 0 && (bytes[start - 1].unsafe_chr.ascii_alphanumeric? || bytes[start - 1] == '_'.ord)
               start -= 1
@@ -1073,7 +1141,8 @@ module Gori
           known = spans.size
           bytes = code.to_slice
           handlers = 0
-          JsScan.message_handlers.each do |re|
+          JsScan.message_handlers.each do |(re, gate)|
+            next if gate.try(&.matches?(code)) == false
             code.scan(re) do |m|
               name = m[1]? || m[2]? || next
               next if MESSAGE_VARS.includes?(name) || !window?(receiver_before(bytes, m.byte_begin(0)))

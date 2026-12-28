@@ -357,4 +357,26 @@ describe Gori::Probe::Passive::Secrets do
     Gori::Probe::Passive::Secrets.jwt[0].matches?("eyJ#{"a" * 9}.#{"b" * 10}.#{"c" * 10}").should be_false
     Gori::Probe::Passive::Secrets.jwt[0].matches?("eyJ#{"a" * 10}.#{"b" * 10}.#{"c" * 10}").should be_true
   end
+
+  it "reads a SendGrid key at its own length only" do
+    with_store do |store|
+      hits = ->(value : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "application/json", body: %({"v":"#{value}"}))
+          .select(&.code.==("secret_in_body")).map(&.evidence)
+      }
+      hits.call("SG.#{token(22)}.#{token(43)}").should eq(["SendGrid API key"])
+      hits.call("SG.#{token(18)}.#{token(20)}").should be_empty
+      hits.call("SG.#{token(22)}.#{token(60)}").should be_empty
+    end
+  end
+
+  it "reads the password of a connection string in any of its spellings" do
+    with_store do |store|
+      {"Password", "password", "Pwd", "PWD", "pwd"}.each do |name|
+        body = %({"cs":"Server=db.acme.test;Database=shop;User Id=app;#{name}=t0pS3cr3tV4lue;Encrypt=True"})
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "application/json", body: body)
+          .map(&.code).should contain("secret_in_body"), name
+      end
+    end
+  end
 end

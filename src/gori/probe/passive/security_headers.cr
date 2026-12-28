@@ -44,7 +44,7 @@ module Gori
           return unless resp = ctx.response
           check_hsts(ctx, resp, acc)
           return unless ctx.html? && rendered_document?(resp.status)
-          check_doc_headers(ctx, resp.headers, acc) unless unseen_error?(ctx, resp.status) || no_page?(ctx, resp)
+          check_doc_headers(ctx, resp.headers, acc) unless unseen_page?(ctx, resp.status) || no_page?(ctx, resp)
         end
 
         private def check_hsts(ctx : Context, resp : Proxy::Codec::RawResponse, acc : Array(Detection)) : Nil
@@ -79,17 +79,18 @@ module Gori
         end
 
         # An error page that answers an image, a script or an XHR: the browser says what it wanted it
-        # for, and no one sees the page.
-        private def unseen_error?(ctx : Context, status : Int32) : Bool
-          return false if status < 400
+        # for, and no one sees the page. Nor any page that came back for an image, a script or a font. One
+        # that a script fetched may be a page all the same (PJAX), so there the status decides.
+        private def unseen_page?(ctx : Context, status : Int32) : Bool
           wanted = ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase) || return false
-          !wanted.in?("document", "iframe", "frame", "embed", "object")
+          return true if wanted.in?("image", "script", "style", "font")
+          status >= 400 && !wanted.in?("document", "iframe", "frame", "embed", "object")
         end
 
         # Labelled HTML by a framework's default, with no page in it: the answer to a preflight
-        # (Flask and Express send `text/html`), or an empty beacon answer from PHP.
+        # (Flask and Express send `text/html`), or an empty beacon answer from PHP. Nor is a download one.
         private def no_page?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          return true if ctx.req.method == "OPTIONS"
+          return true if ctx.req.method == "OPTIONS" || MimeConfusion.download?(resp)
           return false if ctx.req.method == "HEAD"
           if length = resp.headers.get?("Content-Length")
             return length.strip == "0"
@@ -198,13 +199,27 @@ module Gori
           byte == 0x20_u8 || byte == 0x09_u8
         end
 
+        # What `assess_csp` says of a page's policies: what they leave a script, whether one sets `base-uri`,
+        # whether one lists scripts, and whether framing is limited.
+        private alias Assessed = {ScriptCapability, Bool, Bool, Bool?}
+
+        # The header's policies, and with them the page's own where the header's leave something to find:
+        # the browser enforces both.
+        private def with_own_csp(ctx : Context, csps : Array(String)) : {Array(String), Assessed}
+          assessed = assess_csp(csps)
+          weak_script, base_uri, resource_sources, _ = assessed
+          return {csps, assessed} if weak_script.none? && (base_uri || !resource_sources)
+          own = meta_csps(ctx)
+          own.empty? ? {csps, assessed} : {csps, assess_csp(csps + own)}
+        end
+
         private def check_doc_headers(ctx : Context, h, acc : Array(Detection)) : Nil
           # A field can carry several comma-separated policies. The browser enforces each one
           # independently, just as it does when an intermediary leaves them as separate fields.
           csps = h.get_all("Content-Security-Policy")
-          csps = meta_csps(ctx) if csps.empty?
+          csps, assessed = csps.empty? ? {meta_csps(ctx), nil} : with_own_csp(ctx, csps)
           if first_csp = csps.first?
-            weak_script, base_uri, resource_sources, framed_ok = assess_csp(csps)
+            weak_script, base_uri, resource_sources, framed_ok = assessed || assess_csp(csps)
             unless weak_script.none?
               acc << hdr(ctx, "weak_csp", "Weak Content-Security-Policy", Store::Severity::Low, weak_csp_evidence(first_csp, weak_script))
             end
@@ -297,8 +312,8 @@ module Gori
         # header, which is how a static site on a host that sets no headers ships its policy.
         # CSP3 §3.3 ignores `frame-ancestors`, `report-uri` and `sandbox` in a meta policy, so they
         # are dropped before the policy is judged: it never substitutes for X-Frame-Options.
-        # Asked only when no CSP header exists, so a page with the header pays nothing extra; a
-        # page without either pays one literal-anchored scan of its body text.
+        # Asked only when no CSP header exists or the one that does is weak, so a page with a sound
+        # header pays nothing extra; any other pays one literal-anchored scan of its body text.
         class_getter meta_csp_tag : Regex { Utf8.tolerant(/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["'\s\/>][^>]*>?/i) }
         class_getter meta_content : Regex { /(?<![-\w])content\s*=\s*(?:"([^"]*)"|'([^']*)')/i }
         class_getter body_open : Regex { Utf8.tolerant(/<body[\s>]/i) }
@@ -389,8 +404,8 @@ module Gori
             Store::Severity::Low, evidence)
         end
 
-        # Permissions-Policy: `feature=(allowlist), feature=*, feature=()`. Bare `*` or `(*)`
-        # means every origin may use the feature. Empty `()` / `(self)` etc. are restrictive.
+        # Permissions-Policy: `feature=(allowlist), feature=*, feature=()`. A `*`, alone or anywhere in
+        # the list, means every origin may use the feature. Empty `()` / `(self)` etc. are restrictive.
         private def weak_permissions_modern(policy : String) : Array(String)
           weak = [] of String
           policy.scrub.downcase.split(',').each do |segment|
@@ -398,9 +413,8 @@ module Gori
             next unless parts.size == 2
             feature = parts[0].strip
             next unless RISKY_PERMISSIONS.includes?(feature)
-            allow = parts[1].strip
-            # `*` or `(*)` (optional whitespace inside parens)
-            if allow == "*" || allow.matches?(/\A\(\s*\*\s*\)\z/)
+            allow = parts[1].partition(';')[0].strip # `*;report-to=x`
+            if allow.lchop('(').rchop(')').split.includes?("*")
               weak << feature unless weak.includes?(feature)
             end
           end
@@ -442,8 +456,9 @@ module Gori
         end
 
         # A nonce-source or hash-source in the script context (parse_csp keeps the quotes and
-        # lowercases, so the value's original case is irrelevant to this prefix test).
-        class_getter script_nonce_hash : Regex { /\A'(?:nonce|sha256|sha384|sha512)-/ }
+        # lowercases, so the value's original case is irrelevant to this prefix test). `'nonce-'`, a
+        # template with nothing filled in, is neither, and the browser ignores it.
+        class_getter script_nonce_hash : Regex { /\A'(?:nonce|sha256|sha384|sha512)-[^']/ }
 
         # CSP source-list keywords, matched as WHOLE tokens. These used to be tested with
         # `includes?`, which fires on any source that merely CONTAINS the word: a script-src of
@@ -470,7 +485,7 @@ module Gori
         # permissive path. Fold the capabilities and directive presence as each policy is
         # parsed so a large comma-separated header cannot retain a hash for every policy.
         # The last member is whether frame-ancestors restricts framing: nil when no policy has one.
-        private def assess_csp(fields : Array(String)) : {ScriptCapability, Bool, Bool, Bool?}
+        private def assess_csp(fields : Array(String)) : Assessed
           shared = ScriptCapability::All
           base_uri = resource_sources = false
           framed_ok = nil.as(Bool?)

@@ -227,4 +227,33 @@ describe Gori::Probe::Passive::SharedCache do
       end
     end
   end
+
+  it "knows the session cookies of more frameworks, and no `anonymousId`" do
+    with_store do |store|
+      severity = ->(name : String) {
+        dets(store, "cacheable_set_cookie", resp_headers: "Cache-Control: public, max-age=600\r\nSet-Cookie: #{name}=abc; Path=/\r\n").first?.try(&.severity)
+      }
+      {"_gh_sess", "SESS49960de5880e8c687434170f6476605b", "wordpress_logged_in_ab", ".AspNetCore.Identity", "connect.sid", "SID"}.each do |name|
+        severity.call(name).should eq(Gori::Store::Severity::High), name
+      end
+      severity.call("anonymousId").should eq(Gori::Store::Severity::Medium)
+    end
+  end
+
+  it "passes over a cookie the browser refuses, and an answer Akamai handles" do
+    with_store do |store|
+      cached = "Cache-Control: public, max-age=600\r\n"
+      dets(store, "cacheable_set_cookie", resp_headers: cached + "Set-Cookie: sessionid=abc; Domain=other.test\r\n").should be_empty
+      hit = "Set-Cookie: sessionid=abc; Path=/\r\nX-Cache: TCP_HIT from a1.deploy.akamaitechnologies.com\r\nAge: 812\r\n"
+      dets(store, "cacheable_set_cookie", resp_headers: hit).size.should eq(1)
+      dets(store, "cacheable_set_cookie", resp_headers: hit + "Akamai-GRN: 0.1.2\r\n").should be_empty
+    end
+  end
+
+  it "passes over a host's own Origin, sent to itself" do
+    with_store do |store|
+      headers = "Cache-Control: public, max-age=600\r\nAccess-Control-Allow-Origin: https://api.acme.test\r\n"
+      dets(store, "cors_no_vary_origin", origin: "https://api.acme.test", resp_headers: headers).should be_empty
+    end
+  end
 end

@@ -75,4 +75,17 @@ describe Gori::Probe::Passive::DebugModeExposed do
       end
     end
   end
+
+  it "flags IIS's detailed errors and a development server in front of visitors" do
+    with_store do |store|
+      {
+        "<title>IIS 10.0 Detailed Error - 404.0 - Not Found</title>"                                        => "IIS detailed error page",
+        %(<script type="module" src="/@vite/client"></script>)                                              => "Vite development server",
+        %(<script type="module" src="https://app.test/base/@vite/client"></script>)                         => "Vite development server",
+        %(<script id="__NEXT_DATA__" type="application/json">{"props":{},"buildId":"development"}</script>) => "Next.js development server",
+      }.each { |body, label| debug_pages(store, body).should eq([label]) }
+      {"<title>404 - File or directory not found.</title>", "<p>Load <code>/@vite/client</code> first</p>",
+       %({"buildId":"8f3k2"})}.each { |body| debug_pages(store, body).should be_empty }
+    end
+  end
 end

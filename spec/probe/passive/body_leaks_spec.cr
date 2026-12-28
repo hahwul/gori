@@ -291,17 +291,17 @@ describe Gori::Probe::Passive::BodyLeaks do
   it "reads a driver's message through .NET's JSON escapes, and an ORM's own" do
     with_store do |store|
       {
-        %q({"detail":"Incorrect syntax near \u0027x\u0027."})                                                  => "SQL Server error",
-        %q({"detail":"Invalid column name \u0027x\u0027."})                                                    => "SQL Server error",
-        %q({"detail":"42601: syntax error at or near \u0022x\u0022"})                                          => "PostgreSQL error",
-        %q({"length":110,"name":"error","severity":"ERROR","code":"42703","position":"8"})                     => "PostgreSQL error",
-        %q({"error":"Unknown column 'x' in 'where clause'"})                                                   => "MySQL error",
-        %q({"error":"Mysql2::Error: Unknown column 'x' in 'where clause'"})                                    => "MySQL error",
-        %q({"error":"Access denied for user 'root'@'localhost' (using password: YES)"})                        => "MySQL error",
-        %q({"error":"UNIQUE constraint failed\n(Background on this error at: https://sqlalche.me/e/20/e3q8)"}) => "SQLAlchemy error",
-        %q({"message":"\nInvalid `prisma.user.findUnique()` invocation in\n/app/src/user.ts:12:34"})           => "Prisma error",
-        %q({"html":"<b>Warning</b>:  Undefined variable in <b>/var/www/home.phtml</b> on line <b>12</b>"})     => "PHP error output",
-        %q({"html":"<h4>A PHP Error was encountered</h4>"})                                                    => "PHP error output",
+        %q({"detail":"Incorrect syntax near \u0027x\u0027."})                                              => "SQL Server error",
+        %q({"detail":"Invalid column name \u0027x\u0027."})                                                => "SQL Server error",
+        %q({"detail":"42601: syntax error at or near \u0022x\u0022"})                                      => "PostgreSQL error",
+        %q({"length":110,"name":"error","severity":"ERROR","code":"42703","position":"8"})                 => "PostgreSQL error",
+        %q({"error":"Unknown column 'x' in 'where clause'"})                                               => "MySQL error",
+        %q({"error":"Mysql2::Error: Unknown column 'x' in 'where clause'"})                                => "MySQL error",
+        %q({"error":"Access denied for user 'root'@'localhost' (using password: YES)"})                    => "MySQL error",
+        %q({"error":"bad connection\n(Background on this error at: https://sqlalche.me/e/20/e3q8)"})       => "SQLAlchemy error",
+        %q({"message":"\nInvalid `prisma.user.findUnique()` invocation in\n/app/src/user.ts:12:34"})       => "Prisma error",
+        %q({"html":"<b>Warning</b>:  Undefined variable in <b>/var/www/home.phtml</b> on line <b>12</b>"}) => "PHP error output",
+        %q({"html":"<h4>A PHP Error was encountered</h4>"})                                                => "PHP error output",
       }.each { |body, label| {body, leaks(store, body)}.should eq({body, [label]}) }
       [%q({"message":"Unknown column in the table"}), %q({"severity":"ERROR","code":"E_FOO"}), %q({"doc":"the Prisma Client"}),
        %q({"doc":"Invalid column name"})].each { |body| {body, leaks(store, body)}.should eq({body, [] of String?}) }
@@ -392,6 +392,67 @@ describe Gori::Probe::Passive::BodyLeaks do
       leaks(store, %q({"error":"failed:\nORA-00933: SQL command not properly ended"})).should eq(["Oracle error"])
       leaks(store, "#0 /var/www/app/Kernel.php(120): App\\Kernel->handle()\n#1 /var/www/index.php(9): run()").should_not be_empty
       leaks(store, "see Kernel.php(120) for the list").should be_empty
+    end
+  end
+
+  # What an API sends back for a second sign-up, or for a row that others refer to.
+  it "reads a broken constraint, which names the table and the key" do
+    with_store do |store|
+      {
+        %q({"error":"duplicate key value violates unique constraint \"users_email_key\""})                                        => "PostgreSQL error",
+        %q({"error":"null value in column \"id\" of relation \"t\" violates not-null constraint"})                                => "PostgreSQL error",
+        %q({"error":"Duplicate entry 'a@b.test' for key 'users.email'"})                                                          => "MySQL error",
+        %q({"error":"Duplicate entry \u0027a@b.test\u0027 for key \u0027users.email\u0027"})                                      => "MySQL error",
+        %q({"error":"Cannot delete or update a parent row: a foreign key constraint fails (`shop`.`orders`, CONSTRAINT `fk` …)"}) => "MySQL error",
+        %q({"error":"Violation of UNIQUE KEY constraint 'UQ_Users'. Cannot insert duplicate key in object 'dbo.Users'."})         => "SQL Server error",
+        %q({"error":"The INSERT statement conflicted with the FOREIGN KEY constraint \"FK_Orders\"."})                            => "SQL Server error",
+        %q({"error":"UNIQUE constraint failed: users.email"})                                                                     => "SQLite error",
+        "Invalid `prisma.$queryRaw()` invocation:"                                                                                => "Prisma error",
+        "Invalid `this.db.user.create()` invocation in /srv/app.ts"                                                               => "Prisma error",
+      }.each { |body, label| {body, leaks(store, body, 409)}.should eq({body, [label]}) }
+      ["This violates our unique constraint on names", "Duplicate entry for key accounts", "The constraint failed to load",
+       "Invalid `user` value"].each { |body| {body, leaks(store, body, 409)}.should eq({body, [] of String?}) }
+    end
+  end
+
+  # `err.message` or `str(e)` on its own names a member of the code. The same words fill scripts and
+  # documentation, so only an error answer counts.
+  it "reads the message of a runtime's exception in an error answer" do
+    with_store do |store|
+      {
+        %q({"message":"Cannot invoke \"com.acme.User.getId()\" because \"user\" is null"})                 => "Java exception message",
+        %q({"message":"Cannot read properties of undefined (reading 'id')"})                               => "JavaScript exception message",
+        %q({"message":"Cannot read property 'id' of null"})                                                => "JavaScript exception message",
+        %q({"detail":"'NoneType' object is not subscriptable"})                                            => "Python exception message",
+        %q({"message":"Call to a member function getId() on null"})                                        => "PHP exception message",
+        %q({"message":"Call to undefined method App\\Models\\User::foo()"})                                => "PHP exception message",
+        %q({"message":"undefined method 'name' for nil"})                                                  => "Ruby exception message",
+        %q({"error":"runtime error: invalid memory address or nil pointer dereference"})                   => "Go exception message",
+        %q({"error":"json: cannot unmarshal string into Go struct field User.age of type int"})            => "Go exception message",
+        %q({"error":"Key: 'Login.Email' Error:Field validation for 'Email' failed on the 'required' tag"}) => "Go exception message",
+        %q({"message":"Object reference not set to an instance of an object."})                            => ".NET exception message",
+        %q({"message":"JSON parse error: Cannot deserialize value of type `int` from String \"x\""})       => "Java exception message",
+      }.each do |body, label|
+        {body, leaks(store, body)}.should eq({body, [label]})
+        {body, leaks(store, body, 200)}.should eq({body, [] of String?})
+      end
+    end
+  end
+
+  it "reads .NET's seam between two traces and Drupal's own error line" do
+    with_store do |store|
+      leaks(store, %q({"trace":"--- End of inner exception stack trace ---"})).should eq([".NET stack frame"])
+      drupal = %q(<em class="placeholder">PDOException</em>: x in <em class="placeholder">f()</em> (line <em class="placeholder">12</em> of <em class="placeholder">core/x.php</em>).)
+      leaks(store, drupal, 200).should eq(["PHP error output"])
+    end
+  end
+
+  it "passes over the field of a bug report, and a word that only looks like an Oracle code" do
+    with_store do |store|
+      leaks(store, "Steps:\nStack trace:\n(paste it here)", 200).should be_empty
+      leaks(store, "Stack trace:\n#0 /srv/a.php(3): f()\n", 200).should contain("stack trace")
+      leaks(store, "Order code ORA-10250 (orange)", 200).should be_empty
+      leaks(store, "ORA-00933: SQL command not properly ended", 200).should eq(["Oracle error"])
     end
   end
 end

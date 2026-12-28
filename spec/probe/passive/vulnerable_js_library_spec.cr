@@ -305,4 +305,20 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
       script_hits(store, "/static/app.3f2a.js", far).should eq([JQ])
     end
   end
+
+  it "reads lodash, AngularJS and Bootstrap out of a bundle" do
+    with_store do |store|
+      {
+        %q(Zn.VERSION="4.17.20",lt(["bind","bindKey","curry"],function(n){}))               => "lodash 4.17.20",
+        %q(var Fc={full:"1.5.8",major:1,minor:5,dot:8,codeName:"arbitrary-fallbacks"};)     => "AngularJS 1.5.8",
+        %q(var c=function(b){this.x=b};c.VERSION="3.3.7",c.TRANSITION_DURATION=150,c.p={};) => "Bootstrap 3.3.7",
+      }.each do |code, name|
+        found = script_hits(store, "/js/app.3f2a.js", code)
+        found.size.should eq(1), code
+        found[0].not_nil!.should start_with(name)
+      end
+      script_hits(store, "/js/app.js", %q(Zn.VERSION="4.17.21",lt(["bind","bindKey","curry"],f))).should be_empty
+      script_hits(store, "/js/app.js", %q(c.VERSION="3.3.7",c.DURATION=150;)).should be_empty
+    end
+  end
 end

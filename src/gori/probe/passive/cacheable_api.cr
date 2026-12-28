@@ -44,9 +44,9 @@ module Gori
           parts = ctx.cache_control
           return if CacheControl.directive?(parts, "no-store")
 
-          if reason = cacheable_reason(parts, resp.headers.get?("Expires"), resp.headers.get?("Pragma"))
+          if reason = cacheable_reason(ctx, parts, resp.headers.get?("Expires"), resp.headers.get?("Pragma"))
             emit(ctx, acc, "cacheable_json", "JSON response may be cached (#{reason})", evidence_for(parts, reason),
-              shared_cache?(ctx, resp, parts) ? Store::Severity::Medium : Store::Severity::Low)
+              shared_cache?(ctx, resp, parts) && signed_in?(ctx, resp) ? Store::Severity::Medium : Store::Severity::Low)
           end
         end
 
@@ -59,6 +59,22 @@ module Gori
         private def emit(ctx : Context, acc : Array(Detection), code : String, title : String, evidence : String,
                          severity : Store::Severity = Store::Severity::Medium) : Nil
           acc << Detection.new(code, Category::HEADERS, ctx.host, ctx.url, title, severity, evidence, ctx.fid)
+        end
+
+        # Does what the request or the answer carries look like a login? `geo=KR` and `basketCount=0` are
+        # an app's cookies too, and nearly every one of the answers a CDN keeps for all is asked for with
+        # some such.
+        private def signed_in?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
+          return true if ctx.req.headers.get?("Authorization")
+          return true if resp.headers.get_all("Set-Cookie").any? { |line| CacheableApi.session_cookie?(line.partition(';')[0]) }
+          # Kept under the cookie it came with, the answer is nobody else's (a CDN may not ask, so Low).
+          return false if resp.headers.get_all("Vary").any? { |v| v.split(',').any?(&.strip.compare("cookie", case_insensitive: true).==(0)) }
+          ctx.req.headers.get_all("Cookie").any?(&.split(';').any? { |pair| CacheableApi.session_cookie?(pair) })
+        end
+
+        def self.session_cookie?(pair : String) : Bool
+          name = pair.partition('=')[0].strip
+          SharedCache.session_ish.matches?(Utf8.subject(name)) && !tracking?(name.to_slice)
         end
 
         # Do the headers let a SHARED cache keep the answer and hand it to the next visitor? `private`
@@ -75,9 +91,7 @@ module Gori
 
         # `Expires` later than the answer itself.
         private def lasts?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          expires = http_date(resp.headers.get?("Expires")) || return false
-          sent = http_date(resp.headers.get?("Date")) || Time.unix_ms(ctx.row.created_at // 1000)
-          expires > sent
+          http_date(resp.headers.get?("Expires")).try(&.>(ctx.answered_at)) || false
         end
 
         # nil too for a day that is not in the calendar, on which `HTTP.parse_time` raises.
@@ -118,7 +132,7 @@ module Gori
                             "cookieconsent", "cookieyes-consent", "euconsent-v2", "__stripe_mid", "__stripe_sid",
                             "s_cc", "s_sq", "s_vi", "s_fid", "_scid", "_scid_r", "_sctr", "_pin_unauth",
                             "_rdt_uuid", "li_fat_id", "_mkto_trk", "_vwo_uuid", "_vwo_uuid_v2",
-                            "_shopify_y", "_shopify_s", "__qca", "cto_bundle", "optimizelyenduserid",
+                            "_shopify_y", "_shopify_s", "__qca", "cto_bundle", "optimizelyenduserid", "tealeafakasid",
                             "lang", "language", "locale", "next_locale", "i18next", "i18n_redirected", "theme", "tz", "timezone"}.map(&.to_slice)
         TRACKING_PREFIXES = {"_ga_", "_gat_", "_gac_", "_gcl_", "_dc_gtm_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm",
                              "_pk_id", "_pk_ses", "_ym_", "amp_", "ph_phc_", "sbjs_"}.map(&.to_slice)
@@ -206,11 +220,11 @@ module Gori
         end
 
         # Returns a short human reason when the response is (likely) storeable, else nil.
-        private def cacheable_reason(parts : Array(String), expires : String?, pragma : String?) : String?
+        private def cacheable_reason(ctx : Context, parts : Array(String), expires : String?, pragma : String?) : String?
           if parts.empty?
             # Expires in the past / 0 / -1 plus Pragma: no-cache is the old HTTP/1.0 stack —
             # treat that as not cacheable even without Cache-Control.
-            return nil if expires_disables?(expires) && pragma_no_cache?(pragma)
+            return nil if expires_disables?(ctx, expires) && pragma_no_cache?(pragma)
             return "missing Cache-Control"
           end
           # The header was split once across ALL physical field lines. directive?/int are then
@@ -242,11 +256,11 @@ module Gori
         end
 
         # Expires values that mean "already stale" / do not cache.
-        private def expires_disables?(expires : String?) : Bool
+        private def expires_disables?(ctx : Context, expires : String?) : Bool
           return false unless exp = expires.try(&.strip)
           return true if exp == "0" || exp == "-1"
           # HTTP-date in the past — best-effort parse; on failure don't suppress the issue.
-          http_date(exp).try(&.<=(Time.utc)) || false
+          http_date(exp).try(&.<=(ctx.answered_at)) || false
         end
 
         private def evidence_for(parts : Array(String), reason : String) : String

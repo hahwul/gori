@@ -24,13 +24,15 @@ module Gori
         end
 
         PROTO_ASSIGNMENT = "__proto__ assignment"
+        KEY_ASSIGNMENT   = "__proto__ key assignment"
 
         # The class-inheritance helper Babel and TypeScript put in every bundle: a function that
         # links its two parameters (`function (d, b) { d.__proto__ = b; }`). It sets the prototype of
         # the one object it was given. Read back from each assignment over a bounded window, which
-        # holds the longest of them (Babel 6's `_inherits`).
+        # holds the longest of them (Babel 6's `_inherits`). An obfuscator quotes the key.
         class_getter proto_assignment : Regex { Utf8.tolerant(/\.__proto__\s*=(?!=)\s*([\w$]*)/) }
-        class_getter inherits_helper : Regex { Utf8.tolerant(/\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\)\s*(?:=>|\{)[\s\S]*(?<![\w$.])\1\s*\.__proto__\s*=\s*\2\z/) }
+        class_getter key_assignment : Regex { Utf8.tolerant(/\[\s*["'`]__proto__["'`]\s*\]\s*=(?!=)\s*([\w$]*)/) }
+        class_getter inherits_helper : Regex { Utf8.tolerant(/\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\)\s*(?:=>|\{)[\s\S]*(?<![\w$.])\1\s*(?:\.__proto__|\[\s*["'`]__proto__["'`]\s*\])\s*=\s*\2\z/) }
         HELPER_WINDOW = 800
         # Assignments read before the script is reported as it stands.
         MAX_ASSIGNMENTS = 64
@@ -39,20 +41,28 @@ module Gori
         # Buffer.prototype`), a built-in (`c.__proto__=Uint8Array`), a literal (`t.__proto__ = null`,
         # `t.__proto__={__proto__:u}`), the fallback of `Object.setPrototypeOf`
         # or of `new.target`, and Babel's `_inheritsLoose` written in place
-        # (`(s=c).prototype=…,s.prototype.constructor=s,s.__proto__=u`), or asks whether the browser can
+        # (`(s=c).prototype=…,s.prototype.constructor=s,s.__proto__=u`) or shortened by Terser
+        # (`(t.prototype.constructor=t).__proto__=e`), or asks whether the browser can
         # (Closure's `try{return b.__proto__=a,b.a}`).
         class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.prototype\b(?!\s*[.\[(])|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*__proto__\s*:)/) }
-        class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*[,;]\s*[\w$]+\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
+        class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*(?:[,;]\s*[\w$]+|\))\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
         FALLBACK_WINDOW = 200
         # A link made when there is one to make (`e&&(t.__proto__=e)`, `if(e)t.__proto__=e`), or when a
         # flag says the browser can (Vue's `if(hasProto)value.__proto__=arrayMethods`).
         class_getter guarded_link : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]+)\s*&&\s*\(?\s*[\w$]+\s*\.__proto__\s*=\s*\1\z|\bif\s*\(\s*[\w$]+\s*\)\s*\{?\s*[\w$]+\s*\.__proto__\s*=\s*[\w$]+\z/) }
 
-        # Is every `x.__proto__ =` in `code` one of these?
-        def self.only_links?(code : String) : Bool
+        # What a link stands beside that is made for one object and one prototype: the `prototype` of the
+        # same class (`F.__proto__=C;F.prototype=C.prototype`), the function that does it where
+        # `__proto__` does not (core-js's `o?e.__proto__=r:n(e,r)`), and regenerator's
+        # `e.__proto__=h,s(e,t,"GeneratorFunction")`.
+        class_getter paired_link : Regex { Utf8.tolerant(/\A([\w$]++)\s*\.__proto__\s*=\s*([\w$]++)\s*(?:[;,]\s*\1\.prototype\s*=\s*\2\.prototype\b|(?::|;?\s*else\b)\s*[\w$.]++\(\s*\1\s*,\s*\2\s*\)|,\s*[^;{}]{0,60}["'`]GeneratorFunction["'`])/) }
+        PAIR_WINDOW = 160
+
+        # Is every `x.__proto__ =` (or `x["__proto__"] =`, by `assignment`) in `code` one of these?
+        def self.only_links?(code : String, assignment : Regex = proto_assignment) : Bool
           bytes = code.to_slice
           count = 0
-          code.scan(proto_assignment) do |m|
+          code.scan(assignment) do |m|
             return false if (count += 1) > MAX_ASSIGNMENTS || !links?(bytes, m.byte_begin(0), m.byte_begin(1), m.byte_end(0))
           end
           true
@@ -65,6 +75,11 @@ module Gori
           return true if link_fallback.matches?(Utf8.text(bytes[near, at - near]))
           return false if (bytes[stop]?.try(&.unsafe_chr) || ';').in?('.', '[', '(')
           return true if guarded_link.matches?(Utf8.text(bytes[near, stop - near]))
+          name = at
+          while name > near && (bytes[name - 1].unsafe_chr.ascii_alphanumeric? || bytes[name - 1].in?('_'.ord, '$'.ord))
+            name -= 1
+          end
+          return true if paired_link.matches?(Utf8.text(bytes[name, {PAIR_WINDOW, bytes.size - name}.min]))
           from = {at - HELPER_WINDOW, 0}.max
           inherits_helper.matches?(Utf8.text(bytes[from, stop - from]))
         end
@@ -166,25 +181,30 @@ module Gori
           pos
         end
 
+        # The end of a quoted `__proto__` key.
+        class_getter key_end : Regex { /__proto__["'`]\s*\]/ }
+
         # Assignment into a prototype key, dot or (possibly quoted) bracket form, plus the
-        # deep-merge/assign APIs most commonly behind real CVEs.
-        class_getter sink_patterns : Array({Regex, String}) do
+        # deep-merge/assign APIs most commonly behind real CVEs. The third field is a prefilter for a
+        # pattern that opens on what every script is full of (`[`, `con`).
+        class_getter sink_patterns : Array({Regex, String, Regex?}) do
           ([
-            {/\.__proto__\s*=(?!=)/, PROTO_ASSIGNMENT},
-            {/\[\s*["'`]__proto__["'`]\s*\]\s*=(?!=)/, "__proto__ key assignment"},
+            {/\.__proto__\s*=(?!=)/, PROTO_ASSIGNMENT, nil},
+            {/\[\s*["'`]__proto__["'`]\s*\]\s*=(?!=)/, KEY_ASSIGNMENT, key_end},
             # `o.__proto__[k] = v` writes into the prototype itself. Adding a method is a polyfill, and a
             # name spelled out (`o.__proto__.ready = 1`) is nobody else's to choose.
-            {/\.__proto__\s*\[(?!\s*["'`])(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){1,80}\]\s*=(?!=)(?!\s*(?:async\b\s*)?(?:function\b|\([^()]{0,200}\)\s*=>|[\w$]+\s*=>))/, "write through __proto__"},
-            {/\[\s*["'`]__proto__["'`]\s*\]\s*\[(?!\s*["'`])(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){1,80}\]\s*=(?!=)(?!\s*(?:async\b\s*)?(?:function\b|\([^()]{0,200}\)\s*=>|[\w$]+\s*=>))/, "write through __proto__"},
-            {/\bconstructor\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "constructor.prototype[] write"},
-            {/\bObject\s*\.\s*prototype\s*\[(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "Object.prototype[] write"},
-            {/\$\s*\.\s*extend\s*\(\s*true\b/, "$.extend(true) deep merge"},
+            {/\.__proto__\s*\[(?!\s*["'`])(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){1,80}\]\s*=(?!=)(?!\s*(?:async\b\s*)?(?:function\b|\([^()]{0,200}\)\s*=>|[\w$]+\s*=>))/, "write through __proto__", nil},
+            {/\[\s*["'`]__proto__["'`]\s*\]\s*\[(?!\s*["'`])(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){1,80}\]\s*=(?!=)(?!\s*(?:async\b\s*)?(?:function\b|\([^()]{0,200}\)\s*=>|[\w$]+\s*=>))/, "write through __proto__", key_end},
+            {/\bconstructor\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "constructor.prototype[] write", /prototype\s*\[/},
+            {/\bObject\s*\.\s*prototype\s*\[(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "Object.prototype[] write", nil},
+            {/\$\s*\.\s*extend\s*\(\s*true\b/, "$.extend(true) deep merge", nil},
             # `set` with its path spelled out (`_.set(o, "a.b", v)`) takes no key from outside, and one
             # of two arguments is a Map's or a header list's.
-            # A single argument is another object's `set` or `merge` (`_.set(!0)` of a signal).
-            {/_\.(?<=[^\w$.#]_\.|^_\.|\bwindow\._\.|\bself\._\.|\bglobalThis\._\.)(?:(?:merge|mergeWith|defaultsDeep)\s*\((?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+\)(?!\s*+\())|(?:set|setWith)\s*\((?![^,()"'`]{0,120}+,\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,)(?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+(?:,(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+)?+\)(?!\s*+\()))/, LODASH},
-            {/(?<![\w$.#])_\s+\.\s*(?:merge|mergeWith|defaultsDeep)\s*\(/, LODASH}, # `_` and its chain on lines of their own
-          ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
+            # A single argument is another object's `set` or `merge` (`_.set(!0)` of a signal), and a
+            # name in front that of a header list or a cookie jar (`_.set("User-Agent",v,!1)`).
+            {/_\.(?<=[^\w$.#]_\.|^_\.|\bwindow\._\.|\bself\._\.|\bglobalThis\._\.)(?:(?:merge|mergeWith|defaultsDeep)\s*\((?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+\)(?!\s*+\())|(?:set|setWith)\s*\((?!\s*["'`])(?![^,()"'`]{0,120}+,\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,)(?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+(?:,(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+)?+\)(?!\s*+\()))/, LODASH, nil},
+            {/(?<![\w$.#])_\s+\.\s*(?:merge|mergeWith|defaultsDeep)\s*\(/, LODASH, nil}, # `_` and its chain on lines of their own
+          ] of {Regex, String, Regex?}).map { |(re, label, gate)| {Utf8.tolerant(re), label, gate.try { |g| Utf8.tolerant(g) }} }
         end
 
         # `constructor[prototype]…` / `constructor.prototype…` in a request target, bare, as a nested
@@ -206,10 +226,11 @@ module Gori
           check_request(ctx, acc)
           seen = Set(String).new
           ctx.client_scripts_nocomment.each_with_index do |code, i| # keep string keys, drop comments (no commented-out-code FPs)
-            PrototypePollution.sink_patterns.each do |(re, label)|
-              next if seen.includes?(label) || !re.matches?(code)
+            PrototypePollution.sink_patterns.each do |(re, label, gate)|
+              next if seen.includes?(label) || gate.try(&.matches?(code)) == false || !re.matches?(code)
               next unless JsScan.live_match?(re, code, ctx.client_code[i])
               next if label == PROTO_ASSIGNMENT && PrototypePollution.only_links?(code)
+              next if label == KEY_ASSIGNMENT && PrototypePollution.only_links?(code, PrototypePollution.key_assignment)
               next if label == LODASH && PrototypePollution.own_underscore?(re, code, ctx.client_code[i])
               seen << label
               acc << Detection.new("prototype_pollution", Category::CLIENT, ctx.host, ctx.url,

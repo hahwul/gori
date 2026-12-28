@@ -1,6 +1,8 @@
 require "socket"
 require "./rule"
+require "./cache_control"
 require "../active/look_alike"
+require "../../media_type"
 
 module Gori
   module Probe
@@ -34,18 +36,46 @@ module Gori
             acc << cors(ctx, "cors_wildcard", "Permissive CORS (Access-Control-Allow-Origin: *)",
               Store::Severity::Info, creds ? "with credentials (browser-rejected combination)" : nil)
           elsif acao == "null"
-            return unless readable_data?(ctx, resp)
-            sev = creds ? Store::Severity::High : Store::Severity::Medium
-            acc << cors(ctx, "cors_null_origin", "CORS allows the null origin",
-              sev, creds ? "with credentials" : nil)
-          elsif creds && (origin = ctx.request_origin) && cross_origin?(origin, ctx) &&
+            acc << null_origin(ctx, resp, creds) if readable_data?(ctx, resp)
+          elsif creds && (origin = ctx.request_origin) && Cors.cross_origin?(origin, ctx) &&
                 acao == origin.strip && readable_data?(ctx, resp)
             # The server echoes a CROSS-ORIGIN request Origin AND allows credentials — the classic
             # exploitable reflected-origin CORS misconfiguration. A same-origin echo (the page's
             # own scheme+host+port) is legitimate and suppressed to avoid the common false positive.
-            acc << reflected(ctx, origin)
+            acc << (public_file?(ctx, resp) ? on_a_file(ctx, origin) : reflected(ctx, origin))
           end
         end
+
+        private def null_origin(ctx : Context, resp : Proxy::Codec::RawResponse, creds : Bool) : Detection
+          note = creds ? "with credentials" : nil
+          if public_file?(ctx, resp)
+            return cors(ctx, "cors_null_origin", "CORS allows the null origin on a static file", Store::Severity::Info, note)
+          end
+          cors(ctx, "cors_null_origin", "CORS allows the null origin", creds ? Store::Severity::High : Store::Severity::Medium, note)
+        end
+
+        # A font, a stylesheet or a script that everyone is given holds nothing to read. That the server
+        # says so to any origin is still worth knowing: its API may be set up the same way.
+        private def on_a_file(ctx : Context, origin : String) : Detection
+          cors(ctx, "cors_reflected_origin", "CORS allows a cross-origin Origin with credentials on a static file",
+            Store::Severity::Info, origin.strip[0, 80])
+        end
+
+        class_getter file_type : Regex { /\A(?:font\/|application\/(?:x-)?font|(?:text\/css|application\/wasm|application\/vnd\.ms-fontobject)\z)/ }
+        class_getter media_type : Regex { /\A(?:image|audio|video)\// }
+
+        # Is the body the same for everyone? A font, a stylesheet and a module are by their type. A script,
+        # an image or a recording is when the answer is one a shared cache may keep for a day.
+        private def public_file?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
+          type = Gori::MediaType.essence(ctx.ct_low || "") || return false
+          return true if Cors.file_type.matches?(type)
+          return false unless ctx.js? || Cors.media_type.matches?(type)
+          parts = ctx.cache_control
+          return false unless CacheControl.shared_storeable?(parts)
+          (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age") || 0) >= PUBLIC_FILE_AGE
+        end
+
+        PUBLIC_FILE_AGE = 86_400
 
         # A site's own front end calling its API (`app.acme.com` → `api.acme.com`) gets the same
         # answer from a sound allowlist, so that one is Low. So does a front end on another domain
@@ -66,11 +96,16 @@ module Gori
         end
 
         # The request came from a page of that origin: the browser calls it cross-site and names the
-        # page. An Origin edited by hand leaves a Referer that says otherwise.
+        # page, or the asset host's own stylesheet or script that asked for it. An Origin edited by hand
+        # leaves a Referer that says otherwise.
         private def page_asked?(origin : String, ctx : Context) : Bool
           return false unless ctx.req.headers.get_all("Sec-Fetch-Site") == ["cross-site"]
           referer = ctx.req.headers.get?("Referer").try(&.strip) || return false
-          origin = origin.strip
+          return true if under?(referer, origin.strip)
+          ctx.js? && under?(referer, Url.request_url(ctx.scheme, ctx.host, "/", ctx.row.port).rchop('/'))
+        end
+
+        private def under?(referer : String, origin : String) : Bool
           referer.starts_with?(origin) && (referer.bytesize == origin.bytesize || referer.byte_at(origin.bytesize) === '/')
         end
 
@@ -110,7 +145,7 @@ module Gori
         # CORS same-origin requires all three equal; comparing host alone (the old check)
         # missed a credentialed reflection of a cross-SCHEME (http↔https) or cross-PORT
         # same-host origin, which is genuinely exploitable. Unparsable → treat as cross.
-        private def cross_origin?(origin : String, ctx : Context) : Bool
+        def self.cross_origin?(origin : String, ctx : Context) : Bool
           # Host is a bracketed IPv6 literal ([::1]) OR a normal reg-name/IPv4; either with an
           # optional port. Strip the IPv6 brackets to compare against the bare stored host.
           # scrub: a non-UTF-8 Origin byte would make PCRE raise and drop the whole flow's

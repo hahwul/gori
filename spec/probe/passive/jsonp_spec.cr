@@ -52,10 +52,14 @@ describe Gori::Probe::Passive::Jsonp do
     end
   end
 
-  it "stays silent when the body is served as application/json" do
+  # Chrome 141 and Firefox 143 run it: only `nosniff` keeps a JSON type out of a <script>.
+  it "flags a call served as application/json unless the browser is told not to sniff" do
     with_store do |store|
       probe_codes_of(jsonp(store, %(handleMe({"id":42})), ct: "application/json"))
-        .should_not contain("jsonp_credentialed")
+        .should contain("jsonp_credentialed")
+      probe_codes_of(probe_analyze(store, content_type: "application/json", body: %(handleMe({"id":42})),
+        resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\n\r\n",
+        target: "/api/me?callback=handleMe", req_headers: "Cookie: sid=s3cr3t\r\n")).should_not contain("jsonp_credentialed")
     end
   end
 

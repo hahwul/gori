@@ -601,4 +601,49 @@ describe Gori::Probe::Passive::SecurityHeaders do
       framed.call(" *:*").should contain("missing_x_frame_options")
     end
   end
+
+  it "asks nothing of a download, or of a page that no one sees" do
+    with_store do |store|
+      page = ->(fetch : String, head : String) { sec(store, body: "<html>", req_headers: fetch, resp_head: "HTTP/1.1 200 OK\r\n#{head}\r\n").map(&.code) }
+      page.call("", "").should contain("missing_csp")
+      page.call("", "Content-Disposition: attachment; filename=a.html\r\n").should_not contain("missing_csp")
+      page.call("Sec-Fetch-Dest: image\r\n", "").should_not contain("missing_csp")
+      page.call("Sec-Fetch-Dest: script\r\n", "").should_not contain("missing_csp")
+      page.call("Sec-Fetch-Dest: iframe\r\n", "").should contain("missing_csp")
+      page.call("Sec-Fetch-Dest: empty\r\n", "").should contain("missing_csp") # PJAX
+    end
+  end
+
+  # The browser enforces both.
+  it "reads the policy a page adds to a weak one of the header" do
+    with_store do |store|
+      codes = ->(meta : String) {
+        sec(store, body: %(<html><head>#{meta}</head>),
+          resp_head: "HTTP/1.1 200 OK\r\nContent-Security-Policy: frame-ancestors 'self'\r\n\r\n").map(&.code)
+      }
+      codes.call("").should contain("weak_csp")
+      codes.call(%(<meta http-equiv="Content-Security-Policy" content="script-src 'self'; base-uri 'none'">)).should_not contain("weak_csp")
+      codes.call(%(<meta http-equiv="Content-Security-Policy" content="script-src * 'unsafe-inline'">)).should contain("weak_csp")
+    end
+  end
+
+  it "takes a nonce that was never filled in for none" do
+    with_store do |store|
+      codes = ->(nonce : String) {
+        sec(store, body: "<html>", resp_head: "HTTP/1.1 200 OK\r\nContent-Security-Policy: script-src 'unsafe-inline' 'nonce-#{nonce}'; base-uri 'none'\r\n\r\n").map(&.code)
+      }
+      codes.call("").should contain("weak_csp")
+      codes.call("r4nd0m").should_not contain("weak_csp")
+    end
+  end
+
+  it "finds the wildcard of a Permissions-Policy beside other origins and in front of a parameter" do
+    with_store do |store|
+      codes = ->(value : String) { sec(store, body: "<html>", resp_head: "HTTP/1.1 200 OK\r\nPermissions-Policy: #{value}\r\n\r\n").map(&.code) }
+      wide = codes.call("camera=*") - codes.call("camera=()")
+      wide.size.should eq(1)
+      {"camera=(self *)", "camera=(* \"https://a.test\")", "camera=*;report-to=x"}.each { |value| codes.call(value).should contain(wide[0]), value }
+      {"camera=(self \"https://*.a.test\")", "camera=self;report-to=x"}.each { |value| codes.call(value).should_not contain(wide[0]), value }
+    end
+  end
 end

@@ -1,3 +1,4 @@
+require "socket"
 require "./rule"
 require "./cookie_date"
 require "../../ascii_bytes"
@@ -35,9 +36,10 @@ module Gori
         # application's, and nothing its code can set a flag on. Exact names, except where the vendor
         # issues a family under one prefix.
         EDGE_NAMES = {"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss",
-                      "ak_bmsc", "_abck", "gclb", "gaesa", "pxcts"}.map(&.to_slice)
+                      "ak_bmsc", "_abck", "sbsd", "sbsd_o", "aka_a2", "gclb", "gaesa", "pxcts", "tipmix",
+                      "x-ms-routing-name"}.map(&.to_slice)
         EDGE_PREFIXES = {"__cf", "awsalb", "awselb", "arraffinity", "applicationgatewayaffinity", "bigipserver",
-                         "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px"}.map(&.to_slice)
+                         "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px", "akacd_", "akaalb_", "akavpau_"}.map(&.to_slice)
 
         def self.edge?(name : String) : Bool
           edge?(name.to_slice)
@@ -65,7 +67,7 @@ module Gori
             name = (eq ? nv[0...eq] : nv).strip
             next if eq.nil? || name.empty?
             # A cookie being deleted holds no secret — skip its hygiene (avoids logout/reset FPs).
-            next if Cookies.deletion?(segs)
+            next if Cookies.deletion?(segs, ctx) || Cookies.refused?(segs, ctx.host)
             flags = {} of String => String
             # Attribute names are exact and case-insensitive; values retain case (Path is
             # case-sensitive).
@@ -135,14 +137,27 @@ module Gori
           acc << cookie(ctx, "cookie_no_secure", title, sev, name)
         end
 
-        def self.deletion?(raw : String) : Bool
-          deletion?(raw.split(';'))
+        # Whether every browser drops the cookie because its `Domain` is neither the host nor a parent of
+        # it (RFC 6265 §5.3): Azure App Service names its own host there on an answer that a proxy serves
+        # under another. Not asked of an address or a bare machine name, where a tester reaches a
+        # production configuration by the side door.
+        def self.refused?(segs : Array(String), host : String) : Bool
+          return false if !host.includes?('.') || Socket::IPAddress.valid?(host)
+          domain = nil.as(String?)
+          segs.each_with_index do |seg, index|
+            next if index == 0
+            key, _, val = seg.partition('=')
+            domain = val.strip.lchop('.').downcase if key.strip.compare("domain", case_insensitive: true) == 0
+          end
+          return false if domain.nil? || domain.empty?
+          host = host.downcase
+          host != domain && !host.ends_with?(".#{domain}")
         end
 
         # Whether a `Set-Cookie`, split at its semicolons, takes the cookie away: an empty value, or an
         # expiry that has passed. The last valid expiry attribute wins and Max-Age takes precedence
         # over Expires (RFC 6265 §5.2/§5.3).
-        def self.deletion?(segs : Array(String)) : Bool
+        def self.deletion?(segs : Array(String), ctx : Context) : Bool
           return true if segs[0].partition('=')[2].strip.in?("", %(""))
           max_age = nil.as(Bool?)
           expires = nil.as(Time?)
@@ -158,7 +173,7 @@ module Gori
               expires = parsed unless parsed.nil?
             end
           end
-          max_age.nil? ? !!expires.try(&.<=(Time.utc)) : max_age
+          max_age.nil? ? !!expires.try(&.<=(ctx.answered_at)) : max_age
         end
 
         # Double-submit CSRF cookies that the page's own script must READ to echo the token into a

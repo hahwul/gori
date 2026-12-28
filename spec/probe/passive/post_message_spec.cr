@@ -15,7 +15,6 @@ describe Gori::Probe::Passive::PostMessage do
         %q(window.addEventListener("message",(e)=>run(e.data));),
         %q(window.addEventListener("message",e=>run(e.data));),
         %q(window.onmessage=e=>{run(e.data)};),
-        %q(window.addEventListener("message",function(e){run(e)});),
         %q(window.addEventListener("message",e=>{let{type:t}=e.data;go(e,t)});),
         # Terser wraps a callback in parentheses.
         %q(window.addEventListener("message",(e=>{run(e.data)}));),
@@ -28,6 +27,64 @@ describe Gori::Probe::Passive::PostMessage do
         # Nor is writing it to the log.
         %q(window.addEventListener("message",e=>{console.log("from",e.origin);run(e.data)});),
       }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+    end
+  end
+
+  it "judges a handler that only hands the event on by the function it hands it to" do
+    with_store do |store|
+      {
+        # A method of the same script, however it is written.
+        %q(class A{init(){window.addEventListener("message",e=>this.onMessage(e))}onMessage(e){run(e.data)}}),
+        %q(class A{init(){window.addEventListener("message",e=>{this.onMessage(e)})}onMessage=(e)=>{run(e.data)}}),
+        %q(var a={init(){window.addEventListener("message",e=>{return a.onMessage(e);})},onMessage:function(t){run(t.data)}};),
+        %q(function B(){window.addEventListener("message",e=>this.go(e,1))}B.prototype.go=async function(e,n){run(e.data)};),
+        # A function close by.
+        %q(function run(e){el.innerHTML=e.data}window.addEventListener("message",function(e){run(e)});),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+      {
+        %q(class A{init(){window.addEventListener("message",e=>{this.onMessage(e)})}onMessage(e){if(e.origin!==T)return;run(e.data)}}),
+        %q(function run(e){if(e.origin===T)el.innerHTML=e.data}window.addEventListener("message",function(e){run(e)});),
+        # Not in the script, or in it twice: which function decides is not known.
+        %q(window.addEventListener("message",function(e){run(e)});),
+        %q(window.addEventListener("message",e=>{bus.emit("message",e)});),
+        %q(class A{init(){window.addEventListener("message",e=>this.on(e))}on(e){run(e.data)}}class B{on(e){run(e.data)}}),
+        # One that never reads the message.
+        %q(class A{init(){window.addEventListener("message",e=>this.on(e))}on(e){this.last=Date.now()}}),
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+      # The log decides nothing.
+      js(store, %q(window.addEventListener("message",e=>{console.log(e)});)).should contain("postmessage_no_origin")
+    end
+  end
+
+  it "reads the shorter ways to register one, and an optional chain in its check" do
+    with_store do |store|
+      {
+        %q(window.addEventListener?.("message",e=>{run(e.data)});),
+        %q($(window).on("message onmessage",function(e){run(e.originalEvent.data)});),
+        # What the message says of itself, not where it came from.
+        %q(window.addEventListener("message",e=>{"acme"===e?.data?.origin&&run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(e.data?.source==="acme")run(e.data)});),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+      js(store, %q(window.addEventListener?.("message",e=>{if(e?.origin!==T)return;run(e.data)});)).should_not contain("postmessage_no_origin")
+    end
+  end
+
+  it "takes the handler of a consent stub for what it is, by the names beside it" do
+    with_store do |store|
+      stub = %q(window.addEventListener("message",(function(e){var n={};try{n=JSON.parse(e.data)}catch(t){}var i=n[r];i&&o[i.callId](i.returnValue)}),!1))
+      js(store, "function g(r,o){#{stub}}g(\"__tcfapiReturn\",{});").should_not contain("postmessage_no_origin")
+      js(store, "function g(r,o){#{stub}}g(\"reply\",{});").should contain("postmessage_no_origin")
+    end
+  end
+
+  it "flags a look-alike check on the origin's host" do
+    with_store do |store|
+      {
+        %q(window.addEventListener("message",e=>{if(new URL(e.origin).hostname.endsWith("acme.com"))run(e.data)});),
+        %q(window.addEventListener("message",e=>{if(e.origin.toLowerCase().indexOf("acme.com")>-1)run(e.data)});),
+      }.each { |code| js(store, code).should contain("postmessage_weak_origin"), code }
+      js(store, %q(window.addEventListener("message",e=>{if(new URL(e.origin).hostname.endsWith(".acme.com"))run(e.data)});))
+        .should_not contain("postmessage_weak_origin")
     end
   end
 

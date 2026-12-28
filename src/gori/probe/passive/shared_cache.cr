@@ -2,6 +2,7 @@ require "../../cache_status"
 require "./rule"
 require "./cache_control"
 require "./cacheable_api"
+require "./cors"
 
 module Gori
   module Probe
@@ -40,7 +41,9 @@ module Gori
         # Cookie names whose being shared between clients is a session compromise rather than a
         # hygiene note. Matched as a substring of the downcased name, so `__Host-session_id`,
         # `XSRF-TOKEN` and `remember_me` all land here.
-        class_getter session_ish : Regex { /session|sess_|sessid|auth(?!or)|token|jwt|login|remember|csrf|xsrf|sid\b/i }
+        # Also Drupal's `SESS` and a hash, GitHub's `_gh_sess`, WordPress's `wordpress_logged_in_…` and
+        # ASP.NET's own; not the `sId` of `anonymousId`.
+        class_getter session_ish : Regex { /session|sess_|_sess\b|sess[0-9a-f]{16}|sessid|auth(?!or)|token|jwt|login|logged_?in|remember|csrf|xsrf|\.aspnet|(?-i:sid|SID|Sid)\b/i }
 
         MAX_COOKIE_NAMES = 3
 
@@ -60,7 +63,7 @@ module Gori
           storeable = CacheControl.shared_storeable?(parts) && !always_revalidated?(parts)
           why = storeable ? directive_evidence(parts) : served_from_cache(resp)
           return unless why
-          names = kept_cookies(cookies)
+          names = kept_cookies(cookies, ctx)
           return if names.empty?
           severity = names.any? { |n| SharedCache.session_ish.matches?(n) } ? Store::Severity::High : Store::Severity::Medium
           title = "Set-Cookie on a response #{storeable ? "a shared cache may store" : "served from a shared cache"}"
@@ -70,9 +73,13 @@ module Gori
 
         # The cookies a CDN or a load balancer adds (`__cf_bm`, `AWSALB`) are put on the answer
         # after its own cache, on every static file of the site.
-        # Nor is a cookie that is being taken away anyone's session.
-        private def kept_cookies(cookies : Array(String)) : Array(String)
-          cookies.compact_map { |c| cookie_name(c) if CacheableApi.app_cookie?(c.to_slice, first_only: true) && !Cookies.deletion?(c) }
+        # Nor is a cookie that is being taken away anyone's session, or one that no browser takes.
+        private def kept_cookies(cookies : Array(String), ctx : Context) : Array(String)
+          cookies.compact_map do |c|
+            next unless CacheableApi.app_cookie?(c.to_slice, first_only: true)
+            segs = c.split(';')
+            cookie_name(c) unless Cookies.deletion?(segs, ctx) || Cookies.refused?(segs, ctx.host)
+          end
         end
 
         private def named(names : Array(String)) : String
@@ -80,10 +87,10 @@ module Gori
           names.size > MAX_COOKIE_NAMES ? "#{shown} …" : shown
         end
 
-        # What these add to an answer: Cloudflare, Vercel and Netlify. None of them stores an answer
+        # What these add to an answer: Cloudflare, Vercel, Netlify and Akamai. None of them stores an answer
         # with a cookie, nor does Fastly (`X-Served-By: cache-icn1450023-ICN`) unless told to, and all
         # of them run code at the edge that sets one behind the cache.
-        EDGE_HEADERS = {"CF-Cache-Status", "X-Vercel-Cache", "X-NF-Request-ID"}
+        EDGE_HEADERS = {"CF-Cache-Status", "X-Vercel-Cache", "X-NF-Request-ID", "Akamai-GRN", "X-Akamai-Transformed"}
 
         # A cache that kept the answer against what its headers ask says so itself.
         private def served_from_cache(resp : Proxy::Codec::RawResponse) : String?
@@ -92,6 +99,13 @@ module Gori
           return nil if EDGE_HEADERS.any? { |name| resp.headers.get?(name) }
           return nil if resp.headers.get?("X-Served-By").try(&.starts_with?("cache-"))
           "served from cache, Age: #{age}"
+        end
+
+        # Is `acao` the Origin of this request, and another site's? A host's own, sent to itself, is as
+        # likely the one value it ever answers with.
+        private def echoed?(ctx : Context, acao : String) : Bool
+          origin = ctx.request_origin.try(&.strip)
+          !origin.nil? && !origin.empty? && acao == origin && Cors.cross_origin?(origin, ctx)
         end
 
         private def check_cors_vary(ctx : Context, resp : Proxy::Codec::RawResponse,
@@ -107,8 +121,7 @@ module Gori
           # with the request can be mis-served, and the one way to know passively that it varies is
           # to catch it echoing THIS request's Origin.
           return if acao.empty? || acao == "*" || acao.downcase == "null"
-          origin = ctx.request_origin.try(&.strip)
-          return unless origin && !origin.empty? && acao == origin
+          return unless echoed?(ctx, acao)
           # `private` bars shared caches even when `max-age` is set; a per-user browser copy of
           # one origin's ACAO cannot be served to another origin.
           return unless CacheControl.storeable?(parts)

@@ -641,4 +641,30 @@ describe Gori::Probe::Passive::PrototypePollution do
       }.each { |code| proto_sink_count(js_dets(store, code)).should eq(1), code }
     end
   end
+
+  describe "inheritance, however it is spelled" do
+    it "knows Terser's, regenerator's and core-js's links, and the one beside a prototype" do
+      with_store do |store|
+        {
+          "function i(t,e){t.prototype=Object.create(e.prototype),(t.prototype.constructor=t).__proto__=e}",
+          "F.__proto__=C;F.prototype=C.prototype;",
+          %q(e.mark=function(e){return Object.setPrototypeOf?Object.setPrototypeOf(e,h):(e.__proto__=h,s(e,t,"GeneratorFunction")),e}),
+          "var a=x.y;o?e.__proto__=r:n(e,r);",
+          "var x=function(a,b){x=function(a,b){a['__proto__']=b};return x(a,b)};",
+        }.each { |code| proto_sink_count(js_dets(store, code)).should eq(0), code }
+        {
+          "F.__proto__=C;G.prototype=C.prototype;",
+          "var a=x.y;o?e.__proto__=r:n(q,r);",
+          "cfg['__proto__']=input;",
+        }.each { |code| proto_sink_count(js_dets(store, code)).should eq(1), code }
+      end
+    end
+
+    it "takes lodash's set for one only where the path is not the script's own" do
+      with_store do |store|
+        proto_sink_count(js_dets(store, %q(_.set("User-Agent",v,!1);))).should eq(0)
+        proto_sink_count(js_dets(store, %q(_.set(o,path,v);))).should eq(1)
+      end
+    end
+  end
 end

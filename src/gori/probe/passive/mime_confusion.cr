@@ -86,7 +86,7 @@ module Gori
           # The declared type decides first: no other type has a case to test the body for.
           ct = ctx.ct_low
           html = Gori::MediaType.essence(ct) == "text/html"
-          sniffable = sniffable_type?(ct) && !nosniff?(resp) && !download?(resp)
+          sniffable = sniffable_type?(ct) && !nosniff?(resp) && !MimeConfusion.download?(resp)
           return unless html || sniffable
           body = ctx.body_text
           return if body.nil? || body.empty?
@@ -118,7 +118,7 @@ module Gori
         end
 
         # Saved to a file whatever it holds, which is what the finding asks for.
-        private def download?(resp : Proxy::Codec::RawResponse) : Bool
+        def self.download?(resp : Proxy::Codec::RawResponse) : Bool
           resp.headers.get?("Content-Disposition").try { |v| v.lstrip[0, 10].compare("attachment", case_insensitive: true) == 0 } || false
         end
 
@@ -151,12 +151,16 @@ module Gori
           reader.pos
         end
 
+        # What a browser takes for no type at all (WHATWG MIME Sniffing §7): one of these, or a value with
+        # no `/` in it (`html`).
+        UNKNOWN_TYPES = ["*/*", "unknown/unknown", "application/unknown"]
+
         # A missing Content-Type, or a declared media type (parameters stripped) browsers sniff.
         private def sniffable_type?(ct : String?) : Bool
           return true if ct.nil?
           semi = ct.index(';')
           media = (semi ? ct[0...semi] : ct).strip
-          SNIFFABLE_TYPES.includes?(media)
+          SNIFFABLE_TYPES.includes?(media) || !media.includes?('/') || UNKNOWN_TYPES.includes?(media)
         end
 
         # `X-Content-Type-Options: nosniff` present ⇒ the browser honours the declared type and

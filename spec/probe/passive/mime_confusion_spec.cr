@@ -213,4 +213,13 @@ describe Gori::Probe::Passive::MimeConfusion do
         resp_head: "HTTP/1.1 200 OK\r\nContent-Disposition: inline\r\n\r\n").size.should eq(1)
     end
   end
+
+  it "sniffs what a browser takes for no type at all" do
+    with_store do |store|
+      {"html", "*/*", "unknown/unknown", "application/unknown"}.each do |type|
+        codes(mime(store, content_type: type, body: "<!doctype html><p>x")).should eq(["mime_sniff_html"]), type
+      end
+      mime(store, content_type: "text/x-acme", body: "<!doctype html><p>x").should be_empty
+    end
+  end
 end

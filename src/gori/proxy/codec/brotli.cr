@@ -17,7 +17,7 @@ module Gori::Proxy::Codec
     # ## The cap stops one buffer PAST `max_out`, deliberately
     #
     # Stopping at `>= max_out` returned a slice whose size depended on where the decoder's
-    # last 64 KiB buffer happened to land, and 32 MiB divides by 64 KiB exactly — so a bomb
+    # last buffer happened to land, and 32 MiB divides by the buffer's size exactly — so a bomb
     # landed on precisely `max_out` and cleared every consumer's `size > max_out` guard
     # (`Chain.run`'s, `ExternalOpen`'s), which reported Ok for output that had been silently
     # cut. One byte PAST the ceiling is what proves the stream had more to give: a body that
@@ -31,8 +31,9 @@ module Gori::Proxy::Codec
         state = LibBrotliDec.create_instance(Pointer(Void).null, Pointer(Void).null, Pointer(Void).null)
         raise Gori::Error.new("brotli: failed to create decoder") if state.null?
         begin
-          out = IO::Memory.new
-          buf = Bytes.new(64 * 1024)
+          out = IO::Memory.new(ContentDecode.text_size_hint(input.size, max_out))
+          stack = uninitialized UInt8[32768]
+          buf = stack.to_slice
           avail_in = LibC::SizeT.new(input.size)
           next_in = input.to_unsafe
           total = LibC::SizeT.new(0)
@@ -50,7 +51,7 @@ module Gori::Proxy::Codec
             # NEEDS_MORE_INPUT is where a TRUNCATED body lands, and stopping there was throwing
             # away everything the decoder still held. With a large window (the default for a
             # CDN-sized body) libbrotlidec swallows the whole truncated input in ONE call,
-            # hands back one 64 KiB buffer and asks for more input — so a 4 MB body cut
+            # hands back one buffer (64 KiB then) and asks for more input — so a 4 MB body cut
             # anywhere decoded to exactly 65,536 bytes, silently, whatever the capture cap had
             # actually kept. `has_more_output` is the decoder's own answer to "is there more in
             # you", and draining on it recovers the rest.

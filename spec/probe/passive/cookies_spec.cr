@@ -1,8 +1,8 @@
 require "../../spec_helper"
 require "../../support/probe_harness"
 
-private def cookie_codes(store, cookie : String)
-  probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: #{cookie}\r\n\r\n"))
+private def cookie_codes(store, cookie : String, *, date = "Mon, 28 Dec 2026 12:00:00 GMT", host = "acme.test")
+  probe_codes_of(probe_analyze(store, host: host, resp_head: "HTTP/1.1 200 OK\r\nDate: #{date}\r\nSet-Cookie: #{cookie}\r\n\r\n"))
 end
 
 describe Gori::Probe::Passive::Cookies do
@@ -137,6 +137,26 @@ describe Gori::Probe::Passive::Cookies do
       secure.call("sid=abc; HttpOnly; SameSite=None").should eq(["cookie_samesite_none_insecure"])
       secure.call("sid=abc; HttpOnly; SameSite=Lax; Partitioned").should eq(["cookie_partitioned_insecure"])
       secure.call("sid=abc; HttpOnly; SameSite=Lax").should eq(["cookie_no_secure"])
+    end
+  end
+
+  it "weighs a date against the day of the answer, not that of the scan" do
+    with_store do |store|
+      gone = "a=1; Expires=Mon, 28 Dec 2026 13:00:00 GMT"
+      cookie_codes(store, gone, date: "Mon, 28 Dec 2026 12:00:00 GMT").should contain("cookie_no_secure")
+      cookie_codes(store, gone, date: "Mon, 28 Dec 2026 14:00:00 GMT").should_not contain("cookie_no_secure")
+    end
+  end
+
+  it "passes over a cookie that no browser keeps for its Domain" do
+    with_store do |store|
+      cookie_codes(store, "a=1; Domain=other.test", host: "www.acme.test").should_not contain("cookie_no_secure")
+      cookie_codes(store, "a=1; Domain=api.www.acme.test", host: "www.acme.test").should_not contain("cookie_no_secure")
+      {"a=1; Domain=acme.test", "a=1; Domain=.WWW.acme.test", "a=1; Domain=", "a=1; Domain=other.test; Domain=acme.test"}.each do |cookie|
+        cookie_codes(store, cookie, host: "www.acme.test").should contain("cookie_no_secure"), cookie
+      end
+      # The server reached by its address or a bare name, with its real name in the cookie.
+      {"203.0.113.7", "localhost"}.each { |host| cookie_codes(store, "a=1; Domain=acme.test", host: host).should contain("cookie_no_secure"), host }
     end
   end
 end

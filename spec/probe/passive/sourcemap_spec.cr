@@ -138,4 +138,16 @@ describe Gori::Probe::Passive::SourceMap do
       end
     end
   end
+
+  # What a loader appends to a file it did not write.
+  it "passes over an inline map of no source" do
+    with_store do |store|
+      empty = %({"version":3,"sources":[],"names":[],"mappings":"","file":"x.js"})
+      map = ->(json : String) { "x\n//# sourceMappingURL=data:application/json;base64,#{Base64.strict_encode(json)}".to_slice }
+      maps(store, body: map.call(empty)).should be_empty
+      maps(store, body: "x\n//# sourceMappingURL=data:application/json,#{URI.encode_path(empty)}".to_slice).should be_empty
+      maps(store, body: map.call(%({"version":3,"sources":["a.ts"],"names":[],"mappings":"AAAA"}))).size.should eq(1)
+      maps(store, body: map.call(%({"version":3,"sources":["a.ts"],"sourcesContent":["let a"],"mappings":""}))).size.should eq(1)
+    end
+  end
 end

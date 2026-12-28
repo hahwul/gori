@@ -62,12 +62,13 @@ module Gori
 
         # What a browser runs from a `<script>` tag: a successful answer in a JavaScript type, and
         # without `nosniff` a type that says nothing (an old handler that prints the call as
-        # `text/html`, or names no type). A JSON type stays out: Chrome's response blocking withholds it
-        # from the page.
+        # `text/html` or JSON, or names no type). Chrome's response blocking withholds a JSON type only
+        # with `nosniff`, or when the body reads as JSON, which a call does not.
         private def runs_as_script?(ctx : Context, resp) : Bool
           return false unless (200..299).includes?(resp.status)
           return true if ctx.js?
-          return false unless ctx.html? || ctx.content_type.nil? || Gori::MediaType.essence(ctx.ct_low || "") == "text/plain"
+          return false unless ctx.html? || ctx.content_type.nil? || Gori::MediaType.json_document?(ctx.content_type) ||
+                              Gori::MediaType.essence(ctx.ct_low || "") == "text/plain"
           resp.headers.get?("X-Content-Type-Options").try(&.strip.downcase) != "nosniff"
         end
 

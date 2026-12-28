@@ -182,7 +182,6 @@ module Gori
         # without one). Asked only after a hit; only Set-Cookie lines naming the cookie are read.
         private def expired?(ctx : Context, name : String) : Bool
           resp = ctx.response || return false
-          now = nil
           resp.headers.each do |h|
             next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0
             pair, _, attrs = h.value.partition(';')
@@ -190,8 +189,7 @@ module Gori
             next unless set_name.strip == name
             value = value.strip
             return true if value.empty? || value == %("")
-            now ||= resp.headers.get?("Date").try { |d| CookieDate.parse(d) } || Time.unix_ms(ctx.row.created_at // 1000)
-            return true if expires?(attrs, now)
+            return true if expires?(attrs, ctx.answered_at)
           end
           false
         end

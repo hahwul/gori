@@ -7,6 +7,7 @@ require "../../utf8"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
 require "./cache_control"
+require "./cookie_date"
 require "./js_scan"
 
 module Gori
@@ -25,8 +26,8 @@ module Gori
         # it after the ordinary prefix was inconclusive. This keeps the common body scan at
         # BODY_CAP while allowing an OpenAPI `paths` object to sit after a large `components` block.
         STRUCTURED_BODY_CAP = 256 * 1024
-        # What a script longer than CLIENT_BODY_CAP is decoded to for `long_script`, and how much of
-        # that `long_script_text` hands to a scan.
+        # What a script is decoded to, for `long_script`, and how much of that `long_script_text` hands
+        # to a scan.
         SCRIPT_BODY_CAP = 8 * 1024 * 1024
         LONG_SCRIPT_CAP = 2 * 1024 * 1024
 
@@ -50,6 +51,8 @@ module Gori
         @operator_whole_text_done = false
         @client_body_text : String?
         @client_body_text_done = false
+        @long_script_text : String?
+        @long_script_text_done = false
         @structured_body_text : String?
         @structured_body_text_done = false
         @client_scripts : Array(String)?
@@ -138,6 +141,13 @@ module Gori
           end
           resp = response
           @cache_control = resp ? CacheControl.parse(resp.headers) : [] of String
+        end
+
+        # When the response was sent: its own `Date`, or the time of the capture. A date in one of its
+        # headers is judged by this and not by the clock, which has moved on when a HAR is imported or a
+        # project scanned again.
+        getter answered_at : Time do
+          response.try(&.headers.get?("Date")).try { |date| CookieDate.parse(date) } || Time.unix_ms(row.created_at // 1000)
         end
 
         # Both OAuth and CacheableApi need evidence that a token was actually issued.
@@ -302,17 +312,16 @@ module Gori
           r
         end
 
-        # Response body inflated ONCE at the largest cap any rule needs, then shared by both
-        # body_text (a BODY_CAP prefix) and client_body_text (a CLIENT_BODY_CAP prefix). For an
-        # HTML/JS document BOTH getters are live, so decoding here — at CLIENT_BODY_CAP — content-
-        # decodes the body a single time instead of twice: the deterministic first BODY_CAP bytes
-        # of the larger inflate are byte-identical to a BODY_CAP-capped inflate, so body_text is
-        # unchanged. A non-document flow needs only BODY_CAP, so it caps there and never over-
-        # inflates. An unencoded body returns its raw bytes verbatim (the per-getter slice caps it).
+        # Response body inflated ONCE at the largest cap any rule needs, then shared by
+        # body_text (a BODY_CAP prefix), client_body_text (a CLIENT_BODY_CAP prefix) and, for a
+        # script, long_script (all of it). The deterministic first bytes of the larger inflate are
+        # byte-identical to a smaller-capped one, so each getter reads what it would have decoded
+        # itself. A non-document flow needs only BODY_CAP, so it caps there and never over-inflates.
+        # An unencoded body returns its raw bytes verbatim (the per-getter slice caps it).
         private def decoded_body : Bytes?
           return @decoded_body if @decoded_body_done
           @decoded_body_done = true
-          cap = (html? || js?) ? CLIENT_BODY_CAP : BODY_CAP
+          cap = js? ? SCRIPT_BODY_CAP : (html? ? CLIENT_BODY_CAP : BODY_CAP)
           decoded, _ = Proxy::Codec::ContentDecode.decode(@detail.response_head, @detail.response_body, cap)
           @decoded_body = decoded || @detail.response_body
         end
@@ -422,20 +431,18 @@ module Gori
         end
 
         # Every byte, up to `SCRIPT_BODY_CAP`, of a script that goes on past `client_body_text`; nil for
-        # one that does not. Decoded once more, for the two rules that look there: a bundler writes
-        # the source map's name at the very end, and a key can be anywhere.
-        getter long_script : Bytes? { read_long_script }
-
-        private def read_long_script : Bytes?
-          return unless js? && body_capped? && (body = @detail.response_body)
-          decoded, _ = Proxy::Codec::ContentDecode.decode(@detail.response_head, body, SCRIPT_BODY_CAP)
-          bytes = decoded || body
-          bytes if bytes.size > CLIENT_BODY_CAP
+        # one that does not. A bundler writes the source map's name at the very end, and a key can be
+        # anywhere.
+        def long_script : Bytes?
+          bytes = decoded_body if js?
+          bytes if bytes && bytes.size > CLIENT_BODY_CAP
         end
 
         # The first `LONG_SCRIPT_CAP` of it as text: a scan of a megabyte takes about one millisecond.
         def long_script_text : String?
-          long_script.try { |bytes| Utf8.text(bytes[0, {bytes.size, LONG_SCRIPT_CAP}.min]) }
+          return @long_script_text if @long_script_text_done
+          @long_script_text_done = true
+          @long_script_text = long_script.try { |bytes| Utf8.text(bytes[0, {bytes.size, LONG_SCRIPT_CAP}.min]) }
         end
 
         # A bounded, lazy extension for structured JSON rules. It deliberately re-decodes rather

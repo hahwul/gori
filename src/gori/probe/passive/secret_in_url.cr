@@ -27,15 +27,17 @@ module Gori
         # The token of a link sent by mail, which works once.
         LINK_TOKENS = Set{"resetpasswordtoken", "passwordresettoken", "resettoken", "confirmationtoken",
                           "invitationtoken", "unlocktoken", "emailtoken", "magictoken", "verificationtoken",
-                          "emailverificationtoken", "activationtoken", "logintoken"}
+                          "emailverificationtoken", "activationtoken", "logintoken", "invitetoken", "verifytoken",
+                          "confirmtoken", "passwordtoken"}
         # Session identifiers, and the key of an Azure API Management or Azure Maps subscription.
         MED_PARAMS = Set{"session", "sessionid", "sid", "subscriptionkey", "ocpapimsubscriptionkey"} | LINK_TOKENS
         LOW_PARAMS = Set{"sig", "signature"} # signed-URL params (frequently intentional)
         # Names of the medium tier that also name something else (`auth_key=on`, a feed's number), so
-        # only a value long enough to be a secret counts. The last three are the token of a private
-        # feed, GitLab's CI job and Matomo's API. Not `user_token`: a form's anti-CSRF field.
-        LONG_PARAMS = Set{"authkey", "sessionkey", "ssotoken", "feedtoken", "jobtoken", "tokenauth"}
-        LONG_VALUE  = 16
+        # only a value long enough to be a secret counts. Among them the token of a private feed,
+        # GitLab's CI job, Matomo's API and Moodle's. Not `user_token`: a form's anti-CSRF field.
+        LONG_PARAMS = Set{"authkey", "sessionkey", "ssotoken", "feedtoken", "jobtoken", "tokenauth", "wstoken",
+                          "bearertoken", "sessid"}
+        LONG_VALUE = 16
 
         # All three segments ≥6 chars: the old 1-char-signature tail (`[...]+`) matched dotted
         # non-JWT values like `eyJx.yy.z`. A real signed JWT's signature is far longer.
@@ -91,9 +93,16 @@ module Gori
         private def analytics_sid?(query : Query, value : String) : Bool
           return true if value.size == 10 && value.each_char.all?(&.ascii_number?) &&
                          query.values["tid"]?.try { |v| SecretInUrl.analytics_property.matches?(v) }
-          # Microsoft Ads (`bat.bing.com/action/0?ti=…&Ver=2&mid=…&sid=…`) and the Snowplow tracker
-          # (`/i?e=pv&tv=js-3…&duid=…&sid=…`) name their visit the same way.
-          query.named?("ti", "ver", "mid") || query.named?("e", "tv", "duid")
+          # Microsoft Ads (`bat.bing.com/action/0?ti=…&Ver=2&mid=…&sid=…`), the Snowplow tracker
+          # (`/i?e=pv&tv=js-3…&duid=…&sid=…`), Statsig's SDK (`/v1/rgstr?k=client-…&st=…&sv=…&t=…&sid=…`)
+          # and Google's video ads (`/gampad/ads?…&env=vp&gdfp_req=1&sid=…`) name their visit the same way.
+          query.named?("ti", "ver", "mid") || query.named?("e", "tv", "duid") ||
+            query.named?("k", "st", "sv") || query.named?("gdfpreq", "env")
+        end
+
+        # Adobe Target's delivery API, whose `sessionId` is a visit's: the page makes it up.
+        private def adobe_target?(ctx : Context, query : Query, name : String) : Bool
+          name == "sessionid" && query.named?("client") && ctx.req.target.starts_with?("/rest/v1/delivery?")
         end
 
         # A key the vendor issues to be read by every visitor: a Google `AIza…` key (Firebase sign-in
@@ -115,9 +124,12 @@ module Gori
           name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
         end
 
-        # Whether it opens one file or page and nothing else.
+        # Stripe's secret of one payment or setup, which Stripe.js sends to finish it.
+        class_getter payment_secret : Regex { /\A(?:pi|seti)_[A-Za-z0-9]+_secret_[A-Za-z0-9]+\z/ }
+
+        # Whether it opens one file, page or payment and nothing else.
         private def one_file?(query : Query, name : String, value : String) : Bool
-          meant_for_a_page?(value) || firebase_download?(query) || (name == "authkey" && SecretInUrl.cdn_signature.matches?(value))
+          meant_for_a_page?(value) || SecretInUrl.payment_secret.matches?(value) || firebase_download?(query) || (name == "authkey" && SecretInUrl.cdn_signature.matches?(value))
         end
 
         private def session_severity(query : Query, name : String, value : String, tier : Store::Severity) : Store::Severity?
@@ -208,8 +220,23 @@ module Gori
         # Two more a page prints for everyone: the site key of SAP Customer Data Cloud (Gigya), which
         # its script tag carries, and the checksum an embedded tweet computes from the tweet's id.
         private def site_key?(query : Query, name : String, value : String) : Bool
-          (name == "apikey" && SecretInUrl.gigya_key.matches?(value)) ||
+          (name == "apikey" && (SecretInUrl.gigya_key.matches?(value) || SecretInUrl.domain_name.matches?(value))) ||
             (name == "token" && query.host.compare("cdn.syndication.twimg.com", case_insensitive: true) == 0)
+        end
+
+        # The name of a site, which some services take for a key (`apikey=nasa.gov`).
+        class_getter domain_name : Regex { /\A(?:[a-z][a-z\-]{0,40}\.){1,3}[a-z]{2,12}\z/ }
+
+        # A key that the page's own script sent from the browser is one that every visitor is given. It may
+        # still have been meant for the server alone, so it stays Medium, and Low for the address of a
+        # script, which stands in the page itself.
+        private def sent_by_page(ctx : Context, name : String, severity : Store::Severity) : Store::Severity
+          return severity unless name.in?("apikey", "xapikey") && severity.high?
+          case ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase)
+          when "script" then Store::Severity::Low
+          when "empty"  then ctx.req.headers.get?("Sec-Fetch-Mode").try(&.strip.downcase) == "navigate" ? severity : Store::Severity::Medium
+          else               severity
+          end
         end
 
         class_getter gigya_key : Regex { /\A[34]_[A-Za-z0-9_\-]{40,}\z/ }
@@ -243,7 +270,7 @@ module Gori
             query = Query.new(pairs, ctx.host)
             # A JWT-shaped value under any name is the strongest, lowest-FP signal — flag High.
             best = jwt_param(ctx, query)
-            best = named_param(query, best) unless best && best[1].high?
+            best = named_param(query, best, ctx) unless best && best[1].high?
             best = inner_param(ctx, pairs) || best unless best && best[1] >= Store::Severity::Medium
           end
           if !(best && best[1].high?) && (label = vendor_key(ctx.req.target))
@@ -299,8 +326,9 @@ module Gori
 
         # The parameter with the highest name tier (High > Medium > Low), or `best` when that ranks
         # at least as high.
-        private def named_param(query : Query,
-                                best : {String, Store::Severity}?) : {String, Store::Severity}?
+        # `ctx` when `query` is the request's own, not one inside a parameter.
+        private def named_param(query : Query, best : {String, Store::Severity}?,
+                                ctx : Context? = nil) : {String, Store::Severity}?
           # Normalize each name ONCE up front: the tier loop used to re-normalize every param
           # for every tier, so a URL with no sensitive name (the common case) ran `normalize` —
           # a decode + downcase + character strip — three times per parameter.
@@ -313,7 +341,9 @@ module Gori
           TIERS.each do |(tier, names)|
             query.norms.each_with_index do |nm, idx|
               next unless names.includes?(nm) || (tier.high? && password_param?(nm))
+              next if ctx && adobe_target?(ctx, query, nm)
               next unless sev = severity(query, idx, tier)
+              sev = sent_by_page(ctx, nm, sev) if ctx
               best = {query.pairs[idx][0], sev} if best.nil? || sev > best[1]
             end
             break if best && best[1] >= tier

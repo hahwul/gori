@@ -89,6 +89,7 @@ module Gori
             next unless call.holds?(b)
             case call.kind
             when .number? then return Reach::No
+            when .search? then return Reach::No unless call.comma.try { |comma| comma < b }
             when .url?
               # `new URL("/me", location.href)`: only the base. An empty first argument keeps its query.
               return Reach::No if call.comma.try { |comma| b > comma && comma - call.open != EMPTY_STRING + 1 }
@@ -154,7 +155,7 @@ module Gori
           read = 0
           spans = spans.reject do |(b, _)|
             next true if trusted.any? { |(from, to)| from <= b < to }
-            (read += 1) <= MAX_CALLBACKS && response?(code.to_slice, b)
+            (read += 1) <= MAX_CALLBACKS && (response?(code.to_slice, b) || renamed?(code.to_slice, b))
           end
           spans.empty? ? left.delete_at(at) : (left[at] = {spans, MESSAGE_DATA})
           left
@@ -175,6 +176,19 @@ module Gori
             response = !m[1]?.nil? && !awaits_message?(bytes, from + m.byte_begin(0), from)
           end
           response
+        end
+
+        # `var e=t.retJson,n=e.ret;…e.data.url`: is `e` there a member of the script's own that has nothing
+        # to do with an event?
+        class_getter own_value : Regex { Utf8.tolerant(/\b(?:var|let|const)\s++([\w$]++)\s*+=(?!=)\s*+(?![\w$.]*(?i:e?vent|evt|data|detail|messag|msg|payload))[\w$]++(?:\.[\w$]++)++\s*+[,;]/) }
+
+        private def self.renamed?(bytes : Bytes, b : Int32) : Bool
+          name = bytes[b, word_end(bytes, b, bytes.size) - b]
+          from = {b - CALLBACK_WINDOW, 0}.max
+          Utf8.text(bytes[from, b - from]).scan(JsScan.own_value) do |m|
+            return true if m[1].to_slice == name && !block_left?(bytes, from + m.byte_begin(0), b)
+          end
+          false
         end
 
         # `new Promise(r=>addEventListener("message",r)).then(e=>…)`: is the call that the `.then` at
@@ -314,6 +328,7 @@ module Gori
           Decoder
           Markup
           Number
+          Search # `.replace(what, …)`, `.split(what)`: the first argument is looked for, not kept
         end
 
         CALL_KINDS = {
@@ -383,17 +398,24 @@ module Gori
           word = bytes[(start = word_start(bytes, stop, lo)), stop - start]
           return nil if word.empty? || word == RETURN
           CALL_KINDS.each { |(name, kind)| return kind if name == word }
+          method_kind(bytes, lo, start, word)
+        end
+
+        # The same for the names that say enough only behind the right object, or behind any.
+        private def self.method_kind(bytes : Bytes, lo : Int32, start : Int32, word : Bytes) : CallKind
           return CallKind::Number if word.in?(MIN, MAX) && word_before?(bytes, lo, start - 1, MATH)
           return CallKind::Markup if word == ENCODE && word_before?(bytes, lo, start - 1, HE)
+          return CallKind::Search if SEARCHES.includes?(word) && start > lo && bytes[start - 1] == '.'.ord
           CallKind::Plain
         end
 
-        RETURN = "return".to_slice
-        MATH   = "Math".to_slice
-        MIN    = "min".to_slice
-        MAX    = "max".to_slice
-        HE     = "he".to_slice # the `he` library's `he.encode(…)`
-        ENCODE = "encode".to_slice
+        RETURN   = "return".to_slice
+        MATH     = "Math".to_slice
+        MIN      = "min".to_slice
+        MAX      = "max".to_slice
+        HE       = "he".to_slice # the `he` library's `he.encode(…)`
+        ENCODE   = "encode".to_slice
+        SEARCHES = {"replace", "replaceAll", "split"}.map(&.to_slice)
 
         # Methods that say something about a string and give none of it back.
         MEASURES = {"indexOf", "lastIndexOf", "includes", "startsWith", "endsWith", "search", "charCodeAt"}.map(&.to_slice)

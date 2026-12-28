@@ -26,8 +26,9 @@ module Gori::Proxy::Codec
         raise Gori::Error.new("zstd: failed to create dctx") if dctx.null?
         begin
           LibZstd.dctx_set_parameter(dctx, WINDOW_LOG_MAX, 31)
-          out = IO::Memory.new
-          buf = Bytes.new(128 * 1024)
+          out = IO::Memory.new(ContentDecode.text_size_hint(input.size, max_out))
+          stack = uninitialized UInt8[32768]
+          buf = stack.to_slice
           inb = LibZstd::InBuffer.new
           inb.src = input.to_unsafe.as(Void*)
           inb.size = LibC::SizeT.new(input.size)
@@ -49,7 +50,7 @@ module Gori::Proxy::Codec
             # `Content-Encoding: zstd` body): 131 MB produced against a 32 MiB cap, scaling
             # linearly with input, on the path an operator reaches by opening the flow.
             #
-            # PAST the ceiling, not AT it: 32 MiB divides by this 128 KiB buffer exactly, so a
+            # PAST the ceiling, not AT it: 32 MiB divides by this buffer's size exactly, so a
             # `>=` stop landed a bomb on precisely `max_out` and cleared every consumer's
             # `size > max_out` guard (`Chain.run`'s, `ExternalOpen`'s) — the cut output was
             # reported as a finished decode. One byte over is what proves the stream had more
