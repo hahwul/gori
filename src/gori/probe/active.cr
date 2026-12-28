@@ -10,8 +10,10 @@ require "./active/cors_reflection"
 require "./active/forbidden_bypass"
 require "./active/nginx_alias_traversal"
 require "./active/backslash_powered"
+require "./active/backend_request_injection"
 require "./active/graphql_introspection"
 require "./active/graphql_batching"
+require "./active/graphql_csrf"
 require "./active/nextjs_middleware_bypass"
 require "./active/java_deserialization_oast"
 require "./active/lfi_param_traversal"
@@ -33,6 +35,7 @@ require "./active/ratelimit_bypass"
 require "./active/forbidden_method_bypass"
 require "./active/insecure_http_methods"
 require "./active/jwt_signature_not_verified"
+require "./active/jwt_key_confusion"
 require "./active/nosql_operator_injection"
 require "./active/exposed_files"
 require "./active/ops_endpoints"
@@ -82,7 +85,8 @@ module Gori
                WebSocketOriginActive.new, VerboseError.new,
                OAuthRedirectUri.new, SourcemapActive.new,
                CmdInjection.new, CmdInjectionTimeBased.new, GraphqlBatching.new,
-               NextjsMiddlewareBypass.new, JavaDeserializationOast.new] of Rule
+               NextjsMiddlewareBypass.new, JavaDeserializationOast.new,
+               GraphqlCsrf.new, JwtKeyConfusion.new, BackendRequestInjection.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of
@@ -227,13 +231,16 @@ module Gori
       # `Analyzer#execute_active`.
       def self.send_followups(rule : Rule, plan : Plan, turn : Breaker::Turn, results : Array(Repeater::Result),
                               detail : Store::FlowDetail, answers : Answers) : Nil
-        plan.followups.each_with_index do |req, i|
+        plan.followups.each_index do |i|
           break if rule.stop_after?(plan, results)
           waits_for = plan.standby[i]?
           if (waits_for && !Evidence.refused?(results[waits_for], detail.row.status)) || rule.needless?(plan, results, detail)
             results << Evidence::UNSENT
+          elsif made = rule.followup(plan, results, detail, i)
+            plan.followups[i] = made # what `with_proof` reads
+            results << ask(plan, i + 1, made, turn, answers)
           else
-            results << ask(plan, i + 1, req, turn, answers)
+            results << Evidence::UNSENT
           end
         end
       end

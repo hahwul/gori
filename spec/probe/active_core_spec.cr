@@ -672,6 +672,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       cap = {"request_smuggling" => 21, "backslash_powered" => 23, "sqli_boolean_based" => 62,
              "nosql_operator_injection" => 23, "path_normalization_bypass" => 25, "forbidden_method_bypass" => 14,
              "sqli_error_based" => 20, "ssti" => 12, "cmd_injection" => 12, "sqli_time_based" => 18, "cmd_injection_time_based" => 10,
+             # Three requests a parameter, eleven for one that looks like a hit; the key and two forged tokens.
+             "backend_request_injection" => 43, "jwt_key_confusion" => 11,
              # Fixed paths, asked once per origin.
              "api_docs_active" => 9}[rule.info.id]? || 8
       r.end.should be <= cap
@@ -694,6 +696,9 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["url_rewrite_bypass"].should eq(1..8)
     by_id["forbidden_method_bypass"].should eq(1..14)
     by_id["jwt_signature_not_verified"].should eq(2..7)
+    by_id["jwt_key_confusion"].should eq(1..11)
+    by_id["graphql_csrf"].should eq(1..5)
+    by_id["backend_request_injection"].should eq(2..43)
     by_id["lfi_param_traversal"].should eq(2..7)
     by_id["ssti"].should eq(1..12)
     by_id["cmd_injection"].should eq(1..12)
@@ -726,12 +731,12 @@ describe "Gori::Probe::Active (manual run estimate)" do
       est = a.active_estimate(detail)
       # reflected_param, cors_reflection, backslash_powered all apply — plus crlf_injection, ssti,
       # sqli_error_based and sqli_boolean_based, which reuse the same reflectable-query-param gate;
-      # nosql_operator_injection, verbose_error and cmd_injection reuse it too. insecure_http_methods, exposed_files_active, ops_endpoints_active and api_docs_active apply
+      # nosql_operator_injection, verbose_error, cmd_injection and backend_request_injection reuse it too. insecure_http_methods, exposed_files_active, ops_endpoints_active and api_docs_active apply
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
-      est.map(&.info.id).sort!.should eq(["api_docs_active", "backslash_powered", "cmd_injection", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (7) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤23) + crlf_injection (7) + ssti (12) + sqli_error_based (≤20) + sqli_boolean_based (≤62) + insecure_http_methods (2) + nosql_operator_injection (≤23) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (12) = 193
-      est.sum(&.requests.end).should eq(193)
+      est.map(&.info.id).sort!.should eq(["api_docs_active", "backend_request_injection", "backslash_powered", "cmd_injection", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
+      # reflected_param (7) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤23) + crlf_injection (7) + ssti (12) + sqli_error_based (≤20) + sqli_boolean_based (≤62) + insecure_http_methods (2) + nosql_operator_injection (≤23) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (12) + backend_request_injection (≤43) = 236
+      est.sum(&.requests.end).should eq(236)
     end
   end
 
@@ -746,9 +751,9 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # RULES order (both CORS rules disabled): reflected_param, backslash_powered, sqli_error_based,
       # sqli_boolean_based, then the other reflectable-query-param rules crlf_injection and ssti,
       # then the host-level insecure_http_methods, nosql_operator_injection on the same param, and
-      # the per-origin exposed_files_active, ops_endpoints_active and api_docs_active, then verbose_error and cmd_injection on the param. sqli_time_based sits in the registry between them but
+      # the per-origin exposed_files_active, ops_endpoints_active and api_docs_active, then verbose_error, cmd_injection and backend_request_injection on the param. sqli_time_based sits in the registry between them but
       # is off-by-default, so it is omitted.
-      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods", "nosql_operator_injection", "exposed_files_active", "ops_endpoints_active", "api_docs_active", "verbose_error", "cmd_injection"])
+      a.active_estimate(detail).map(&.info.id).should eq(["reflected_param", "backslash_powered", "sqli_error_based", "sqli_boolean_based", "crlf_injection", "ssti", "insecure_http_methods", "nosql_operator_injection", "exposed_files_active", "ops_endpoints_active", "api_docs_active", "verbose_error", "cmd_injection", "backend_request_injection"])
     end
   end
 
