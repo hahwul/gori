@@ -191,7 +191,7 @@ module Gori
     # `jwt_sensitive_claims` is already a ", "-joined claim list, merged claim by claim;
     # `cookie_prefix_violation` joins its unmet requirements with " + " for the same reason.
     ACCUMULATING_EVIDENCE_CODES = Set{
-      "secret_in_body", "error_stack_leak", "secret_in_ws",
+      "secret_in_body", "named_secret_in_body", "error_stack_leak", "secret_in_ws",
       "missing_sri", "jwt_sensitive_claims", "secret_in_url", "exposed_config",
       "serialized_object", "internal_host_leak",
       "vulnerable_js_library", "ntlm_info_leak", "https_downgrade_redirect", "sql_in_param",

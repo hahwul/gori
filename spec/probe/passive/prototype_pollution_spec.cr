@@ -642,6 +642,32 @@ describe Gori::Probe::Passive::PrototypePollution do
     end
   end
 
+  it "takes the shims that step around an inherited setter for links" do
+    with_store do |store|
+      {
+        # es5-shim's `defineProperty`, JSON 3's `hasOwnProperty`, `set-prototype-of`, and Swiper's array.
+        "(a=t.__proto__,t.__proto__=e,delete t[s],t[s]=c.value,t.__proto__=a)",
+        "h=function(t){var e=this.__proto__,n=t in(this.__proto__=null,this);return this.__proto__=e,n}",
+        "return n.__proto__={toString:1},n",
+        "return(t=[]).__proto__=n,Object.getPrototypeOf(t)===n",
+        "r=function(e,t){return s(e,t).__proto__=t,e}",
+        "return(t.__proto__=n,Object.getPrototypeOf(t)===n)?{level:2}:((t={}).__proto__=n,Object.getPrototypeOf(t)===n&&{level:1})",
+        %q(Object.defineProperty(e,"__proto__",{get:()=>t,set(e){t.__proto__=e}})),
+        %q(Object.defineProperty(e,"__proto__",{get:function(){return t},set:function(e){t.__proto__=e}})),
+      }.each { |code| proto_sink_count(js_dets(store, code)).should eq(0), code }
+      {
+        "a=t.__proto__,u.__proto__=q.data",
+        "a=t.__proto__,u.__proto__=a",
+        "var b=a;a=t.__proto__;t.__proto__=c;x.__proto__=a",
+        "r=function(e,t){return s(e,t).__proto__=q,e}",
+        "n.__proto__={toString:v}",
+        "t.__proto__=n,Object.keys(t)",
+        "t.__proto__=n,Object.getPrototypeOf(z)",
+        "a.set(function(e){t.__proto__=e.data})",
+      }.each { |code| proto_sink_count(js_dets(store, code)).should eq(1), code }
+    end
+  end
+
   describe "inheritance, however it is spelled" do
     it "knows Terser's, regenerator's and core-js's links, and the one beside a prototype" do
       with_store do |store|

@@ -82,16 +82,16 @@ module Gori
         end
 
         private def holds?(text : String, form : Regex) : Bool
-          text.scan(form) { |m| return true if secret?(m[1]) && !command?(text, m.byte_begin) }
+          text.scan(form) { |m| return true if OAuthClientSecret.random_secret?(m[1]) && !OAuthClientSecret.command?(text, m.byte_begin) }
           false
         end
 
         # The page of a guide is a script too when Docusaurus or MDX built it, and prints a command line.
         class_getter command : Regex { Utf8.tolerant(/\bcurl\b|--data|\s-d\s/) }
 
-        private def command?(text : String, at : Int32) : Bool
+        def self.command?(text : String, at : Int32) : Bool
           from = Math.max(0, at - 300)
-          OAuthClientSecret.command.matches?(text.byte_slice(from, at - from).scrub)
+          command.matches?(text.byte_slice(from, at - from).scrub)
         end
 
         private def emit(ctx : Context, acc : Array(Detection), title : String, severity : Store::Severity, evidence : String) : Nil
@@ -103,9 +103,9 @@ module Gori
           Gori::MediaType.json_document?(ctx.content_type) && ctx.req.method == "GET" && ctx.anonymous?
         end
 
-        private def secret?(value : String) : Bool
-          OAuthClientSecret.secret_value.matches?(value) && !OAuthClientSecret.meant.matches?(value) && !Secrets.placeholder?(value) &&
-            !OAuthClientSecret.label.matches?(value) && !EXAMPLES.includes?(value)
+        def self.random_secret?(value : String) : Bool
+          secret_value.matches?(value) && !meant.matches?(value) && !Secrets.placeholder?(value) &&
+            !label.matches?(value) && !EXAMPLES.includes?(value)
         end
 
         # A token request from a page that the server answered, and what the secret came in.

@@ -33,9 +33,9 @@ module Gori
           /\A(?:__(?:host|secure)-)?(?:phpsessid|jsessionid\w*|asp\.net_sessionid|\.?aspxauth|aspsessionid\w*|\.aspnet(?:core)?\.\S+|cftoken|connect\.sid|s?sess[0-9a-f]{32}|wordpress_(?:logged_in|sec)_\w+|sid|ssid|jwt|[\w.\-]*(?:session(?:[_\-.]?(?:id|key|token|data))?|sess(?:[_\-.]?id)?|[_\-.]sid)|(?:[\w.\-]*[_\-.])?(?:auth|authn|sso|login|remember(?:[_\-.]?me|_(?:web|user|admin)_\w+)?|(?:auth|access|refresh|id|session|login|user|api|bearer|sso|jwt|remember)[_\-.]?token|token))\z/i
         end
         # Given to every visitor, or no login: analytics, anti-forgery, a cart, a device, a conversation,
-        # the time of the last visit.
+        # the group of an experiment (YouTube's `__Secure-ROLLOUT_TOKEN`), the time of the last visit.
         # Each word from its start: `real_estate_session` holds no state.
-        class_getter other_name : Regex { /csrf|xsrf|antiforgery|(?:\A|[_\-.])(?:last|visit|anon|guest|analytic|device|pixel|consent|nonce|correlation|culture|(?:chat|conversation|track|tracking|cart|basket|state|ai|sp|ab|ga|ph|mp)(?:[_\-.]|\z))/i }
+        class_getter other_name : Regex { /csrf|xsrf|antiforgery|(?:\A|[_\-.])(?:last|visit|anon|guest|analytic|device|pixel|rollout|experiment|variant|consent|nonce|correlation|culture|(?:chat|conversation|track|tracking|cart|basket|state|ai|sp|ab|ga|ph|mp)(?:[_\-.]|\z))/i }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response

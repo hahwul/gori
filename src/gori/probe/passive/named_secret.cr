@@ -1,0 +1,133 @@
+require "./oauth_client_secret"
+
+module Gori
+  module Probe
+    module Passive
+      # A literal that only its own name calls a secret: `TOP_SECRET_KEY:"…"`, `consumerSecretKey:"…"`,
+      # `URL_SIGNING_SECRET="…"`, `process.env.JWT_SECRET||"…"`. It has no format for `Secrets` to know,
+      # and what it opens cannot be told from here, so `BodyLeaks` reports it under a code of its own.
+      #
+      # The name has to END in `secret` or `secret key`, and say whose: a member called `secret` alone is
+      # as often a value the page got for this visit. A `client_secret` is `OAuthClientSecret`'s.
+      module NamedSecret
+        # Opens on the rarer end of the word, which PCRE skips to.
+        class_getter literal : Regex do
+          Utf8.tolerant(/(?:cret|CRET)(?<=[Ss]ecret|SECRET)(?:[_\-]?(?:[Kk]ey|KEY))?_{0,2}(?:["']?\s{0,4}(?:[:=]|\|\||\?\?)\s{0,4}["'`]|\\"\s{0,4}:\s{0,4}\\")([^"'`\\\s]{16,200})["'`\\]/)
+        end
+
+        # Another rule's, one that names no owner, one made for the visit, a sample's, and what a button
+        # does. `NEXT_PUBLIC_` is how a framework ships a variable to the page, not what it is.
+        class_getter other_name : Regex do
+          made_up = /(?-i:(?<![a-z])test|Test|(?<![A-Z])TEST)|mock|fake|dummy|example|sample|demo|placeholder/i
+          action = /\A(?:get|set|create|generate|rotate|copy|reveal|show|enter|reset|delete)[_\-]?(?:(?:new|my|your|api|app|client|webhook)[_\-]?)?secret/i
+          /\A[_$]*secret[_$]*\z|client.?secret[_$]*\z|csrf|xsrf|nonce|visitor|guest|ephemeral|(?!(?-i:PUBLIC_(?!SECRET)))public|#{made_up}|#{action}/i
+        end
+        # Words where a random value should be (a path, a class made of the name, a file, a sample), and
+        # Stripe's key for tests.
+        class_getter words : Regex { /secret|passw|\A(?:sk|rk)_test_|\.(?:svg|png|jpe?g|gif|webp|css|js|json|woff2?|html?)\z|\A\.{0,2}\/?(?:[A-Za-z]+\d?[._\-\/])+[A-Za-z]+\d?\z/i }
+
+        NAME_WINDOW = 80
+        # Values read per body, and names reported.
+        MAX_VALUES = 256
+        MAX_NAMES  =   8
+
+        # The names of those that `text`, the body of `ctx`, gives away.
+        def self.names(ctx : Context, text : String) : Array(String)
+          found = [] of String
+          return found unless served?(ctx) && literal.matches?(text)
+          return found if !ctx.html? && !ctx.js? && JsonObjects.described.matches?(text)
+          code = Code.new(text.to_slice, ctx.html?)
+          read = 0
+          text.scan(literal) do |m|
+            break if (read += 1) > MAX_VALUES || found.size == MAX_NAMES
+            next unless secret?(m[1]) && (name = named(text, code, m.byte_begin(0), m.byte_begin(1)))
+            found << name unless found.includes?(name)
+          end
+          found
+        end
+
+        # The name around `at` that is given the literal at `value`, or nil when it says something else or
+        # is only quoted there.
+        private def self.named(text : String, code : Code, at : Int32, value : Int32) : String?
+          bytes = text.to_slice
+          from, stop = name_at(bytes, at, value)
+          name = Utf8.text(bytes[from, stop - from])
+          return if other_name.matches?(name)
+          sign = stop + (bytes[stop...value].index(&.unsafe_chr.in?(':', '=', '|', '?')) || return)
+          return unless live = code.at(sign)
+          name if live == bytes[sign] || data?(text, from, stop, value)
+        end
+
+        # An answer to a signed-in user may show them a secret of their own, so JSON counts only for a
+        # caller with no identity.
+        private def self.served?(ctx : Context) : Bool
+          return false unless (resp = ctx.response) && (200..299).includes?(resp.status)
+          return true if ctx.html? || ctx.js?
+          Gori::MediaType.json_document?(ctx.content_type) && ctx.req.method == "GET" && ctx.anonymous?
+        end
+
+        # One with a format is reported by that.
+        private def self.secret?(value : String) : Bool
+          OAuthClientSecret.random_secret?(value) && !words.matches?(value) && Secrets.patterns.none?(&.[0].matches?(value))
+        end
+
+        # Where the name around `at`, in front of its value, starts and ends.
+        private def self.name_at(bytes : Bytes, at : Int32, value : Int32) : {Int32, Int32}
+          from = at
+          floor = {at - NAME_WINDOW, 0}.max
+          while from > floor && (JsScan.ident_char?(bytes[from - 1].unsafe_chr) || bytes[from - 1] == '-'.ord)
+            from -= 1
+          end
+          stop = at
+          while stop < value && (JsScan.ident_char?(bytes[stop].unsafe_chr) || bytes[stop] == '-'.ord)
+            stop += 1
+          end
+          {from, stop}
+        end
+
+        # The member of JSON that a script holds in a string, which is written without a space
+        # (`JSON.parse("{\"apiSecret\":\"…\"}")`, the rows of Next.js). Any other name in a string is the
+        # code sample of a guide, as a bundler ships it.
+        private def self.data?(text : String, from : Int32, stop : Int32, value : Int32) : Bool
+          bytes = text.to_slice
+          return false unless from > 0 && bytes[from - 1] == '"'.ord
+          bytes[stop, value - stop].in?(PAIR, QUOTED_PAIR) && !OAuthClientSecret.command?(text, from)
+        end
+
+        PAIR        = %q(":").to_slice
+        QUOTED_PAIR = %q(\":\").to_slice
+
+        # The body without what its strings hold: of a page, the script that was last asked about. Asked
+        # from front to back.
+        private class Code
+          SCRIPT     = "<script".to_slice
+          SCRIPT_END = "</script".to_slice
+
+          def initialize(@bytes : Bytes, @html : Bool)
+            @from = 0
+            @stop = @html ? 0 : @bytes.size
+            @live = nil.as(Bytes?)
+          end
+
+          # The byte at `at`, a space where that is inside of a string, or nil in the text of a page.
+          def at(at : Int32) : UInt8?
+            until at < @stop || @stop == @bytes.size
+              step
+            end
+            return unless @from <= at < @stop
+            live = @live ||= JsScan.strip(Utf8.text(@bytes[@from, @stop - @from])).to_slice
+            live[at - @from]?
+          end
+
+          # On to the next script.
+          private def step : Nil
+            @live = nil
+            open = AsciiBytes.index_ci(@bytes, SCRIPT, @stop)
+            @from = open.try { |tag| @bytes.index('>'.ord.to_u8, tag) }.try(&.succ) || @bytes.size
+            @stop = AsciiBytes.index_ci(@bytes, SCRIPT_END, @from) || @bytes.size
+          end
+        end
+      end
+    end
+  end
+end

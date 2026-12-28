@@ -1,0 +1,101 @@
+require "../../spec_helper"
+require "../../support/probe_harness"
+
+private def named(store, body : String, *, ct = "application/javascript", req_headers = "", method = "GET", status = 200)
+  probe_analyze(store, resp_head: "HTTP/1.1 #{status} X\r\nContent-Type: #{ct}\r\n\r\n", status: status, content_type: ct,
+    body: body, req_headers: req_headers, method: method)
+    .select(&.code.==("named_secret_in_body")).map { |d| {d.severity, d.evidence} }
+end
+
+describe Gori::Probe::Passive::NamedSecret do
+  medium, low = Gori::Store::Severity::Medium, Gori::Store::Severity::Low
+
+  it "reports a random value under a name that ends in secret, by the name alone" do
+    with_store do |store|
+      {
+        %(const c={TOP_SECRET_KEY:"#{PROBE_KEY_TAIL}"})        => "TOP_SECRET_KEY",
+        %(t.__SIGNATURE_SECRET__="#{PROBE_KEY_TAIL}";)         => "__SIGNATURE_SECRET__",
+        %(var signingSecret = '#{PROBE_KEY_TAIL}';)            => "signingSecret",
+        %({"vtp_secret":"#{PROBE_KEY_TAIL}"})                  => "vtp_secret",
+        %({secretKey:`#{PROBE_KEY_TAIL}`})                     => "secretKey",
+        %(const s=process.env.JWT_SECRET||"#{PROBE_KEY_TAIL}") => "JWT_SECRET",
+        # A framework's prefix says that the variable is in the page, not that the value may be.
+        %(const c={NEXT_PUBLIC_API_SECRET:"#{PROBE_KEY_TAIL}"}) => "NEXT_PUBLIC_API_SECRET",
+        %(const c={latestSecret:"#{PROBE_KEY_TAIL}"})           => "latestSecret",
+        # Not what a button does.
+        %(const c={RESET_TOKEN_SECRET:"#{PROBE_KEY_TAIL}"}) => "RESET_TOKEN_SECRET",
+        # No OAuth rule reads this one.
+        %(const c={clientSecretKey:"#{PROBE_KEY_TAIL}"}) => "clientSecretKey",
+        # JSON inside of a string.
+        %(JSON.parse("{\\"appSecret\\":\\"#{PROBE_KEY_TAIL}\\"}")) => "appSecret",
+      }.each { |code, name| {code, named(store, code)}.should eq({code, [{medium, name}]}) }
+      found = named(store, %({A_SECRET:"#{PROBE_KEY_TAIL}",b:1,B_SECRET:"#{PROBE_KEY_TAIL}",A_SECRET:"#{PROBE_KEY_TAIL}"}))
+      found.should eq([{medium, "A_SECRET, B_SECRET"}])
+    end
+  end
+
+  it "reads a page's scripts and a settings file, and spares a signed-in user's own" do
+    with_store do |store|
+      config = %({"API_SECRET":"#{PROBE_KEY_TAIL}"})
+      page = "<script>window.env=#{config}</script>"
+      named(store, page, ct: "text/html").should eq([{medium, "API_SECRET"}])
+      named(store, page, ct: "text/html", req_headers: "Cookie: sessionid=1\r\n").should eq([{low, "API_SECRET"}])
+      named(store, config, ct: "application/json").should eq([{medium, "API_SECRET"}])
+      named(store, config, ct: "application/json", req_headers: "Authorization: Bearer x\r\n").should be_empty
+      named(store, config, ct: "application/json", method: "POST").should be_empty
+      named(store, config, ct: "application/json", status: 404).should be_empty
+      named(store, %({"openapi":"3.0.0","x":#{config}}), ct: "application/json").should be_empty
+    end
+  end
+
+  it "passes over names that say something else" do
+    with_store do |store|
+      {"secret", "client_secret", "clientSecret", "csrfSecret", "visitor_secret", "secretName", "SECRET_ID", "secrets", "secretary", "publicSecret", "PUBLIC_SECRET", "testSecret", "API_TEST_SECRET", "exampleSecret", "createSecret", "ROTATE_SECRET"}.each do |name|
+        {name, named(store, %({"#{name}":"#{PROBE_KEY_TAIL}"}))}.should eq({name, [] of {Gori::Store::Severity, String?}})
+      end
+    end
+  end
+
+  it "passes over values that are no secret" do
+    with_store do |store|
+      {
+        "aws_secret_access_1", "settings.keys.v2.title1", "/api/v1/projects/keys", "../v2/config/keys", "Form_secretKey__3xK2p9q",
+        "https://acme.test/1", "abcdefghijklmnopqrst", "1234567890123456", "your-secret-key-123", "xxxxxxxxxxxxxxxx1", "a1b2c3",
+        "${process.env.KEY_1}", "SECRET_KEY_2_VALUE_X", "/static/media/lock.3fa9c1b2.svg", "sk_test_#{PROBE_KEY_TAIL}",
+      }.each { |value| {value, named(store, %(c={apiSecret:"#{value}"}))}.should eq({value, [] of {Gori::Store::Severity, String?}}) }
+      # One with a format is reported by that, once.
+      named(store, %(c={apiSecret:"sk_live_#{PROBE_KEY_TAIL}"})).should be_empty
+    end
+  end
+
+  it "passes over the code sample of a guide" do
+    with_store do |store|
+      named(store, %(<pre>new Client({ secretKey: "#{PROBE_KEY_TAIL}" })</pre>), ct: "text/html").should be_empty
+      named(store, %(e.jsx(code,{children:"const c = new Client({\\n  secretKey: '#{PROBE_KEY_TAIL}',\\n})"}))).should be_empty
+      {
+        %("npm i acme\\nACME_SECRET_KEY='#{PROBE_KEY_TAIL}'"),
+        %("npm i acme\\nsecret = '#{PROBE_KEY_TAIL}'"),
+        %(e.jsx(code,{children:"new Acme({ secretKey: '#{PROBE_KEY_TAIL}' });"})),
+        %(e.jsx(code,{children:'curl -d {"secretKey":"#{PROBE_KEY_TAIL}"}'})),
+        %(// apiSecret: "#{PROBE_KEY_TAIL}"),
+      }.each { |code| {code, named(store, code)}.should eq({code, [] of {Gori::Store::Severity, String?}}) }
+      page = %(<script>var a=1</script><pre>{"secretKey":"#{PROBE_KEY_TAIL}"}</pre><script>var b={appSecret:"#{PROBE_KEY_TAIL}"}</script>)
+      named(store, page, ct: "text/html").should eq([{medium, "appSecret"}])
+      # A member behind a string of several lines is the script's own.
+      {
+        %({"about":"one\\ntwo","apiSecret":"#{PROBE_KEY_TAIL}"}),
+        %(x.split("\\n");var h={apiSecret:"#{PROBE_KEY_TAIL}"}),
+        %(self.__next_f.push([1,"3:I[4]\\n5:{\\"apiSecret\\":\\"#{PROBE_KEY_TAIL}\\"}"])),
+      }.each { |code| {code, named(store, code)}.should eq({code, [{medium, "apiSecret"}]}) }
+    end
+  end
+
+  it "is through a body of nothing but names at once" do
+    with_store do |store|
+      [%(<secretKey:"a1), %(xSecret:"aaaaaaaaaaaaaaaa1",), "secret" * 3, %(\\"secret\\":\\"), %(aSecret:"#{PROBE_KEY_TAIL}",), %(<script>"aSecret:'#{PROBE_KEY_TAIL}'</script>)].each do |unit|
+        body = unit * (250_000 // unit.bytesize)
+        Time.measure { named(store, body, ct: "text/html") }.should be < 500.milliseconds, unit
+      end
+    end
+  end
+end

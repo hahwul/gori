@@ -102,8 +102,13 @@ module Gori
         # The event itself given to a function that decides whether to go on: `if(!trusted(e))return`,
         # `ours(e)&&run(e.data)`, `if(!J(hosts,e))`. That function is elsewhere, so the handler cannot
         # be judged here. Looked for where such a check sits, at the start. A type check
-        # (`if(isString(e))return`) judges no sender.
-        class_getter event_judged : Regex { Utf8.tolerant(/\bif\s*\(\s*!?\s*(?!(?:[\w$]+\.)*(?:is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|Boolean|String)\s*\()([\w$.]+)\s*\((?:[^()]{0,100},)?\s*([\w$]+)\s*[,)]|([\w$.]+)\s*\((?:[^()]{0,100},)?\s*([\w$]+)\s*\)\s*(?:&&|\|\||\?(?!\.))/) }
+        # (`if(isString(e))return`) judges no sender. A bundler calls what another module exports as
+        # `(0,x.trusted)(e)`.
+        class_getter event_judged : Regex do
+          type_check = /(?:\(\s*0\s*,\s*)?(?:[\w$]+\.)*(?:is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|Boolean|String)\s*\)?\s*\(/
+          callee = /(?!#{type_check})(\(\s*0\s*,\s*[\w$.]+\s*\)|(?<![\w$.])[\w$.]+)/
+          Utf8.tolerant(/\bif\s*\(\s*!?\s*#{callee}\s*\((?:[^()]{0,100},)?\s*([\w$]+)\s*[,)]|#{callee}\s*\((?:[^()]{0,100},)?\s*([\w$]+)\s*\)\s*(?:&&|\|\||\?(?!\.))/)
+        end
         # `debug&&console.log("msg",e)||0` decides nothing.
         class_getter logger : Regex { /(?:\A|\.)(?:log|debug|info|warn|error|trace)\z/i }
         CHECK_WINDOW = 300
@@ -261,7 +266,9 @@ module Gori
           body, param = Utf8.text(bytes[open, stop - open]), m[1]? || m[2]? || m[3]?
           if found = handed_to(live, body, param, at, methods)
             # Given the message too, it need not read it from the event.
-            return by_name(bytes, live, at, found, receiver, !reads_message?(body, param), true)
+            other = by_name(bytes, live, at, found, receiver, !reads_message?(body, param), true)
+            # What goes on with the event itself is judged by that function only if it does check.
+            return other if !answer_first.matches?(body) || answer_alone.matches?(body) || checks_sender?(other.body)
           end
           Handler.new(body, at, open, stop, param, receiver, false, destructured.matches?(m[0]), false)
         end
@@ -293,6 +300,10 @@ module Gori
         # Sender checks read per script, over all of its handlers.
         MAX_SCRIPT_CHECKS = 128
 
+        # Functions of one name weighed per handler. Telling whether one is in scope walks all that is
+        # between it and the handler.
+        MAX_NAMESAKES = 64
+
         # Where the body of the function called `name` at `at` starts, and its parameter, or nil. A
         # minifier gives
         # every scope's first function the same name, so it must be in scope there: the last one before
@@ -301,8 +312,10 @@ module Gori
           from = {at - DEFINITION_WINDOW, 0}.max
           found = nil
           declared = from
+          seen = 0
           Utf8.text(live[from, {at + DEFINITION_WINDOW, live.size}.min - from]).scan(named_function) do |m|
             next unless (m[1]? || m[2]?) == name && (param = m[3]? || m[4]?)
+            return nil if (seen += 1) > MAX_NAMESAKES
             start = from + m.byte_begin(0)
             next unless JsScan.in_scope?(live, start, at)
             return nil if found && start > at
@@ -343,7 +356,7 @@ module Gori
           start = Utf8.text(body.to_slice[0, {CHECK_WINDOW, body.bytesize}.min])
           start.scan(event_judged) do |m|
             callee, given = m[1]? ? {m[1], m[2]} : {m[3], m[4]}
-            return true if given == param && !logger.matches?(callee)
+            return true if given == param && !logger.matches?(callee.rchop(')').rstrip)
           end
           false
         end
@@ -361,7 +374,7 @@ module Gori
         # `if(!e.isTrusted||!this.fromParent(e))return`, or `const t=this.unwrap(e)` where the message is
         # read from the answer alone? One that is only told of it (`this.emit("message",e)`) checks nothing,
         # and the `e` of a `catch(e)` or a callback is another.
-        class_getter event_asked : Regex { Utf8.tolerant(/([!&|(=]\s*+)?(?<![\w$.])(?!(?:function|if|for|while|switch|catch|return|typeof)\b)([\w$.]++)\s*+\((?:[^()]{0,100},)?\s*+([\w$]++)\s*+(?:,[^()]{0,100}+)?\)(\s*+(?:&&|\|\||\?(?!\.)))?/) }
+        class_getter event_asked : Regex { Utf8.tolerant(/([!&|(=]\s*+)?(?<![\w$.])(?!(?:function|if|for|while|switch|catch|return|typeof)\b)(?|\(\s*+0\s*+,\s*+([\w$.]++)\s*+\)|([\w$.]++))\s*+\((?:[^()]{0,100},)?\s*+([\w$]++)\s*+(?:,[^()]{0,100}+)?\)(\s*+(?:&&|\|\||\?(?!\.)))?/) }
 
         def self.asks_about?(body : String, param : String?) : Bool
           return false if param.nil? || param.empty?
@@ -387,31 +400,50 @@ module Gori
         end
 
         # `e=>this.onMessage(e)`, or the same in braces: a handler that only passes the event to a
-        # function elsewhere is one given by name, and like one it cannot be judged here.
+        # function elsewhere is one given by name, and like one it cannot be judged here. Nor can one that
+        # has another function read the message.
         def self.hands_event_on?(body : String, param : String?) : Bool
           return false if param.nil? || body.includes?("#{param}.data")
+          return true if answer_alone.match(body).try(&.[3].==(param))
           return false if body.lstrip.starts_with?('{') && !one_call.match(body).try { |m| !logger.matches?(m[1]) }
           body.scan(plain_argument).any? { |m| m[1] == param }
         end
 
         # A handler's body that is one call, with or without its braces (the closing one is not in it).
-        class_getter one_call : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:return\b\s*+)?([\w$.?]++)\s*+\(([^(){};]*+)\)\s*+;?\s*+\z/) }
+        class_getter one_call : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:return\b\s*+)?(?|\(\s*+0\s*+,\s*+([\w$.]++)\s*+\)|([\w$.?]++))\s*+\(([^(){};]*+)\)\s*+;?\s*+\z/) }
+        # One that opens on what a function makes of the event: `var r=read(e,origin);`.
+        class_getter answer_first : Regex { Utf8.tolerant(/\A\s*+\{\s*+(?:(?:var|let|const)\s++)?([\w$]++)\s*+=\s*+([\w$]++)\s*+\(\s*+([\w$]++)\s*+(?:,[^(){};]*+)?\)\s*+[;,]/) }
+        # One that neither turns to the event again nor takes the message or its sender from the answer
+        # (`var o=normalized(e)`).
+        class_getter answer_alone : Regex do
+          member = /(?:data|origin|source|originalEvent)\b/
+          Utf8.tolerant(/#{answer_first}(?![\s\S]*(?:(?<![\w$.])(?:\3(?![\w$])|\1\s*+(?:(?:\?\s*+)?\.\s*+#{member}|\[\s*+["'`]))|\{[^{}=]{0,200}?\b#{member}[^{}=]{0,200}+\}\s*+=\s*+\1(?![\w$])))/)
+        end
 
-        # The function that a body which is one call gives the event to, first of its arguments: where its
-        # body starts, and its parameter. Nil when it is not found. `methods` are those found before.
+        # The function that a body which is one call gives the event to, first of its arguments, or the one
+        # that reads the message for it: where its body starts, and its parameter. Nil when it is not found.
+        # `methods` are those found before.
         private def self.handed_to(live : Bytes, body : String, param : String?, at : Int32,
                                    methods : Hash(String, {Int32, String}?)) : {Int32, String}?
           return if param.nil? || param.empty?
-          return unless m = one_call.match(body)
-          return unless m[2].partition(',')[0].strip == param
-          callee = m[1].chomp("?.") # `this.cb?.(e)`
-          return if logger.matches?(callee)
+          callee, given =
+            if m = one_call.match(body)
+              {m[1].chomp("?."), m[2].partition(',')[0].strip} # `this.cb?.(e)`
+            elsif m = answer_first.match(body)
+              {m[2], m[3]}
+            else
+              return
+            end
+          return if given != param || logger.matches?(callee)
           return definition(live, at, callee) unless callee.includes?('.')
           object, _, name = callee.rpartition('.')
-          return unless own_object?(live, at, object.chomp('?'))
+          # What `(0,q.read)(e)` calls is another module's.
+          return if imported_call.matches?(body) || !own_object?(live, at, object.chomp('?'))
           return methods[name] if methods.has_key?(name)
           methods.size < MAX_NAMED ? (methods[name] = method(live, name)) : nil
         end
+
+        class_getter imported_call : Regex { Utf8.tolerant(/\(\s*0\s*,/) }
 
         # Is `name` the object that the handler at `at` stands in: `this`, or what the script keeps it in
         # (`var t=this`), or one written out by name (`var app={init(){…app.onMessage(e)…}`)? The method of another (`this.props.onMessage(e)`) is made elsewhere.

@@ -941,6 +941,9 @@ describe "Gori::Probe::Passive (new patterns)" do
         # The cookies of any visitor, and an answer that is kept under the cookie it came with.
         severity.call("public, max-age=60", "Cookie: geo=KR; basketCount=0; anonymousId=1\r\n").should eq(low)
         severity.call("public, max-age=60\r\nVary: Accept-Encoding, Cookie", authed).should eq(low)
+        severity.call("s-maxage=60\r\nVary: Accept-Encoding, authorization", bearer).should eq(low)
+        severity.call("s-maxage=60\r\nVary: Cookie", bearer).should eq(medium)
+        severity.call("s-maxage=60\r\nVary: Authorization", authed).should eq(medium)
         severity.call("public, max-age=60\r\nSet-Cookie: sessionid=1", "Cookie: geo=KR\r\n").should eq(medium)
         # `Expires` is a lifetime too, once it is later than the answer.
         {"" => medium, "Date: Tue, 31 Feb 2099 00:00:00 GMT\r\n" => medium, "Date: Fri, 25 Dec 2099 00:00:00 GMT\r\n" => low}.each do |date, wanted|
