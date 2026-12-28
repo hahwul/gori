@@ -25,8 +25,8 @@ module Gori
       class ExposedConfig < Rule
         def info : RuleInfo
           RuleInfo.new("exposed_config", "Exposed configuration files",
-            "Detects server configuration and diagnostic artifacts served to clients: .env, " \
-            ".git/config, phpinfo(), .htpasswd, wp-config credentials, and Spring actuator env.",
+            "Detects server files served to clients: .env, .git/config, phpinfo(), .htpasswd, wp-config, " \
+            "Spring actuator env, database dumps, Terraform state, kubeconfig, cloud and registry credentials, and application logs.",
             Category::INFOLEAK)
         end
 
@@ -78,6 +78,49 @@ module Gori
             {/\A\s*+\{\s*"contexts"\s*:\s*\{[^{}]{1,200}\{\s*"beans"\s*:\s*\{[^{}]{1,300}\{\s*"prefix"\s*:\s*"[^"]{1,200}"\s*,\s*"properties"\s*:/,
              "Spring actuator configprops", Store::Severity::Medium},
           ].map { |(pattern, label, severity)| {Utf8.tolerant(pattern), label, severity} }
+        end
+
+        # Files that are found by name rather than served by a framework: what Discover, a wordlist or a
+        # directory index turns up. {pattern, a second one the text must match too, label, severity}.
+        # They are apart from `signatures`, whose labels `Active::ExposedFiles` asks for by path. Each
+        # opens at the first byte or on a literal, so an ordinary body fails at once.
+        #
+        # These are also ordinary content of a code host, and a user's own upload on a file API, so
+        # both are left out in `check_files`.
+        class_getter files : Array({Regex, Regex?, String, Store::Severity}) do
+          [
+            # The banner each dump tool writes, after its own comments.
+            {/\A\x{FEFF}?\s*+(?:(?:--[^\n]*+|\/\*[^\n]{0,200}\*\/;?)?[ \t\r]*+\n){0,8}?(?:-- (?:(?:MySQL|MariaDB) dump \d|PostgreSQL database (?:cluster )?dump|phpMyAdmin SQL Dump|Dumped from database version|HeidiSQL Version|Adminer [\d.]+ )|PRAGMA foreign_keys=OFF;\s*BEGIN TRANSACTION;)/,
+             nil, "SQL dump", Store::Severity::High},
+            # A GeoPackage is a map, and says so in its header.
+            {/\ASQLite format 3\x00(?![\s\S]{40,60}GPKG)/, nil, "SQLite database", Store::Severity::Medium},
+            {/\A\s*+\{\s*"version"\s*:\s*\d\s*,\s*"terraform_version"\s*:\s*"/, nil, "Terraform state", Store::Severity::High},
+            # From its first key: a page that explains one quotes it further down. Skaffold and other tools have
+            # a `kind: Config` under an `apiVersion` of their own.
+            {/\A(?=(?:(?:[ \t]*+(?:#[^\n]*+)?|---)\r?\n)*+(?:apiVersion:[ \t]*["']?v1["']?[ \t]*\r?$|(?:clusters|contexts|current-context|kind|preferences|users):))[\s\S]*?^kind:[ \t]*["']?Config["']?[ \t]*\r?$/m,
+             /^[ \t]*(?:- )?(?:client-key-data|token|password|id-token|refresh-token):[ \t]*["']?(?!#{SLOT}|REDACTED|DATA\+OMITTED)[^\s"'#]{8}/m,
+             "kubeconfig", Store::Severity::High},
+            # Written by `aws configure`. AWS's own example key ends in `EXAMPLEKEY`.
+            {/^aws_secret_access_key[ \t]*=[ \t]*(?![A-Za-z0-9+\/]{30}EXAMPLEKEY|[Xx]{10})[A-Za-z0-9+\/]{40}[ \t]*\r?$/m, /\A\x{FEFF}?(?:[ \t]*+(?:[#;][^\n]*+)?+\r?\n)*+[ \t]*+\[[\w .\-]{1,64}\]/,
+             "AWS credentials file", Store::Severity::High},
+            {/^[ \t]*\/\/[\w.\-]+(?::\d+)?\/[^\s=:]*:_(?:authToken|auth|password)[ \t]*=[ \t]*["']?(?!#{SLOT}|\$[A-Z]|npm_[Xx]{4})[^\s"'#]{8}/m, /\A\x{FEFF}?(?:[ \t]*+(?:[#;][^\n]*+)?+\r?\n)*+[ \t]*+(?:\/\/[\w.\-]+|@?[\w\-]+(?::[\w\-]+)?)[^\n=]{0,200}=/,
+             ".npmrc credentials", Store::Severity::High},
+            {/\A\s*+\{\s*"auths"\s*:\s*\{\s*"[^"]{1,253}"\s*:\s*\{[^{}]{0,2000}?"(?:auth|password|identitytoken)"\s*:\s*"[^"<$]{8}/,
+             nil, "Docker registry credentials", Store::Severity::High},
+            {/\A(?:\s*+(?:#[^\n]*+)?\n)*+\s*+machine\s+[\w.\-]+\s+login\s+\S+\s+password\s+(?!#{SLOT})\S{4}/, nil, ".netrc credentials", Store::Severity::High},
+            # The two files that say a whole repository can be read.
+            {/\Aref: refs\/heads\/[\w.\/\-]{1,200}\s*\z/, nil, ".git/HEAD", Store::Severity::Medium},
+            {/\ADIRC\x00\x00\x00[\x02-\x04]/, nil, ".git/index", Store::Severity::Medium},
+            # The logs a framework writes under the web root, by the shape of the first line.
+            {/\A\[\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d[^\]\n]{0,24}\] \w{1,32}\.(?:EMERGENCY|ALERT|CRITICAL|ERROR|WARNING|NOTICE|INFO|DEBUG): /, nil,
+             "Laravel or Symfony log", Store::Severity::Medium},
+            {/\A\[\d\d-[A-Z][a-z]{2}-\d{4} \d\d:\d\d:\d\d [A-Za-z\/_]{2,40}\] PHP (?:Warning|Notice|Fatal error|Parse error|Deprecated|Stack trace)/, nil,
+             "PHP error log", Store::Severity::Medium},
+            {/\A[DIWEF], \[\d{4}-\d\d-\d\dT[\d:.]{8,16} #\d+\]\s+(?:DEBUG|INFO|WARN|ERROR|FATAL) -- /, nil, "Rails log", Store::Severity::Medium},
+            {/\A(?:\S{1,253} \S{1,64} \S{1,64} \[\d\d\/[A-Z][a-z]{2}\/\d{4}:\d\d:\d\d:\d\d [+\-]\d{4}\] "[^\n]{0,8000}\n){2}/, nil, "web server access log", Store::Severity::Medium},
+            {/\A(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d \[\w{4,6}\] \d+#\d+: |\[[A-Z][a-z]{2} [A-Z][a-z]{2} \d\d [\d:.]{8,15} \d{4}\] \[[\w:]{2,40}\] (?:\[pid \d+|\[client ))/, nil,
+             "web server error log", Store::Severity::Medium},
+          ].map { |(pattern, also, label, severity)| {Utf8.tolerant(pattern), Utf8.tolerant(also), label, severity} }
         end
 
         # A `.env` file is the one artifact with no structural envelope — it is just
@@ -192,7 +235,18 @@ module Gori
             next if label == WP_CONFIG && !(markup ? ExposedConfig.raw_php : ExposedConfig.php_open).matches?(text)
             acc << det(ctx, label, severity)
           end
-          check_dotenv(ctx, acc, text) unless markup
+          return if markup
+          check_dotenv(ctx, acc, text)
+          check_files(ctx, acc, text, resp)
+        end
+
+        private def check_files(ctx : Context, acc : Array(Detection), text : String, resp : Proxy::Codec::RawResponse) : Nil
+          return if ctx.html? || ctx.js? || ctx.ct_low.try(&.includes?("markdown"))
+          found = ExposedConfig.files.find { |(rx, also, _, _)| rx.matches?(text) && (also.nil? || also.matches?(text)) }
+          return unless found
+          _, _, label, severity = found
+          return if OpsEndpoint.code_host?(ctx.host) || OpsEndpoint.user_file?(resp.headers)
+          acc << det(ctx, label, severity)
         end
 
         # `.env` is checked only for a NON-document response. An HTML page that lists

@@ -103,4 +103,91 @@ describe Gori::Probe::Passive::ExposedConfig do
       {body, Gori::Probe::Passive::ExposedConfig.dotenv_lines?(body)}.should eq({body, false})
     end
   end
+
+  it "names the server files a wordlist or a directory index turns up" do
+    with_store do |store|
+      tail = PROBE_KEY_TAIL
+      {
+        "-- MySQL dump 10.13  Distrib 8.0.36, for Linux (x86_64)\n--\n-- Host: db\n"                   => "SQL dump",
+        "/*M!999999\\- enable the sandbox mode */ \n-- MariaDB dump 10.19\n"                           => "SQL dump",
+        "--\n-- PostgreSQL database dump\n--\n"                                                        => "SQL dump",
+        "-- phpMyAdmin SQL Dump\n-- version 5.2.1\n"                                                   => "SQL dump",
+        "SQLite format 3\0\u0010\0\u0001\u0001\0@  "                                                   => "SQLite database",
+        %({\n  "version": 4,\n  "terraform_version": "1.7.0",\n  "serial": 3})                         => "Terraform state",
+        "apiVersion: v1\nkind: Config\nusers:\n- name: a\n  user:\n    token: #{tail}\n"               => "kubeconfig",
+        "[default]\naws_access_key_id = #{PROBE_AWS_KEY_ID}\naws_secret_access_key = #{tail}abcd\n"    => "AWS credentials file",
+        "registry=https://npm.acme.test/\n//npm.acme.test/:_authToken=#{tail}\n"                       => ".npmrc credentials",
+        %({"auths":{"registry.acme.test":{"auth":"#{tail}"}}})                                         => "Docker registry credentials",
+        "machine git.acme.test login ci password #{tail}\n"                                            => ".netrc credentials",
+        "ref: refs/heads/main\n"                                                                       => ".git/HEAD",
+        "DIRC\0\0\0\u0002\0\0\0\u0001"                                                                 => ".git/index",
+        "[2026-12-01 10:00:00] production.ERROR: SQLSTATE[HY000] {\"exception\":1}\n"                  => "Laravel or Symfony log",
+        "[01-Dec-2026 10:00:00 UTC] PHP Warning:  Undefined variable $a in /var/www/x.php on line 3\n" => "PHP error log",
+        "I, [2026-12-01T10:00:00.123456 #42]  INFO -- : Started GET \"/\"\n"                           => "Rails log",
+        %(203.0.113.9 - - [01/Dec/2026:10:00:00 +0000] "GET / HTTP/1.1" 200 1 "-" "x"\n) * 2           => "web server access log",
+        "2026/12/01 10:00:00 [error] 42#42: *1 open() \"/x\" failed\n"                                 => "web server error log",
+      }.each do |body, label|
+        config_files(store, body, "application/octet-stream").should eq([label]), label
+      end
+    end
+  end
+
+  it "leaves templates, manifests and other text that share a word with one" do
+    with_store do |store|
+      {"-- a query I wrote\nSELECT 1;\n",
+       "apiVersion: v1\nkind: Config\nusers:\n- name: a\n  user:\n    exec:\n      command: aws\n",
+       "apiVersion: v1\nkind: ConfigMap\ndata:\n  password: abcdefgh1\n",
+       "[default]\naws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n",
+       "//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n",
+       %({"auths":{"registry.acme.test":{}}}),
+       "machine example login me password <password>\n",
+       "ref: refs/heads/main is where HEAD points\n",
+       %({"version":4,"name":"x"}),
+       "[2026-12-01] release notes\n",
+      }.each { |body| config_files(store, body).should be_empty, body }
+    end
+  end
+
+  it "leaves a file a user stored: a download, a sandboxed view, a code host" do
+    with_store do |store|
+      body = "-- MySQL dump 10.13\n"
+      {"Content-Disposition: attachment; filename=x.sql\r\n", "Content-Security-Policy: default-src 'none'; sandbox\r\n"}.each do |header|
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n#{header}\r\n", content_type: "text/plain", body: body))
+          .should_not contain("exposed_config")
+      end
+      probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "text/plain", body: body,
+        host: "raw.githubusercontent.com")).should_not contain("exposed_config")
+    end
+  end
+
+  it "takes a kubeconfig from its first key only, not a page that quotes one" do
+    with_store do |store|
+      snippet = "apiVersion: v1\nkind: Config\nusers:\n- name: a\n  user:\n    password: some-password\n"
+      config_files(store, "# Clusters\n\nWrite this:\n\n#{snippet}", "text/markdown").should be_empty
+      config_files(store, snippet.sub("some-password", "<your-password-here>")).should be_empty
+      config_files(store, "---\n# generated\n#{snippet}").should eq(["kubeconfig"])
+      config_files(store, "clusters:\n- name: a\nkind: Config\nusers:\n- user:\n    token: #{PROBE_KEY_TAIL}\n").should eq(["kubeconfig"])
+    end
+  end
+
+  it "reads the banner of the other dump tools" do
+    with_store do |store|
+      heidi = "-- --------------------------------------------------------\n-- Host:   127.0.0.1\n-- Server version:   8.0.30\n-- Server OS:  Win64\n-- HeidiSQL Version:  12.1.0.6537\n"
+      config_files(store, heidi).should eq(["SQL dump"])
+      config_files(store, "-- Adminer 4.8.1 MySQL 8.0.30 dump\n\nSET NAMES utf8;\n").should eq(["SQL dump"])
+    end
+  end
+
+  it "leaves a file whose secret was taken out, and another tool's kind: Config" do
+    with_store do |store|
+      {"REDACTED", "DATA+OMITTED"}.each do |value|
+        config_files(store, "apiVersion: v1\nkind: Config\nusers:\n- user:\n    client-key-data: #{value}\n").should be_empty, value
+      end
+      config_files(store, "apiVersion: skaffold/v4beta6\nkind: Config\ndeploy:\n  password: localdevonly\n").should be_empty
+      config_files(store, "[default]\naws_secret_access_key = #{"X" * 40}\n").should be_empty
+      {"$NPM_TOKEN", "npm_#{"x" * 36}"}.each do |value|
+        config_files(store, "//registry.npmjs.org/:_authToken=#{value}\n").should be_empty, value
+      end
+    end
+  end
 end

@@ -1,0 +1,416 @@
+require "../../spec_helper"
+require "../../support/probe_harness"
+
+private def json_flow(store, body : String, *, target = "/api/login", method = "POST", req_headers = "",
+                      req_body : String? = %({"phone":"+15550100"}), status = 200) : Gori::Store::FlowDetail
+  probe_capture_flow(store, "HTTP/1.1 #{status} OK\r\nContent-Type: application/json\r\n\r\n", status: status,
+    content_type: "application/json", body: body, method: method, target: target,
+    req_headers: req_headers, req_body: req_body)
+end
+
+private def secrets_in(store, body : String, **kw) : Array(String?)
+  probe_check(Gori::Probe::Passive::AuthSecretInResponse.new, json_flow(store, body, **kw)).map(&.evidence)
+end
+
+describe Gori::Probe::Passive::AuthSecretInResponse do
+  it "flags a one-time code in the answer that says it was sent, whatever the key's spelling" do
+    with_store do |store|
+      secrets_in(store, %({"status":"sent","otp":"482913"})).should eq([%(one-time code in "otp")])
+      secrets_in(store, %({"data":{"verification_code":7391}})).should eq([%(one-time code in "verification_code")])
+      secrets_in(store, %({"list":[{"smsCode":"059218"}]})).should eq([%(one-time code in "smsCode")])
+      secrets_in(store, %({"oneTimePassword":"K7Q2ZX"})).should eq([%(one-time code in "oneTimePassword")])
+      secrets_in(store, %({"mfa-code": 48291377})).should eq([%(one-time code in "mfa-code")])
+    end
+  end
+
+  it "is High, names the field and never prints the value" do
+    with_store do |store|
+      det = probe_check(Gori::Probe::Passive::AuthSecretInResponse.new, json_flow(store, %({"otp":"482913"})))[0]
+      det.severity.should eq(Gori::Store::Severity::High)
+      det.code.should eq("auth_secret_in_response")
+      det.evidence.to_s.should_not contain("482913")
+    end
+  end
+
+  it "leaves alone what only looks like a one-time code" do
+    with_store do |store|
+      [%({"otp":true,"otp_length":6,"otpRequired":"1"}),
+       %({"otp":"sent"}),
+       %({"code":482913}),
+       %({"error_code":"482913","postal_code":"94105","countryCode":4021}),
+       %({"otp":"123456"}),
+       %({"otp":"000000"}),
+       %({"verificationCode":"INVALID"}),
+       %({"otp":""}),
+      ].each { |body| secrets_in(store, body).should be_empty, body }
+    end
+  end
+
+  it "does not take the echo of a submitted code for a leak" do
+    with_store do |store|
+      secrets_in(store, %({"otp":"482913","valid":true}), req_body: %({"otp":"482913"})).should be_empty
+      secrets_in(store, %({"otp":"482913"}), method: "GET", target: "/verify?otp=482913", req_body: nil).should be_empty
+    end
+  end
+
+  it "flags a reset token or link handed to whoever asked for one" do
+    with_store do |store|
+      token = "9f2c7e41b0d84a6fa1c35e7d"
+      ask = %({"email":"victim@acme.test"})
+      secrets_in(store, %({"reset_token":"#{token}"}), req_body: ask).should eq([%(password reset token in "reset_token")])
+      secrets_in(store, %({"resetLink":"https://acme.test/reset?token=#{token}"}), req_body: ask)
+        .should eq([%(password reset link in "resetLink")])
+      secrets_in(store, %({"passwordResetUrl":"/account/reset/#{token}/"}), req_body: ask)
+        .should eq([%(password reset link in "passwordResetUrl")])
+    end
+  end
+
+  it "leaves the reset token of a flow that asked for proof first" do
+    with_store do |store|
+      body = %({"resetToken":"9f2c7e41b0d84a6fa1c35e7d"})
+      [%({"email":"a@acme.test","otp":"482913"}), %(email=a%40acme.test&code=482913), %({"answer":"blue","user":"bob"}),
+       %({"oldPassword":"x"})].each { |sent| secrets_in(store, body, req_body: sent).should be_empty, sent }
+    end
+  end
+
+  it "leaves the address of the reset page" do
+    with_store do |store|
+      {"/reset-password", "https://auth-2.acme.test/forgot", "https://acme.test/account/reset-password-v2?lang=en",
+       "https://login2.eu-west-1.acme.test"}.each do |link|
+        secrets_in(store, %({"resetUrl":"#{link}"})).should be_empty, link
+      end
+    end
+  end
+
+  it "flags a TOTP seed in a profile but not at enrolment" do
+    with_store do |store|
+      seed = "JBSWY3DPEHPK3PXP" * 2
+      secrets_in(store, %({"id":7,"totp_secret":"#{seed}"}), method: "GET", target: "/api/me", req_body: nil)
+        .should eq([%(TOTP seed in "totp_secret")])
+      secrets_in(store, %({"mfaSecret":"#{seed}"}), target: "/api/2fa/setup").should be_empty
+      secrets_in(store, %({"mfaSecret":"#{seed}","url":"otpauth://totp/x"}), target: "/api/2fa").should be_empty
+      secrets_in(store, %({"mfaSecret":"#{seed}","qrCode":"data:image/png;base64,AA"}), target: "/api/2fa").should be_empty
+      secrets_in(store, %({"totp_secret":"configured"}), target: "/api/me").should be_empty
+    end
+  end
+
+  it "flags a clear-text password in a user's record" do
+    with_store do |store|
+      secrets_in(store, %({"users":[{"id":1,"email":"bob@acme.test","password":"Summer2024!"}]}), method: "GET", req_body: nil)
+        .should eq([%(plaintext password in "password")])
+      secrets_in(store, %({"login":"bob","temp_password":"x9#Lkq"}), method: "GET", req_body: nil)
+        .should eq([%(plaintext password in "temp_password")])
+    end
+  end
+
+  it "takes a password of letters or digits alone in a stored record only" do
+    with_store do |store|
+      {"emilyspass", "12345678"}.each do |value|
+        secrets_in(store, %({"id":1,"email":"emily@acme.test","password":"#{value}"}), method: "GET", req_body: nil).size.should eq(1)
+        secrets_in(store, %({"email":"emily@acme.test","password":"#{value}"}), method: "GET", req_body: nil).should be_empty
+      end
+      secrets_in(store, %({"id":1,"username":"admin","password":"letmein"}), method: "GET", req_body: nil).size.should eq(1)
+      [%({"id":1,"email":"emily@acme.test","password":"required"}), %({"id":12,"username":"Benutzername","password":"Kennwort"}),
+       %({"id":"integer","username":"string","password":"string"})].each do |body|
+        secrets_in(store, body, method: "GET", req_body: nil).should be_empty, body
+      end
+    end
+  end
+
+  it "leaves hashes, masks, labels, rules and passwords that belong to no user" do
+    with_store do |store|
+      [%({"email":"bob@acme.test","password":"$2y$10$abcdefghijklmnopqrstuv"}),
+       %({"email":"bob@acme.test","password":"5f4dcc3b5aa765d61d8327deb882cf99"}),
+       %({"email":"bob@acme.test","password":"********"}),
+       %({"email":"bob@acme.test","password":"[REDACTED]1"}),
+       %({"email":"Email","username":"Username","password":"Password1"}),
+       %({"username":"Required","password":"Required!"}),
+       %({"username":"required|max:20","password":"required|min:8"}),
+       %({"username":"bob","password":""}),
+       %({"topic":"weekly","password":"Zx81kk"}),
+       %({"user":"bob","pwd":"/home/bob1"}),
+       %({"username":"1700000000:bob","password":"p4Zk2l"}),
+      ].each { |body| secrets_in(store, body, method: "GET", req_body: nil).should be_empty, body }
+    end
+  end
+
+  it "reads the login answer that repeats the request's own password as an echo" do
+    with_store do |store|
+      secrets_in(store, %({"email":"bob@acme.test","password":"Summer2024!"}),
+        req_body: %({"email":"bob@acme.test","password":"Summer2024!"})).should be_empty
+      secrets_in(store, %({"email":"bob@acme.test","password":"Summer2024!"}),
+        req_body: "email=bob%40acme.test&password=Summer2024%21").should be_empty
+    end
+  end
+
+  it "leaves API descriptions, errors and other content types" do
+    with_store do |store|
+      secrets_in(store, %({"openapi":"3.0.0","example":{"otp":"482913"}})).should be_empty
+      secrets_in(store, %({"otp":"482913"}), status: 400).should be_empty
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", content_type: "text/html", body: %({"otp":"482913"}))
+      probe_check(Gori::Probe::Passive::AuthSecretInResponse.new, detail).should be_empty
+    end
+  end
+
+  it "reads a record the body cap cut short" do
+    with_store do |store|
+      secrets_in(store, %({"otp":"482913","blob":") + "x" * 70_000 + %("})).should eq([%(one-time code in "otp")])
+    end
+  end
+
+  it "reads the code in the sentence that says it was sent" do
+    with_store do |store|
+      {"Your OTP is 482913", "OTP: 4829", "482913 is your Acme verification code", "Your one-time password is: 482913."}.each do |text|
+        secrets_in(store, %({"message":"#{text}"})).should eq([%(one-time code in "message")]), text
+      end
+      {"OTP sent to ****4829", "OTP has been sent to 15550100", "Error code 10012", "Your OTP is valid for 3000 seconds", "Your OTP is 123456"}.each do |text|
+        secrets_in(store, %({"message":"#{text}"})).should be_empty, text
+      end
+      # Somebody reading their own messages.
+      secrets_in(store, %([{"text":"Your OTP is 482913"}]), method: "GET", req_body: nil).should be_empty
+    end
+  end
+
+  it "reads a code of letters under a name that ends in code, and one followed by stray output" do
+    with_store do |store|
+      secrets_in(store, %({"verificationCode":"K7Q2ZX"})).size.should eq(1)
+      secrets_in(store, %({"otp":"482913"}<br />)).size.should eq(1)
+    end
+  end
+
+  it "reads a code of letters only in the answer to a request that asks for one" do
+    with_store do |store|
+      secrets_in(store, %({"certificate":{"course":"X","verificationCode":"A1B2C3D4"}}), method: "GET", req_body: nil).should be_empty
+      secrets_in(store, %({"class":{"name":"5B","loginCode":"QX7R2M"}}), method: "GET", req_body: nil).should be_empty
+    end
+  end
+
+  it "reads behind the guard some servers put before their JSON" do
+    with_store do |store|
+      secrets_in(store, ")]}',\n{\"otp\":\"482913\"}").size.should eq(1)
+    end
+  end
+
+  it "does not read the name of the GraphQL input as proof" do
+    with_store do |store|
+      secrets_in(store, %({"data":{"forgotPassword":{"resetToken":"9f2c7e41b0d84a6fa1c35e7d"}}}), target: "/graphql",
+        req_body: %({"operationName":"F","variables":{"forgotPasswordInput":{"email":"v@acme.test"}}})).size.should eq(1)
+    end
+  end
+
+  it "leaves a constant named OTP" do
+    with_store do |store|
+      secrets_in(store, %({"errorCodes":{"OTP":10012}})).should be_empty
+      secrets_in(store, %({"AAPL":190221,"OTP":234501})).should be_empty
+      secrets_in(store, %({"OTP":482913})).size.should eq(1)
+    end
+  end
+
+  it "leaves the settings that name a page of another service" do
+    with_store do |store|
+      {"https://id.acme.test/forgot?returnUrl=https%3A%2F%2Fapp1.acme2.test%2Flogin",
+       "https://acme.b2clogin.com/3f0c1d8e-1b2a-4c5d-8e9f-0a1b2c3d4e5f/oauth2/v2.0/authorize?p=B2C_1_reset&client_id=3f0c1d8e-1b2a-4c5d-8e9f-0a1b2c3d4e5f",
+       "https://acme.auth.us-east-1.amazoncognito.com/forgotPassword?client_id=7abc8def9ghi0jkl1mno2pqr3s&response_type=code"}.each do |link|
+        secrets_in(store, %({"resetPasswordUrl":"#{link}"}), method: "GET", target: "/config.json", req_body: nil).should be_empty, link
+      end
+    end
+  end
+
+  it "does not read the address of the client's reset page as proof" do
+    with_store do |store|
+      secrets_in(store, %({"resetToken":"9f2c7e41b0d84a6fa1c35e7d"}),
+        req_body: %({"email":"a@acme.test","resetPasswordUrl":"https://acme.test/reset"})).size.should eq(1)
+    end
+  end
+
+  it "leaves a seed answered to the request that adds an authenticator" do
+    with_store do |store|
+      seed = "JBSWY3DPEHPK3PXP" * 2
+      secrets_in(store, %({"totpSecret":"#{seed}"}), target: "/api/account/mfa/totp").should be_empty
+      secrets_in(store, %({"totpSecret":"#{seed}","recovery_codes":["a"]}), target: "/api/account").should be_empty
+      secrets_in(store, %({"totpSecret":"#{seed}"}), target: "/api/login").size.should eq(1)
+    end
+  end
+
+  it "takes an issued password as a leak unless a signed-in administrator asked for it" do
+    with_store do |store|
+      body = %({"username":"bob","temporaryPassword":"x9#Lkq81"})
+      secrets_in(store, body, target: "/api/forgot-password").size.should eq(1)
+      detail = probe_capture_flow(store, "HTTP/1.1 201 Created\r\n\r\n", status: 201, content_type: "application/json", body: body,
+        method: "POST", target: "/admin/users", req_headers: "Authorization: Bearer x\r\n", req_body: %({"username":"bob"}))
+      probe_check(Gori::Probe::Passive::AuthSecretInResponse.new, detail).should be_empty
+    end
+  end
+
+  it "leaves the many other things that stand under the name password" do
+    with_store do |store|
+      [%({"username":"@:fields.username","password":"@:fields.password"}),
+       %({"username":"$t(common.user1)","password":"$t(common.password1)"}),
+       %({"username":"%username1%","password":"%password1%"}),
+       %({"id":1,"email":"bob@acme.test","password":"redacted"}),
+       %({"id":1,"email":"bob@acme.test","password":"undefined"}),
+       %({"id":1,"email":"bob@acme.test","password":"keycloak"}),
+       %({"username":"ci","password":"#~NXRM~PLACEHOLDER~PASSWORD~#"}),
+       %({"username":"bob","password":"S******1"}),
+       %({"username":"varchar(255)","password":"varchar(255)"}),
+       %({"username":"#username","password":"#password"}),
+       %({"username":"ERR_1001","password":"ERR_1002"}),
+       %({"username":"form1.username","password":"form1.password"}),
+       %({"username":"bob","password":"W6ph5Mm5Pz8GgiULbPgzG37mj9g="}),
+       %({"username":"dc2d1f","password":"tE2D9x","ice_servers":[{"url":"stun:x"}]}),
+       %({"x-generator":"NSwag v14","openapi":"3.0.0","example":{"username":"bob","password":"Passw0rd!"}}),
+      ].each { |body| secrets_in(store, body, method: "GET", req_body: nil).should be_empty, body }
+      secrets_in(store, %({"username":"admin","password":"admin123"}), method: "GET", req_body: nil).size.should eq(1)
+    end
+  end
+
+  it "does not take the row a user_id points at for an account" do
+    with_store do |store|
+      [%({"id":5,"user_id":77,"topic":"Weekly","password":"483920"}), %({"id":5,"user":77,"topic":"Weekly","password":"x9Lkq1"}),
+       %({"id":5,"user":"3f0c1d8e-1b2a-4c5d-8e9f-0a1b2c3d4e5f","password":"x9Lkq1"})].each do |body|
+        secrets_in(store, body, method: "GET", req_body: nil).should be_empty, body
+      end
+    end
+  end
+
+  it "leaves a number under otp that counts something" do
+    with_store do |store|
+      [%({"ttl":{"otp":3600,"session":86400}}), %({"timers":{"otp":30000}}), %({"loginMethods":{"password":12034,"otp":4821}})].each do |body|
+        secrets_in(store, body).should be_empty, body
+      end
+      secrets_in(store, %({"status":200,"otp":482913})).size.should eq(1)
+    end
+  end
+
+  it "takes a GraphQL query for the read it is" do
+    with_store do |store|
+      [%({"data":{"certificate":{"verificationCode":"A1B2C3D4"}}}), %({"data":{"inbox":[{"text":"Your OTP is 482913"}]}})].each do |body|
+        secrets_in(store, body, target: "/graphql", req_body: %({"query":"query Q { me { id } }"})).should be_empty, body
+        secrets_in(store, body, target: "/graphql", req_body: %({"query":"mutation M { send { id } }"})).size.should eq(1), body
+      end
+      seed = %({"data":{"enableTotp":{"totpSecret":"#{"JBSWY3DPEHPK3PXP" * 2}"}}})
+      secrets_in(store, seed, target: "/graphql", req_body: %({"query":"mutation { enableTotp { totpSecret } }"})).should be_empty
+    end
+  end
+
+  it "tells the seed a user is shown from the one a user row carries" do
+    with_store do |store|
+      seed = "JBSWY3DPEHPK3PXP" * 2
+      secrets_in(store, %({"secret":"x","mfaSecret":"#{seed}","enabled":false}), method: "GET", target: "/api/account/mfa", req_body: nil).should be_empty
+      secrets_in(store, %({"id":7,"email":"bob@acme.test","totp_secret":"#{seed}","backup_codes":"a,b"}), method: "GET", target: "/api/me", req_body: nil)
+        .should eq([%(TOTP seed in "totp_secret")])
+    end
+  end
+
+  it "reads weak and default passwords in a stored row, and no word or digest" do
+    with_store do |store|
+      {"admin", "1234", "Sunshine!", "super_secret", "letmein"}.each do |password|
+        secrets_in(store, %({"id":1,"username":"admin","password":"#{password}"}), method: "GET", req_body: nil).size.should eq(1), password
+        secrets_in(store, %({"username":"admin","password":"#{password}"}), method: "GET", req_body: nil).should be_empty, password
+      end
+      {"microsoft", "hashed", "no_password", "NOT_SET", "local", "*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19", "5f4dcc3b5aa765d6",
+       "5f4dcc3b5aa765d61d8327deb882cf99:x9L", "op://Prod/db1/password"}.each do |value|
+        secrets_in(store, %({"id":1,"email":"bob@acme.test","password":"#{value}"}), method: "GET", req_body: nil).should be_empty, value
+      end
+    end
+  end
+
+  it "takes the forgotten-password step as open whatever a visitor's request carries" do
+    with_store do |store|
+      body = %({"username":"bob","newPassword":"x9#Lkq81"})
+      {"Cookie: PHPSESSID=abc123def456\r\n", "Authorization: Bearer null\r\n", "X-Recaptcha-Token: x\r\n"}.each do |header|
+        secrets_in(store, body, target: "/api/forgot-password", req_headers: header).size.should eq(1), header
+      end
+      secrets_in(store, body, target: "/api/users/5/reset-password", req_headers: "Authorization: Bearer x\r\n").should be_empty
+    end
+  end
+
+  it "does not read the name of the reset step as proof" do
+    with_store do |store|
+      secrets_in(store, %({"reset_token":"9f2c7e41b0d84a6fa1c35e7d"}), req_body: %({"password_reset":{"email":"v@acme.test"}})).size.should eq(1)
+    end
+  end
+
+  it "reads the link of a single-page app, and leaves the tenant in a settings link" do
+    with_store do |store|
+      secrets_in(store, %({"resetLink":"https://acme.test/#/reset/9f2c7e41b0d84a6fa1c35e7d"})).size.should eq(1)
+      {"https://id.acme.test/reset-password/3f0c1d8e-1b2a-4c5d-8e9f-0a1b2c3d4e5f", "https://id.acme.test/reset?id=3f0c1d8e-1b2a-4c5d-8e9f-0a1b2c3d4e5f",
+       "https://id.acme.test/reset?apiKey=3_Ab12Cd34Ef56Gh78"}.each do |link|
+        secrets_in(store, %({"resetPasswordUrl":"#{link}"}), method: "GET", target: "/config.json", req_body: nil).should be_empty, link
+      end
+    end
+  end
+
+  it "reads the usual sentences around a code, and leaves the ones that turn it down" do
+    with_store do |store|
+      {"Your OTP for login is 482913", "Your one-time password (OTP) is 482913", "Use 482913 as your verification code",
+       "Your OTP is: 482913. Valid for 5 minutes"}.each { |text| secrets_in(store, %({"message":"#{text}"})).size.should eq(1), text }
+      {"Invalid OTP code: 4003", "OTP code 4003 expired", "Login code 1002", "You can request another OTP: 1800 seconds left"}.each do |text|
+        secrets_in(store, %({"message":"#{text}"})).should be_empty, text
+      end
+    end
+  end
+
+  # Each value was searched for in the whole request, and each password compared with a long user name.
+  it "judges a few values of a body against the request, not all of them" do
+    with_store do |store|
+      took = [{ %({#{%("resettoken":"a1b2c3d4",) * 2_600}"x":1}), "ab=c&" * 12_000 + "code=1" },
+              { %({#{%("otp":"482913",) * 4_000}"x":1}), "1" * 60_000 + "&a=482913" },
+              { %({"username":"#{"user1" * 6_000}",#{%("pwd":"a1@b2c",) * 2_000}"x":1}), "a=1" }].max_of do |(body, request)|
+        flow = json_flow(store, body, req_body: request)
+        Time.measure { probe_check(Gori::Probe::Passive::AuthSecretInResponse.new, flow) }
+      end
+      took.should be < 400.milliseconds
+    end
+  end
+
+  it "reads a short code beside the numbers an answer has about itself" do
+    with_store do |store|
+      [%({"status":200,"otp":4821}), %({"success":1,"otp":4821,"expires_in":300})].each { |body| secrets_in(store, body).size.should eq(1), body }
+    end
+  end
+
+  it "reads a code whatever the sentence says after it" do
+    with_store do |store|
+      {"Your OTP is 482913 and will be expired in 5 minutes", "Your OTP is 482913. Ignore this if you have already signed in."}.each do |text|
+        secrets_in(store, %({"message":"#{text}"})).size.should eq(1), text
+      end
+    end
+  end
+
+  it "leaves the password a signed-in administrator resets, whatever the path" do
+    with_store do |store|
+      secrets_in(store, %({"username":"bob","temporaryPassword":"x9#Lkq81"}), target: "/api/reset-password",
+        req_headers: "Authorization: Bearer abc.def.ghi\r\n", req_body: %({"userId":5})).should be_empty
+    end
+  end
+
+  it "stays cheap on a hostile body" do
+    with_store do |store|
+      link = "/" + "a1" * 2_000
+      [%({"resetLink":"#{link}!"}), "[" * 60_000, %({"otp":) * 9_000, %({"otp":"1"},) * 5_000, %("Reset) * 11_000,
+       %({"password":") + "a" * 60_000 + %("}), "{" + %("pwd":"a1@b2c",) * 4_000 + %("x":1}), %({"message":"Your OTP is ) * 3_000].each do |body|
+        detail = json_flow(store, body)
+        took = Time.measure { probe_check(Gori::Probe::Passive::AuthSecretInResponse.new, detail) }
+        took.should be < 200.milliseconds, body[0, 20]
+      end
+    end
+  end
+end
+
+describe Gori::Probe::Passive::JsonObjects do
+  it "gives each object with its own scalars, innermost first" do
+    seen = [] of Array(String)
+    Gori::Probe::Passive::JsonObjects.each(%({"a":1,"b":{"c":"x","d":[{"e":null,"f":2.5}]},"g":"y"})) do |members|
+      seen << members.map { |m| "#{m.key}=#{m.value}" }
+      true
+    end
+    seen.should eq([["f=2.5"], ["c=x"], ["a=1", "g=y"]])
+  end
+
+  it "stops when told to" do
+    count = 0
+    Gori::Probe::Passive::JsonObjects.each(%([{"a":1},{"a":2},{"a":3}])) { (count += 1) < 2 }
+    count.should eq(2)
+  end
+end

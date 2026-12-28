@@ -5,6 +5,7 @@
 ### New features
 
 - Probe finds GraphQL CSRF, JWTs accepted under a key anyone can know (algorithm confusion, `kid` of `/dev/null`) and values pasted unencoded into backend requests (#2465)
+- Probe flags one-time codes, reset tokens and passwords in responses, pages sent with a redirect, Firebase and Supabase data open to anyone, broad Azure SAS tokens, browser-side OAuth client secrets, echoed session cookies, client-supplied LLM system prompts and open MCP servers. It also recognizes database dumps, credential files, logs and 13 more takeover providers (#2464)
 
 ### Changes
 

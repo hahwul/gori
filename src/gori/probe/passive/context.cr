@@ -278,6 +278,34 @@ module Gori
           req.headers.get?("Origin")
         end
 
+        # A browser's page made this request (`fetch`, a form, a navigation), so everything in it is in
+        # the hands of whoever opens the page. A mobile app, an SDK or a server's own call is not one.
+        getter? sent_by_page : Bool do
+          headers = req.headers
+          agent = headers.get?("User-Agent")
+          !agent.nil? && agent.includes?("Mozilla/") &&
+            {"Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode"}.any? { |name| headers.has?(name) }
+        end
+
+        # A header that says who is asking, by its name: `X-Api-Key`, `X-Auth-Token`, `PRIVATE-TOKEN`.
+        # An anti-forgery token says nothing of the kind, nor does a captcha's, nor Google's key, which
+        # names a project.
+        class_getter credential_header : Regex { /\A(?!.*(?:csrf|xsrf|verificationtoken|captcha|turnstile)|x-goog-api-key\z)(?:.*(?:auth|token|(?:api|access|functions|subscription|client)-?key|secret|credential|signature|password)|(?:x-)?session)/i }
+
+        # What a script sends when nobody is signed in: `Bearer null`, or the scheme alone.
+        class_getter no_credential : Regex { /\A\s*(?:(?:bearer|token|basic|jwt)(?:\s+|\z))?(?:null|undefined|none|false)?\s*\z/i }
+
+        # A header of the request names its caller.
+        getter? credentialed : Bool do
+          req.headers.any? { |h| Context.credential_header.matches?(Utf8.subject(h.name)) && !Context.no_credential.matches?(Utf8.subject(h.value)) }
+        end
+
+        # Nothing in the request names a caller: no credential header, and no cookie but those every
+        # visitor gets. The query is the rule's to read.
+        getter? anonymous : Bool do
+          !credentialed? && req.headers.get_all("Cookie").none? { |line| CacheableApi.app_cookie?(line.to_slice) }
+        end
+
         # The parsed response head if one exists (including a 101 upgrade) — used by the tech
         # fingerprints, which inspect upgrade/server headers regardless of status. Parsed lazily
         # + memoized with a done-flag so a genuine nil (no response head) is not re-tested.
