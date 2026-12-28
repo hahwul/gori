@@ -41,7 +41,7 @@ module Gori::Settings
       network.capture_max_mib layout.sitemap_expand_depth notifications.retention statusline.interval
       statusline.timeout display.preview_body_kib retention.max_flows hooks.timeout_secs]
     ENUMS = %w[mouse_drag display.detail_pane display.history_time_format display.terminal_title
-      display.picker_wallpaper layout.history_list_order companion.placement
+      layout.history_list_order companion.placement
       companion.motion companion.replies]
 
     def self.compare(section, before, after, themes) : Array(String)
@@ -77,6 +77,7 @@ module Gori::Settings
       return value.to_s unless value.as_bool?.nil?
       return value.to_s if value.as_i64? && NUMBERS.includes?(path)
       return value.as_s? if ENUMS.includes?(path)
+      return value.as_s? if path == "display.picker_wallpaper" && Settings::PICKER_WALLPAPERS.includes?(value.as_s?)
       return value.as_s? if path == "theme" && themes.includes?(value.as_s?)
       nil
     end

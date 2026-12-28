@@ -17,6 +17,7 @@ gori는 전역 환경설정을 `settings.json`에, 각 프로젝트를 자체 SQ
 | `projects/` | 이름 붙은 프로젝트마다 하위 디렉터리 하나, 각각 자체 DB 보유 |
 | `ca/` | 루트 CA: `root.crt.pem`과 `root.key.pem` |
 | `themes/` | 사용자 테마 |
+| `wallpapers/` | [프로젝트 선택 화면용 ASCII 배경](/ko/guide/wallpapers/) (`.txt`) |
 | `wordlists/` | 전역 [wordlist 카탈로그](/ko/guide/repeater-and-fuzzer/#wordlist-catalog): Fuzzer, Miner, Discover, Cookie 크래킹이 쓰는 이름 붙은 목록(소유자 전용 파일) |
 | `protos/` | gRPC 디스크립터 셋(`protoc --descriptor_set_out`). 자체 경로를 지정하지 않은 프로젝트가 여기서 읽습니다 |
 | `redaction.key` | [리댁션 태그](#redaction) 뒤의 비밀 키. 처음 쓸 때 만들어집니다(`0600`) |
@@ -582,7 +583,7 @@ TUI 맨 아래에 선택적으로 추가되는 행입니다 (Settings → **Gene
 | `preview_body_kib` | integer | `64` | History 목록 미리보기가 읽는 본문 바이트 수 (표시 전용이며 캡처 상한과는 별개) |
 | `resource_meter` | bool | `true` | 하단 바 맨 오른쪽에 표시되는 gori 자신의 CPU/메모리 |
 | `terminal_title` | string | `"project"` | 터미널 창 제목: `"project"` → `Gori - <프로젝트> - <탭>`, `"tab"` → `Gori - <탭>`, `"off"` → gori가 제목을 건드리지 않음 (셸이나 tmux에 맡김) |
-| `picker_wallpaper` | string | `"stars"` | 프로젝트 선택 화면의 배경입니다. 기본값은 [별이 반짝이는 우주](/images/picker-stars.png)(`"stars"`)이며, [금선 오봉](/images/picker-gold.png)(`"gold"`)을 선택할 수 있습니다. |
+| `picker_wallpaper` | string | `"stars"` | 프로젝트 선택 화면의 배경입니다. 기본값은 [별이 반짝이는 우주](/images/picker-stars.png)(`"stars"`)이며, [금선 오봉](/images/picker-gold.png)(`"gold"`)을 선택할 수 있습니다. [사용자 배경](/ko/guide/wallpapers/)은 `"custom:terminal-cat"`처럼 확장자 없이 지정합니다. |
 
 ### hostname_overrides {#hostname-overrides}
 

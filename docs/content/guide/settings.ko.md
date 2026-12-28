@@ -91,7 +91,7 @@ shot = "preferences"
 | 섹션 | 필드 |
 |------|------|
 | **Theme** | 오프너: 테마 선택기(내장 테마와 직접 만든 테마) |
-| **Display** | *lists:* History list order, History list time, History Req/Res preview, Probe finding preview, Issues preview, Sitemap expand depth · *message panes:* Default detail pane, Line numbers, Wrap long lines, Preview body limit (KiB) · *window:* Tab numbers, Tab bar slots, Resource meter, Terminal title |
+| **Display** | *lists:* History list order, History list time, History Req/Res preview, Probe finding preview, Issues preview, Sitemap expand depth · *message panes:* Default detail pane, Line numbers, Wrap long lines, Preview body limit (KiB) · *window:* Tab numbers, Tab bar slots, Resource meter, Terminal title, [Picker wallpaper](/ko/guide/wallpapers/) |
 | **Tabs** | 구분선 위의 탭에 순서대로 번호가 붙습니다. `⇧K`와 `⇧J`로 탭 순서를 바꾸고 `Space`로 구분선 반대편으로 옮깁니다. **Tab bar slots**가 켜져 있고 9칸이 모두 찼다면 `⇧K`로 마지막 탭을 교체하세요. `0`으로 전체 탭 목록을 열 수 있습니다. |
 | **Companion** | Companion (Miss Ring), Placement, Motion, Notices, Agent replies |
 

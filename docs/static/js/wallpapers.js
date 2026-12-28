@@ -1,0 +1,232 @@
+// The editor keeps drawings local. Only sample IDs from the static menu can
+// cause a fetch. A shared drawing is plain text in the URL fragment.
+(function () {
+  "use strict";
+  const root = document.getElementById("wallpaper-editor");
+  const el = id => document.getElementById("wp-" + id);
+  const sample = el("sample"), size = el("size"), name = el("name"), art = el("art");
+  const preview = el("preview"), fit = el("fit"), status = el("status"), link = el("link");
+  const share = el("share"), download = el("download");
+  const file = el("file");
+  // The download table is also the gallery. A new submission needs no JS changes.
+  const samples = new Set();
+  for (const entry of document.querySelectorAll(".document-body a[download]")) {
+    const id = entry.pathname.match(/\/samples\/wallpapers\/([^/]+)\.txt$/)?.[1];
+    if (!id || !validName(id) || samples.has(id)) continue;
+    samples.add(id);
+    sample.add(new Option(id, id), sample.options.length - 1);
+  }
+  const maxLink = 2048;
+  let request = 0;
+  let draft = null;
+  let displayedSample = "";
+
+  // Match Settings.valid_wallpaper_name? and CustomWallpaper.parse. Test raw
+  // limits before trimming edges or removing common indentation.
+  function validName(value) {
+    return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(value) &&
+      !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(value);
+  }
+
+  function parse(value) {
+    if (value.length > 65536 || new TextEncoder().encode(value).length > 65536) return { error: "large" };
+    const text = value.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+    if (/[^\n\x20-\x7e]/.test(text)) return { error: "ascii" };
+    const rows = text.replace(/\n$/, "").split("\n");
+    if (rows.length > 256 || rows.some(row => row.length > 512)) return { error: "large" };
+    const ink = rows.map(row => row.trimEnd());
+    while (ink.length && !ink[0]) ink.shift();
+    while (ink.length && !ink[ink.length - 1]) ink.pop();
+    if (!ink.length) return { error: "empty" };
+    const indent = Math.min(...ink.filter(Boolean).map(row => row.search(/[^ ]/)));
+    const lines = ink.map(row => row.slice(indent));
+    return { lines, width: Math.max(...lines.map(row => row.length)), height: lines.length };
+  }
+
+  // ProjectPicker.card_metrics for the three example terminals. A cell is
+  // twice as tall as it is wide. The default companion occupies the right edge.
+  const screens = { 80: [24, 5], 120: [36, 16], 160: [48, 21] };
+  function placement({width, height}, w) {
+    const [h, top] = screens[w], side = (w - 50) / 2 - 1;
+    if (width <= side && height <= h - 3) {
+      return { left: Math.floor((side - width) / 2), y: Math.floor((h - 3 - height) / 2), label: "left" };
+    }
+    const below = top + 16;
+    if (height > h - 3 - below) return null;
+    const y = below + Math.floor((h - 3 - below - height) / 2);
+    const end = y + height > h - 6 ? w - 12 : w;
+    if (width > end) return null;
+    return { left: Math.min(Math.floor((w - width) / 2), end - width), y, label: "below" };
+  }
+
+  function render(drawing) {
+    const w = Number(size.value), [h, top] = screens[w], x = (w - 50) / 2;
+    preview.setAttribute("viewBox", "0 0 " + w + " " + 2 * h);
+    preview.replaceChildren();
+    function node(tag, attrs) {
+      const element = document.createElementNS(preview.namespaceURI, tag);
+      for (const key in attrs) element.setAttribute(key, attrs[key]);
+      preview.append(element);
+      return element;
+    }
+    function line(text, col, row, color = "muted") {
+      if (!text) return;
+      node("text", { x: col, y: row * 2 + 1.55, "font-size": 1.65, textLength: text.length,
+        lengthAdjust: "spacingAndGlyphs", fill: "var(--" + color + ")" }).textContent = text;
+    }
+
+    if (drawing.lines) {
+      const {width, height, lines} = drawing;
+      const place = placement(drawing, w);
+      if (place) lines.forEach((text, i) => line(text, place.left, place.y + i, "accent"));
+      else for (let i = 0; i < w; i++) line(i % 6 ? "." : "*", i * 29 % w, i * 11 % (h - 3));
+      fit.textContent = width + " × " + height + " · " + fit.dataset[place?.label || "stars"];
+    } else {
+      fit.textContent = "";
+    }
+
+    if (w > 80) node("image", { href: preview.dataset.mark, x: w / 2 - 10, y: 2 * top - 28, width: 20, height: 20 });
+    line("gori", w / 2 - 2, top - 3, "heading");
+    line("Hack from the terminal.", w / 2 - 11, top - 2);
+    node("rect", { x, y: 2 * top, width: 50, height: 28, rx: 0.8, fill: "var(--bg-soft)",
+      stroke: "var(--line-strong)", "stroke-width": 0.16 });
+    node("rect", { x: x + 1, y: 2 * top + 2, width: 48, height: 2, fill: "var(--selection)" });
+    line("+ New project", x + 2, top + 1, "accent-strong");
+    line("~ Temp project", x + 2, top + 2, "text");
+    line("ephemeral · not saved", x + 27, top + 2);
+    line("/ Search", x + 2, top + 3);
+    line("─ Projects (3) " + "─".repeat(35), x, top + 4);
+    ["personal", "sandbox", "demo"].forEach((title, i) => line(title, x + 2, top + 5 + i, "text"));
+    line("( o.o )", w - 11, h - 5, "accent");
+    line("Enter  Open      Ctrl+,  Settings      Esc  Quit", w / 2 - 24, h - 2);
+  }
+
+  function message(key) {
+    status.textContent = status.dataset[key];
+    status.dataset.error = String(!["privacy", "shared"].includes(key));
+  }
+
+  function update(fromLink = false) {
+    // Otherwise Back from a section heading reloads the shared drawing over an edit.
+    if (!fromLink && /^#(sample|wallpaper)=/.test(location.hash)) {
+      history.replaceState(history.state, "", location.pathname + location.search);
+    }
+    displayedSample = sample.value;
+    if (!displayedSample) draft = { name: name.value, art: art.value, size: size.value };
+    const drawing = parse(art.value);
+    const error = drawing.error || (!validName(name.value) && "invalid");
+    render(drawing);
+    link.hidden = true;
+    share.disabled = download.disabled = Boolean(error);
+    message(error || "privacy");
+  }
+
+  // Validate before assigning to a textarea, which normalises bare CR to LF.
+  // A rejected file must leave the current drawing and its filename intact.
+  function openDrawing(stem, source, id = "", params = null) {
+    const drawing = parse(source);
+    if (drawing.error) return message(drawing.error);
+    sample.value = id;
+    name.value = stem;
+    art.value = source;
+    const preferredSize = params?.get("size");
+    size.value = Object.hasOwn(screens, preferredSize) ? preferredSize :
+      Object.keys(screens).find(w => placement(drawing, Number(w))) || "160";
+    update(Boolean(params));
+  }
+
+  el("open").addEventListener("click", () => file.click());
+  file.addEventListener("change", async () => {
+    const selected = file.files[0];
+    file.value = "";
+    if (!selected) return;
+    const token = ++request;
+    if (!selected.name.endsWith(".txt")) return message("file");
+    const stem = selected.name.slice(0, -4);
+    if (!validName(stem)) return message("invalid");
+    if (selected.size > 65536) return message("large");
+    try {
+      const bytes = await selected.arrayBuffer();
+      if (token !== request) return;
+      // Preserve the BOM for parse() to count and strip exactly once.
+      const decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
+      openDrawing(stem, decoder.decode(bytes));
+    } catch {
+      if (token === request) message("file");
+    }
+  });
+
+  async function loadSample(id, params = null) {
+    const token = ++request;
+    if (!samples.has(id)) return message("link");
+    // Keep any previous drawing tied to its own name until the fetch wins.
+    sample.value = displayedSample;
+    link.hidden = true;
+    try {
+      const response = await fetch(root.dataset.samples + id + ".txt");
+      if (!response.ok) throw new Error();
+      const source = await response.text();
+      if (token !== request) return;
+      openDrawing(id, source, id, params);
+    } catch {
+      if (token !== request) return;
+      message("failed");
+    }
+  }
+
+  function loadLink() {
+    const hash = location.hash;
+    if (!/^#(sample|wallpaper)=/.test(hash)) return;
+    ++request;
+    if (hash.length > maxLink) return message("link");
+    const params = new URLSearchParams(hash.slice(1));
+    if (params.has("sample")) return loadSample(params.get("sample"), params);
+    const stem = params.get("wallpaper"), source = params.get("art");
+    if (!stem || !validName(stem) || !source || parse(source).error) return message("link");
+    openDrawing(stem, source, "", params);
+  }
+
+  sample.addEventListener("change", () => {
+    if (sample.value) return loadSample(sample.value);
+    ++request;
+    name.value = draft.name;
+    art.value = draft.art;
+    size.value = draft.size;
+    update();
+    art.focus();
+  });
+  for (const input of [art, name]) input.addEventListener("input", () => {
+    ++request;
+    sample.value = "";
+    update();
+  });
+  size.addEventListener("change", () => update());
+  download.addEventListener("click", () => {
+    const a = document.createElement("a");
+    a.download = name.value + ".txt";
+    a.href = URL.createObjectURL(new Blob([art.value], {type: "text/plain;charset=utf-8"}));
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  share.addEventListener("click", async () => {
+    const params = sample.value ? {sample: sample.value} : {wallpaper: name.value, art: art.value, size: size.value};
+    const url = location.origin + location.pathname + "#" + new URLSearchParams(params);
+    if (url.length > maxLink) return message("long");
+    try {
+      await navigator.clipboard.writeText(url);
+      message("shared");
+    } catch {
+      link.value = url;
+      link.hidden = false;
+      link.select();
+    }
+  });
+
+  name.value = "my-art";
+  sample.value = "";
+  root.hidden = false;
+  update(true);
+  if (/^#(sample|wallpaper)=/.test(location.hash)) loadLink();
+  else if (samples.size) loadSample(sample.options[0].value);
+  window.addEventListener("hashchange", loadLink);
+})();

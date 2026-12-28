@@ -1,0 +1,36 @@
+<section class="wp" id="wallpaper-editor" hidden data-samples="{{ base_url }}/samples/wallpapers/"
+  aria-label="{{ "wallpapers.preview" | t | e }}">
+  <p>{{ "wallpapers.intro" | t }}</p>
+  <div class="wp-tools">
+    <select id="wp-sample" aria-label="{{ "wallpapers.sample" | t | e }}">
+      <option value="">{{ "wallpapers.custom" | t }}</option>
+    </select>
+    <input hidden type="file" id="wp-file" accept=".txt">
+    <button type="button" id="wp-open">{{ "wallpapers.open" | t }}</button>
+    <select id="wp-size" aria-label="{{ "wallpapers.size" | t | e }}">
+      <option value="80">80 × 24</option>
+      <option value="120">120 × 36</option>
+      <option value="160">160 × 48</option>
+    </select>
+  </div>
+  <svg id="wp-preview" role="img" aria-label="{{ "wallpapers.preview" | t | e }}"
+    data-mark="{{ base_url }}/images/gori.svg" viewBox="0 0 80 48"></svg>
+  <output id="wp-fit" aria-live="polite" data-left="{{ "wallpapers.left" | t | e }}"
+    data-below="{{ "wallpapers.below" | t | e }}" data-stars="{{ "wallpapers.stars" | t | e }}"></output>
+  <label for="wp-art">{{ "wallpapers.art" | t }}</label>
+  <textarea id="wp-art" rows="8" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+  <div class="wp-tools">
+    <label class="wp-name"><input id="wp-name" autocapitalize="off" spellcheck="false"
+      aria-label="{{ "wallpapers.name" | t | e }}">.txt</label>
+    <button type="button" id="wp-share">{{ "wallpapers.share" | t }}</button>
+    <button type="button" id="wp-download">{{ "wallpapers.download" | t }}</button>
+  </div>
+  <output id="wp-status" role="status" data-empty="{{ "wallpapers.empty" | t | e }}"
+    data-ascii="{{ "wallpapers.ascii" | t | e }}" data-large="{{ "wallpapers.large" | t | e }}"
+    data-invalid="{{ "wallpapers.invalid" | t | e }}" data-long="{{ "wallpapers.long" | t | e }}"
+    data-file="{{ "wallpapers.file" | t | e }}"
+    data-shared="{{ "wallpapers.shared" | t | e }}" data-failed="{{ "wallpapers.failed" | t | e }}"
+    data-privacy="{{ "wallpapers.privacy" | t | e }}" data-link="{{ "wallpapers.bad_link" | t | e }}"></output>
+  <input id="wp-link" readonly hidden aria-label="{{ "wallpapers.share" | t | e }}">
+</section>
+<script src="{{ base_url }}/js/wallpapers.js" defer></script>

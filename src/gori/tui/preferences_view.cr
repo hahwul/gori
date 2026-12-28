@@ -1,5 +1,6 @@
 require "./settings_catalog"
 require "./preferences_search"
+require "./wallpaper_browser"
 require "./settings_view"
 require "./frame"
 require "./chrome"
@@ -39,6 +40,8 @@ module Gori::Tui
     @group_labels : Array(String)
 
     @search : PreferencesSearch?
+    @wallpapers : WallpaperBrowser?
+    getter? browsed_wallpapers = false
     @group : Int32 = 0
     @focus : Int32 = 0                        # index into the active group's flat target list
     @scroll : Int32 = 0                       # first visible virtual row (derived — follows @focus)
@@ -115,6 +118,8 @@ module Gori::Tui
 
     private def reload_all : Nil
       @search = nil
+      @wallpapers = nil
+      @browsed_wallpapers = false
       @forms.each { |sym, v| v.reload(sym) }
       @status = nil
       @confirm_discard = false
@@ -148,6 +153,7 @@ module Gori::Tui
     # clipboard pasted there would rewrite settings. Shared by the in-app modal
     # (`PreferencesOverlay#takes_pasted?`) and the project picker's Settings screen.
     def takes_pasted?(ev : Termisu::Event::Key) : Bool
+      return false if @wallpapers
       return false if LineEdit.typed_char(ev).nil?
       if search = @search
         return !search.reviewing?
@@ -174,6 +180,9 @@ module Gori::Tui
         return Outcome.new(:palette)
       end
       return close_or_warn(confirming) if ev.ctrl? && key.comma?
+      if browser = @wallpapers
+        return handle_wallpaper_key(browser, key)
+      end
       if search = @search
         return save_pending(search) if search.reviewing? && review_key?(ev)
         return handle_search(search, ev)
@@ -217,12 +226,33 @@ module Gori::Tui
         # Printable (incl. space) → into the focused field, exactly like the overlay:
         # space toggles a bool / cycles a choice / types into text.
         if f = focused_form
+          return browse_wallpapers(f) if c == ' ' && f.wallpaper_field?
           f.insert(c)
           f.set_preedit("")
         end
       else
         return NONE
       end
+      NONE
+    end
+
+    private def handle_wallpaper_key(browser : WallpaperBrowser, key : Termisu::Input::Key) : Outcome
+      case key
+      when .escape? then @wallpapers = nil
+      when .up?     then browser.move(-1)
+      when .down?   then browser.move(1)
+      when .enter?
+        if value = browser.choice
+          @forms[:display].wallpaper_value = value
+          @wallpapers = nil
+        end
+      end
+      NONE
+    end
+
+    private def browse_wallpapers(form : SettingsView) : Outcome
+      @wallpapers = WallpaperBrowser.new(form.refresh_wallpapers, form.wallpaper_value)
+      @browsed_wallpapers = true
       NONE
     end
 
@@ -359,6 +389,7 @@ module Gori::Tui
       dirty = dirty_titles
       return Outcome.new(:close) if confirming || dirty.empty?
       @search = nil
+      @wallpapers = nil
       @confirm_discard = true
       @status = "unsaved: #{dirty.join(", ")} — Ctrl+S review, esc again discards"
       @status_warn = true
@@ -366,6 +397,7 @@ module Gori::Tui
     end
 
     def set_preedit(text : String) : Bool
+      return false if @wallpapers
       if search = @search
         return false if search.reviewing?
         search.query.set_preedit(text)
@@ -380,6 +412,9 @@ module Gori::Tui
     end
 
     def wheel(step : Int32) : Nil
+      if browser = @wallpapers
+        return browser.move(step)
+      end
       if search = @search
         return search.move(step)
       end
@@ -399,6 +434,14 @@ module Gori::Tui
 
     def click(area : Rect, mx : Int32, my : Int32) : Outcome
       box = overlay_box(area)
+      if browser = @wallpapers
+        if box.contains?(mx, my)
+          browser.click(box, mx, my)
+        else
+          @wallpapers = nil
+        end
+        return NONE
+      end
       if search = @search
         return click_search(search, box, mx, my)
       end
@@ -424,6 +467,9 @@ module Gori::Tui
           @on_strip = false
           @focus = idx
           sync_focus
+          if (form = focused_form) && form.wallpaper_field?
+            return browse_wallpapers(form)
+          end
         end
       end
       NONE
@@ -523,6 +569,9 @@ module Gori::Tui
       # Too small for the grouped form. The modal still HOLDS input, so it must not render
       # nothing — that reads as a frozen app. Say why and how to get out instead.
       return render_too_small(screen, area) if box.empty?
+      if browser = @wallpapers
+        return browser.render(screen, box, standalone)
+      end
       render_header(screen, box)
       if search = @search
         return search.render(screen, box, standalone)
@@ -582,7 +631,8 @@ module Gori::Tui
     # both, the note takes its rows from the form and the form scrolls.
     # Public because PreferencesOverlay exposes it as the shell's click-away hit-test.
     def overlay_box(area : Rect) : Rect
-      w = {area.w - 4, 82}.min
+      # Wide desktops have room for landscape drawings beside the list.
+      w = {area.w - 4, @wallpapers ? 146 : 82}.min
       h = {tallest_group + 6 + longest_hint_rows({w - 4, 1}.max), area.h - 2}.min
       # Expose only interactive geometry. A smaller terminal draws the fallback notice.
       return Rect.new(area.x, area.y, 0, 0) if w < 24 || h < 10
@@ -618,7 +668,7 @@ module Gori::Tui
     MIN_FORM_ROWS = 3
 
     private def note_lines(box : Rect) : Array(String)
-      lines = NoteDetailOverlay.wrap_text(Hotkeys.retag(@status || focused_hint), {box.w - 4, 1}.max)
+      lines = NoteDetailOverlay.wrap_text(Hotkeys.retag(@status || focused_hint(box.w)), {box.w - 4, 1}.max)
       max = {box.h - 6 - MIN_FORM_ROWS, 1}.max
       return [""] if lines.empty?
       return lines if lines.size <= max
@@ -724,10 +774,12 @@ module Gori::Tui
     # The keys that work where focus is: the card footer and the status bar both read it, so the
     # status bar cannot say "←/→ group" while ←/→ edits the selected field.
     def nav_hint : String
+      return "↑/↓ preview · ↵ choose · esc back" if @wallpapers
       if search = @search
         return "↑/↓ select · ↵ edit · ^S save all · esc back" if search.reviewing?
         return search.matches.empty? ? "esc back" : "↑/↓ select · ↵ focus · esc back"
       end
+      return "Space preview · ←/→ edit · ↵ save · ^S review · esc close" if !@on_strip && focused_form.try(&.wallpaper_field?)
       return "^S review · ↵ save/open · esc close" if dirty? && !@on_strip
       @on_strip ? "←/→ group · ↓/↵ enter · / search · esc close" : "↑/↓ field · ←/→ edit · ↵ save/open · ^F search · ^R reset · esc close"
     end
@@ -744,6 +796,9 @@ module Gori::Tui
     end
 
     def shortcut_hints : HintRow
+      if browser = @wallpapers
+        return browser.hints
+      end
       if search = @search
         return list_hints(search)
       end
@@ -768,16 +823,14 @@ module Gori::Tui
       row
     end
 
-    private def focused_hint : String
+    private def focused_hint(width : Int32) : String
       # On the strip the key row directly below (`nav_hint`) already says `←/→ group · ↓/↵
       # enter`; a sentence restating it one row up was the same hint twice in one card.
       return "" if @on_strip
       return "" unless ft = focused_target
       sec, field = ft
       if sec.kind == :form && field >= 0
-        flds = SettingsView::SECTIONS[sec.sym]?
-        fld = flds ? flds[field]? : nil
-        return fld ? fld.hint : ""
+        return @forms[sec.sym].field_hint(field, width)
       end
       return "restores every section to its factory default — asks before it writes" if sec.kind == :action
       return "↵ edits global variables · project values take precedence" if sec.sym == :env

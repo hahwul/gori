@@ -12,7 +12,7 @@ The implementation stays native to Hwaro: Crinja templates, the existing Markdow
 
 ## Information architecture
 
-The current build contains 98 pages across English and Korean. Each language has 17 Guide articles and 14 Playbook chapters, plus their section covers. Both languages must expose the same page set and ordering.
+The current build contains 100 pages across English and Korean. Each language has 18 Guide articles and 14 Playbook chapters, plus their section covers. Both languages must expose the same page set and ordering.
 
 General documentation uses a compact manual navigation:
 
@@ -24,6 +24,8 @@ General documentation uses a compact manual navigation:
 Themes opens a standalone playground from the header or compact menu. The English and Korean pages share one editor and one set of sample terminal views. The TUI remains the source of built-in colors. After changing a palette, run `crystal run scripts/export_themes.cr` from the repository root and commit `docs/static/data/themes.json`. The theme spec checks every field against Crystal. Hwaro can build the site from the checked-in JSON without installing gori.
 
 After a TUI layout change, run `just docs-samples` and commit `docs/static/data/theme-samples.json`. The exporter in `scripts/export_theme_samples.cr` draws History, Detail and Settings at three terminal widths using a temporary project with fixed local data. It needs Crystal and the project shards. It opens no proxy or terminal and uses no external traffic. To change the example, edit `seed` for the flows or `draw` for the selected view. Each line contains runs of text indexed into a table of foreground, background and bold styles. Palette field names let the editor recolor the result live.
+
+The wallpaper editor lives in the English and Korean guides. Both read the plain text samples from `static/samples/wallpapers/`. Each download row in the guide also supplies a sample to the editor. When changing a drawing, update both gallery tables and any matching code blocks. Rebuild the ZIP with `python3 docs/tools/check-wallpapers.py --pack`, then run `python3 docs/tools/check-wallpapers.py` against the local server. The three preview sizes follow `ProjectPicker.card_metrics` with Miss Ring enabled.
 
 Playbooks has its own book context. The section index acts as a cover, shows all chapters grouped into four parts, and explains how to work through them. Chapter pages use a numbered table of contents, open the current part, and provide a route back to the general Guide.
 
@@ -61,7 +63,7 @@ Run `python3 docs/tools/check-reading.py` against a running `hwaro serve -i docs
 
 Before merging documentation design changes:
 
-1. Run `hwaro build -i docs` and confirm all 98 content pages render without template or front-matter errors.
+1. Run `hwaro build -i docs` and confirm all 100 content pages render without template or front-matter errors.
 2. Run `hwaro serve -i docs` and inspect the generated site in a browser at narrow mobile, tablet, laptop, and wide desktop viewports.
 3. Check light and dark themes, English and Korean, long titles, code blocks, tables, and pages with deep heading trees. At 320px, check that the English Reference title fits. At 390px, check that the Statusline field names and descriptions fit together without horizontal scrolling.
 4. Verify the compact manual navigation, active Guide group, Playbook cover, chapter numbering, current Playbook part, mobile navigation toggle, previous/next paths, and the return to Guide. Confirm the four Guide groups appear in the page contents and that the active entry stays visible near the end of Hotkeys.

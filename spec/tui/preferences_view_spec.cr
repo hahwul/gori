@@ -1,4 +1,5 @@
 require "../support/settings"
+require "../support/wallpapers"
 require "../../src/gori/tui/preferences_view"
 require "../support/memory_backend"
 require "file_utils"
@@ -768,6 +769,149 @@ describe PreferencesView, "pending changes" do
       Gori::Settings.notify_bell = initial[1]
       home ? (ENV["GORI_HOME"] = home) : ENV.delete("GORI_HOME")
       FileUtils.rm_rf(dir)
+    end
+  end
+end
+
+private def focus_wallpaper(view)
+  type_setting(view, "/picker wallpaper")
+  view.handle_key(pkey(Termisu::Input::Key::Enter))
+  view.@forms[:display].wallpaper_field?.should be_true
+end
+
+describe PreferencesView, "picker wallpapers" do
+  it "cycles through built-ins and sorted files, saves once and resets without deleting files" do
+    with_wallpapers do |dir|
+      %w[gold bird].each { |name| File.write(File.join(dir, "#{name}.txt"), name) }
+      v = PreferencesView.new(Set{:theme})
+      v.open_default
+      focus_wallpaper(v)
+      %w[gold custom:bird custom:gold stars].each do |value|
+        v.handle_key(pkey(RIGHT))
+        v.@forms[:display].wallpaper_value.should eq(value)
+      end
+      v.handle_key(pkey(Termisu::Input::Key::Left))
+      Gori::Settings.picker_wallpaper.should eq("stars")
+      enter = pkey(Termisu::Input::Key::Enter)
+      v.handle_key(enter).section.should eq(:display)
+      JSON.parse(File.read(Gori::Settings.path))["display"]["picker_wallpaper"].should eq("custom:gold")
+      v.handle_key(pctrl(Termisu::Input::Key::LowerR))
+      v.handle_key(enter).section.should eq(:display)
+      Gori::Settings.picker_wallpaper.should eq("stars")
+      File.read(File.join(dir, "gold.txt")).should eq("gold")
+    end
+  end
+
+  it "previews, cancels and reopens with new drawings in either settings host" do
+    with_wallpapers do |dir|
+      v = PreferencesView.new
+      v.open_default
+      focus_wallpaper(v)
+      path = File.join(dir, "cat.txt")
+      File.write(path, "=^.^=")
+      type_setting(v, " ")
+      v.takes_pasted?(pkey(Termisu::Input::Key::Space, ' ')).should be_false
+      v.set_preedit("text").should be_false
+      v.wheel(2)
+      area = Rect.new(0, 0, 80, 24)
+      grid = MemoryBackend.new(80, 24)
+      v.render(Screen.new(grid), area)
+      grid.contains?("=^.^=").should be_true
+      grid.contains?("5×1 · Left").should be_true
+      v.handle_key(pkey(ESC)).kind.should eq(:none)
+      v.dirty?.should be_false
+      File.write(path, "\e[0m")
+      type_setting(v, " ")
+      2.times { v.handle_key(pkey(DOWN)) }
+      v.render(Screen.new(grid), area)
+      grid.contains?("Use printable ASCII only").should be_true
+      v.handle_key(pkey(Termisu::Input::Key::Enter))
+      v.@wallpapers.should_not be_nil
+      v.handle_key(pkey(ESC))
+      File.write(path, "new cat")
+      type_setting(v, " ")
+      v.wheel(2)
+      v.render(Screen.new(grid), area, standalone: false)
+      grid.contains?("new cat").should be_true
+      v.handle_key(pkey(Termisu::Input::Key::Enter))
+      v.@forms[:display].wallpaper_value.should eq("custom:cat")
+      Gori::Settings.picker_wallpaper.should eq("stars")
+      File.exists?(Gori::Settings.path).should be_false
+    end
+  end
+
+  it "rechecks an edited file on batch save and keeps all working copies on rejection" do
+    original = Gori::Settings.confirm_quit?
+    with_wallpapers do |dir|
+      file = File.join(dir, "cat.txt")
+      File.write(file, "cat")
+      v = PreferencesView.new
+      v.open_default
+      v.@forms[:general].@values[1] = original ? "off" : "on"
+      focus_wallpaper(v)
+      type_setting(v, " ")
+      v.wheel(2)
+      v.handle_key(pkey(Termisu::Input::Key::Enter))
+      File.write(file, "bad\tcat")
+      review_settings(v)
+      v.@search.not_nil!.matches.size.should eq(2)
+      review_settings(v).kind.should eq(:none)
+      v.@status.to_s.should contain("Replace tabs")
+      v.@forms[:display].wallpaper_field?.should be_true
+      Gori::Settings.confirm_quit?.should eq(original)
+      Gori::Settings.picker_wallpaper.should eq("stars")
+      File.exists?(Gori::Settings.path).should be_false
+      File.write(file, "cat")
+      review_settings(v)
+      review_settings(v).sections.should eq([:general, :display])
+      Gori::Settings.confirm_quit?.should eq(!original)
+      Gori::Settings.picker_wallpaper.should eq("custom:cat")
+      v.dirty?.should be_false
+    end
+  ensure
+    Gori::Settings.confirm_quit = original unless original.nil?
+  end
+
+  it "keeps a missing profile choice editable without blocking other display changes" do
+    original = Gori::Settings.show_gutter
+    with_wallpapers do
+      Gori::Settings.picker_wallpaper = "custom:gone"
+      v = PreferencesView.new
+      v.open_default
+      focus_wallpaper(v)
+      type_setting(v, " ")
+      v.@wallpapers.not_nil!.choice.should be_nil
+      v.handle_key(pkey(ESC))
+      type_setting(v, "/gutter")
+      v.handle_key(pkey(Termisu::Input::Key::Enter))
+      v.handle_key(pkey(RIGHT))
+      v.handle_key(pkey(Termisu::Input::Key::Enter)).section.should eq(:display)
+      Gori::Settings.show_gutter.should eq(!original)
+      Gori::Settings.picker_wallpaper.should eq("custom:gone")
+    end
+  ensure
+    Gori::Settings.show_gutter = original unless original.nil?
+  end
+end
+
+describe PreferencesView, "wallpaper preview dimensions" do
+  it "uses a wider preview for landscapes when there is room and restores the original form" do
+    with_wallpapers do |dir|
+      File.write(File.join(dir, "wide.txt"), ("^" * 109 + "\n") * 8)
+      v = PreferencesView.new
+      v.open_default
+      focus_wallpaper(v)
+      area = Rect.new(0, 0, 160, 48)
+      before = v.overlay_box(area)
+      type_setting(v, " ")
+      v.wheel(2)
+      grid = MemoryBackend.new(area.w, area.h)
+      v.render(Screen.new(grid), area)
+      grid.contains?("^" * 109).should be_true
+      grid.contains?("cropped").should be_false
+      v.click(area, 0, 0).kind.should eq(:none)
+      v.overlay_box(area).should eq(before)
+      v.dirty?.should be_false
     end
   end
 end

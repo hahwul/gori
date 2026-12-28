@@ -91,7 +91,7 @@ Two things survive a reset. The key behind redaction tags is kept, because disca
 | Section | Fields |
 |---------|--------|
 | **Theme** | Opener: the theme picker (built-ins plus your own) |
-| **Display** | *lists:* History list order, History list time, History Req/Res preview, Probe finding preview, Issues preview, Sitemap expand depth · *message panes:* Default detail pane, Line numbers, Wrap long lines, Preview body limit (KiB) · *window:* Tab numbers, Tab bar slots, Resource meter, Terminal title |
+| **Display** | *lists:* History list order, History list time, History Req/Res preview, Probe finding preview, Issues preview, Sitemap expand depth · *message panes:* Default detail pane, Line numbers, Wrap long lines, Preview body limit (KiB) · *window:* Tab numbers, Tab bar slots, Resource meter, Terminal title, [Picker wallpaper](/guide/wallpapers/) |
 | **Tabs** | Tabs above the divider are numbered in order. Use `⇧K` and `⇧J` to reorder tabs or `Space` to move a tab across the divider. With **Tab bar slots** on and all nine slots full, use `⇧K` to replace the last tab. Press `0` to see all tabs. |
 | **Companion** | Companion (Miss Ring), Placement, Motion, Notices, Agent replies |
 
