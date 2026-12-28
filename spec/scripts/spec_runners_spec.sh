@@ -6,12 +6,12 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{bin,scripts,spec/demo/nested}
 cp scripts/{spec_batches,spec_shard,run_specs,windows_specs}.sh "$tmp/scripts/"
 cp scripts/spec_{cache,order,profile}.py "$tmp/scripts/"
-cp scripts/windows_specs.py "$tmp/scripts/"
+cp scripts/{linux,windows}_specs.py "$tmp/scripts/"
 mkdir -p "$tmp"/typecheck/{bench,eval,scripts}
 cp scripts/{bench,script}_check.sh "$tmp/typecheck/scripts/"
 cd "$tmp"
 unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR GORI_SPEC_COMPILER CRYSTAL_OPTS MALLOC_CONF GC_MARKERS
-unset GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR GORI_WINDOWS_SMOKE_SHARD GC_UNMAP_THRESHOLD
+unset GORI_SPEC_WORKERS GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR GORI_WINDOWS_SMOKE_SHARD GC_UNMAP_THRESHOLD
 export GORI_SPEC_CACHE=0
 export PATH="$tmp/bin:$PATH"
 
@@ -397,6 +397,86 @@ split_demo
 echo edit >> spec/demo/a_spec.cr
 split_demo
 [[ $(wc -l < builds) == 10 && $(wc -l < executions) == 12 ]]
+
+# Linux parallel runs must execute the discovered examples exactly once,
+# including multiple examples generated on the same source line.
+if [[ $OSTYPE == linux* ]]; then
+  (
+    mkdir -p linux/{bin,spec}
+    cp -R scripts linux/
+    cd linux
+    touch shard.yml shard.lock spec/{01..20}_spec.cr 'spec/a b_spec.cr' spec/limit_gate_spec.cr
+    export PATH="$PWD/bin:$PATH" GORI_SPEC_WORKERS=3 XDG_CACHE_HOME="$PWD/cache"
+    cat > bin/crystal <<'BUILD'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 == env ]]; then exit 0; fi
+cat >/dev/null
+echo build >> builds
+cp fixture "$9"
+chmod +x "$9"
+BUILD
+    chmod +x bin/crystal
+    cat > fixture <<'RUN'
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+report = Path(sys.argv[sys.argv.index("--junit_output") + 1])
+cases = ["spec/limit_gate_spec.cr:5", "spec/a b_spec.cr:3", "spec/a b_spec.cr:3",
+         "spec/a b_spec.cr:6", "spec/01_spec.cr:7", "spec/02_spec.cr:9"]
+mode = os.getenv("RESULT")
+if "--dry-run" not in sys.argv:
+    selected = [sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "--location"]
+    assert selected and len(selected) == len(set(selected))
+    if cases[0] in selected:
+        assert selected == cases[:1]
+        (report.parent / "serial").touch()
+    else:
+        assert (report.parent / "serial").exists()
+    assert ("spec/a b_spec.cr:3" in selected) == ("spec/a b_spec.cr:6" in selected)
+    cases = [c for c in cases if c in selected]
+    with open("runs", "a") as log:
+        print(os.environ["TMPDIR"], file=log)
+    if mode == "missing":
+        cases.pop()
+    if mode == "duplicate":
+        cases.append(cases[0])
+    if mode == "crash":
+        sys.exit(11)
+else:
+    mode = None
+root = ET.Element("testsuite")
+for location in cases:
+    file, line = location.rsplit(":", 1)
+    case = ET.SubElement(root, "testcase", file=os.path.abspath(file), line=line)
+    if line == "9":
+        ET.SubElement(case, "skipped")
+ET.ElementTree(root).write(report)
+sys.exit(int(mode == "fail"))
+RUN
+    GORI_SPEC_TIMINGS_DIR=times scripts/run_specs.sh ci spec
+    [[ $(wc -l < times/0.tsv) == 7 && $(sort -u runs | wc -l) == 4 ]]
+    [[ $(grep -c $'^spec/a b_spec.cr\t3\t' times/0.tsv) == 2 ]]
+    for result in fail missing duplicate crash; do
+      status=0
+      GORI_SPEC_TIMINGS_DIR="$result" RESULT="$result" scripts/run_specs.sh ci spec || status=$?
+      if [[ $result == fail ]]; then
+        [[ $status == 1 && -s fail/0.tsv ]]
+      else
+        [[ $status == 2 && ! -e "$result/0.tsv" ]]
+      fi
+    done
+    if GORI_SPEC_WORKERS=4 scripts/run_specs.sh ci spec; then exit 1; fi
+    : > builds
+    : > runs
+    GORI_SPEC_CACHE=1 scripts/run_specs.sh local spec
+    GORI_SPEC_CACHE=1 GORI_SPEC_WORKERS=2 scripts/run_specs.sh local spec
+    [[ $(wc -l < builds) == 1 && $(wc -l < runs) == 7 ]]
+  )
+fi
 
 # The normal runner must exit the compiler before running the binary.
 # Record the imports consumed at execution, including paths with spaces.

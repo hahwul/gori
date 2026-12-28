@@ -158,7 +158,7 @@ def restore(archive, target):
     return True
 
 
-def run(files, mode):
+def run(files, mode, workers):
     # Match the virtual "spec" source used by the uncached runner.
     names = (json.dumps("./" + f, ensure_ascii=False) for f in files)
     source = "\n".join("require " + name.replace("#{", "\\#{") for name in names).encode()
@@ -201,7 +201,10 @@ def run(files, mode):
                     pending.write_text("\n".join(sorted(deps)), encoding="utf-8")
                     os.replace(pending, manifest)
         os.environ.setdefault("CRYSTAL_SPEC_COMPILER_BIN", shutil.which("crystal"))
-        status = subprocess.call([target])
+        command = [target]
+        if workers:
+            command = [sys.executable, "scripts/linux_specs.py", target, workers]
+        status = subprocess.call(command)
     try:
         prune(directory)
     except OSError as error:
@@ -210,10 +213,14 @@ def run(files, mode):
 
 
 if __name__ == "__main__":
-    mode = sys.argv[1] if sys.argv[1] in {"--isolated", "--batch"} else ""
-    files = sys.argv[2:] if mode else sys.argv[1:]
+    files = sys.argv[1:]
+    workers = None
+    if files[0] == "--workers":
+        workers = files[1]
+        files = files[2:]
+    mode = files.pop(0) if files[0] in {"--isolated", "--batch"} else ""
     try:
-        sys.exit(run(files, mode))
+        sys.exit(run(files, mode, workers))
     except OSError as error:
         print(f"Spec cache unavailable: {error}", file=sys.stderr)
         os.execv("scripts/run_specs.sh", ["scripts/run_specs.sh", "batch", *files])
