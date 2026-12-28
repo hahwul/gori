@@ -1,5 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
+require "../support/tui_contract"
 require "file_utils"
 
 include Gori::Tui
@@ -20,23 +19,10 @@ include Gori::Tui
 # spec/rules_spec.cr uses, and it leaves the rule list readable, which closing the store would
 # not (`move_rule` reads the positions before it writes them).
 
-# The CA is the one slow part of standing a Session up (a root keypair) and no example asserts
-# anything about it, so it is built once.
-private REWRITER_MOVE_CA = File.tempname("gori-rewriter-move-ca")
-Spec.after_suite { FileUtils.rm_rf(REWRITER_MOVE_CA) }
-
 private def with_rewriter_controller(&)
-  root = File.tempname("gori-rewriter-move")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("rewritermove")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(REWRITER_MOVE_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("rewritermove") do |session|
     host = FakeHost.new(session, :rewriter)
     yield RewriterController.new(host), host, session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

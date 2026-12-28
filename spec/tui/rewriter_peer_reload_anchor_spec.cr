@@ -1,6 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 require "../../src/gori/tui/controllers/rewriter_controller"
 
 include Gori::Tui
@@ -20,20 +18,9 @@ include Gori::Tui
 # index) so a data_version reload under live capture doesn't jump the highlight to a different
 # row." This is that, for the three lists this tab reloads.
 
-private REWRITER_ANCHOR_CA = File.tempname("gori-rewriter-anchor-ca")
-Spec.after_suite { FileUtils.rm_rf(REWRITER_ANCHOR_CA) }
-
 private def with_anchor_controller(&)
-  root = File.tempname("gori-rewriter-anchor")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("rewriteranchor")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(REWRITER_ANCHOR_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("rewriteranchor") do |session|
     yield RewriterController.new(FakeHost.new(session, :rewriter)), session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

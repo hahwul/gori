@@ -1,5 +1,4 @@
-require "../../spec_helper"
-require "../../support/fake_host"
+require "../../support/tui_contract"
 require "../../support/fake_context"
 
 include Gori::Tui
@@ -8,21 +7,10 @@ include Gori::Tui
 # into the tab as one undoable edit and sent like ^R. The hop itself is `Repeater::Redirect`'s
 # (spec/repeater/redirect_spec.cr); this is the tab's half.
 
-private REDIRECT_CA = File.tempname("gori-redirect-ca")
-Spec.after_suite { FileUtils.rm_rf(REDIRECT_CA) }
-
 private def with_redirect_controller(&)
-  root = File.tempname("gori-redirect-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("redirect")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(REDIRECT_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("redirect") do |session|
     host = FakeHost.new(session)
     yield RepeaterController.new(host), host
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

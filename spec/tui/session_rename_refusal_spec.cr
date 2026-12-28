@@ -1,6 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -20,11 +18,6 @@ include Gori::Tui
 # Mirrors spec/tui/repeater_refusal_inline_spec.cr, whose `save_current_repeater` examples cover
 # the same class on the Repeater side.
 
-# The root keypair is the one slow part of standing a Session up and no example asserts anything
-# about it, so it is built once.
-private RENAME_CA = File.tempname("gori-rename-ca")
-Spec.after_suite { FileUtils.rm_rf(RENAME_CA) }
-
 # A real Session with one persisted session row per workbench, seeded through the STORE and read
 # back by each controller's constructor — the same path a reopened project takes, so no test-only
 # tab-creation seam is needed (and each tab really carries a `db_id`, which `apply_rename`
@@ -37,21 +30,12 @@ Spec.after_suite { FileUtils.rm_rf(RENAME_CA) }
 private REQUEST = "GET /login?next=%2F HTTP/1.1\r\nHost: shop.test\r\n\r\n"
 
 private def with_seeded_session(&)
-  root = File.tempname("gori-rename")
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("rename")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(RENAME_CA), Gori::Verbs.registry, project)
+  TuiContract.with_session("rename") do |session|
     store = session.store
     store.insert_fuzz_session("https://shop.test", REQUEST, false, nil, "{}", nil, 0).should be > 0
     store.insert_miner_session("https://shop.test", REQUEST.to_slice, false, nil, "{}", nil, 0).should be > 0
     store.insert_sequencer_session("https://shop.test", REQUEST.to_slice, false, nil, "{}", nil, 0).should be > 0
     yield FakeHost.new(session, :fuzzer)
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

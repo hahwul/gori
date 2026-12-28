@@ -1,7 +1,5 @@
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
 require "file_utils"
 
 include Gori::Tui
@@ -33,21 +31,10 @@ private class EditorRecordingHost < FakeHost
   end
 end
 
-private REWRITER_REVIEW_CA = File.tempname("gori-rewriter-review-ca")
-Spec.after_suite { FileUtils.rm_rf(REWRITER_REVIEW_CA) }
-
 private def with_rewriter_controller(&)
-  root = File.tempname("gori-rewriter-review")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("rewriterreview")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(REWRITER_REVIEW_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("rewriterreview") do |session|
     host = EditorRecordingHost.new(session, :rewriter)
     yield RewriterController.new(host), host, session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

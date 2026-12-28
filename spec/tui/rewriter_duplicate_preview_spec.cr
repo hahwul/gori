@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -16,23 +13,10 @@ include Gori::Tui
 # — half of what the tab can express — previewed as "nothing happened", with nothing on screen
 # saying the pane could not test it. The side is now read off the sample's own first line.
 
-# The CA is the one slow part of standing a Session up (a root keypair) and no example asserts
-# anything about it, so it is built once.
-private REWRITER_DUP_CA = File.tempname("gori-rewriter-dup-ca")
-Spec.after_suite { FileUtils.rm_rf(REWRITER_DUP_CA) }
-
 private def with_rewriter_controller(&)
-  root = File.tempname("gori-rewriter-dup")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("rewriterdup")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(REWRITER_DUP_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("rewriterdup") do |session|
     host = FakeHost.new(session, :rewriter)
     yield RewriterController.new(host), host, session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

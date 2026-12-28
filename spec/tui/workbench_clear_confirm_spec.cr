@@ -1,25 +1,13 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
 # The JWT, Cookie and Decoder clears drop editor text AND each editor's undo stack
 # (`TextArea#set_text`), so a stray key used to wipe authored work with no recovery. They ask
 # first now, the way `notes_clear` does (#1274 WP1) — and only when there is something to lose.
-private CLEAR_CA = File.tempname("gori-clear-ca")
-
 private def with_clear_session(&)
-  root = File.tempname("gori-clear")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("clear")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(CLEAR_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("clear") do |session|
     yield FakeHost.new(session)
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

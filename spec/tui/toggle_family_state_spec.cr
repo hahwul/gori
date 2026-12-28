@@ -1,5 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -8,20 +7,9 @@ include Gori::Tui
 # keeps a sticky card from coming back over a field the member just opened. The Runner cannot
 # be built without a tty, so these drive the controllers it asks.
 
-private TOGGLE_STATE_CA = File.tempname("gori-toggle-state-ca")
-Spec.after_suite { FileUtils.rm_rf(TOGGLE_STATE_CA) }
-
 private def with_toggle_host(&)
-  root = File.tempname("gori-toggle-state")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("toggles")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(TOGGLE_STATE_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("toggles") do |session|
     yield FakeHost.new(session)
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 
