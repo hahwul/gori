@@ -33,39 +33,39 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | ID | 이름 | 범주 | 검사 내용 |
 |----|------|----------|----------------|
 | `tech` | Technology fingerprints | `tech` | 헤더와 본문에서 서버 소프트웨어, 프레임워크, 프로토콜(WebSocket, gRPC, GraphQL, SSE, HTTP/2, HTTP/3)을 식별합니다. |
-| `secret_in_url` | Secrets in URL | `infoleak` | 요청 URL에 실린 자격 증명, 토큰, JWT를 표시합니다. URL에 있으면 로그, 방문 기록, Referer로 새어 나갑니다. |
+| `secret_in_url` | Secrets in URL | `infoleak` | 요청 URL에 실린 자격 증명, 토큰, JWT를 표시합니다. URL에 있으면 로그, 방문 기록, Referer로 새어 나갑니다. 페이지의 스크립트가 보내는 API 키는 Medium이고, 스크립트 주소에 있는 키는 Low입니다. |
 | `security_headers` | Security headers | `headers` | HSTS, CSP(report-only만 있는 경우와 base-uri 누락 포함), X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, Cross-Origin-Opener-Policy가 없거나 약한지 확인합니다. |
 | `mime_confusion` | MIME type confusion | `headers` | 본문 유형이 Content-Type과 어긋나 MIME 스니핑 XSS가 가능한 응답을 표시합니다(nosniff 없이 스니핑 가능한 타입으로 나가는 HTML 본문, text/html로 제공되는 JSON). |
-| `cacheable_api` | Cacheable API responses | `headers` | 브라우저나 공유 캐시가 저장할 수 있는 JSON/API 응답을 표시합니다. 토큰이나 개인정보가 남을 수 있습니다. |
+| `cacheable_api` | Cacheable API responses | `headers` | 브라우저나 공유 캐시가 저장할 수 있는 JSON/API 응답을 표시합니다. 토큰이나 개인정보가 남을 수 있습니다. 로그인한 요청의 응답을 공유 캐시가 저장할 수 있으면 Medium이고, 그 밖에는 Low입니다. |
 | `cookies` | Cookie flags | `cookies` | Set-Cookie 플래그, SameSite 값, Partitioned, 보안 접두사(`__Http-` 포함), 상위 Domain 범위를 확인합니다. `Secure`가 없으면 Medium이고, CDN·봇 차단·로드밸런서가 넣는 쿠키(`AWSALB`, `__cf_bm`)면 Low입니다. |
-| `cors` | CORS misconfiguration | `cors` | 와일드카드, null origin, 반사된 origin을 돌려주는 CORS 응답을 표시합니다. 자격 증명과 함께 반사된 origin은 High이고, 브라우저가 `same-site`로 표시한 요청(`app.example.com`에서 `api.example.com` 호출)이거나 양쪽이 한 도메인 아래의 평문 http이면 Low입니다. |
-| `body_leaks` | Response body leaks | `infoleak` | 응답 본문에서 사설 IP, 스택 트레이스, 비밀 값, 혼합 콘텐츠, 안전하지 않은 폼 action을 찾습니다. 스택 트레이스는 4xx/5xx 응답이면 Medium, 그 밖의 응답이면 페이지가 인용한 것일 수 있어 Low입니다. |
+| `cors` | CORS misconfiguration | `cors` | 와일드카드, null origin, 반사된 origin을 돌려주는 CORS 응답을 표시합니다. 자격 증명과 함께 반사된 origin은 High이고, 브라우저가 `same-site`로 표시한 요청(`app.example.com`에서 `api.example.com` 호출)이거나 양쪽이 한 도메인 아래의 평문 http이면 Low입니다. 폰트와 스타일시트, 그리고 공유 캐시가 하루 이상 저장할 수 있는 스크립트와 이미지에서는 Info입니다. |
+| `body_leaks` | Response body leaks | `infoleak` | 응답 본문에서 사설 IP, 스택 트레이스, 비밀 값, 혼합 콘텐츠, 안전하지 않은 폼 action을 찾습니다. 스택 트레이스는 4xx/5xx 응답이면 Medium, 그 밖의 응답이면 페이지가 인용한 것일 수 있어 Low입니다. 트레이스 없이 런타임 예외 메시지만 있으면(`Cannot read properties of undefined`) 4xx/5xx 응답의 스크립트 바깥에서만 표시합니다. |
 | `auth` | Insecure authentication | `headers` | 평문 http://로 보내는 Basic 인증과 Bearer 토큰을 표시합니다. |
 | `graphql_introspection` | GraphQL introspection | `infoleak` | 켜져 있는 GraphQL introspection을 탐지합니다. API 스키마 전체가 드러납니다. |
 | `jwt` | JWT weaknesses | `headers` | Authorization, Cookie, Set-Cookie 또는 토큰 헤더(`x-access-token`)에 실린 JWT를 디코드해 alg:none, 비표준 알고리즘, 키 주입 헤더 파라미터(jku/x5u/jwk), 만료 누락(Keycloak의 `KC_RESTART` 쿠키 제외), 민감한 클레임 이름을 표시합니다. |
-| `sourcemap` | Source map exposure | `infoleak` | 소스맵을 가리키는 프로덕션 JavaScript를 표시합니다. 소스맵이 있으면 원본 소스를 복원할 수 있습니다. 잘 알려진 공개 라이브러리의 소스맵은 제외합니다. |
+| `sourcemap` | Source map exposure | `infoleak` | 소스맵을 가리키는 프로덕션 JavaScript를 표시합니다. 소스맵이 있으면 원본 소스를 복원할 수 있습니다. 잘 알려진 공개 라이브러리의 소스맵과 내용이 없는 인라인 소스맵은 제외합니다. |
 | `sri` | Missing Subresource Integrity | `headers` | 지원되는 integrity 메타데이터 없이 불러오는 크로스 오리진 스크립트와 스타일시트를 표시합니다(공급망 노출). Google Fonts 스타일시트는 브라우저마다 CSS가 달라 하나의 해시로 고정할 수 없으므로 표시하지 않습니다. |
 | `directory_listing` | Directory listing | `infoleak` | 웹 서버(Apache, nginx, IIS, Tomcat, Jetty, Python, `serve`, `serve-index`)가 자동 생성한 디렉터리 인덱스를 탐지합니다. 누구에게나 파일 목록을 보여 줍니다. |
 | `exposed_config` | Exposed configuration files | `infoleak` | 클라이언트에 제공되는 서버 설정·진단 파일을 탐지합니다(.env, .git/config, phpinfo(), .htpasswd, wp-config 자격 증명, Spring actuator env). |
 | `serialized_object` | Serialized object exposure | `infoleak` | 쿠키, 파라미터, hidden 필드에 실린 네이티브 직렬화 블롭(Java, .NET BinaryFormatter/ViewState, PHP)을 탐지합니다. 안전하지 않은 역직렬화의 공격 표면입니다. ASP.NET ViewState는 MAC이 있으면 Low이고, 끝까지 파싱되는데 뒤에 MAC이 없으면 High입니다(`viewstate_mac_disabled`). |
-| `debug_mode_exposed` | Debug mode exposed | `infoleak` | 프로덕션에서 접근할 수 있는 프레임워크 디버그 모드, 대화형 디버거, 프로파일러를 탐지합니다(Symfony, Werkzeug/Flask, Django, Starlette, Laravel, Rails, ASP.NET). |
+| `debug_mode_exposed` | Debug mode exposed | `infoleak` | 프로덕션에서 접근할 수 있는 프레임워크 디버그 모드, 대화형 디버거, 프로파일러(Symfony, Werkzeug/Flask, Django, Starlette, Laravel, Rails, ASP.NET, IIS)와 Vite, Next.js 개발 서버를 탐지합니다. |
 | `subdomain_takeover` | Subdomain takeover (suspected) | `infoleak` | 호스팅 제공자가 백엔드 리소스의 주인이 없다고 알리는 오류 페이지를 표시합니다(S3/GCS 버킷, GitHub Pages, Heroku, Pantheon, Shopify, Fastly, Azure, Zendesk, Vercel, Tumblr). 공격자가 가져갈 수 있는 dangling DNS 형태입니다. Google Cloud Storage 버킷은 Medium입니다. 도메인 이름을 딴 버킷은 소유권을 확인한 사람에게만 만들어 주기 때문입니다. |
 | `cleartext_credentials` | Cleartext credential submission | `headers` | http://로 요청 본문에 실려 제출된 비밀번호와, http://로 제공된 비밀번호 입력 필드를 표시합니다. |
-| `shared_cache` | Shared-cache exposure | `headers` | 공개적으로 캐시 가능한 응답의 Set-Cookie와, Vary: Origin 없이 캐시된 반사 CORS origin을 표시합니다. 공유 캐시에서 나온 응답(`X-Cache: HIT`와 `Age`)에 세션 쿠키가 있으면 캐시 헤더와 관계없이 High입니다. Cloudflare, Vercel, Netlify, Fastly는 캐시 뒤의 엣지 코드가 쿠키를 붙이므로 제외합니다. |
+| `shared_cache` | Shared-cache exposure | `headers` | 공개적으로 캐시 가능한 응답의 Set-Cookie와, Vary: Origin 없이 캐시된 반사 CORS origin을 표시합니다. 공유 캐시에서 나온 응답(`X-Cache: HIT`와 `Age`)에 세션 쿠키가 있으면 캐시 헤더와 관계없이 High입니다. Cloudflare, Vercel, Netlify, Akamai, Fastly는 캐시 뒤의 엣지 코드가 쿠키를 붙이므로 제외합니다. |
 | `internal_host_leak` | Internal host disclosed in a response header | `infoleak` | 응답 헤더에서 RFC 1918 주소와 내부 전용 호스트명(.local, .internal, .corp 등과 EC2의 `ip-10-0-12-34`)을 찾습니다. |
 | `ws_payloads` | WebSocket payload secrets | `infoleak` | WebSocket 텍스트·바이너리 프레임에서 노출된 비밀 값을 찾습니다. |
 | `dom_xss` | DOM-based XSS (suspected) | `client` | 페이지/번들 스크립트의 같은 문장 안에서 DOM taint 소스(location.hash, document.URL, postMessage 데이터 등)가 실행 싱크(innerHTML, document.write, eval 등)로 흘러가는 경우를 표시합니다. 값이 실제로 도달해야 하므로, 비교하거나 길이만 재거나 정화한 소스는 세지 않습니다. 이동 싱크는 소스가 스킴이나 호스트를 정할 수 있을 때만 셉니다. HTML 싱크에서 `encodeURIComponent()`로 감싼 소스는 Low입니다. |
 | `dom_clobbering` | DOM clobbering (suspected) | `client` | 클로버링될 수 있는 전역을 신뢰하는 클라이언트 코드를 표시합니다. 이름으로 접근하는 HTMLCollection(document.forms[…], document.all[…])이나 window.X = window.X \|\| … 폴백 관용구가 해당합니다. |
 | `prototype_pollution` | Prototype pollution (suspected) | `client` | `__proto__`/`constructor.prototype`에 쓰거나 오염에 취약한 deep-merge API를 쓰는 클라이언트 코드와 `__proto__`/`constructor[prototype]` 파라미터를 실은 요청을 표시합니다. Babel과 TypeScript의 클래스 상속 헬퍼와 경로가 고정된 `_.set`은 표시하지 않습니다. |
-| `post_message` | Cross-origin messaging (postMessage) | `client` | origin도 source도 검사하지 않는 window message 핸들러, 와일드카드 대상 origin으로 보내는 postMessage(...), document.domain 완화를 표시합니다. 고정된 내용만 보내는 호출과 동의(consent) 프레임워크의 프로토콜은 제외합니다. |
-| `cspt` | Client-side path traversal (suspected) | `client` | 페이지/번들 스크립트에서 URL로 조작 가능한 값(location.hash, 라우터 파라미터 등)이 인코딩 없이 요청 호출(fetch, XMLHttpRequest, axios, jQuery.ajax)의 URL 인자에 들어가는 경우를 표시합니다. |
+| `post_message` | Cross-origin messaging (postMessage) | `client` | origin도 source도 검사하지 않는 window message 핸들러, 와일드카드 대상 origin으로 보내는 postMessage(...), document.domain 완화를 표시합니다. 이벤트를 넘기기만 하는 핸들러(`e => this.onMessage(e)`)는 넘겨받는 함수를 보고 판정합니다. 고정된 내용만 보내는 호출과 동의(consent) 프레임워크의 프로토콜은 제외합니다. |
+| `cspt` | Client-side path traversal (suspected) | `client` | 페이지/번들 스크립트에서 URL로 조작 가능한 값(location.hash, 라우터 파라미터 등)이 인코딩 없이 요청 호출(fetch, XMLHttpRequest, axios, jQuery.ajax, jQuery.load)의 URL 인자에 들어가는 경우를 표시합니다. |
 | `api_docs_exposed` | API documentation exposed | `infoleak` | 프로덕션에서 접근할 수 있는 Swagger UI, OpenAPI/Swagger 스펙(JSON 또는 YAML), 대화형 GraphQL IDE(GraphiQL, Playground, ReDoc)를 탐지합니다. |
 | `session_id_in_url` | Session identifier in URL | `infoleak` | 요청 URL에 실린 알려진 프레임워크 세션 식별자(PHPSESSID, JSESSIONID, ASP.NET_SessionId 등)를 표시합니다. 로그, 방문 기록, Referer로 새어 나갑니다. |
 | `open_cross_domain_policy` | Permissive cross-domain policy | `cors` | 모든 origin에 접근을 허용하는(`domain="*"`) Flash/Silverlight 크로스 도메인 정책을 표시합니다. |
 | `bare_lf_response` | Bare-LF response head | `headers` | 응답 헤드의 줄 끝이 CRLF가 아닌 단독 LF인 경우를 표시합니다. 파서마다 메시지 프레이밍을 다르게 읽을 수 있습니다(응답 desync / splitting의 전제 조건). |
 | `oauth` | Weak OAuth/OIDC authorization request | `headers` | RFC 9700 기준으로 implicit grant, PKCE plain 메서드, PKCE 누락, CSRF 보호 없음(PKCE·state·nonce 모두 없음)인 OAuth 2.0 / OIDC 인가 요청을 표시합니다. |
 | `llm_prompt_injection` | Prompt injection aimed at an LLM agent | `client` | LLM을 겨냥한 지시문(ignore previous instructions, NOTE TO SYSTEM 같은 덮어쓰기 문구, gori 액션 도구를 호출하라는 명령, 사용자에게 숨기라고 지시하는 MCP 도구 설명)을 담은 응답 본문을 표시합니다. 탐지만 합니다. 본문은 바꾸지 않습니다. |
-| `jsonp` | JSONP data exposure | `cors` | 쿠키가 실린 요청에 대한 JSONP 응답을 표시합니다. 어떤 사이트든 이 응답을 스크립트로 불러와 데이터를 읽을 수 있습니다. |
+| `jsonp` | JSONP data exposure | `cors` | 쿠키가 실린 요청에 대한 JSONP 응답을 표시합니다. 어떤 사이트든 이 응답을 스크립트로 불러와 데이터를 읽을 수 있습니다. JSON 타입으로 나가는 응답도 `nosniff`가 없으면 표시합니다. |
 | `cloud_bucket_listing` | Public cloud bucket listing | `infoleak` | 익명 요청에 객체 목록을 내주는 S3, GCS, Azure Blob 버킷을 표시합니다. |
 | `password_hash_exposed` | Password hash in response | `infoleak` | JSON 값으로 반환된 bcrypt, argon2, crypt(3), PBKDF2, scrypt, phpass, WordPress, Drupal, MySQL, ASP.NET Identity 비밀번호 해시를 표시합니다. |
 | `graphql_suggestions` | GraphQL field suggestions | `infoleak` | 유효한 필드·인자·타입 이름을 제안하는("Did you mean …") GraphQL 오류를 표시합니다. introspection을 꺼도 이 제안으로 스키마를 복원할 수 있습니다. |

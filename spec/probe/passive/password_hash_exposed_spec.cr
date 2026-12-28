@@ -188,4 +188,13 @@ describe Gori::Probe::Passive::PasswordHashExposed do
       end
     end
   end
+
+  # PHP's default type, under a script that only echoes its JSON.
+  it "reads JSON labelled as HTML" do
+    with_store do |store|
+      body = %({"id":7,"password_hash":"#{PWHASH_BCRYPT}"})
+      pw_json(store, body, ct: "text/html").map(&.code).should contain("password_hash_exposed")
+      pw_json(store, "[#{body}]", ct: "text/html; charset=UTF-8").map(&.code).should contain("password_hash_exposed")
+    end
+  end
 end

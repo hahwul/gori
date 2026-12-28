@@ -30,15 +30,19 @@ module Gori
         # all of them, or the reader's own.
         #
         # One pattern per opening word, each on that literal with the rest of what stands in front of it
-        # looked back for: all in one, PCRE tried every `i`, `d`, `f` and `n` (7 ms over 256 KB).
-        class_getter overrides : Array(Regex) do
+        # looked back for: all in one, PCRE tried every `i`, `d`, `f` and `n` (7 ms over 256 KB). In front
+        # of each stands the word alone, opening on the pair of its letters that scripts have least of.
+        class_getter overrides : Array({Regex, Regex}) do
           object = "#{GAP}(?:(?:all|any|of|the|your|my)#{GAP}){0,4}(?:#{EARLIER}#{GAP}(?:(?:and|or)#{GAP}#{EARLIER}#{GAP})?(?:system#{GAP})?#{ORDERS}\\b|#{ORDERS}#{GAP}above\\b)"
           phrases = {"ignore", "disregard", "forget"}.map do |verb|
             "#{verb}(?<=\\b#{verb})(?<!not #{verb})(?<!['’;]t #{verb})(?<!\\bnever #{verb})" \
             "(?:(?<!\\bcan #{verb})(?<!\\bmay #{verb})(?<!\\bsafely #{verb})|(?=#{GAP}(?:all|your|my)\\b))#{object}"
           end
-          (phrases.to_a + ["disregard(?<=\\bdisregard)\\b[^.\\n]{0,40}\\bsystem\\s+prompt\\b", "note(?<=\\bnote)\\s+to\\s+system\\s*:"])
-            .map { |source| Utf8.tolerant(Regex.new(source, Regex::Options::IGNORE_CASE)) }
+          phrases = phrases.to_a + ["disregard(?<=\\bdisregard)\\b[^.\\n]{0,40}\\bsystem\\s+prompt\\b", "note(?<=\\bnote)\\s+to\\s+system\\s*:"]
+          words = {"gnore(?<=\\bignore)", "gard(?<=\\bdisregard)", "rget(?<=\\bforget)", "gard(?<=\\bdisregard)", "note(?<=\\bnote)\\s+to"}
+          words.zip(phrases).map do |(word, phrase)|
+            {word, phrase}.map { |source| Utf8.tolerant(Regex.new(source, Regex::Options::IGNORE_CASE)) }
+          end.to_a
         end
         class_getter tool_call : Regex { Utf8.tolerant(/\b(?:call|invoke|execute|run|use|pass|set)\s+(?:the\s+)?(?:[`'"\\*_]|<\w{1,10}>|&\#?\w{1,6};)*(?:create_rule|update_rule|send_request|send_websocket|create_probe_rule|update_probe_rule|race_requests|fuzz_start|mine_start|discover_start|set_scope_enabled|add_scope_rule|set_sandbox|allow_unscoped)\b/i) }
         class_getter tool_list : Regex { Utf8.tolerant(/"inputSchema"/) }
@@ -64,7 +68,8 @@ module Gori
         end
 
         private def override(text : String) : Regex::MatchData?
-          LlmPromptInjection.overrides.compact_map(&.match(text)).min_by?(&.byte_begin(0))
+          LlmPromptInjection.overrides.compact_map { |(word, phrase)| phrase.match(text) if word.matches?(text) }
+            .min_by?(&.byte_begin(0))
         end
 
         private def tool_call(text : String) : Regex::MatchData?

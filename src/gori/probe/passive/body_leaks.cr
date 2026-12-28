@@ -54,16 +54,21 @@ module Gori
         # passive check reports an `OnError` entry as Low, since an API that answers its errors
         # with a 200 leaks the same trace; `verbose_error` does not read it there at all.
         # `ErrorOnly` is a trace in a spelling documentation shares (HTML-escaped quotes), which
-        # neither reads on a page that is not an error.
+        # neither reads on a page that is not an error. `Message` is a sentence that scripts hold too (a
+        # list of errors to leave out of a report), so the passive check reads it outside of them only.
         enum Shown
           Inline
           OnError
           ErrorOnly
+          Message
         end
 
         # The last field is a prefilter for a pattern PCRE cannot skip a clean body on, because it
         # opens on whitespace or on a word every page holds (`at `): a piece of the pattern's own
         # source that every match must contain. `spec/probe/passive/prefilter_spec.cr` checks that.
+        # A `'` as JSON and HTML may have it too.
+        private QUOTE = %q((?:\\?'|\\u0027|&#(?:0?39|x27);))
+
         class_getter error_signatures : Array({Regex, String, Shown, Regex?}) do
           ([
             # A real CPython traceback is ALWAYS the header followed by its first `File "…",
@@ -100,7 +105,10 @@ module Gori
             {/<br> &nbsp; &nbsp;at \S[^<]*?:\d+:\d+/, "Node.js stack frame", Shown::OnError},
             # In a JSON string the letter of an escaped newline may stand right before the word, here and
             # in the next one, where `\b` never holds.
-            {/ORA-(?<=\bORA-|\\nORA-)\d{5}\b/, "Oracle error", Shown::Inline},
+            # The colon stands before its message. A parts list has `ORA-10250` on its own, and an error
+            # answer the code alone (`"code":"ORA-00942"`).
+            {/ORA-(?<=\bORA-|\\nORA-)\d{5}(?:<\/\w{1,9}>)?:/, "Oracle error", Shown::Inline},
+            {/ORA-(?<=\bORA-|\\nORA-)\d{5}\b/, "Oracle error", Shown::ErrorOnly},
             # PDO's bracket, and the suffix Go's pgx puts on every PostgreSQL error.
             {/SQLSTATE(?<=\bSQLSTATE|\\nSQLSTATE)(?:\[| [0-9A-Z]{5}\))/, "SQL error", Shown::Inline},
             # What the drivers of the other databases say, in the server's own words: MySQL and
@@ -120,7 +128,7 @@ module Gori
             # every error with a link, and Prisma names the call, with the file under it.
             {/"severity"\s*:\s*"(?:ERROR|FATAL)"\s*,\s*"code"\s*:\s*"[0-9A-Z]{5}"/, "PostgreSQL error", Shown::OnError},
             {/sqlalche\.me\\?\/e\\?\/\d\d\\?\//, "SQLAlchemy error", Shown::OnError},
-            {/Invalid `prisma\.\w{1,80}\.\w{1,40}\(\)` invocation/, "Prisma error", Shown::OnError},
+            {/Invalid `(?:[\w$]{1,80}\.){1,6}[\w$]{1,80}\(\)` invocation/, "Prisma error", Shown::OnError},
             # The driver's own class in front of what the server said: Ruby's pg (and mysql2, above),
             # Python's psycopg through SQLAlchemy, and classic ASP's OLE DB.
             {/\bPG::[A-Z]\w{0,60}: ERROR:|\(psycopg2?\.(?:errors\.)?\w{1,60}\) /, "PostgreSQL error", Shown::OnError},
@@ -183,7 +191,14 @@ module Gori
             # A Go panic dump: the `goroutine N [state]:` header is the runtime's exact shape,
             # so a prose mention of "goroutine" does not match. No `\b`, for the escaped newline again.
             {/goroutine \d+ \[[\w ,]+\]:/, "Go stack trace", Shown::OnError},
-            {/^Stack trace:\s*(?:\n|#\d)/m, "stack trace", Shown::Inline},
+            # One by its first frame (PHP's `#0`, .NET's `at`, Lua's `[C]:`, a file and its line), since on a
+            # page that is no error the words alone head a field of every bug report.
+            {/^Stack trace:\s*(?:\n|#\d)/m, "stack trace", Shown::ErrorOnly},
+            {/^Stack trace:(?:\s*+(?:#\d|at [\w.$<>`+\[\],]{1,200}\(|[\w$]{1,80}(?:[.\/][\w$<>]{1,80})++\(|\[C\]:|\S{1,200}:\d+: in )|[ \t\r]*+\n[\s\S]{0,300}?(?:\.(?:[cm]?[jt]sx?|java|kt|scala|rb|go|exs?|cr|php|rs|swift|dart|cs|py|lua|cpp)[:(]\d|\bline \d|goroutine \d))/m, "stack trace", Shown::Inline},
+            # The seam .NET prints between a trace and that of the exception inside it.
+            {/--- End of (?:inner exception )?stack trace/, ".NET stack frame", Shown::OnError},
+            # Drupal's own message, which gives the file and the line in markup of its own.
+            {/\(line <em class="placeholder">\d+<\/em> of <em class="placeholder">/, "PHP error output", Shown::Inline},
             # What a database says to a value of the wrong type, which is the first answer an id that is
             # no id gets, and to a query on a table that is not there. The plain words among them count
             # on an error answer only.
@@ -205,6 +220,28 @@ module Gori
             {/\bJDBC exception executing SQL \[/, "SQL error", Shown::OnError},
             {/\berror returned from database: /, "SQL error", Shown::OnError, %r{ from database: }},
             {/<p class="wpdberror">/, "WordPress database error", Shown::Inline, /wpdberror/},
+            # What a constraint says when it is broken, which is what an API sends back for a second sign-up
+            # or a row that is still referred to: the table and the key by name.
+            {/[ ]violates (?:unique|foreign key|not-null|check|exclusion) constraint/, "PostgreSQL error", Shown::OnError},
+            {/\bDuplicate entry #{QUOTE}.{0,200}?#{QUOTE} for key /, "MySQL error", Shown::OnError},
+            {/a foreign key constraint fails \(/, "MySQL error", Shown::OnError},
+            {/\bViolation of (?:UNIQUE|PRIMARY) KEY constraint /, "SQL Server error", Shown::OnError},
+            {/[ ]conflicted with the [A-Z ]{5,40} constraint /, "SQL Server error", Shown::OnError},
+            {/\b(?:UNIQUE|NOT NULL|FOREIGN KEY|CHECK) constraint failed/, "SQLite error", Shown::OnError, %r{ constraint failed}},
+            # The message of a runtime's own exception, sent on without its class or its trace
+            # (`err.message`, `str(e)`): it names a member of the code. Only in an error answer and never in a
+            # script, since scripts and documentation are full of them.
+            {/\bCannot invoke (?:\\?"|\\u0022|&(?:quot|#34);)[\w.$<>()]{1,200}(?:\\?"|\\u0022|&(?:quot|#34);) because /, "Java exception message", Shown::Message},
+            {/Cannot read propert(?:y|ies) (?:\S{1,80} )?of (?:undefined|null)/, "JavaScript exception message", Shown::Message},
+            {/NoneType#{QUOTE} object /, "Python exception message", Shown::Message},
+            {/\bCall to (?:a member function |undefined (?:method|function) )[\w\\:]{1,120}\(\)/, "PHP exception message", Shown::Message},
+            {/\bundefined method .{1,80}? for (?:nil|an instance of|#<)/, "Ruby exception message", Shown::Message},
+            {/\bruntime error: (?:invalid memory address|index out of range|slice bounds out of|integer divide by)/, "Go exception message", Shown::Message},
+            {/\bObject reference not set to an instance of an object/, ".NET exception message", Shown::Message},
+            # What a decoder says of a value that does not fit, naming the type it was to go into.
+            {/\bcannot unmarshal \S{1,40}(?: \S{1,40})? into Go /, "Go exception message", Shown::Message},
+            {/Error:Field validation for /, "Go exception message", Shown::Message},
+            {/\bCannot deserialize value of type `/, "Java exception message", Shown::Message},
             # CGI::Carp's `fatalsToBrowser`.
             {/<h1>Software error:<\/h1>/, "Perl error", Shown::OnError},
           ] of {Regex, String, Shown} | {Regex, String, Shown, Regex}).map do |entry|
@@ -314,9 +351,12 @@ module Gori
           # it defeats that per-pattern prefilter, so the loop stays.
           # One kind of error once, though two of its spellings are there.
           seen = nil.as(Array(String)?)
+          scripty = scripty?(ctx.ct_low)
           BodyLeaks.error_signatures.each do |(pat, label, shown, gate)|
-            next if (shown.error_only? && status < 400) || seen.try(&.includes?(label))
+            next if (status < 400 && (shown.error_only? || shown.message?)) || seen.try(&.includes?(label))
+            next if scripty && shown.message?
             next unless disclosed?(pat, gate, text)
+            next if shown.message? && ctx.html? && !pat.matches?(Passive.without_scripts(text))
             (seen ||= [] of String) << label
             acc << error_leak(ctx, shown, status, label)
           end

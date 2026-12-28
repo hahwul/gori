@@ -98,12 +98,18 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
-          if Gori::MediaType.json_document?(ctx.content_type)
+          if Gori::MediaType.json_document?(ctx.content_type) || unlabelled_json?(ctx)
             return unless text = ctx.body_text
             check_formats(ctx, acc, text, page: false) || check_digests(ctx, acc, text)
           elsif text = next_data(ctx)
             check_formats(ctx, acc, text, page: true)
           end
+        end
+
+        # JSON that PHP sends as HTML, its default, when the script only echoes it.
+        private def unlabelled_json?(ctx : Context) : Bool
+          return false unless ctx.html? && (text = ctx.body_text)
+          text.lstrip[0, 200].matches?(/\A(?:\{\s*"|\[\s*[{\["])/)
         end
 
         # A page's data stands at its end, after the markup it was rendered from.

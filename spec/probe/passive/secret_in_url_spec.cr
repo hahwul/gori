@@ -125,4 +125,44 @@ describe Gori::Probe::Passive::SecretInUrl do
       end
     end
   end
+
+  it "rates a key by who sends it: the page's own script, the page itself, or anybody" do
+    with_store do |store|
+      key = "/v1/items?apiKey=#{PROBE_KEY_TAIL}"
+      sent = ->(fetch : String) {
+        probe_check(Gori::Probe::Passive::SecretInUrl.new,
+          probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: key, req_headers: fetch)).first?.try(&.severity)
+      }
+      sent.call("").should eq(Severity::High)
+      sent.call("Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n").should eq(Severity::High)
+      sent.call("Sec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\n").should eq(Severity::Medium)
+      sent.call("Sec-Fetch-Mode: no-cors\r\nSec-Fetch-Dest: script\r\n").should eq(Severity::Low)
+      # An app that gives its users keys of their own.
+      sent.call("Sec-Fetch-Site: same-origin\r\nSec-Fetch-Dest: empty\r\nCookie: sessionid=1\r\n").should eq(Severity::High)
+    end
+  end
+
+  it "passes over the name of a site, and the visit of a measuring service" do
+    with_store do |store|
+      {
+        "/v2/profile?apikey=nasa.gov&uuid=1",
+        "/v1/rgstr?k=client-GkLnOaItF8kwjIvEmYX9&st=javascript&sv=5.0&t=1&sid=0f8fad5b-d9cb-469f-a165-70867728950e",
+        "/gampad/ads?iu=/1/x&env=vp&gdfp_req=1&sid=0F8FAD5B-D9CB-469F-A165-70867728950E",
+        "/rest/v1/delivery?client=acme&sessionId=72291e190e4144979dce1d3a&version=2.9.0",
+      }.each { |target| {target, rate(store, target)}.should eq({target, nil}) }
+      rate(store, "/rest/v1/orders?client=acme&sessionId=72291e190e4144979dce1d3a").should_not be_nil
+      rate(store, "/v2/profile?apikey=k7Qx2Rv9Tz4WmNb3").should eq(Severity::High)
+      rate(store, "/v2/profile?apikey=internal.master.key").should eq(Severity::High)
+    end
+  end
+
+  it "reads more names of a link's token, and Stripe's secret of one payment" do
+    with_store do |store|
+      {"inviteToken", "verify_token", "confirm-token", "passwordToken", "wstoken", "bearer_token", "sessid"}.each do |name|
+        {name, rate(store, "/x?#{name}=#{PROBE_KEY_TAIL}").nil?}.should eq({name, false})
+      end
+      rate(store, "/v1/payment_intents/x?client_secret=pi_3Abc123_secret_#{PROBE_KEY_TAIL[0, 24]}").should eq(Severity::Low)
+      rate(store, "/oauth/x?client_secret=#{PROBE_KEY_TAIL}").should eq(Severity::High)
+    end
+  end
 end

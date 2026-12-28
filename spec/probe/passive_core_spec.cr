@@ -540,7 +540,7 @@ describe "Gori::Probe::Passive (FP reduction)" do
       hit.evidence.should eq("Stripe secret key")
       hit.evidence.not_nil!.should_not contain("sk_live")
       sendgrid = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "text/html",
-        body: "SG.#{PROBE_KEY_TAIL[0, 16]}.#{PROBE_KEY_TAIL[16, 18]}")
+        body: "SG.#{PROBE_KEY_TAIL[0, 22]}.#{(PROBE_KEY_TAIL * 2)[0, 43]}")
       sendgrid.find(&.code.==("secret_in_body")).not_nil!.evidence.should eq("SendGrid API key")
       npm = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "text/html",
         body: "//registry.npmjs.org/:_authToken=npm_#{PROBE_KEY_TAIL}")
@@ -938,6 +938,10 @@ describe "Gori::Probe::Passive (new patterns)" do
         severity.call("public", bearer).should eq(medium)
         severity.call("max-age=60", bearer).should eq(low)
         severity.call("max-age=60, must-revalidate", bearer).should eq(medium)
+        # The cookies of any visitor, and an answer that is kept under the cookie it came with.
+        severity.call("public, max-age=60", "Cookie: geo=KR; basketCount=0; anonymousId=1\r\n").should eq(low)
+        severity.call("public, max-age=60\r\nVary: Accept-Encoding, Cookie", authed).should eq(low)
+        severity.call("public, max-age=60\r\nSet-Cookie: sessionid=1", "Cookie: geo=KR\r\n").should eq(medium)
         # `Expires` is a lifetime too, once it is later than the answer.
         {"" => medium, "Date: Tue, 31 Feb 2099 00:00:00 GMT\r\n" => medium, "Date: Fri, 25 Dec 2099 00:00:00 GMT\r\n" => low}.each do |date, wanted|
           probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n#{date}Expires: Fri, 25 Dec 2099 00:00:00 GMT\r\n\r\n",

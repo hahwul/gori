@@ -991,4 +991,61 @@ describe Gori::Probe::Passive::DomXss do
       }.each { |code| js.call(code).size.should eq(1), code }
     end
   end
+
+  describe "what a source is used for" do
+    it "follows no value out of a search for it" do
+      with_store do |store|
+        {
+          %q(location.href=(location.href+"").replace(location.hash,"");),
+          %q(location.href=location.href.substr(0,location.href.indexOf("#"));),
+          %q(el.innerHTML=tpl.split(location.hash)[0];),
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {
+          %q(el.innerHTML=tpl.replace("%s",location.hash);),
+          %q(el.innerHTML=location.hash.replace("#","");),
+          %q(el.innerHTML=decodeURIComponent(location.hash.split("=")[1]);),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
+
+    it "knows a `.data` that is no message's by where its name comes from" do
+      with_store do |store|
+        listen = %q(window.addEventListener("message",e=>{});)
+        dom(store, body: html_script(%q(function go(t){var e=t.retJson,n=e.ret;location.href=e.data.url}) + listen)).should be_empty
+        dom(store, body: html_script(%q(function go(t){var e=t.originalEvent;location.href=e.data.url}) + listen)).size.should eq(1)
+        dom(store, body: html_script(%q(function go(t){{var e=t.retJson;}location.href=e.data.url}) + listen)).size.should eq(1)
+      end
+    end
+
+    it "reads the indirect and the optional call of eval" do
+      with_store do |store|
+        [%q((0,eval)(location.hash.slice(1));), %q(eval?.(location.hash.slice(1));)].each do |code|
+          dom(store, body: html_script(code)).size.should eq(1), code
+        end
+        dom(store, body: html_script(%q((0,medieval)(location.hash.slice(1));))).should be_empty
+      end
+    end
+
+    it "reads the event of an inner handler whose name an outer value has too" do
+      with_store do |store|
+        {
+          %q(const e=window.parent;window.addEventListener("message",(e=>{box.innerHTML=e.data.html}));),
+          %q(function n(t){var e=t.options;window.addEventListener("message",function(e){box.innerHTML=e.data})}),
+          # A name its author chose for what it holds.
+          %q(window.addEventListener("message",t=>{var n=JSON.parse(t.data);var msg=n.params;box.innerHTML=msg.data});),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
+
+    it "tells a library's replace and split from a string's own" do
+      with_store do |store|
+        {
+          %q(box.innerHTML=_.replace(location.hash,"#","");), %q(document.write(_.split(location.search,"q=")[1]);),
+          %q(box.innerHTML=S.replace(location.hash,"#","");), %q(box.innerHTML=a.default.split(location.hash,"#")[1];),
+          %q(box.innerHTML=tpl.replace(/[^[]+/,location.hash);),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+        dom(store, body: html_script(%q(box.innerHTML=tpl.replace(location.hash,"");))).should be_empty
+      end
+    end
+  end
 end

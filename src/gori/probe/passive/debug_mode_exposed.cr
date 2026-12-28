@@ -21,7 +21,8 @@ module Gori
         def info : RuleInfo
           RuleInfo.new("debug_mode_exposed", "Debug mode exposed",
             "Detects framework debug mode, interactive debuggers, and profilers reachable in " \
-            "production (Symfony, Werkzeug/Flask, Django, Starlette, Laravel, Rails, ASP.NET).",
+            "production (Symfony, Werkzeug/Flask, Django, Starlette, Laravel, Rails, ASP.NET, IIS), and " \
+            "a Vite or Next.js development server.",
             Category::INFOLEAK)
         end
 
@@ -111,6 +112,17 @@ module Gori
             {[] of Regex,
              /<h1>An unhandled exception occurred while processing the request\.<\/h1>/,
              "ASP.NET Core developer exception page", Store::Severity::Medium},
+            # IIS with its detailed errors on for everyone: the module, the handler and the physical path.
+            {[] of Regex,
+             /<title>IIS \d{1,2}\.\d Detailed Error - /,
+             "IIS detailed error page", Store::Severity::Medium},
+            # A development server in front of visitors: it serves the sources as they are.
+            {[] of Regex,
+             /<script\b[^<>]{0,200}\bsrc=["']?[^"'<>\s]{0,200}\/@vite\/client\b/,
+             "Vite development server", Store::Severity::Medium},
+            {[] of Regex,
+             /"buildId":"development"/,
+             "Next.js development server", Store::Severity::Medium},
           ] of {Array(Regex), Regex, String, Store::Severity}).map do |(prefilters, pattern, label, severity)|
             {prefilters.map { |p| Utf8.tolerant(p) }, Utf8.tolerant(pattern), label, severity}
           end

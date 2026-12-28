@@ -412,6 +412,12 @@ module Gori::Proxy::Codec
       read_all(Compress::Deflate::Reader.new(IO::Memory.new(data)), max_out)
     end
 
+    # The first capacity of a Brotli or Zstandard decode, neither of which says how long it will be: text
+    # comes out about four times as long as it went in. A wrong guess costs one copy, or some slack.
+    def self.text_size_hint(size : Int32, max_out : Int32) : Int32
+      {size.to_i64 * 4, max_out.to_i64, SIZE_HINT_MAX.to_i64}.min.clamp(64_i64, SIZE_HINT_MAX.to_i64).to_i32
+    end
+
     # Drain a decompressing reader into a buffer, tolerant of a truncated/corrupt
     # stream (returns what decoded so far) and capped at `max_out` (a prefix-only caller
     # passes a small cap so inflation stops early instead of expanding the whole body).

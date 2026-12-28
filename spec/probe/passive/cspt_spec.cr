@@ -98,4 +98,53 @@ describe Gori::Probe::Passive::Cspt do
       cspt_dets(store, "window.addEventListener('message',e=>{fetch(e.data.url)});").size.should eq(1)
     end
   end
+
+  it "reads the routers' own parameters and jQuery's load" do
+    with_store do |store|
+      {
+        %q(fetch("/api/u/"+props.match.params.id);)                    => "match.params → fetch",
+        %q(fetch("/api/u/"+this.route.snapshot.params.id);)            => "route.snapshot → fetch",
+        %q(fetch(`/api/u/${this.route.snapshot.paramMap.get("id")}`);) => "route.snapshot → fetch",
+        %q($http.get("/api/u/"+$routeParams.id);)                      => nil,
+        %q(fetch("/api/u/"+$stateParams.id);)                          => "$routeParams → fetch",
+        %q($("#box").load("/part/"+location.hash.slice(1));)           => "location.hash → jQuery.load",
+        %q($("#list").load(location.href+" #list");)                   => nil,
+        %q(player.load("/part/"+location.hash.slice(1));)              => nil,
+      }.each { |code, evidence| {code, cspt_dets(store, code).first?.try(&.evidence)}.should eq({code, evidence}) }
+    end
+  end
+
+  it "passes over the fetch method of an object made on the spot" do
+    with_store do |store|
+      listen = %q(window.addEventListener("message",e=>{%s});)
+      cspt_dets(store, listen % %q(new En(1).fetch("/a/"+e.data.id))).should be_empty
+      cspt_dets(store, listen % %q(fetch("/a/"+e.data.id))).size.should eq(1)
+    end
+  end
+
+  it "hears a message by every way to register for one" do
+    with_store do |store|
+      {
+        %q(window.addEventListener("message",function(e){%s});), %q(window.addEventListener?.("message",function(e){%s});),
+        %q(window.onmessage=function(e){%s};), %q(window.attachEvent("onmessage",function(e){%s});),
+        %q($(window).on("message",function(e){%s});),
+      }.each { |code| cspt_dets(store, code % %q(fetch("/a/"+e.data.id))).size.should eq(1), code }
+      cspt_dets(store, %q(function f(e){fetch("/a/"+e.data.id)})).should be_empty
+    end
+  end
+
+  it "tells jQuery's load of a URL from its load event and from another loader's" do
+    with_store do |store|
+      {
+        %q($("#box").load("/p/"+location.hash.slice(1));), %q(e(t).empty().load("/p/"+location.hash.slice(1));),
+        %q((window||self).fetch("/api/"+location.hash.slice(1));),
+      }.each { |code| cspt_dets(store, code).size.should eq(1), code }
+      {
+        %q($(window).load(function(){var h=location.hash.substring(1);$("#"+h).show()});),
+        %q(jQuery(window).load(()=>{go(location.hash.slice(1))});),
+        %q($(window).load(async e=>{go(location.hash.slice(1))});),
+        %q(new T.TextureLoader().load("tex/"+location.hash.slice(1),f);),
+      }.each { |code| cspt_dets(store, code).should be_empty, code }
+    end
+  end
 end

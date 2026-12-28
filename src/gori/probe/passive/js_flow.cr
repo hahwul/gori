@@ -89,6 +89,7 @@ module Gori
             next unless call.holds?(b)
             case call.kind
             when .number? then return Reach::No
+            when .search? then return Reach::No if searched_for?(bytes, call, b)
             when .url?
               # `new URL("/me", location.href)`: only the base. An empty first argument keeps its query.
               return Reach::No if call.comma.try { |comma| b > comma && comma - call.open != EMPTY_STRING + 1 }
@@ -101,6 +102,13 @@ module Gori
         end
 
         EMPTY_STRING = 2 # `""`
+
+        # Is the source at `b` in the first argument of a `.replace(` or a `.split(`? A regex there holds no
+        # source, and brackets of its own. `S.replace(text, "#", "")` is some library's, and takes the text.
+        private def self.searched_for?(bytes : Bytes, call : Call, b : Int32) : Bool
+          return false if call.comma.try { |comma| comma < b } || call.commas > 1
+          bytes[skip_space(bytes, call.open + 1, b)] != '/'.ord
+        end
 
         # `routes[location.pathname]`: the source only picks one of the values the app wrote.
         private def self.lookup_key?(bytes : Bytes, lo : Int32, b : Int32) : Bool
@@ -154,7 +162,7 @@ module Gori
           read = 0
           spans = spans.reject do |(b, _)|
             next true if trusted.any? { |(from, to)| from <= b < to }
-            (read += 1) <= MAX_CALLBACKS && response?(code.to_slice, b)
+            (read += 1) <= MAX_CALLBACKS && (response?(code.to_slice, b) || renamed?(code.to_slice, b))
           end
           spans.empty? ? left.delete_at(at) : (left[at] = {spans, MESSAGE_DATA})
           left
@@ -176,6 +184,88 @@ module Gori
           end
           response
         end
+
+        # `var e=t.retJson,n=e.ret;…e.data.url`: is `e` there a member of the script's own that has nothing
+        # to do with an event?
+        # Only a name that a minifier gives: `msg` is one its author chose for what it holds.
+        class_getter own_value : Regex { Utf8.tolerant(/\b(?:var|let|const)\s++([\w$]{1,2}+)\s*+=(?!=)\s*+(?![\w$.]*(?i:e?vent|evt|data|detail|messag|msg|payload))[\w$]++(?:\.[\w$]++)++\s*+[,;]/) }
+
+        private def self.renamed?(bytes : Bytes, b : Int32) : Bool
+          name = bytes[b, word_end(bytes, b, bytes.size) - b]
+          from = {b - CALLBACK_WINDOW, 0}.max
+          Utf8.text(bytes[from, b - from]).scan(JsScan.own_value) do |m|
+            next unless m[1].to_slice == name
+            at = from + m.byte_begin(0)
+            # A function between the two that takes an `e` has its own.
+            return true unless block_left?(bytes, at, b) || declared_at(bytes, at, b, m[1]) > at
+          end
+          false
+        end
+
+        # Where the innermost function around `pos` with a parameter `name` begins its body, looking
+        # back to `from`, or `from` itself. A minifier calls every first parameter `e`, so the same
+        # name in two functions is two objects.
+        def self.declared_at(code : Bytes, from : Int32, pos : Int32, name : String) : Int32
+          depth = 0
+          ended = false # an arrow met now ended in front of `pos`: a `,` or a `;` follows it, or its `}`
+          i = pos
+          while (i -= 1) > from
+            case code[i]
+            when ')'.ord, ']'.ord, '}'.ord then depth += 1
+            when ','.ord, ';'.ord          then ended ||= depth == 0
+            when '('.ord, '['.ord, '{'.ord
+              if depth > 0
+                depth -= 1
+                i = arrow_head(code, i, from) if depth == 0
+              else
+                return i if body_with?(code, from, i, name)
+                ended = false
+              end
+            when '>'.ord
+              return i if depth == 0 && !ended && body_with?(code, from, i, name)
+            end
+          end
+          from
+        end
+
+        # Is `at` in the function whose body begins at `owner`, as `declared_at` gives it?
+        def self.inside?(code : Bytes, owner : Int32, at : Int32) : Bool
+          return false if at < owner
+          code[owner] == '{'.ord ? !block_left?(code, owner + 1, at) : at < handler_end(code, owner + 1, at - owner)
+        end
+
+        # Does the body of a function with a parameter `name` begin at `at`, a `{` or the end of a `=>`?
+        private def self.body_with?(code : Bytes, from : Int32, at : Int32, name : String) : Bool
+          case code[at]
+          when '{'.ord then takes?(code, from, at, name)
+          when '>'.ord then code[at - 1] == '='.ord && takes?(code, from, at - 1, name)
+          else              false
+          end
+        end
+
+        # Where the `=>` in front of the opener at `at` starts, if it is an arrow's `{`, or `at`.
+        private def self.arrow_head(code : Bytes, at : Int32, from : Int32) : Int32
+          return at unless code[at] == '{'.ord
+          stop = skip_space_back(code, at, from)
+          stop - 2 > from && code[stop - 1] == '>'.ord && code[stop - 2] == '='.ord ? stop - 2 : at
+        end
+
+        # Does the function head that ends at `at` have a parameter `name`: `function(e,t)`, `(e,t)=>`,
+        # `e=>`? Not an `if (e)`.
+        private def self.takes?(code : Bytes, from : Int32, at : Int32, name : String) : Bool
+          stop = at
+          while stop > from && code[stop - 1].unsafe_chr.ascii_whitespace?
+            stop -= 1
+          end
+          head = Utf8.text(code[{stop - HEAD_WINDOW, from}.max...stop])
+          m = JsScan.parameters.match(head)
+          return false if m.nil? || m[1]?.in?("if", "for", "while", "switch")
+          (m[2]? || m[3]).split(',').any? { |word| word.strip == name }
+        end
+
+        HEAD_WINDOW = 200
+        # With a call among the defaults, `(e,t=now())`.
+        class_getter parameters : Regex { Utf8.tolerant(/([\w$]*+)\s*+\(((?:[^()]|\([^()]*+\))*+)\)\z|([\w$]++)\z/) }
 
         # `new Promise(r=>addEventListener("message",r)).then(e=>…)`: is the call that the `.then` at
         # `at` follows one that waits for a message?
@@ -314,6 +404,7 @@ module Gori
           Decoder
           Markup
           Number
+          Search # `.replace(what, …)`, `.split(what)`: the first argument is looked for, not kept
         end
 
         CALL_KINDS = {
@@ -332,8 +423,8 @@ module Gori
         }.map { |name, kind| {name.to_slice, kind} }
 
         # A call's parentheses, as the byte offsets of `(`, of `)` and of the first `,` between its
-        # arguments.
-        private record Call, open : Int32, close : Int32, comma : Int32?, kind : CallKind do
+        # arguments, and how many of those there are.
+        private record Call, open : Int32, close : Int32, comma : Int32?, commas : Int32, kind : CallKind do
           def holds?(pos : Int32) : Bool
             open < pos < close
           end
@@ -347,19 +438,19 @@ module Gori
         # no call: one behind a backslash is skipped, and a `)` closes nothing that a `[` opened.
         private def self.calls_in(bytes : Bytes, lo : Int32, hi : Int32) : Array(Call)
           calls = [] of Call
-          opened = [] of {Int32, Int32?}
+          opened = [] of {Int32, Int32?, Int32}
           i = lo
           while i < hi
             case bytes[i]
             when '\\'.ord         then i += 1
-            when '('.ord, '['.ord then opened << {i, nil}
+            when '('.ord, '['.ord then opened << {i, nil, 0}
             when ')'.ord
-              close_call(calls, bytes, lo, opened.pop, i) if opened.last?.try { |(open, _)| bytes[open] == '('.ord }
+              close_call(calls, bytes, lo, opened.pop, i) if opened.last?.try { |entry| bytes[entry[0]] == '('.ord }
             when ']'.ord
-              opened.rindex { |(open, _)| bytes[open] == '['.ord }.try { |at| opened.truncate(0, at) }
+              opened.rindex { |entry| bytes[entry[0]] == '['.ord }.try { |at| opened.truncate(0, at) }
             when ','.ord
-              if (last = opened.last?) && last[1].nil?
-                opened[-1] = {last[0], i}
+              if last = opened.last?
+                opened[-1] = {last[0], last[1] || i, last[2] + 1}
               end
             end
             i += 1
@@ -368,11 +459,11 @@ module Gori
           calls
         end
 
-        private def self.close_call(calls : Array(Call), bytes : Bytes, lo : Int32, entry : {Int32, Int32?}, at : Int32) : Nil
-          open, comma = entry
+        private def self.close_call(calls : Array(Call), bytes : Bytes, lo : Int32, entry : {Int32, Int32?, Int32}, at : Int32) : Nil
+          open, comma, commas = entry
           return unless bytes[open] == '('.ord
           kind = call_kind(bytes, lo, open) || return
-          calls << Call.new(open, at, comma, kind)
+          calls << Call.new(open, at, comma, commas, kind)
         end
 
         # What the `(` at `pos` calls, or nil when it only groups.
@@ -383,8 +474,15 @@ module Gori
           word = bytes[(start = word_start(bytes, stop, lo)), stop - start]
           return nil if word.empty? || word == RETURN
           CALL_KINDS.each { |(name, kind)| return kind if name == word }
+          method_kind(bytes, lo, start, word)
+        end
+
+        # The same for the names that say enough only behind the right object, or behind any.
+        private def self.method_kind(bytes : Bytes, lo : Int32, start : Int32, word : Bytes) : CallKind
           return CallKind::Number if word.in?(MIN, MAX) && word_before?(bytes, lo, start - 1, MATH)
           return CallKind::Markup if word == ENCODE && word_before?(bytes, lo, start - 1, HE)
+          return CallKind::Search if SEARCHES.includes?(word) && start > lo && bytes[start - 1] == '.'.ord &&
+                                     LIBRARIES.none? { |name| word_before?(bytes, lo, start - 1, name) }
           CallKind::Plain
         end
 
@@ -394,6 +492,9 @@ module Gori
         MAX    = "max".to_slice
         HE     = "he".to_slice # the `he` library's `he.encode(…)`
         ENCODE = "encode".to_slice
+        # `_.split(text, "=")`, and the same of a module's default export.
+        LIBRARIES = {"_", "default"}.map(&.to_slice)
+        SEARCHES  = {"replace", "replaceAll", "split"}.map(&.to_slice)
 
         # Methods that say something about a string and give none of it back.
         MEASURES = {"indexOf", "lastIndexOf", "includes", "startsWith", "endsWith", "search", "charCodeAt"}.map(&.to_slice)

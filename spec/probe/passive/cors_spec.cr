@@ -78,4 +78,23 @@ describe Gori::Probe::Passive::Cors do
        "#{cross}Referer: https://app.site.test.evil/\r\n"].each { |headers| severity.call(headers).should eq(Gori::Store::Severity::High), headers }
     end
   end
+
+  it "reports a file that everyone is given as Info" do
+    with_store do |store|
+      severity = ->(type : String, cache : String) {
+        probe_analyze(store, target: "/f", req_headers: "Origin: https://other.test\r\nCookie: sid=1\r\n", content_type: type, body: "x",
+          resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n#{cache}Access-Control-Allow-Origin: https://other.test\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
+          .find(&.code.==("cors_reflected_origin")).try(&.severity)
+      }
+      year = "Cache-Control: public, max-age=31536000\r\n"
+      {"font/woff2", "text/css", "application/wasm"}.each { |type| severity.call(type, "").should eq(Gori::Store::Severity::Info), type }
+      {"application/javascript", "image/png", "video/mp4"}.each do |type|
+        severity.call(type, year).should eq(Gori::Store::Severity::Info), type
+        # A script or a picture made for the one who asks.
+        severity.call(type, "").not_nil!.should be > Gori::Store::Severity::Info, type
+        severity.call(type, "Cache-Control: private, max-age=31536000\r\n").not_nil!.should be > Gori::Store::Severity::Info, type
+      end
+      severity.call("application/json", year).not_nil!.should be > Gori::Store::Severity::Info
+    end
+  end
 end

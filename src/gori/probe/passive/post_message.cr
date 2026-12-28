@@ -30,10 +30,10 @@ module Gori
         # Behind the two usual ways to register stand old IE's, the `eventer(messageEvent, …)` of a snippet
         # that a great many embeds copied, and jQuery's on its window. One pattern each, so that PCRE keeps
         # a literal to skip ahead on: all in one cost 5x the first.
-        class_getter listeners : Array(Regex) do
-          [/(?:addEventListener\s*\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))/,
-           /\battachEvent\s*\(\s*["'`]onmessage["'`]\s*,/, /\bmessageEvent\s*,/,
-           /\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`]message(?:\.[\w.\-]+)?["'`]\s*,/].map { |re| listener_for(re) }
+        class_getter listeners : Array({Regex, Regex?}) do
+          [{/(?:addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))/, nil},
+           {/\battachEvent\s*\(\s*["'`]onmessage["'`]\s*,/, JsScan.old_event}, {/\bmessageEvent\s*,/, JsScan.old_event},
+           {/\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`](?:onmessage\s+)?message(?:\.[\w.\-]+)?(?:\s+onmessage)?["'`]\s*,/, nil}].map { |(re, gate)| {listener_for(re), gate} }
         end
 
         private def self.listener_for(registration : Regex) : Regex
@@ -43,10 +43,11 @@ module Gori
         # A handler passed by name, `addEventListener("message", onMsg)`: judged when its definition
         # stands just before, as it does in a component. Any other name stays unjudged, since nothing
         # around the call can tell whether that function checks the origin.
-        class_getter named_listener : Regex { Utf8.tolerant(/addEventListener\s*\(\s*["'`]message["'`]\s*,\s*([\w$]+)\s*[,)]/) }
+        class_getter named_listener : Regex { Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,\s*([\w$]+)\s*[,)]/) }
         # `function onMsg(e){`, `onMsg=function(e){`, `onMsg=e=>{`, `onMsg=useCallback(e=>{`. The groups
-        # are the name (declared, then assigned) and the parameter (of a function, then of an arrow).
-        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s++([\w$]++)\s*+|(?<![\w$.])([\w$]++)\s*+=(?!=)\s*+(?:(?:\(\s*+0\s*+,\s*+)?[\w$.]*useCallback\s*+\)?\s*+\(\s*+)?(?:async\b\s*+)?(?:function\b\s*+[\w$]*\s*+)?)(?:\(\s*+([\w$]++)\s*+\)\s*+(?:=>\s*+)?(?=\{)|([\w$]++)\s*+=>\s*+(?=\{))/) }
+        # are the name (declared, then assigned) and the parameter (of a function, which may take the event
+        # apart, `{data:t}`, then of an arrow).
+        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s++([\w$]++)\s*+|(?<![\w$.])([\w$]++)\s*+=(?!=)\s*+(?:(?:\(\s*+0\s*+,\s*+)?[\w$.]*useCallback\s*+\)?\s*+\(\s*+)?(?:async\b\s*+)?(?:function\b\s*+[\w$]*\s*+)?)(?:\(\s*+([\w$]++|\{[^{}()]{0,160}+\})\s*+(?:,[^(){}]{0,80}+)?\)\s*+(?:=>\s*+)?(?=\{)|([\w$]++)\s*+=>\s*+(?=\{))/) }
         DEFINITION_WINDOW = 4000
         # Any sender check: `.origin`, `.source` compared or passed to a check (`e.source.postMessage`
         # only replies, `e.data.source` is the sender's own claim and `location.origin` the page's), or
@@ -59,7 +60,7 @@ module Gori
           # Not what the message itself holds: `const {data:{source}}=e`, `{source}=e.data`.
           pattern = /\{(?:\bdata\s*:\s*\{[^{}]*+\}|(?!\b(?:origin|source)\b)[^=;]){0,300}+\b(?:origin|source)\b/
           event = /=(?!=)(?!\s*(?:[\w$.]+\.data\b|data\b|JSON\b))/
-          Utf8.tolerant(/(?<!\bdata)(?<!\blocation)\.origin\b|(?<!\bdata)\[\s*["'`](?:origin["'`]\s*\]|source["'`]\s*\]#{compared})|(?<!\bdata)\.source#{compared}|\b(?:const|let|var)\s*#{pattern}[^=;]{0,300}?\}\s*#{event}|[^"'`\s!=]\s*[!=]==?\s*[\w$]+\.source\b|\{[^{}]*\b(?:origin|source)\b[^{}]*\}\s*#{event}/)
+          Utf8.tolerant(/(?<!\bdata)(?<!\bdata\?)(?<!\blocation)(?<!\blocation\?)\.origin\b|(?<!\bdata)\[\s*["'`](?:origin["'`]\s*\]|source["'`]\s*\]#{compared})|(?<!\bdata)(?<!\bdata\?)\.source#{compared}|\b(?:const|let|var)\s*#{pattern}[^=;]{0,300}?\}\s*#{event}|[^"'`\s!=]\s*[!=]==?\s*[\w$]+\.source\b|\{[^{}]*\b(?:origin|source)\b[^{}]*\}\s*#{event}/)
         end
         # `t=e.source;if(t!==window)`: the source compared under a name of its own.
         class_getter source_named : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]+)\s*=\s*[\w$]+(?<!\bdata)\.source\b[\s\S]{0,600}?(?:(?<![\w$.])\1\s*[!=]==?+\s*+(?!["'`])|[^"'`\s!=]\s*[!=]==?\s*\1(?![\w$]))/) }
@@ -75,7 +76,7 @@ module Gori
           # Not from an escaped slash, which `/^https:\/\/acme\.com$/` has in it.
           # `(?:$|:)` ends a host as `$` does.
           tail = /(?<!\\)\/(?!\\\.)(?:[\w\-]|\\[.\-])++\$\/i?/
-          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.)[^"'`:\/]+["'`]|(?:match|search)\s*\(\s*\/(?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\s*\)(?=\s*(?:\)|&&|\|\|(?!\s*\[)|\?(?!\.)|[<>=!]))|(?:match|search)\s*\(\s*#{tail}\s*\))|#{tail}\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)|(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
+          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin(?:\s*\)\s*\.\s*host(?:name)?|\s*\.\s*toLowerCase\s*\(\s*\))?\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.|localhost["'`])[^"'`:\/]+["'`]|(?:match|search)\s*\(\s*\/(?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\s*\)(?=\s*(?:\)|&&|\|\|(?!\s*\[)|\?(?!\.)|[<>=!]))|(?:match|search)\s*\(\s*#{tail}\s*\))|#{tail}\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)|(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
         end
         # The consent frameworks' messages (IAB TCF, GPP, US Privacy), which any frame may send by
         # design: the caller finds its own by a call id.
@@ -130,7 +131,7 @@ module Gori
         NEAR_WINDOW = 3000
         # Wildcard posts weighed against the listeners around them, per script.
         MAX_POSTS = 64
-        class_getter own_listener : Regex { Utf8.tolerant(/([\w$]+)\s*\.\s*(?:addEventListener\s*\(\s*["'`]message["'`]|attachEvent\s*\(\s*["'`]onmessage["'`]|onmessage\s*=(?!=))/) }
+        class_getter own_listener : Regex { Utf8.tolerant(/([\w$]+)\s*\.\s*(?:addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]|attachEvent\s*\(\s*["'`]onmessage["'`]|onmessage\s*=(?!=))/) }
         # document.domain = … (assignment, not the === comparison).
         class_getter domain_set : Regex { Utf8.tolerant(/\bdocument\.domain\s*=(?!=)/) }
 
@@ -183,24 +184,27 @@ module Gori
               next if worker
             end
             weak ||= handler.weak?
-            unchecked ||= handler.unchecked?
+            unchecked ||= handler.unchecked? &&
+                          !(PostMessage.consent_call.matches?(handler.body) && PostMessage.consent?(code.to_slice, handler.at))
             break if weak && unchecked
           end
           {unchecked, weak}
         end
 
         # A window message handler: its body at [from, to), its parameter (nil when it is taken apart) and
-        # what it was registered on. `named` is one given by name, which counts only when it reads the
-        # message.
-        record Handler, body : String, from : Int32, to : Int32, param : String?, receiver : String?,
-          named : Bool, destructured : Bool do
+        # what it was registered on, at `at`. `named` is one given by name, which counts only when it reads
+        # the message. `relayed` is the function that the one written there gives the event to.
+        record Handler, body : String, at : Int32, from : Int32, to : Int32, param : String?, receiver : String?,
+          named : Bool, destructured : Bool, relayed : Bool do
           def weak? : Bool
             PostMessage.weak_origin.matches?(body)
           end
 
           def unchecked? : Bool
             return false if destructured || PostMessage.checks_sender?(body) || PostMessage.event_judged?(body, param)
-            named ? body.includes?("#{param}.data") : !PostMessage.hands_event_on?(body, param)
+            return false if relayed && PostMessage.asks_about?(body, param)
+            return false if param == "data" && PostMessage.data_origin.matches?(body)
+            named ? PostMessage.reads_message?(body, param) : !PostMessage.hands_event_on?(body, param)
           end
 
           # The code of it that runs only for a sender of the page's own choice (`MessageGuard`). A consent
@@ -223,17 +227,15 @@ module Gori
           bytes = code.to_slice
           live = live_bytes(code, stripped)
           judged = 0
-          listeners.each do |re|
+          methods = {} of String => {Int32, String}?
+          listeners.each do |(re, gate)|
+            next if gate.try(&.matches?(code)) == false
             code.scan(re) do |m|
               next if live[m.byte_begin(0)] == ' '.ord
               receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
               next unless JsScan.window?(receiver)
               return if (judged += 1) > MAX_HANDLERS
-              # A function's match ends past its `{`, an arrow's before its body.
-              open = code.byte_at(m.byte_end(0) - 1) == '{'.ord ? m.byte_end(0) - 1 : m.byte_end(0)
-              stop = JsScan.handler_end(live, open)
-              yield Handler.new(Utf8.text(bytes[open, stop - open]), open, stop, m[1]? || m[2]? || m[3]?, receiver,
-                false, destructured.matches?(m[0]))
+              yield in_place(bytes, live, m, receiver, methods)
             end
           end
           judged = 0
@@ -244,10 +246,33 @@ module Gori
             next unless JsScan.window?(receiver)
             return if (judged += 1) > MAX_NAMED
             next unless found = definition(live, at, m[1])
-            open, param = found
-            stop = JsScan.handler_end(live, open)
-            yield Handler.new(Utf8.text(bytes[open, stop - open]), open, stop, param, receiver, true, false)
+            yield by_name(bytes, live, at, found, receiver, true, false)
           end
+        end
+
+        # The handler written in the call that `m` matched, or the function it hands the event to.
+        private def self.in_place(bytes : Bytes, live : Bytes, m : Regex::MatchData, receiver : String?,
+                                  methods : Hash(String, {Int32, String}?)) : Handler
+          at = m.byte_begin(0)
+          # A function's match ends past its `{`, an arrow's before its body.
+          open = m.byte_end(0)
+          open -= 1 if bytes[open - 1] == '{'.ord
+          stop = JsScan.handler_end(live, open)
+          body, param = Utf8.text(bytes[open, stop - open]), m[1]? || m[2]? || m[3]?
+          if found = handed_to(live, body, param, at, methods)
+            # Given the message too, it need not read it from the event.
+            return by_name(bytes, live, at, found, receiver, !reads_message?(body, param), true)
+          end
+          Handler.new(body, at, open, stop, param, receiver, false, destructured.matches?(m[0]), false)
+        end
+
+        # The handler registered at `at` whose body and parameter are `found` elsewhere.
+        private def self.by_name(bytes : Bytes, live : Bytes, at : Int32, found : {Int32, String}, receiver : String?,
+                                 named : Bool, relayed : Bool) : Handler
+          open, param = found
+          stop = JsScan.handler_end(live, open)
+          Handler.new(Utf8.text(bytes[open, stop - open]), at, open, stop, param, receiver, named,
+            destructured.matches?("(#{param}"), relayed)
         end
 
         # Where the handlers of `code` act only on a sender they know, in the order they are read.
@@ -275,14 +300,19 @@ module Gori
         private def self.definition(live : Bytes, at : Int32, name : String) : {Int32, String}?
           from = {at - DEFINITION_WINDOW, 0}.max
           found = nil
+          declared = from
           Utf8.text(live[from, {at + DEFINITION_WINDOW, live.size}.min - from]).scan(named_function) do |m|
             next unless (m[1]? || m[2]?) == name && (param = m[3]? || m[4]?)
             start = from + m.byte_begin(0)
             next unless JsScan.in_scope?(live, start, at)
             return nil if found && start > at
             found = {from + m.byte_end(0), param}
+            declared = start
           end
-          found
+          # `function use(n){addEventListener("message",e=>n(e))}`: there `n` is what the caller gave.
+          owner = found ? JsScan.declared_at(live, from, at, name) : from
+          # A function declared inside of `use` is nearer than its parameter.
+          owner > from && !JsScan.inside?(live, owner, declared) ? nil : found
         end
 
         # The names a worker has too: `window`, `parent` and the rest exist only in a page.
@@ -290,9 +320,15 @@ module Gori
           receiver.nil? || receiver.in?("self", "globalThis")
         end
 
+        # What the handler of a consent framework reads of the call, in a stub that is given the names.
+        class_getter consent_call : Regex { Utf8.tolerant(/\bcallId\b|(?:Call|Return)\b/) }
+
         def self.checks_sender?(body : String) : Bool
           checks_origin?(body) || consent_protocol.matches?(body)
         end
+
+        # The sender of an event called `data`, which `sender_check` takes for a member of the message.
+        class_getter data_origin : Regex { Utf8.tolerant(/(?<![\w$.])data\??\.(?:origin|source)\b/) }
 
         # An origin that is only written to the log is not checked.
         class_getter logged : Regex { Utf8.tolerant(/\bconsole\s*\.\s*\w+\s*\([^()]*\)/) }
@@ -321,11 +357,111 @@ module Gori
             worker_request.matches?(String.new(ctx.detail.request_head).scrub)
         end
 
-        # `e=>this.onMessage(e)`: an expression that only passes the event to a function elsewhere
-        # is a handler given by name, and like one it cannot be judged here.
+        # Does the function ask another about the event, which may be where the sender is checked:
+        # `if(!e.isTrusted||!this.fromParent(e))return`, or `const t=this.unwrap(e)` where the message is
+        # read from the answer alone? One that is only told of it (`this.emit("message",e)`) checks nothing,
+        # and the `e` of a `catch(e)` or a callback is another.
+        class_getter event_asked : Regex { Utf8.tolerant(/([!&|(=]\s*+)?(?<![\w$.])(?!(?:function|if|for|while|switch|catch|return|typeof)\b)([\w$.]++)\s*+\((?:[^()]{0,100},)?\s*+([\w$]++)\s*+(?:,[^()]{0,100}+)?\)(\s*+(?:&&|\|\||\?(?!\.)))?/) }
+
+        def self.asks_about?(body : String, param : String?) : Bool
+          return false if param.nil? || param.empty?
+          reads = reads_message?(body, param)
+          body.scan(event_asked) do |m|
+            next unless m[3] == param && !logger.matches?(m[2])
+            next unless m[4]? || m[1]?.try { |before| !reads || !before.starts_with?('=') }
+            return true if JsScan.declared_at(body.to_slice, 0, m.byte_begin(0), param) == 0
+          end
+          false
+        end
+
+        # `e.data`, `e?.data`, `e[key]`, `e.originalEvent` or `let{data:t}=e` of the event `param`.
+        class_getter message_read : Regex { Utf8.tolerant(/\{[^{}=]{0,200}?\bdata\b[^{}=]{0,200}+\}\s*+=\s*+([\w$]++)|(?<![\w$.])([\w$]++)\s*+(?:\?\s*+)?(?:\.\s*+(?:data|originalEvent)\b|\[\s*+(?=[A-Za-z_$]|["'`]data\b))/) }
+
+        class_getter param_data : Regex { Utf8.tolerant(/[{,]\s*+data\b/) }
+
+        def self.reads_message?(body : String, param : String?) : Bool
+          return false if param.nil? || param.empty?
+          return param_data.matches?(param) if param.starts_with?('{')
+          return true if body.includes?("#{param}.data")
+          body.scan(message_read).any? { |m| (m[1]? || m[2]?) == param }
+        end
+
+        # `e=>this.onMessage(e)`, or the same in braces: a handler that only passes the event to a
+        # function elsewhere is one given by name, and like one it cannot be judged here.
         def self.hands_event_on?(body : String, param : String?) : Bool
-          return false if param.nil? || body.lstrip.starts_with?('{') || body.includes?("#{param}.data")
+          return false if param.nil? || body.includes?("#{param}.data")
+          return false if body.lstrip.starts_with?('{') && !one_call.match(body).try { |m| !logger.matches?(m[1]) }
           body.scan(plain_argument).any? { |m| m[1] == param }
+        end
+
+        # A handler's body that is one call, with or without its braces (the closing one is not in it).
+        class_getter one_call : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:return\b\s*+)?([\w$.?]++)\s*+\(([^(){};]*+)\)\s*+;?\s*+\z/) }
+
+        # The function that a body which is one call gives the event to, first of its arguments: where its
+        # body starts, and its parameter. Nil when it is not found. `methods` are those found before.
+        private def self.handed_to(live : Bytes, body : String, param : String?, at : Int32,
+                                   methods : Hash(String, {Int32, String}?)) : {Int32, String}?
+          return if param.nil? || param.empty?
+          return unless m = one_call.match(body)
+          return unless m[2].partition(',')[0].strip == param
+          callee = m[1].chomp("?.") # `this.cb?.(e)`
+          return if logger.matches?(callee)
+          return definition(live, at, callee) unless callee.includes?('.')
+          object, _, name = callee.rpartition('.')
+          return unless own_object?(live, at, object.chomp('?'))
+          return methods[name] if methods.has_key?(name)
+          methods.size < MAX_NAMED ? (methods[name] = method(live, name)) : nil
+        end
+
+        # Is `name` the object that the handler at `at` stands in: `this`, or what the script keeps it in
+        # (`var t=this`), or one written out by name (`var app={init(){…app.onMessage(e)…}`)? The method of another (`this.props.onMessage(e)`) is made elsewhere.
+        private def self.own_object?(live : Bytes, at : Int32, name : String) : Bool
+          return true if name == "this"
+          from = {at - DEFINITION_WINDOW, 0}.max
+          Utf8.text(live[from, at - from]).scan(kept_this).any? { |m| m[1] == name }
+        end
+
+        class_getter kept_this : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=\s*+(?:this\b(?!\s*+[.\[(])|\{)/) }
+
+        # The rest of a method behind its name: `onMessage(e){`, `onMessage=e=>{`, `onMessage:function(e){`.
+        class_getter method_head : Regex { Utf8.tolerant(/\A\s*+(?:[=:]\s*+)?(?:async\b\s*+)?(?:function\b[^(){}]{0,80}+)?(?:\(\s*+([\w$]++|\{[^{}()]{0,160}+\})\s*+(?:,[^(){}]{0,80}+)?\)|\([^()]{0,160}+\)|([\w$]++)(?=\s*+=>))\s*+(?:=>\s*+(?!\{)()|(?:=>\s*+)?(?=\{))/) }
+        # `this.onMessage=t.onMessage`, but not `this.onMessage=this.onMessage.bind(this)`.
+        class_getter method_given : Regex { Utf8.tolerant(/\A\s*+=(?![=>])\s*+([\w$.]++)/) }
+        METHOD_WINDOW = 240
+        # Places a method's name is read at. A bundle that has it more often is not told apart anyway.
+        MAX_MENTIONS = 512
+
+        # Is a value that is given to a method the method: `this.on.bind` or `t.on.bind`?
+        private def self.itself?(value : Array(String), name : String) : Bool
+          value[1]? == name && (value[2]? == "bind" || (value.size == 2 && value[0] == "this"))
+        end
+
+        private def self.whole_word?(live : Bytes, start : Int32, stop : Int32) : Bool
+          (start == 0 || !JsScan.ident_char?(live[start - 1].unsafe_chr)) && !JsScan.ident_char?((live[stop]? || 0_u8).unsafe_chr)
+        end
+
+        # Where the body of the one method called `name` starts, and its parameter. Of two by that name
+        # nobody can tell here which it is.
+        private def self.method(live : Bytes, name : String) : {Int32, String}?
+          found = nil
+          i = mentions = 0
+          while i = AsciiBytes.index(live, name.to_slice, i)
+            stop = i + name.bytesize
+            if whole_word?(live, i, stop)
+              return if (mentions += 1) > MAX_MENTIONS
+              rest = Utf8.text(live[stop, {METHOD_WINDOW, live.size - stop}.min])
+              if m = method_head.match(rest)
+                # One that cannot be read here, `handle([t]){` or `handle=e=>go(e)`, is one more by that
+                # name.
+                return if found || m[3]? || (param = m[1]? || m[2]?).nil?
+                found = {stop + m.byte_end(0), param}
+              elsif given = method_given.match(rest)
+                return unless itself?(given[1].split('.'), name)
+              end
+            end
+            i = stop
+          end
+          found
         end
 
         private def wildcard_post?(code : String, stripped : String, html : Bool) : Bool
@@ -341,7 +477,7 @@ module Gori
             return false if (read += 1) > MAX_CALLS
             text = call_text(bytes, m.byte_end(0)) || next
             next if !PostMessage.wildcard_target.matches?(text) || tells_nothing?(text, html)
-            next if consent?(bytes, m.byte_begin(0))
+            next if PostMessage.consent?(bytes, m.byte_begin(0))
             return true if (posts += 1) > MAX_POSTS || !own_window?(bytes, live, m.byte_begin(0))
           end
           false
@@ -352,8 +488,10 @@ module Gori
           !(html && PostMessage.private_literal.matches?(m[0]))
         end
 
-        # A consent request, on its way up to whichever frame holds the framework.
-        private def consent?(bytes : Bytes, pos : Int32) : Bool
+        # A consent request, on its way up to whichever frame holds the framework, or the handler that
+        # waits for its answer. A stub is given the names (`}("__tcfapi","__tcfapiCall")`), so they stand
+        # near it and not in it.
+        def self.consent?(bytes : Bytes, pos : Int32) : Bool
           from = {pos - CONSENT_WINDOW, 0}.max
           PostMessage.consent_protocol.matches?(Utf8.text(bytes[from, {pos + CONSENT_WINDOW, bytes.size}.min - from]))
         end
@@ -370,46 +508,11 @@ module Gori
           declared = nil
           near.scan(PostMessage.own_listener) do |m|
             next unless m[1] == receiver
-            declared ||= declared_at(live, from, pos, receiver)
-            return true if declared_at(live, from, from + m.byte_begin(0), receiver) == declared
+            declared ||= JsScan.declared_at(live, from, pos, receiver)
+            return true if JsScan.declared_at(live, from, from + m.byte_begin(0), receiver) == declared
           end
           false
         end
-
-        # Where the innermost function around `pos` with a parameter `name` begins its body, looking
-        # back to `from`, or `from` itself. A minifier calls every first parameter `e`, so the same
-        # name in two functions is two objects.
-        private def declared_at(code : Bytes, from : Int32, pos : Int32, name : String) : Int32
-          depth = 0
-          i = pos
-          while (i -= 1) > from
-            case code[i]
-            when ')'.ord, ']'.ord, '}'.ord then depth += 1
-            when '('.ord, '['.ord, '{'.ord
-              return i if depth == 0 && code[i] == '{'.ord && takes?(code, from, i, name)
-              depth -= 1 if depth > 0
-            when '>'.ord
-              return i if depth == 0 && code[i - 1] == '='.ord && takes?(code, from, i - 1, name)
-            end
-          end
-          from
-        end
-
-        # Does the function head that ends at `at` have a parameter `name`: `function(e,t)`, `(e,t)=>`,
-        # `e=>`? Not an `if (e)`.
-        private def takes?(code : Bytes, from : Int32, at : Int32, name : String) : Bool
-          stop = at
-          while stop > from && code[stop - 1].unsafe_chr.ascii_whitespace?
-            stop -= 1
-          end
-          head = Utf8.text(code[{stop - HEAD_WINDOW, from}.max...stop])
-          m = PostMessage.parameters.match(head)
-          return false if m.nil? || m[1]?.in?("if", "for", "while", "switch")
-          (m[2]? || m[3]).split(',').any? { |word| word.strip == name }
-        end
-
-        HEAD_WINDOW = 200
-        class_getter parameters : Regex { Utf8.tolerant(/([\w$]*)\s*\(([^()]*)\)\z|([\w$]+)\z/) }
 
         # A call's text from just after its `(` through the matching `)`, or nil when it does not
         # close within CALL_WINDOW bytes. Parentheses inside a string do not count.

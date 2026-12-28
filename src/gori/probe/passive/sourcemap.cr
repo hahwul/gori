@@ -59,9 +59,8 @@ module Gori
         # The comment sits at the very END of a bundle, i.e. exactly where the shared body prefix
         # (Context::CLIENT_BODY_CAP) gets cut — the big production bundles that matter most would
         # be the ones systematically missed. So when the prefix scan comes up empty AND the shared
-        # decode hit its cap (`ctx.body_capped?` — the body really is longer than what was
-        # scanned), decode once more and look at the tail. Bounded three ways: JS responses only,
-        # truncated bodies only, and only after the free prefix scan has already missed.
+        # decode holds more than that prefix (`ctx.long_script`), look at the tail. JS responses
+        # only, and only after the prefix scan has already missed.
         TAIL_WINDOW = 8 * 1024
 
         # A library that everyone can read already: its map tells nothing about the site, and one that
@@ -75,10 +74,25 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return if SourceMap.public_library?(ctx.req.target)
-          if ref = SourceMap.reference(ctx)
+          if (ref = SourceMap.reference(ctx)) && !empty_map?(ref)
             emit(ctx, acc, ref)
           end
         end
+
+        # An inline map of no source (`{"version":3,"sources":[],"names":[],"mappings":""}`), which a loader
+        # appends to a file it did not write.
+        private def empty_map?(reference : String) : Bool
+          data = reference.lstrip
+          return false unless data.bytesize < EMPTY_MAP && data.starts_with?("data:")
+          type, comma, payload = data.partition(',')
+          return false if comma.empty?
+          json = type.includes?(";base64") ? Base64.decode_string(payload) : URI.decode(payload)
+          json.scrub.matches?(/"mappings"\s*:\s*"[;,]*"/) && !json.scrub.matches?(/"sources(?:Content)?"\s*:\s*\[\s*"/)
+        rescue Base64::Error
+          false
+        end
+
+        EMPTY_MAP = 1024
 
         # The map this response points at, as written: the header form first, emitted instead of
         # the comment by some bundlers/CDNs and read for any content type, then the comment in a

@@ -15,13 +15,22 @@ module Gori
         def info : RuleInfo
           RuleInfo.new("cspt", "Client-side path traversal (suspected)",
             "Flags a URL-controlled value (location.hash, a router param, …) placed unencoded in the URL " \
-            "argument of a request call (fetch, XMLHttpRequest, axios, jQuery.ajax) in a page/bundle script.",
+            "argument of a request call (fetch, XMLHttpRequest, axios, jQuery.ajax, jQuery.load) in a page/bundle script.",
             Category::CLIENT)
         end
 
         # A message listener, read from the comment-stripped view (the event name is a string).
         # Only then does `e.data` count as postMessage data.
-        class_getter message_listener : Regex { Utf8.tolerant(/((?:addEventListener|attachEvent)\s*\(\s*["'`](?:on)?message["'`])|\bonmessage\s*=(?!=)|\bmessageEvent\s*,|\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`]message\b/) }
+        # One pattern for each way to register one, with a prefilter where PCRE has nothing rare to skip
+        # ahead on: as one alternation it cost four times as much. The third field says that the call names
+        # its event, so a listener on some name of the script's own counts too.
+        class_getter message_listeners : Array({Regex, Regex?, Bool}) do
+          [{/addEventListener\s*(?:\?\.\s*)?\(\s*["'`](?:on)?message["'`]/, nil, true},
+           {/attachEvent\s*(?:\?\.\s*)?\(\s*["'`](?:on)?message["'`]/, JsScan.old_event, true},
+           {/\bmessageEvent\s*,/, JsScan.old_event, false},
+           {/\bonmessage\s*=(?!=)/, JsScan.on_message, false},
+           {/\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`](?:onmessage\s+)?message\b/, nil, false}].map { |(re, gate, named)| {Utf8.tolerant(re), gate, named} }
+        end
         # A listener's object with one peer, by its name or by what it is made from.
         class_getter peer_name : Regex { /port|worker|socket|channel|source|stream|\A(?:ws|es|sse|p[12])\z/i }
         class_getter peer_made : Regex { Utf8.tolerant(/([\w$]+)\s*=\s*new\s+[\w$.]*(?:Socket|Worker|Channel|EventSource)\b/) }
@@ -35,13 +44,16 @@ module Gori
           bytes = kept.to_slice
           worker = nil
           read = 0
-          kept.scan(message_listener) do |m|
-            return true if (read += 1) > MAX_LISTENERS
-            receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
-            next if !JsScan.window?(receiver) && (m[1]?.nil? || peer?(kept, receiver))
-            return true unless PostMessage.own_scope?(receiver)
-            worker = PostMessage.worker?(ctx.client_code[i], ctx) if worker.nil?
-            return true unless worker
+          message_listeners.each do |(re, gate, named)|
+            next if gate.try(&.matches?(kept)) == false
+            kept.scan(re) do |m|
+              return true if (read += 1) > MAX_LISTENERS
+              receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
+              next if !JsScan.window?(receiver) && (!named || peer?(kept, receiver))
+              return true unless PostMessage.own_scope?(receiver)
+              worker = PostMessage.worker?(ctx.client_code[i], ctx) if worker.nil?
+              return true unless worker
+            end
           end
           false
         end

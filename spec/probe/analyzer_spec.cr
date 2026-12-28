@@ -627,6 +627,17 @@ describe Gori::Probe, "WebSocket + Repeater sources" do
     end
   end
 
+  # A send has no time of capture, and its answer may have no `Date`.
+  it "weighs the dates of a Repeater answer against the clock" do
+    with_store do |store|
+      resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: sid=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT\r\n\r\n"
+      id = store.insert_repeater("https://repeater.test", "GET /logout HTTP/1.1\r\nHost: repeater.test\r\n\r\n".to_slice, false, true, nil, 0)
+      store.update_repeater_response(id, resp.to_slice, "bye".to_slice, nil, 12_i64, request_sha256: nil)
+      detail = Gori::Probe.detail_from_repeater(store.repeaters.find!(&.id.== id)).not_nil!
+      Gori::Probe::Passive.analyze(detail).map(&.code).should_not contain("cookie_no_secure")
+    end
+  end
+
   it "parses request headers from an LF-joined Repeater request (normalizes the head to CRLF)" do
     with_store do |store|
       # The Repeater editor serializes request text with BARE-LF line endings; without CRLF
