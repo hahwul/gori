@@ -83,6 +83,9 @@ describe Gori::Probe::Passive::PostMessage do
         %q(window.addEventListener("message",e=>{if(new URL(e.origin).hostname.endsWith("acme.com"))run(e.data)});),
         %q(window.addEventListener("message",e=>{if(e.origin.toLowerCase().indexOf("acme.com")>-1)run(e.data)});),
       }.each { |code| js(store, code).should contain("postmessage_weak_origin"), code }
+      # No public host ends in that.
+      js(store, %q(window.addEventListener("message",e=>{if(new URL(e.origin).hostname.endsWith("localhost"))run(e.data)});))
+        .should_not contain("postmessage_weak_origin")
       js(store, %q(window.addEventListener("message",e=>{if(new URL(e.origin).hostname.endsWith(".acme.com"))run(e.data)});))
         .should_not contain("postmessage_weak_origin")
     end
@@ -396,6 +399,13 @@ describe Gori::Probe::Passive::PostMessage do
         # A function of the inner scope, under the name of the module's own parameter.
         %q(m={1:(e,t,n)=>{t.Z=function(){window.addEventListener("message",e);function e(e){run(e.data)}}}}),
         "m={1:(e,t,n)=>{#{"t.a=1;" * 400}t.Z=()=>{let e=e=>{run(e.data)};window.addEventListener(\"message\",e)}}}",
+        # The message read some other way: a snippet for old browsers, jQuery's event, one taken apart.
+        listen % "{read(e)}" + %q(function read(e){var k=e.message?"message":"data";run(e[k])}),
+        listen % "{read(e)}" + "function read(e){var t=e.originalEvent||e;run(t.data)}",
+        listen % "{read(e)}" + "function read({data:t}){run(t)}",
+        listen % "{this.on(e)}" + "class A{on({data:t}){run(t)}}",
+        # The parser answers with the message and checks nobody.
+        listen % "{read(e)}" + "function read(e){var t=parse(e);run(t,e.data.x)}",
         # Told of the event, nobody judges it, and the `e` of a `catch` or a callback is another.
         listen % "this.on(e)" + %q(class A{on(e){run(e.data),this.emit("message",e)}}),
         listen % "this.on(e)" + "class A{on(e){try{run(JSON.parse(e.data))}catch(e){const r=this.fail(e)}}}",
@@ -411,7 +421,9 @@ describe Gori::Probe::Passive::PostMessage do
         listen % "this.handle(e)" + "class A{handle=e=>this.run(e)}class B{handle(e){run(e.data)}}",
         "this.handle=o.handle;" + listen % "this.handle(e)" + "class B{handle(e){run(e.data)}}",
         listen % "console.log(e)" + "class A{log(e){run(e.data)}}",
+        listen % "{read(e)}" + "function read({origin:o,data:t}){o===H&&run(t)}",
         # It gives the event to one more, which may check it.
+        listen % "this.onMessage(e)" + "class A{onMessage(e){const t=this.unwrap(e);t&&run(t)}}",
         listen % "this.onMessage(e)" + "class A{onMessage(e){if(!e.isTrusted||!this.ours(e))return;run(e.data)}}",
       }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
     end

@@ -450,9 +450,16 @@ describe Gori::Probe::Passive::BodyLeaks do
   it "passes over the field of a bug report, and a word that only looks like an Oracle code" do
     with_store do |store|
       leaks(store, "Steps:\nStack trace:\n(paste it here)", 200).should be_empty
+      leaks(store, "Stack trace:\n\nHost: api.acme.com:8080\nSteps to reproduce:\n1. open", 200).should be_empty
       leaks(store, "Stack trace:\n#0 /srv/a.php(3): f()\n", 200).should contain("stack trace")
+      {
+        "   at System.Linq.Enumerable.First[TSource](IEnumerable`1 source)", "java.base/java.lang.Thread.run(Thread.java:829)",
+        "main.handler\n\t/app/main.go:12", "   0: acme::handler\n             at ./src/main.rs:12:5",
+        "TypeError: x is not a function\n    at f (/app/x.js:1:2)", "  File \"/app/x.py\", line 3, in f",
+      }.each { |frame| leaks(store, "Error: 1\nStack trace:\n#{frame}\n", 200).should contain("stack trace"), frame }
       leaks(store, "Order code ORA-10250 (orange)", 200).should be_empty
       leaks(store, "ORA-00933: SQL command not properly ended", 200).should eq(["Oracle error"])
+      leaks(store, "<b>ORA-06550</b>: line 1, column 7", 200).should eq(["Oracle error"])
       leaks(store, %q({"code":"ORA-00942"})).should eq(["Oracle error"])
       leaks(store, "Message: x\nStack trace:\r\n   at Acme.Orders.Service.Load(Int32 id)\n").should contain("stack trace")
       leaks(store, "Error\nStack trace:\n  main.main\n").should contain("stack trace")

@@ -367,6 +367,16 @@ describe A::VerboseError do
       end
     end
 
+    it "the messages that a script of the page lists as not worth a report, there before as well" do
+      with_store do |store|
+        list = "<script>report({ignoreErrors:[\"TypeError: Cannot read properties of undefined (reading 'id')\"]})</script>"
+        page = PAGE.sub("</body>", "#{list}</body>")
+        run(store, origin({"500 Internal Server Error", HTML, page})).should be_empty
+        rule.plan(search_flow(store, body: page)).should_not be_nil
+        run(store, origin({"500 Internal Server Error", HTML, page.gsub(/<\/?script>/, "")})).size.should eq(1)
+      end
+    end
+
     it "an answer that did not arrive complete" do
       with_store do |store|
         flow = search_flow(store)

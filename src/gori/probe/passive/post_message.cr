@@ -45,8 +45,9 @@ module Gori
         # around the call can tell whether that function checks the origin.
         class_getter named_listener : Regex { Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,\s*([\w$]+)\s*[,)]/) }
         # `function onMsg(e){`, `onMsg=function(e){`, `onMsg=e=>{`, `onMsg=useCallback(e=>{`. The groups
-        # are the name (declared, then assigned) and the parameter (of a function, then of an arrow).
-        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s++([\w$]++)\s*+|(?<![\w$.])([\w$]++)\s*+=(?!=)\s*+(?:(?:\(\s*+0\s*+,\s*+)?[\w$.]*useCallback\s*+\)?\s*+\(\s*+)?(?:async\b\s*+)?(?:function\b\s*+[\w$]*\s*+)?)(?:\(\s*+([\w$]++)\s*+(?:,[^(){}]{0,80}+)?\)\s*+(?:=>\s*+)?(?=\{)|([\w$]++)\s*+=>\s*+(?=\{))/) }
+        # are the name (declared, then assigned) and the parameter (of a function, which may take the event
+        # apart, `{data:t}`, then of an arrow).
+        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s++([\w$]++)\s*+|(?<![\w$.])([\w$]++)\s*+=(?!=)\s*+(?:(?:\(\s*+0\s*+,\s*+)?[\w$.]*useCallback\s*+\)?\s*+\(\s*+)?(?:async\b\s*+)?(?:function\b\s*+[\w$]*\s*+)?)(?:\(\s*+([\w$]++|\{[^{}()]{0,160}+\})\s*+(?:,[^(){}]{0,80}+)?\)\s*+(?:=>\s*+)?(?=\{)|([\w$]++)\s*+=>\s*+(?=\{))/) }
         DEFINITION_WINDOW = 4000
         # Any sender check: `.origin`, `.source` compared or passed to a check (`e.source.postMessage`
         # only replies, `e.data.source` is the sender's own claim and `location.origin` the page's), or
@@ -75,7 +76,7 @@ module Gori
           # Not from an escaped slash, which `/^https:\/\/acme\.com$/` has in it.
           # `(?:$|:)` ends a host as `$` does.
           tail = /(?<!\\)\/(?!\\\.)(?:[\w\-]|\\[.\-])++\$\/i?/
-          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin(?:\s*\)\s*\.\s*host(?:name)?|\s*\.\s*toLowerCase\s*\(\s*\))?\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.)[^"'`:\/]+["'`]|(?:match|search)\s*\(\s*\/(?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\s*\)(?=\s*(?:\)|&&|\|\|(?!\s*\[)|\?(?!\.)|[<>=!]))|(?:match|search)\s*\(\s*#{tail}\s*\))|#{tail}\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)|(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
+          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin(?:\s*\)\s*\.\s*host(?:name)?|\s*\.\s*toLowerCase\s*\(\s*\))?\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.|localhost["'`])[^"'`:\/]+["'`]|(?:match|search)\s*\(\s*\/(?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\s*\)(?=\s*(?:\)|&&|\|\|(?!\s*\[)|\?(?!\.)|[<>=!]))|(?:match|search)\s*\(\s*#{tail}\s*\))|#{tail}\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)|(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
         end
         # The consent frameworks' messages (IAB TCF, GPP, US Privacy), which any frame may send by
         # design: the caller finds its own by a call id.
@@ -270,7 +271,8 @@ module Gori
                                  named : Bool, relayed : Bool) : Handler
           open, param = found
           stop = JsScan.handler_end(live, open)
-          Handler.new(Utf8.text(bytes[open, stop - open]), at, open, stop, param, receiver, named, false, relayed)
+          Handler.new(Utf8.text(bytes[open, stop - open]), at, open, stop, param, receiver, named,
+            destructured.matches?("(#{param}"), relayed)
         end
 
         # Where the handlers of `code` act only on a sender they know, in the order they are read.
@@ -356,24 +358,30 @@ module Gori
         end
 
         # Does the function ask another about the event, which may be where the sender is checked:
-        # `if(!e.isTrusted||!this.fromParent(e))return`, `const t=this.unwrap(e)`? One that is only told of
-        # it (`this.emit("message",e)`) checks nothing, and the `e` of a `catch(e)` or a callback is another.
+        # `if(!e.isTrusted||!this.fromParent(e))return`, or `const t=this.unwrap(e)` where the message is
+        # read from the answer alone? One that is only told of it (`this.emit("message",e)`) checks nothing,
+        # and the `e` of a `catch(e)` or a callback is another.
         class_getter event_asked : Regex { Utf8.tolerant(/([!&|(=]\s*+)?(?<![\w$.])(?!(?:function|if|for|while|switch|catch|return|typeof)\b)([\w$.]++)\s*+\((?:[^()]{0,100},)?\s*+([\w$]++)\s*+(?:,[^()]{0,100}+)?\)(\s*+(?:&&|\|\||\?(?!\.)))?/) }
 
         def self.asks_about?(body : String, param : String?) : Bool
           return false if param.nil? || param.empty?
+          reads = reads_message?(body, param)
           body.scan(event_asked) do |m|
-            next unless (m[1]? || m[4]?) && m[3] == param && !logger.matches?(m[2])
+            next unless m[3] == param && !logger.matches?(m[2])
+            next unless m[4]? || m[1]?.try { |before| !reads || !before.starts_with?('=') }
             return true if JsScan.declared_at(body.to_slice, 0, m.byte_begin(0), param) == 0
           end
           false
         end
 
-        # `e.data`, `e?.data` or `let{data:t}=e` of the event `param`.
-        class_getter message_read : Regex { Utf8.tolerant(/\{[^{}=]{0,200}?\bdata\b[^{}=]{0,200}+\}\s*+=\s*+([\w$]++)|(?<![\w$.])([\w$]++)\s*+(?:\?\s*+)?\.\s*+data\b/) }
+        # `e.data`, `e?.data`, `e[key]`, `e.originalEvent` or `let{data:t}=e` of the event `param`.
+        class_getter message_read : Regex { Utf8.tolerant(/\{[^{}=]{0,200}?\bdata\b[^{}=]{0,200}+\}\s*+=\s*+([\w$]++)|(?<![\w$.])([\w$]++)\s*+(?:\?\s*+)?(?:\.\s*+(?:data|originalEvent)\b|\[\s*+(?=[A-Za-z_$]|["'`]data\b))/) }
+
+        class_getter param_data : Regex { Utf8.tolerant(/[{,]\s*+data\b/) }
 
         def self.reads_message?(body : String, param : String?) : Bool
           return false if param.nil? || param.empty?
+          return param_data.matches?(param) if param.starts_with?('{')
           return true if body.includes?("#{param}.data")
           body.scan(message_read).any? { |m| (m[1]? || m[2]?) == param }
         end
@@ -416,7 +424,7 @@ module Gori
         class_getter kept_this : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=\s*+(?:this\b(?!\s*+[.\[(])|\{)/) }
 
         # The rest of a method behind its name: `onMessage(e){`, `onMessage=e=>{`, `onMessage:function(e){`.
-        class_getter method_head : Regex { Utf8.tolerant(/\A\s*+(?:[=:]\s*+)?(?:async\b\s*+)?(?:function\b[^(){}]{0,80}+)?(?:\(\s*+([\w$]++)\s*+(?:,[^(){}]{0,80}+)?\)|\([^()]{0,160}+\)|([\w$]++)(?=\s*+=>))\s*+(?:=>\s*+(?!\{)()|(?:=>\s*+)?(?=\{))/) }
+        class_getter method_head : Regex { Utf8.tolerant(/\A\s*+(?:[=:]\s*+)?(?:async\b\s*+)?(?:function\b[^(){}]{0,80}+)?(?:\(\s*+([\w$]++|\{[^{}()]{0,160}+\})\s*+(?:,[^(){}]{0,80}+)?\)|\([^()]{0,160}+\)|([\w$]++)(?=\s*+=>))\s*+(?:=>\s*+(?!\{)()|(?:=>\s*+)?(?=\{))/) }
         # `this.onMessage=t.onMessage`, but not `this.onMessage=this.onMessage.bind(this)`.
         class_getter method_given : Regex { Utf8.tolerant(/\A\s*+=(?![=>])\s*+([\w$.]++)/) }
         METHOD_WINDOW = 240
@@ -443,7 +451,7 @@ module Gori
               return if (mentions += 1) > MAX_MENTIONS
               rest = Utf8.text(live[stop, {METHOD_WINDOW, live.size - stop}.min])
               if m = method_head.match(rest)
-                # One that cannot be read here, `handle({data:t}){` or `handle=e=>go(e)`, is one more by that
+                # One that cannot be read here, `handle([t]){` or `handle=e=>go(e)`, is one more by that
                 # name.
                 return if found || m[3]? || (param = m[1]? || m[2]?).nil?
                 found = {stop + m.byte_end(0), param}

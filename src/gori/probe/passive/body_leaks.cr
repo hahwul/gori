@@ -107,7 +107,7 @@ module Gori
             # in the next one, where `\b` never holds.
             # The colon stands before its message. A parts list has `ORA-10250` on its own, and an error
             # answer the code alone (`"code":"ORA-00942"`).
-            {/ORA-(?<=\bORA-|\\nORA-)\d{5}: /, "Oracle error", Shown::Inline},
+            {/ORA-(?<=\bORA-|\\nORA-)\d{5}(?:<\/\w{1,9}>)?:/, "Oracle error", Shown::Inline},
             {/ORA-(?<=\bORA-|\\nORA-)\d{5}\b/, "Oracle error", Shown::ErrorOnly},
             # PDO's bracket, and the suffix Go's pgx puts on every PostgreSQL error.
             {/SQLSTATE(?<=\bSQLSTATE|\\nSQLSTATE)(?:\[| [0-9A-Z]{5}\))/, "SQL error", Shown::Inline},
@@ -191,10 +191,10 @@ module Gori
             # A Go panic dump: the `goroutine N [state]:` header is the runtime's exact shape,
             # so a prose mention of "goroutine" does not match. No `\b`, for the escaped newline again.
             {/goroutine \d+ \[[\w ,]+\]:/, "Go stack trace", Shown::OnError},
-            # One by its first frame (PHP's `#0`, .NET's `at`, Lua's `[C]:`), since on a page that is no error
-            # the words alone head a field of every bug report.
+            # One by its first frame (PHP's `#0`, .NET's `at`, Lua's `[C]:`, a file and its line), since on a
+            # page that is no error the words alone head a field of every bug report.
             {/^Stack trace:\s*(?:\n|#\d)/m, "stack trace", Shown::ErrorOnly},
-            {/^Stack trace:\s*+(?:#\d|at [\w.$<>`+]{1,200}\(|[\w$]{1,80}(?:\.[\w$<>]{1,80})++\(|\[C\]:|\S{1,200}:\d+: in )/m, "stack trace", Shown::Inline},
+            {/^Stack trace:(?:\s*+(?:#\d|at [\w.$<>`+\[\],]{1,200}\(|[\w$]{1,80}(?:[.\/][\w$<>]{1,80})++\(|\[C\]:|\S{1,200}:\d+: in )|[ \t\r]*+\n[\s\S]{0,300}?(?:\.(?:[cm]?[jt]sx?|java|kt|scala|rb|go|exs?|cr|php|rs|swift|dart|cs|py|lua|cpp)[:(]\d|\bline \d|goroutine \d))/m, "stack trace", Shown::Inline},
             # The seam .NET prints between a trace and that of the exception inside it.
             {/--- End of (?:inner exception )?stack trace/, ".NET stack frame", Shown::OnError},
             # Drupal's own message, which gives the file and the line in markup of its own.

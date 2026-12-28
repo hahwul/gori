@@ -137,13 +137,15 @@ module Gori
           "#{sent} (#{by_loc.join("; ")})"
         end
 
-        # The first signature present in some view of the answer and in no view of `refused`; an
-        # one that is not `Inline` only when the answer is an error (`error`).
+        # The first signature present in some view of the answer and in no view of `refused`; one
+        # that is not `Inline` only when the answer is an error (`error`), and the message of an exception
+        # only outside of the page's scripts, which list those they do not report.
         private def signature(answer : Array(String), error : Bool, & : -> Array(String)) : String?
-          refused = nil.as(Array(String)?)
+          refused = shown_text = nil.as(Array(String)?)
           VerboseError.signatures.each do |(prefilters, pattern, label, shown)|
             next unless error || shown.inline?
-            next unless answer.any? { |t| (prefilters.empty? || prefilters.any?(&.matches?(t))) && pattern.matches?(t) }
+            texts = shown.message? ? (shown_text ||= answer.map { |t| Passive.without_scripts(t) }) : answer
+            next unless texts.any? { |t| (prefilters.empty? || prefilters.any?(&.matches?(t))) && pattern.matches?(t) }
             return label unless (refused ||= yield).any? { |t| pattern.matches?(t) }
           end
           nil
