@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### New features
+
+- Probe finds GraphQL CSRF, JWTs accepted under a key anyone can know (algorithm confusion, `kid` of `/dev/null`) and values pasted unencoded into backend requests (#2465)
+
 ### Changes
 
 - Probe's passive rules report fewer false findings on static files, consent scripts, analytics ids and refused cookies, and find broken database constraints, exception messages and exposed IIS, Vite and Next.js pages. They use about 28% less memory (#2463)

@@ -336,6 +336,8 @@ module Gori
             signing_input.to_unsafe, LibC::SizeT.new(signing_input.bytesize)) == 1
         ensure
           LibCrypto.evp_md_ctx_free(ctx)
+          # A signature of another key leaves its error behind too, and is no failure here.
+          LibCrypto.err_clear_error
         end
       end
 

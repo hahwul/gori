@@ -92,7 +92,7 @@ describe "Probe::Active.analyze planted markers" do
         params.each { |p| p.minted.should eq(Gori::Miner::Canary.shaped?(p.canary)) }
         minting[rule.info.id] = true if params.any?(&.minted)
       end
-      minting.keys.sort!.should eq(%w[cmd_injection crlf_injection insecure_http_methods reflected_param ssti])
+      minting.keys.sort!.should eq(%w[backend_request_injection cmd_injection crlf_injection insecure_http_methods reflected_param ssti])
     end
   end
 end

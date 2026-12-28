@@ -772,6 +772,13 @@ module Gori
           false
         end
 
+        # The request that goes out as followup `index`, once `needless?` let it through: the planned one,
+        # unless an earlier answer decides what to ask (a key the server publishes, the way that
+        # worked). nil leaves it out.
+        def followup(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail, index : Int32) : Bytes?
+          plan.followups[index]
+        end
+
         # Whether the rule applies to `detail` but asks its question there only in an AGGRESSIVE scan.
         # Reported by `Coverage`, so the unsafe opt-in alone is not read as having covered it.
         def aggressive_only?(detail : Store::FlowDetail) : Bool
