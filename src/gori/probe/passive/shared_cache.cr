@@ -44,7 +44,7 @@ module Gori
         # Also Drupal's `SESS` and a hash, GitHub's `_gh_sess`, WordPress's `wordpress_logged_in_…` and
         # ASP.NET's own; not the `sId` of `anonymousId`. Koa's is `koa.sess`, and those of CAS, OpenAM,
         # Mellon and TYPO3 say nothing of the kind.
-        class_getter session_ish : Regex { /session|sess_|(?:_|\b)sess\b|(?:_|\b)sso\b|(?:\A|keycloak)_identity\b|\b(?:castgc|tgc|iplanetdirectorypro|mellon-cookie|fe_typo_user|li_at)\b|sess[0-9a-f]{16}|sessid|auth(?!or)|token|jwt|login|logged_?in|remember|csrf|xsrf|\.aspnet|(?-i:sid|SID|Sid)\b/i }
+        class_getter session_ish : Regex { /session|sess_|(?:_|\b)sess\b|(?:_|\b)sso\b|(?:\A|keycloak)_identity\b|\b(?:castgc|tgc|iplanetdirectorypro|mellon-cookie|fe_typo_user|li_at|mysapsso2|obssocookie|xf_user)\b|sess[0-9a-f]{16}|sessid|auth(?!or)|token|jwt|login|logged_?in|remember|csrf|xsrf|\.aspnet|(?-i:sid|SID|Sid)\b/i }
 
         MAX_COOKIE_NAMES = 3
 

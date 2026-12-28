@@ -228,6 +228,12 @@ module Gori
           from
         end
 
+        # Is `at` in the function whose body begins at `owner`, as `declared_at` gives it?
+        def self.inside?(code : Bytes, owner : Int32, at : Int32) : Bool
+          return false if at < owner
+          code[owner] == '{'.ord ? !block_left?(code, owner + 1, at) : at < handler_end(code, owner + 1, at - owner)
+        end
+
         # Does the body of a function with a parameter `name` begin at `at`, a `{` or the end of a `=>`?
         private def self.body_with?(code : Bytes, from : Int32, at : Int32, name : String) : Bool
           case code[at]

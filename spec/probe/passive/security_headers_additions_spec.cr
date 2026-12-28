@@ -655,7 +655,7 @@ describe Gori::Probe::Passive::SecurityHeaders do
       }
       {
         "<html><head><title>x</title>#{meta}</head><body></body></html>", "<!DOCTYPE HTML><HTML><HEAD><STYLE>a{}</STYLE>#{meta}</HEAD></HTML>",
-        "<html><head><meta name=\"description\" content=\"one<br>two <script>\">#{meta}</head></html>",
+        "<html><head><meta name=\"description\" content=\"one<br>two <script>\"></div>#{meta}</head></html>",
       }.each { |html| codes.call(html).should_not contain("weak_csp"), html }
       {
         "<html><head><script>var t='#{meta}'</script></head></html>", "<html><head><noscript>#{meta}</noscript></head></html>",

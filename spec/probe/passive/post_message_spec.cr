@@ -393,6 +393,9 @@ describe Gori::Probe::Passive::PostMessage do
         listen % "{read(e)}" + "function read(e){const{data:t}=e;run(t)}",
         listen % "{read(e)}" + "function read(e,t){run(JSON.parse(e.data),t)}",
         %q(window.addEventListener("message",read);function read(e){let {data}=e;run(data)}),
+        # A function of the inner scope, under the name of the module's own parameter.
+        %q(m={1:(e,t,n)=>{t.Z=function(){window.addEventListener("message",e);function e(e){run(e.data)}}}}),
+        "m={1:(e,t,n)=>{#{"t.a=1;" * 400}t.Z=()=>{let e=e=>{run(e.data)};window.addEventListener(\"message\",e)}}}",
         # Told of the event, nobody judges it, and the `e` of a `catch` or a callback is another.
         listen % "this.on(e)" + %q(class A{on(e){run(e.data),this.emit("message",e)}}),
         listen % "this.on(e)" + "class A{on(e){try{run(JSON.parse(e.data))}catch(e){const r=this.fail(e)}}}",

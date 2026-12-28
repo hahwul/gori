@@ -309,7 +309,8 @@ module Gori
           end
           # `function use(n){addEventListener("message",e=>n(e))}`: there `n` is what the caller gave.
           owner = found ? JsScan.declared_at(live, from, at, name) : from
-          owner > from && !(owner < declared < at) ? nil : found
+          # A function declared inside of `use` is nearer than its parameter.
+          owner > from && !JsScan.inside?(live, owner, declared) ? nil : found
         end
 
         # The names a worker has too: `window`, `parent` and the rest exist only in a page.
@@ -318,7 +319,7 @@ module Gori
         end
 
         # What the handler of a consent framework reads of the call, in a stub that is given the names.
-        class_getter consent_call : Regex { Utf8.tolerant(/\bcallId\b|\breturnValue\b|(?:Call|Return)\b/) }
+        class_getter consent_call : Regex { Utf8.tolerant(/\bcallId\b|(?:Call|Return)\b/) }
 
         def self.checks_sender?(body : String) : Bool
           checks_origin?(body) || consent_protocol.matches?(body)

@@ -350,7 +350,7 @@ module Gori
             if HEAD_TEXT.includes?(name)
               at = AsciiBytes.index_ci(text.to_slice, "</#{name}".to_slice, at) || break if m[1].empty?
             elsif !HEAD_TAGS.includes?(name)
-              break
+              break if m[1].empty? # a stray `</div>` is dropped
             elsif name == "meta"
               yield m[0]
             end

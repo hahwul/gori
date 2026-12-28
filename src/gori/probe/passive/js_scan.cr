@@ -1245,9 +1245,9 @@ module Gori
         private MESSAGE_EVENT = "messageEvent".to_slice
 
         # Where the function whose body starts at `from` ends: its `}`, or for an arrow's bare
-        # expression the `)`, `,` or `;` after it. HANDLER_WINDOW bytes on at most.
-        def self.handler_end(bytes : Bytes, from : Int32) : Int32
-          stop = {from + HANDLER_WINDOW, bytes.size}.min
+        # expression the `)`, `,` or `;` after it. `window` bytes on at most.
+        def self.handler_end(bytes : Bytes, from : Int32, window : Int32 = HANDLER_WINDOW) : Int32
+          stop = {from + window, bytes.size}.min
           block = (i = skip_space(bytes, from, stop)) < stop && bytes[i] == '{'.ord
           depth = 0
           (from...stop).each do |k|
