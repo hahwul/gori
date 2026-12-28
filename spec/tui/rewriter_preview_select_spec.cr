@@ -1,8 +1,5 @@
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
 
 include Gori::Tui
 
@@ -30,11 +27,6 @@ private class SpaceMenuHost < FakeHost
   end
 end
 
-# The CA is the one slow part of standing a Session up (a root keypair) and no example here
-# asserts anything about it, so it is built once for the file.
-private REWRITER_SEL_CA = File.tempname("gori-rewriter-sel-ca")
-Spec.after_suite { FileUtils.rm_rf(REWRITER_SEL_CA) }
-
 private def key(k : Termisu::Input::Key, mods : Termisu::Input::Modifier = :none,
                 char : Char? = nil) : Termisu::Event::Key
   Termisu::Event::Key.new(k, mods, char)
@@ -45,12 +37,7 @@ end
 # `@last_body`, the rect `preview_available?` measures) then ↓ off the empty rule list — rather
 # than by poking `@focus`, so the geometry gate is part of what these examples exercise.
 private def with_preview_focus(&)
-  root = File.tempname("gori-rewriter-sel")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("rewritersel")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(REWRITER_SEL_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("rewritersel") do |session|
     host = SpaceMenuHost.new(session, :rewriter)
     ctl = RewriterController.new(host)
     backend = MemoryBackend.new(100, 40)
@@ -58,9 +45,6 @@ private def with_preview_focus(&)
     ctl.handle_body_key(key(Termisu::Input::Key::Down)) # empty rule list → ↓ enters the preview
     ctl.@focus.should eq(:preview_in)
     yield ctl
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

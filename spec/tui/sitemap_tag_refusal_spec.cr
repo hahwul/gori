@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -15,21 +12,10 @@ include Gori::Tui
 # `session.store.close` is the lever: `commit_tag` reaches the write with no store READ in
 # between, so nothing refuses earlier.
 
-private SITEMAP_TAG_CA = File.tempname("gori-sitemap-tag-ca")
-Spec.after_suite { FileUtils.rm_rf(SITEMAP_TAG_CA) }
-
 private def with_sitemap_controller(&)
-  root = File.tempname("gori-sitemap-tag")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("sitemaptag")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(SITEMAP_TAG_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("sitemaptag") do |session|
     host = FakeHost.new(session)
     yield SitemapController.new(host), host, session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

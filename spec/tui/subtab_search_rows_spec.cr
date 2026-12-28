@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 require "base64"
 
 include Gori::Tui
@@ -21,25 +18,13 @@ include Gori::Tui
 # `N:` rule depends on lives in each controller, so a spec that invented its own labels would
 # pass while the real ones regressed.
 
-private SEARCH_ROWS_CA = File.tempname("gori-search-rows-ca")
-Spec.after_suite { FileUtils.rm_rf(SEARCH_ROWS_CA) }
-
 # A real Session with one seeded Repeater tab, plus the Decoder controller over the same
 # session (it opens with a default conversion of its own).
 private def with_session(&)
-  root = File.tempname("gori-search-rows")
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("searchrows")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(SEARCH_ROWS_CA), Gori::Verbs.registry, project)
+  TuiContract.with_session("searchrows") do |session|
     session.store.insert_repeater("https://shop.example.com/cart",
       "POST /cart/checkout HTTP/1.1\r\nHost: shop.example.com\r\nX-Api-Token: tok-sekret-9\r\n\r\n".to_slice, false, true, nil, 0)
     yield FakeHost.new(session, :jwt)
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

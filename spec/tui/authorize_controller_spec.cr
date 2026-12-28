@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 require "socket"
 require "../../src/gori/tui/controllers/authorize_controller"
 
@@ -34,22 +31,10 @@ private class PassiveController < Gori::Tui::AuthorizeController
   end
 end
 
-# The CA is the slow part of standing a Session up and no example asserts anything about it.
-private AUTHORIZE_CTRL_CA_ROOT = File.tempname("gori-authorize-ctrl-ca")
-Spec.after_suite { FileUtils.rm_rf(AUTHORIZE_CTRL_CA_ROOT) }
-
 private def with_authorize_controller(&)
-  root = File.tempname("gori-authorize-ctrl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("authorizectrl")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(AUTHORIZE_CTRL_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("authorizectrl") do |session|
     host = AuthorizeFakeHost.new(session, :authorize)
     yield Gori::Tui::AuthorizeController.new(host), host, session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

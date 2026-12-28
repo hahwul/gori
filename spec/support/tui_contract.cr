@@ -49,8 +49,8 @@ module TuiContract
     end
   end
 
-  # Keep setup outside the yielding method. Crystal specializes that method
-  # for every block. Each session still gets its own directory and database.
+  # Crystal specializes the yielding method for every block. Compile setup
+  # and cleanup once, with a fresh directory and database for each session.
   private def self.open_session(name : String) : {Gori::Session, String}
     root = File.tempname("gori-#{name}")
     Dir.mkdir(root, 0o700)
@@ -73,10 +73,14 @@ module TuiContract
     begin
       yield session, root
     ensure
-      Gori::Tui::TrafficEmptyState.registry = registry
-      session.close
-      FileUtils.rm_rf(root) if Dir.exists?(root)
+      close_session(session, root, registry)
     end
+  end
+
+  private def self.close_session(session : Gori::Session, root : String, registry : Gori::Verb::Registry?) : Nil
+    Gori::Tui::TrafficEmptyState.registry = registry
+    session.close
+    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 
   # Every tab controller, each with its OWN `Host` so one pane's toasts and overlay requests

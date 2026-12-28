@@ -1,7 +1,4 @@
-require "../spec_helper"
 require "../support/tui_contract"
-require "../support/memory_backend"
-require "file_utils"
 
 # The CONTROLLER wiring for the Activity tab (#864) — which key reaches which reload.
 #
@@ -11,24 +8,12 @@ require "file_utils"
 # actually calls it. Two defects shipped green underneath it — releasing a `/` filter never
 # re-queried, and arriving on the pane never refreshed — because in both cases the view was
 # right and nothing called it.
-private ACT_CA = File.tempname("gori-activity-ca")
-
 private def with_activity(&)
-  root = File.tempname("gori-activity-wiring")
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("actwiring")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(ACT_CA), Gori::Verbs.registry, project)
+  TuiContract.with_session("actwiring") do |session|
     host = TuiContract::Host.new(session)
     host.tab = :activity
     ctl = Gori::Tui::ActivityController.new(host)
     yield ctl, session.store, host
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
-    FileUtils.rm_rf(ACT_CA) if Dir.exists?(ACT_CA)
   end
 end
 

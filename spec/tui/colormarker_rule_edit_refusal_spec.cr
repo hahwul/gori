@@ -1,5 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
+require "../support/tui_contract"
 require "file_utils"
 
 include Gori::Tui
@@ -18,23 +17,10 @@ include Gori::Tui
 # `Settings.save` fails while the project store stays open — which matters, because `add` and
 # `update` both `refresh` afterwards, and `refresh` READS the store.
 
-# The CA is the one slow part of standing a Session up (a root keypair) and no example asserts
-# anything about it, so it is built once.
-private COLORMARKER_EDIT_CA = File.tempname("gori-colormarker-edit-ca")
-Spec.after_suite { FileUtils.rm_rf(COLORMARKER_EDIT_CA) }
-
 private def with_colormarker_controller(&)
-  root = File.tempname("gori-colormarker-edit")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("colormarkeredit")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(COLORMARKER_EDIT_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("colormarkeredit") do |session|
     host = FakeHost.new(session, :colormarker)
     yield ColormarkerController.new(host), host, session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 
