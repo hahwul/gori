@@ -42,11 +42,11 @@ jobs:
       - name: Set architecture environment variable
         run: |
           if [ "$RUNNER_ARCH" == "X64" ]; then
-            echo "ARCH=x86_64" >> $GITHUB_ENV
+            echo "ARCH=x86_64" >> "$GITHUB_ENV"
           elif [ "$RUNNER_ARCH" == "ARM64" ]; then
-            echo "ARCH=arm64" >> $GITHUB_ENV
+            echo "ARCH=arm64" >> "$GITHUB_ENV"
           else
-            echo "ARCH=unknown" >> $GITHUB_ENV
+            echo "ARCH=unknown" >> "$GITHUB_ENV"
           fi
 
       - if: matrix.platform == 'linux'
@@ -64,7 +64,7 @@ jobs:
         # Store::SafeRegexp rely on the single-threaded fiber scheduler.
         run: |
           mkdir -p build
-          docker run --rm -v $(pwd):/gori -w /gori --entrypoint="" crystallang/crystal:1.22.3-alpine sh -c "
+          docker run --rm -v "$PWD:/gori" -w /gori --entrypoint="" crystallang/crystal:1.22.3-alpine sh -c "
             apk add --no-cache bash git curl pkgconf cmake xz perl build-base \
               brotli-dev brotli-static \
               zstd-dev zstd-static \
@@ -149,8 +149,7 @@ jobs:
           "./$BIN" --version
           # Assert the musl build really is self-contained — a dynamically linked
           # artifact would still run here but break on the user's distro.
-          file "$BIN"
-          file "$BIN" | grep -qE 'statically linked|static-pie linked'
+          file "$BIN" | grep -E 'statically linked|static-pie linked'
           # Claude Desktop bundle. The binary is static, so the zip holds it
           # and a manifest; --check refuses a bundle that would not launch.
           crystal build scripts/package_mcpb.cr -o /tmp/package_mcpb --no-debug
@@ -159,6 +158,13 @@ jobs:
             --input "$BIN" \
             --output "build/gori-${GITHUB_REF_SLUG}-linux-${ARCH}.mcpb"
           /tmp/package_mcpb --check "build/gori-${GITHUB_REF_SLUG}-linux-${ARCH}.mcpb"
+
+      - name: Package DEB and RPM (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          tag=""
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
+          packaging/linux/package.sh "$ARCH" "build/gori-${GITHUB_REF_SLUG}-linux-${ARCH}" "$tag"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v6
@@ -256,6 +262,9 @@ jobs:
             # The version-less aliases are byte-identical copies, so the same
             # hash is emitted under the alias name too — whichever filename a
             # client downloaded, it finds a line it can verify against.
+            # Packages have no aliases. An unprefixed tag like 1.2.3 also
+            # matches the start of gori-1.2.3-1.x86_64.rpm.
+            case "$name" in *.deb|*.rpm) continue ;; esac
             alias_name="${name/gori-${GITHUB_REF_SLUG}-/gori-}"
             if [ "$alias_name" != "$name" ]; then
               printf '%s  %s\n' "$sum" "$alias_name" >> SHA256SUMS

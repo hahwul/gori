@@ -549,14 +549,18 @@ describe Gori::Update do
       action[:message].should contain("paru -Syu gori")
     end
 
-    it "returns apt guidance for deb and dnf/yum for rpm" do
+    it "guides DEB and RPM users through local release files and repository upgrades" do
       deb = Gori::Update.package_action(Gori::Update::Channel::Deb)
       deb[:command].should be_nil
-      deb[:message].should match(/apt/i)
+      deb[:message].should contain(Gori::Update::RELEASES_LATEST_URL)
+      deb[:message].should contain("apt install ./PACKAGE.deb")
+      deb[:message].should contain("apt install --only-upgrade gori")
 
       rpm = Gori::Update.package_action(Gori::Update::Channel::Rpm)
       rpm[:command].should be_nil
-      rpm[:message].should match(/dnf|yum|zypper/i)
+      rpm[:message].should contain(Gori::Update::RELEASES_LATEST_URL)
+      rpm[:message].should contain("dnf install ./PACKAGE.rpm")
+      rpm[:message].should contain("dnf upgrade gori")
     end
 
     it "returns nix guidance without a single auto-run command" do

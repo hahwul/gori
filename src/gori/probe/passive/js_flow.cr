@@ -320,9 +320,10 @@ module Gori
         # (`.slice(1)`, `.split("next=")[1]`) or handed to a call
         # (`new URL(location.href).searchParams.get(…)`) does not. Of a whole URL, a call gives back the
         # URL with something changed in it (`updateParam(location.href,"page",2)`), unless it is named
-        # for taking a value out or one is taken from its result. `"".concat(…)` is Babel's `+`.
+        # for taking a value out or one is taken from its result. `"".concat(…)` is Babel's `+`. A
+        # referrer is a whole URL as well, never a `javascript:` one, and leads back where the visitor was.
         private def self.steers?(bytes : Bytes, calls : Array(Call), label : String, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
-          whole_url = WHOLE_URL.includes?(label)
+          whole_url = WHOLE_LINK.includes?(label)
           return true unless whole_url || label.in?("location.search", "location.hash")
           return true if calls.any? do |call|
                            next false if call.kind.condition? || !call.holds?(b) || word_before?(bytes, lo, call.open, CONCAT)

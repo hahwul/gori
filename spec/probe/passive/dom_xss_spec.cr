@@ -282,12 +282,18 @@ describe Gori::Probe::Passive::DomXss do
       "const location = window.location.pathname",
       "this.location = H.fromUrl(window.location.href)",
       "this.location.replace(window.name)",
+      "function f(){var a,b,location,c;location=window.location.href;location=location.substring(0,location.lastIndexOf(window.location.hash))}",
+      "{let u=1,location=q();location=window.name}",
+      "{let u=[1,2],location=q();if(u){f()}location=window.name}",
       # The app's own path, page or host in front of the value.
       "location.href = '/search?q=' + new URLSearchParams(location.search).get('q')",
       "location.href = '/검색?q=' + location.hash.slice(1)",
       "location.href = 'item.php?id=' + location.hash.slice(1)",
       "location.href = `/login?next=${escape(location.href)}`",
       "location = 'https://sso.test/login?rd=' + document.referrer",
+      # Back to where the visitor came from.
+      "window.location = document.referrer",
+      "location.replace(document.referrer || '/')",
       "window.open('mailto:?subject=' + document.referrer)",
       "location.replace(new URL(a.getAttribute('href'), location.href))",
       # Tested, written, or another argument.
@@ -310,7 +316,7 @@ describe Gori::Probe::Passive::DomXss do
       "location.href = new URL(location.href).searchParams.get('next')"                                      => "location.href → location assignment",
       "document.location = decodeURIComponent(location.hash).slice(1)"                                       => "location.hash → location assignment",
       "location.replace(new URLSearchParams(location.search).get('u'))"                                      => "location.search → location.replace/assign",
-      "window.location = document.referrer"                                                                  => "document.referrer → location assignment",
+      "location.href = document.referrer.split('next=')[1]"                                                  => "document.referrer → location assignment",
       "window.open(window.name)"                                                                             => "window.name → window.open",
       "frames[0].location = location.hash.slice(1)"                                                          => "location.hash → location assignment",
       "w.location.href = location.hash.slice(1)"                                                             => "location.hash → location assignment",
@@ -375,7 +381,11 @@ describe Gori::Probe::Passive::DomXss do
     end
 
     {
-      "e = location.hash.slice(1), el.innerHTML = e"                                      => "location.hash → innerHTML",
+      "e = location.hash.slice(1), el.innerHTML = e" => "location.hash → innerHTML",
+      # The browser's `location` all the same.
+      "var url,location;function go(){location=window.name}"                              => "window.name → location assignment",
+      "function a(){{var u,location;}location=window.name}"                               => "window.name → location assignment",
+      "function a(){const p=[user,location,e],n=1;location=window.name}"                  => "window.name → location assignment",
       "e = location.hash.slice(1) || 'home', t = decodeURIComponent(e), el.innerHTML = t" => "location.hash → innerHTML",
       "if (e = location.hash.slice(1)) el.innerHTML = e"                                  => "location.hash → innerHTML",
       "el.innerHTML = location.hash ? decodeURIComponent(location.hash) : ''"             => "location.hash → innerHTML",

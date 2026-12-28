@@ -156,6 +156,28 @@ describe Gori::Probe::Passive::SecretInUrl do
     end
   end
 
+  it "rates a token that names the one file it opens as a signature" do
+    with_store do |store|
+      token = ->(claims : String) { "eyJhbGciOiJIUzI1NiJ9.#{Base64.urlsafe_encode(claims, padding: false)}.#{PROBE_KEY_TAIL}" }
+      wix = token.call(%({"sub":"urn:app:1","obj":[[{"path":"\\/f\\/1b2c\\/d3-9.png","width":"<=1280"}]],"aud":["urn:service:image.operations"]}))
+      rate(store, "/f/1b2c/d3-9.png/v1/fill/w_1280/a.jpg?token=#{wix}").should eq(Severity::Low)
+      rate(store, "/f/1b2c/other.png?token=#{wix}").should eq(Severity::High)
+      rate(store, "/f/1b2c/d3-9.png2?token=#{wix}").should eq(Severity::High)
+      rate(store, "/?token=#{wix}").should eq(Severity::High)
+      # A path every file has says nothing.
+      rate(store, "/f/1b2c/d3-9.png?token=#{token.call(%({"path":"/f","sub":"user-1842-admin"}))}").should eq(Severity::High)
+    end
+  end
+
+  it "passes over the site a measuring service counts for" do
+    with_store do |store|
+      rate(store, "/v1/beacon/img.gif?token=#{PROBE_KEY_TAIL}&svisitor=&visitor=1&session=#{PROBE_KEY_TAIL}").should be_nil
+      rate(store, "/dvtag/signals/ids/pub.json?ctx=1&cmp=DV1&url=x&token=#{PROBE_KEY_TAIL}", host: "pub.doubleverify.com").should be_nil
+      rate(store, "/login?ctx=web&cmp=DV1&token=#{PROBE_KEY_TAIL}").should eq(Severity::High)
+      rate(store, "/v1/beacon/img.gif?token=#{PROBE_KEY_TAIL}&visitor=1").should eq(Severity::High)
+    end
+  end
+
   it "reads more names of a link's token, and Stripe's secret of one payment" do
     with_store do |store|
       {"inviteToken", "verify_token", "confirm-token", "passwordToken", "wstoken", "bearer_token", "sessid"}.each do |name|

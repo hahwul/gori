@@ -74,6 +74,9 @@ describe Gori::Probe::Passive::Cors do
       cross = "Sec-Fetch-Site: cross-site\r\n"
       severity.call("#{cross}Referer: https://app.site.test/\r\n").should eq(Gori::Store::Severity::Medium)
       severity.call("#{cross}Referer: https://app.site.test\r\n").should eq(Gori::Store::Severity::Medium)
+      # A page with `Referrer-Policy: no-referrer`.
+      severity.call("#{cross}Sec-Fetch-Mode: cors\r\n").should eq(Gori::Store::Severity::Medium)
+      severity.call("Sec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\n").should eq(Gori::Store::Severity::High)
       [cross, "Referer: https://app.site.test/\r\n", "#{cross}Referer: https://www.hub.test/\r\n",
        "#{cross}Referer: https://app.site.test.evil/\r\n"].each { |headers| severity.call(headers).should eq(Gori::Store::Severity::High), headers }
     end
@@ -95,6 +98,26 @@ describe Gori::Probe::Passive::Cors do
         severity.call(type, "Cache-Control: private, max-age=31536000\r\n").not_nil!.should be > Gori::Store::Severity::Info, type
       end
       severity.call("application/json", year).not_nil!.should be > Gori::Store::Severity::Info
+    end
+  end
+
+  it "takes a file by its name for one, when nobody is signed in and nothing holds it back" do
+    with_store do |store|
+      severity = ->(target : String, cache : String, cookie : String) {
+        probe_analyze(store, target: target, req_headers: "Origin: https://other.test\r\n#{cookie}", content_type: "image/png", body: "x",
+          resp_head: "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nCache-Control: #{cache}\r\nAccess-Control-Allow-Origin: https://other.test\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
+          .find!(&.code.==("cors_reflected_origin")).severity
+      }
+      info, high = Gori::Store::Severity::Info, Gori::Store::Severity::High
+      severity.call("/img/a.png?v=2", "max-age=31536000, must-revalidate", "").should eq(info)
+      severity.call("/img/a.png", "max-age=31536000", "Cookie: _ga=GA1.1\r\n").should eq(info)
+      severity.call("/img/a.png", "max-age=31536000", "Cookie: uid=4821\r\n").should eq(high)
+      severity.call("/img/a.png", "max-age=31536000\r\nVary: Cookie", "").should eq(high)
+      severity.call("/img/a.png", "max-age=31536000", "Cookie: sessionid=k7Qx2Rv9\r\n").should eq(high)
+      severity.call("/img/a.png", "max-age=31536000", "Authorization: Bearer x\r\n").should eq(high)
+      severity.call("/img/a.png", "max-age=31536000, no-cache", "").should eq(high)
+      severity.call("/img/a.png", "max-age=60", "").should eq(high)
+      severity.call("/avatar", "max-age=31536000", "").should eq(high)
     end
   end
 end

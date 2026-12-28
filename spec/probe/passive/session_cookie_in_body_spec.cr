@@ -29,7 +29,7 @@ describe Gori::Probe::Passive::SessionCookieInBody do
   it "leaves cookies that are no session" do
     with_store do |store|
       {"csrf_token", "XSRF-TOKEN", "_ga", "visitor_session_id", "cart_session", "ai_session", "device_token", "theme", "anonymous_id",
-       "oauth_state", "lang", "guest_token"}.each do |name|
+       "oauth_state", "lang", "guest_token", "__Secure-ROLLOUT_TOKEN", "experiment_session"}.each do |name|
         echoed(store, "#{name}=#{SID}", SID).should be_empty, name
       end
     end

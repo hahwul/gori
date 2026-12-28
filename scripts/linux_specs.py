@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -11,13 +12,11 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 
-# These files check wall-clock budgets of 20 ms or less. Give them the
-# runner to themselves before starting the other files, even on cache hits.
-SERIAL = (
-    "spec/decoder/serialized/dotnet_viewstate_spec.cr",
-    "spec/limit_gate_spec.cr",
-    "spec/probe/active/sourcemap_active_spec.cr",
-    "spec/probe/passive/weak_signing_secret_spec.cr",
+# Keep sub-second wall-clock assertions up to 100 ms away from competing
+# workers. This is only a scheduling hint, never an example selector.
+SHORT_BUDGET = re.compile(
+    rb"\.should be < (?:\d{1,2}|100)\.milliseconds\b"
+    rb"|\.total_milliseconds\.should be < (?:\d{1,2}|100)\.0\b"
 )
 
 
@@ -52,8 +51,6 @@ def partition(files, workers):
 def run(runner, workers, temp, reports):
     inventory = temp / "inventory.xml"
     env = dict(os.environ, CRYSTAL_WORKERS="1", TMPDIR=str(temp))
-    # Don't multiply the compiler's GC parallelism by the number of workers.
-    env.setdefault("GC_MARKERS", "1")
     result = subprocess.run([runner, "--dry-run", "--junit_output", inventory],
                             env=env, stdout=subprocess.DEVNULL)
     if result.returncode:
@@ -61,7 +58,7 @@ def run(runner, workers, temp, reports):
     files = locations(inventory)
     if not files:
         raise ValueError("no examples discovered")
-    serial = {f: files.pop(f) for f in SERIAL if f in files}
+    serial = {f: files.pop(f) for f in list(files) if SHORT_BUDGET.search(Path(f).read_bytes())}
     groups = partition(files, workers)
     if serial:
         groups.insert(0, serial)
@@ -76,9 +73,18 @@ def run(runner, workers, temp, reports):
                 command.extend(("--location", f"{file}:{line}"))
         if timed:
             command = ["/usr/bin/time", "-f", "%M", "-o", work / "rss", *command]
+        child = dict(env, TMPDIR=str(work))
+        # The isolated group can use the full GC budget. Avoid multiplying
+        # that budget by the number of workers during parallel execution.
+        if serial and i == 0:
+            child.setdefault("GC_MARKERS", "4")
+            # Keep early heap growth out of the short wall-clock checks.
+            child.setdefault("GC_INITIAL_HEAP_SIZE", "32M")
+        else:
+            child.setdefault("GC_MARKERS", "1")
         # Keep each worker's output together, including crash diagnostics.
         with (work / "log").open("wb") as log:
-            return subprocess.call(command, env=dict(env, TMPDIR=str(work)),
+            return subprocess.call(command, env=child,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     results = [execute(0)] if serial else []

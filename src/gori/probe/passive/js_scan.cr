@@ -479,6 +479,7 @@ module Gori
         CONDITION_KEYWORDS = %w[if for while with]
         # How far back the `(` of one is looked for.
         CONDITION_WINDOW = 200
+        CONDITION_DEPTH  =   8
 
         # Can a `/` start a regex here? `last` is the index of the last non-space code char (-1
         # at the start of the fragment).
@@ -515,14 +516,16 @@ module Gori
         end
 
         # Does the `)` at `last` close an `if (…)` or its like? Read off the source, where a bracket in a
-        # string counts too: it is then only taken for the division it was before.
+        # string counts too: it is then only taken for the division it was before. So is one behind more
+        # brackets than a condition nests, which costs a body of nothing else (`)/)/`) the window each time.
         private def self.condition_end?(chars : ByteChars, last : Int32) : Bool
           depth = 0
           i = last
           stop = {last - CONDITION_WINDOW, 0}.max
           while i >= stop
             case chars[i]
-            when ')' then depth += 1
+            when ')'
+              return false if (depth += 1) > CONDITION_DEPTH
             when '('
               if (depth -= 1) == 0
                 i -= 1
@@ -754,7 +757,7 @@ module Gori
               return pairs if (walked += 1) > MAX_WALKED
               next unless source_beside?(code, live.index, from, to)
               return pairs if (judged += 1) > MAX_JUDGED
-              next unless inserts_markup?(sink_label, twin, to)
+              next unless takes_effect?(code, twin, sink_label, m)
               next unless src = live.find { |index| source_reaching(code, twin, index, from, to, sink_label) }
               pairs << {src, sink_label} if found.add?(src)
               break if found.count { |label| !label.ends_with?(ENCODED) } == live.index.size
@@ -763,10 +766,14 @@ module Gori
           pairs
         end
 
-        # `.append(` and its like are sinks only with a literal of markup behind them.
-        private def self.inserts_markup?(label : String, twin : Twin?, at : Int32) : Bool
-          return true unless label == JQUERY_INSERT
-          twin ? JsScan.markup_literal.matches?(twin.text_at(at, MARKUP_WINDOW)) : false
+        # `.append(` and its like are sinks only with a literal of markup behind them, and `location=` is
+        # none where the name is a variable's.
+        private def self.takes_effect?(code : String, twin : Twin?, label : String, m : Regex::MatchData) : Bool
+          case label
+          when JQUERY_INSERT then twin ? JsScan.markup_literal.matches?(twin.text_at(m.byte_end(0), MARKUP_WINDOW)) : false
+          when NAV_ASSIGN    then !own_location?(code.to_slice, m.byte_begin(0), m[0])
+          else                    true
+          end
         end
 
         # Sinks with a source in their statement that one script has judged. A bundle has tens; a
@@ -791,6 +798,39 @@ module Gori
             return WINDOW_NAMES.any? { |name| word_before?(bytes, floor, from - 1, name) }
           end
           DECLARATIONS.none? { |word| word_before?(bytes, floor, from, word) }
+        end
+
+        # Is the bare `location` at `from` one of several variables declared in front of it
+        # (`var dest,content,location;`), in a block still open there? Outside of one, a page's
+        # `var location` is the browser's.
+        class_getter listed_location : Regex { Utf8.tolerant(/(?:\A|[;{}()])\s*+(?:var|let|const)\s(?:[^;{}()\[\],]++|,(?!\s*location\s*[,;=])|\[[^\[\]]*+\])*+,\s*location\s*[,;=]/) }
+        LISTED_WINDOW = 2000
+
+        private def self.own_location?(bytes : Bytes, from : Int32, text : String) : Bool
+          return false if text.includes?(".href") || (from > 0 && bytes[from - 1] == '.'.ord)
+          near = {from - LISTED_WINDOW, 0}.max
+          declared = Utf8.text(bytes[near, from - near]).scan(listed_location).map { |m| near + m.byte_end(0) }
+          !declared.empty? && declared_around?(bytes, near, from, declared)
+        end
+
+        # Is one of the places `declared`, in order, in a block that is open at `from`? Walks back from
+        # there once, with the blocks that were left behind it: only outside of those a declaration
+        # counts, and so does the brace that opens its block.
+        private def self.declared_around?(bytes : Bytes, near : Int32, from : Int32, declared : Array(Int32)) : Bool
+          mine, left = false, 0
+          (from - 1).downto(near) do |at|
+            while declared.last?.try(&.>(at))
+              declared.pop
+              mine = true if left == 0
+            end
+            case bytes[at]
+            when '}'.ord then left += 1
+            when '{'.ord
+              return true if mine && left == 0
+              left = {left - 1, 0}.max
+            end
+          end
+          false
         end
 
         # Request-building sinks for client-side path traversal (CSPT): a taint source in the URL
@@ -839,6 +879,8 @@ module Gori
         # PJAX refresh) goes nowhere the navigation did not already go; it takes an app-chosen
         # path around it (`+` or a template) to traverse.
         WHOLE_URL = Set{"location.href", "document.URL", "document.documentURI", "document.baseURI", "document.location"}
+        # Those that a navigation may go to whole.
+        WHOLE_LINK = WHOLE_URL | Set{"document.referrer"}
 
         # SOURCES entries that are not URL-controlled, so not CSPT sources: a cookie or a stored
         # value is not something a link can set.

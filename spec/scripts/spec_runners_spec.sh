@@ -406,6 +406,10 @@ if [[ $OSTYPE == linux* ]]; then
     cp -R scripts linux/
     cd linux
     touch shard.yml shard.lock spec/{01..20}_spec.cr 'spec/a b_spec.cr' spec/limit_gate_spec.cr
+    echo 'elapsed.should be < 10.milliseconds' > spec/limit_gate_spec.cr
+    echo 'elapsed.total_milliseconds.should be < 100.0' > spec/03_spec.cr
+    echo 'elapsed.total_milliseconds.should be < 1000.0' > spec/02_spec.cr
+    unset GC_INITIAL_HEAP_SIZE
     export PATH="$PWD/bin:$PATH" GORI_SPEC_WORKERS=3 XDG_CACHE_HOME="$PWD/cache"
     cat > bin/crystal <<'BUILD'
 #!/usr/bin/env bash
@@ -426,16 +430,18 @@ import xml.etree.ElementTree as ET
 
 report = Path(sys.argv[sys.argv.index("--junit_output") + 1])
 cases = ["spec/limit_gate_spec.cr:5", "spec/a b_spec.cr:3", "spec/a b_spec.cr:3",
-         "spec/a b_spec.cr:6", "spec/01_spec.cr:7", "spec/02_spec.cr:9"]
+         "spec/a b_spec.cr:6", "spec/01_spec.cr:7", "spec/02_spec.cr:9", "spec/03_spec.cr:11"]
 mode = os.getenv("RESULT")
 if "--dry-run" not in sys.argv:
     selected = [sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "--location"]
     assert selected and len(selected) == len(set(selected))
     if cases[0] in selected:
-        assert selected == cases[:1]
+        assert selected == [cases[0], cases[-1]]
+        assert os.environ["GC_INITIAL_HEAP_SIZE"] == "32M" and os.environ["GC_MARKERS"] == "4"
         (report.parent / "serial").touch()
     else:
         assert (report.parent / "serial").exists()
+        assert "GC_INITIAL_HEAP_SIZE" not in os.environ and os.environ["GC_MARKERS"] == "1"
     assert ("spec/a b_spec.cr:3" in selected) == ("spec/a b_spec.cr:6" in selected)
     cases = [c for c in cases if c in selected]
     with open("runs", "a") as log:
@@ -458,7 +464,7 @@ ET.ElementTree(root).write(report)
 sys.exit(int(mode == "fail"))
 RUN
     GORI_SPEC_TIMINGS_DIR=times scripts/run_specs.sh ci spec
-    [[ $(wc -l < times/0.tsv) == 7 && $(sort -u runs | wc -l) == 4 ]]
+    [[ $(wc -l < times/0.tsv) == 8 && $(sort -u runs | wc -l) == 4 ]]
     [[ $(grep -c $'^spec/a b_spec.cr\t3\t' times/0.tsv) == 2 ]]
     for result in fail missing duplicate crash; do
       status=0
@@ -1116,6 +1122,25 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
     { n[$1]++ }
     END { if (n[0] != 48 || n[1] != 48 || n[2] != 24 || n[3] != 88) exit 1 }
   ' plan
+)
+
+# With equal file counts, keep the lighter half of a dense suite with
+# runner_spec. The extra planning weight must not change the real byte cap.
+(
+  mkdir -p dense/{scripts,spec/tui/controllers}
+  cp scripts/spec_shard.sh dense/scripts/
+  cd dense
+  touch spec/tui/controllers/{00..23}_spec.cr spec/tui/light-{00..87}_spec.cr
+  printf '%s\t1\t0\n' spec/tui/light-* > scripts/spec_weights.tsv
+  for i in {000..095}; do printf '%11s' '' > "spec/tui/a-$i"_spec.cr; done
+  for i in {000..094}; do printf '%9s' '' > "spec/tui/b-$i"_spec.cr; done
+  printf '%9s' '' > spec/tui/runner_spec.cr
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(printf '1\t%s\n' spec/tui/b-* spec/tui/runner_spec.cr) <(awk '$1 == 1' plan)
+  for file in spec/tui/{a-*,b-*,runner_spec.cr}; do printf '%16384s' '' > "$file"; done
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
+  awk '{ n[$1]++ } END { if (n[0] != 96 || n[1] != 96 || n[2] != 24 || n[3] != 88) exit 1 }' plan
 )
 
 # Integration controllers split at 44 files. Isolated controllers can

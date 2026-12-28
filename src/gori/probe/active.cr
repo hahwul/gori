@@ -24,7 +24,6 @@ require "./active/crlf_injection"
 require "./active/path_normalization_bypass"
 require "./active/url_rewrite_bypass"
 require "./active/ssti"
-require "./active/nextjs_action_no_auth"
 require "./active/request_smuggling"
 require "./active/ssrf_oast"
 require "./active/xxe_oast"
@@ -77,7 +76,7 @@ module Gori
                OpenRedirect.new, HostHeaderInjection.new,
                CrlfInjection.new, PathNormalizationBypass.new,
                UrlRewriteBypass.new, Ssti.new,
-               NextjsActionNoAuth.new, RequestSmuggling.new,
+               RequestSmuggling.new,
                SsrfOast.new, CmdInjectionOast.new, XxeOast.new, RfiOast.new,
                RateLimitBypass.new, ForbiddenMethodBypass.new,
                InsecureHttpMethods.new, JwtSignatureNotVerified.new,

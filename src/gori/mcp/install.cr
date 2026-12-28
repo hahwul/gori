@@ -1,6 +1,7 @@
 require "json"
 require "yaml"
 require "../durable_file"
+require "../raw_json"
 
 module Gori
   module MCP
@@ -301,51 +302,43 @@ module Gori
 
       def self.install_json(config_path : String, exe_path : String, args : Array(String),
                             *, agy : Bool = false) : Nil
-        # Load existing config or initialize. If the file exists but doesn't parse as a
-        # JSON object, REFUSE rather than clobber it — for `claude-code` this is
-        # ~/.claude.json (the user's entire CLI state: projects, auth, other MCP servers),
-        # so a transient/hand-edit parse error must never wipe it.
         raw, bom = read_config(config_path)
-        config = if raw.blank?
-                   Hash(String, JSON::Any).new
-                 else
-                   begin
-                     JSON.parse(raw).as_h
-                   rescue JSON::ParseException | TypeCastError
-                     raise "Refusing to overwrite #{config_path}: it exists but isn't a valid JSON object. " \
-                           "Fix or remove it, then re-run the installer."
-                   end
-                 end
+        config = json_object(raw.blank? ? "{}" : raw, config_path, "the config")
+        servers = json_object(config.fetch("mcpServers", "{}"), config_path, "mcpServers")
+        existing = json_object(servers.fetch(SERVER_NAME, "{}"), config_path, "mcpServers.gori")
 
-        servers = config["mcpServers"]?
-        if servers && !servers.as_h?
-          raise "Refusing to overwrite #{config_path}: mcpServers must be a JSON object."
+        entry = {"command" => exe_path.to_json, "args" => args.to_json}
+        apply_agy_options(entry, existing) if agy
+        servers[SERVER_NAME] = RawJson.object(entry.to_a)
+        config["mcpServers"] = RawJson.object(servers.to_a)
+        write_atomic(config_path, RawJson.reformat(RawJson.object(config.to_a), "  "), bom: bom)
+      end
+
+      # Keep values as JSON text. Re-serializing the entire client state through JSON::Any
+      # rounds unrelated decimals and refuses integers beyond Int64. Never let a last-wins
+      # conversion silently drop a server, including one with an escaped spelling of its key.
+      private def self.json_object(raw : String, path : String, label : String) : Hash(String, String)
+        if members = RawJson.members(raw)
+          fields = members.to_h
+          return fields if fields.size == members.size
+          raise "Refusing to overwrite #{path}: #{label} contains duplicate keys."
         end
-        mcp_servers = servers.try(&.as_h) || Hash(String, JSON::Any).new
-        existing_gori = mcp_servers[SERVER_NAME]?.try(&.as_h?)
-        json_args = args.map { |a| JSON::Any.new(a) }
-
-        gori_entry = Hash(String, JSON::Any).new
-        gori_entry["command"] = JSON::Any.new(exe_path)
-        gori_entry["args"] = JSON::Any.new(json_args)
-        apply_agy_options(gori_entry, existing_gori) if agy
-
-        mcp_servers[SERVER_NAME] = JSON::Any.new(gori_entry)
-        config["mcpServers"] = JSON::Any.new(mcp_servers)
-
-        write_atomic(config_path, config.to_pretty_json, bom: bom)
+        raise "Refusing to overwrite #{path}: #{label} must be a JSON object."
+      rescue JSON::ParseException
+        raise "Refusing to overwrite #{path}: it exists but isn't a valid JSON object. " \
+              "Fix or remove it, then re-run the installer."
       end
 
       # Antigravity-specific `mcpServers.gori` options: raise the per-tool timeout past its
       # 180 s default while keeping any non-zero `timeoutSeconds` the operator already set
       # (including `-1`, which disables timeouts; `0` means default), and keep per-tool
       # `tools` overrides (`eager` / `background`) across reinstalls.
-      private def self.apply_agy_options(entry : Hash(String, JSON::Any),
-                                         existing : Hash(String, JSON::Any)?) : Nil
-        kept_timeout = existing.try(&.[]?("timeoutSeconds")).try(&.as_i64?)
+      private def self.apply_agy_options(entry : Hash(String, String), existing : Hash(String, String)) : Nil
+        kept_timeout = existing["timeoutSeconds"]?.try(&.to_i64?)
         timeout = kept_timeout && kept_timeout != 0 ? kept_timeout : AGY_TOOL_TIMEOUT_SEC
-        entry["timeoutSeconds"] = JSON::Any.new(timeout)
-        if (tools = existing.try(&.[]?("tools"))) && tools.as_h?
+        entry["timeoutSeconds"] = timeout.to_json
+        # RawJson.members returns compact, validated JSON, including the opening brace.
+        if (tools = existing["tools"]?) && tools.starts_with?('{')
           entry["tools"] = tools
         end
       end
@@ -552,9 +545,9 @@ module Gori
 
         block_end = yaml_block_end(lines, root_at)
         indent = yaml_entry_indent(lines, root_at, block_end)
-        if seq = yaml_sequence_line?(lines, root_at, block_end, indent)
-          raise "Refusing to edit #{root} in place: it holds a sequence, not named servers " \
-                "(`#{seq.strip}`). Add the #{name} server by hand."
+        if yaml_sequence_line?(lines, root_at, block_end, indent)
+          raise "Refusing to edit #{root} in place: it holds a sequence, not named servers. " \
+                "Add the #{name} server by hand."
         end
 
         # The entry's children step down by the same amount the block's own keys did — the
@@ -591,7 +584,7 @@ module Gori
         return if inline.empty? || inline.starts_with?('#')
         value, comment = yaml_split_comment(inline)
         unless YAML_EMPTY_INLINE.includes?(value.delete(' '))
-          raise "Refusing to edit #{root} in place: it is written inline (`#{root}: #{inline}`). " \
+          raise "Refusing to edit #{root} in place: it is written inline. " \
                 "Rewrite it as an indented block, or add the #{name} server by hand."
         end
         # Drop the empty value only — the key stays spelled the way the user spelled it, and
@@ -712,13 +705,13 @@ module Gori
         end
         return nil unless start = first
 
-        # Ends at the next line that is NOT deeper than the entry key. A comment at the
-        # entry's own indent stops it too: it introduces the sibling below it far more often
-        # than it trails the entry above, and keeping it costs nothing.
+        # Comments at any indentation may separate fields of the same entry. Stop at the
+        # next actual sibling and leave trailing comments with it.
         last = start
         i = start + 1
         while i <= block_end
-          if lines[i].strip.empty?
+          stripped = lines[i].strip
+          if stripped.empty? || stripped.starts_with?('#')
             i += 1
             next
           end
@@ -1101,8 +1094,9 @@ module Gori
               last = child.arr.last?
               raise_at "#{k} is an empty array of tables" unless last
               child = last
-            elsif !child.table? || child.closed? || (dotted && child.explicit?) ||
-                  (!dotted && child.dotted?)
+              # A dotted key a.b.c defines a and a.b. A header may traverse them to
+              # declare [a.d], but read_header still rejects a new [a] or [a.b].
+            elsif !child.table? || child.closed? || (dotted && child.explicit?)
               raise_at "cannot extend #{k}: it is already defined as something else"
             end
             node = child

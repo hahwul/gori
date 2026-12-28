@@ -596,7 +596,7 @@ describe "Gori::Probe::Passive::JsScan (navigation + parsing sinks)" do
   end
 
   it "pairs a navigation sink with a real taint source" do
-    private_pairs.call(%(location.href = document.referrer;)).should_not be_empty
+    private_pairs.call(%(location.href = window.name;)).should_not be_empty
     private_pairs.call(%(location.replace(location.hash.slice(1));)).should_not be_empty
     private_pairs.call(%(window.open(location.search.slice(3), "_blank");)).should_not be_empty
     # Whole, it still starts with `?`: the page itself, whatever the query says.

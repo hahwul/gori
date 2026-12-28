@@ -27,12 +27,13 @@ module Gori
         KEY_ASSIGNMENT   = "__proto__ key assignment"
 
         # The class-inheritance helper Babel and TypeScript put in every bundle: a function that
-        # links its two parameters (`function (d, b) { d.__proto__ = b; }`). It sets the prototype of
-        # the one object it was given. Read back from each assignment over a bounded window, which
-        # holds the longest of them (Babel 6's `_inherits`). An obfuscator quotes the key.
+        # links its two parameters (`function (d, b) { d.__proto__ = b; }`, or `check(d, b).__proto__ = b`
+        # in a shim). It sets the prototype of the one object it was given. Read back from each assignment
+        # over a bounded window, which holds the longest of them (Babel 6's `_inherits`). An obfuscator
+        # quotes the key.
         class_getter proto_assignment : Regex { Utf8.tolerant(/\.__proto__\s*=(?!=)\s*([\w$]*)/) }
         class_getter key_assignment : Regex { Utf8.tolerant(/\[\s*["'`]__proto__["'`]\s*\]\s*=(?!=)\s*([\w$]*)/) }
-        class_getter inherits_helper : Regex { Utf8.tolerant(/\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\)\s*(?:=>|\{)[\s\S]*(?<![\w$.])\1\s*(?:\.__proto__|\[\s*["'`]__proto__["'`]\s*\])\s*=\s*\2\z/) }
+        class_getter inherits_helper : Regex { Utf8.tolerant(/\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\)\s*(?:=>|\{)[\s\S]*(?<![\w$.])(?:\1|[\w$]++\(\s*\1\s*,\s*\2\s*\))\s*(?:\.__proto__|\[\s*["'`]__proto__["'`]\s*\])\s*=\s*\2\z/) }
         HELPER_WINDOW = 800
         # Assignments read before the script is reported as it stands.
         MAX_ASSIGNMENTS = 64
@@ -44,7 +45,7 @@ module Gori
         # (`(s=c).prototype=…,s.prototype.constructor=s,s.__proto__=u`) or shortened by Terser
         # (`(t.prototype.constructor=t).__proto__=e`), or asks whether the browser can
         # (Closure's `try{return b.__proto__=a,b.a}`).
-        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.prototype\b(?!\s*[.\[(])|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*__proto__\s*:)/) }
+        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.prototype\b(?!\s*[.\[(])|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*(?:__proto__\s*:|["']?[\w$]+["']?\s*:\s*\d+\s*\}))/) }
         class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*(?:[,;]\s*[\w$]+|\))\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
         FALLBACK_WINDOW = 200
         # A link made when there is one to make (`e&&(t.__proto__=e)`, `if(e)t.__proto__=e`), or when a
@@ -57,6 +58,22 @@ module Gori
         # `e.__proto__=h,s(e,t,"GeneratorFunction")`.
         class_getter paired_link : Regex { Utf8.tolerant(/\A([\w$]++)\s*\.__proto__\s*=\s*([\w$]++)\s*(?:[;,]\s*\1\.prototype\s*=\s*\2\.prototype\b|(?::|;?\s*else\b)\s*[\w$.]++\(\s*\1\s*,\s*\2\s*\)|,\s*[^;{}]{0,60}["'`]GeneratorFunction["'`])/) }
         PAIR_WINDOW = 160
+
+        # A prototype put back where it was read (`a=t.__proto__,t.__proto__=e,…,t.__proto__=a`, how the
+        # `defineProperty` shims and JSON 3 step around an inherited setter), and the accessor that
+        # Swiper gives an array in place of the one it hides
+        # (`defineProperty(e,"__proto__",{get:()=>t,set(e){t.__proto__=e}})`).
+        class_getter borrowed_link : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*=\s*([\w$]++)\.__proto__\s*[,;](?:\s*\2\.__proto__\s*=\s*[\w$]+\z|[\s\S]*(?<![\w$.])\2\.__proto__\s*=\s*\1\z)|__proto__["'`]\s*,\s*\{[\s\S]{0,120}?\bset\s*(?::\s*(?:function\b\s*)?)?\(\s*([\w$]+)\s*\)\s*(?:=>\s*)?\{\s*[\w$]+\.__proto__\s*=\s*\3\z/) }
+        # A shim that tries whether the browser links at all:
+        # `t.__proto__=r,Object.getPrototypeOf(t)===r`, `(t={}).__proto__=r,Object.getPrototypeOf(t)===r`.
+        class_getter tried_link : Regex { Utf8.tolerant(/\A\s*\.__proto__\s*=\s*[\w$]+\s*\)?\s*(?:,|&&)\s*Object\.getPrototypeOf\(\s*([\w$]++)/) }
+        class_getter linked_name : Regex { Utf8.tolerant(/([\w$]++)\s*(?:(?:=\s*(?:\{\s*\}|\[\s*\]|new\s[\w$]+(?:\(\s*\))?)\s*)?\)\s*)?\z/) }
+
+        private def self.shim?(bytes : Bytes, near : Int32, at : Int32, stop : Int32) : Bool
+          return true if borrowed_link.matches?(Utf8.text(bytes[near, stop - near]))
+          return false unless m = tried_link.match(Utf8.text(bytes[at, {PAIR_WINDOW, bytes.size - at}.min]))
+          linked_name.match(Utf8.text(bytes[near, at - near])).try(&.[1]) == m[1]
+        end
 
         # Is every `x.__proto__ =` (or `x["__proto__"] =`, by `assignment`) in `code` one of these?
         def self.only_links?(code : String, assignment : Regex = proto_assignment) : Bool
@@ -74,7 +91,7 @@ module Gori
           near = {at - FALLBACK_WINDOW, 0}.max
           return true if link_fallback.matches?(Utf8.text(bytes[near, at - near]))
           return false if (bytes[stop]?.try(&.unsafe_chr) || ';').in?('.', '[', '(')
-          return true if guarded_link.matches?(Utf8.text(bytes[near, stop - near]))
+          return true if guarded_link.matches?(Utf8.text(bytes[near, stop - near])) || shim?(bytes, near, at, stop)
           name = at
           while name > near && (bytes[name - 1].unsafe_chr.ascii_alphanumeric? || bytes[name - 1].in?('_'.ord, '$'.ord))
             name -= 1

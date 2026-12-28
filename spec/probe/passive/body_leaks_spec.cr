@@ -128,6 +128,22 @@ describe Gori::Probe::Passive::BodyLeaks do
     end
   end
 
+  it "does not read the numbers of an SVG path as a private address" do
+    with_store do |store|
+      code = ->(body : String) { probe_codes_of(probe_analyze_html(store, body)).includes?("private_ip_leak") }
+      code.call(%(<path d="M7.09,3.58,10.63.18.84-1.11,1.02,2.2"/>)).should be_false
+      code.call(%(<path d="M7.09 3.58 10.71.75.47 .5 1.1z"/>)).should be_false
+      code.call("up 10.0.0.1-10.0.0.9").should be_true
+      code.call("load 0.58, 10.0.0.1, 10.0.0.2").should be_true
+      code.call("version 1.5 10.0.0.1 is up").should be_true
+      code.call("10.0.0.1 0.5 ms").should be_true
+      code.call("1703779200.512,10.0.3.14,0.034").should be_true
+      code.call(%(<script type="application/json">{"paths":["M7.09,3.58,10.63.18.84-1.11"]}</script>)).should be_false
+      probe_codes_of(probe_analyze(store, content_type: "application/json", body: %({"icon":"\\u003cpath d=\\"M7.09,3.58,10.63.18.84-1.11\\"/>"}),
+        resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")).should_not contain("private_ip_leak")
+    end
+  end
+
   # nginx sends a `.key` or a `.yml` it has no type for as octet-stream.
   it "reads a file served as a download for credentials, when it is text" do
     with_store do |store|

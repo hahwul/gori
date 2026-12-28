@@ -46,14 +46,14 @@ module Gori
 
           if reason = cacheable_reason(ctx, parts, resp.headers.get?("Expires"), resp.headers.get?("Pragma"))
             emit(ctx, acc, "cacheable_json", "JSON response may be cached (#{reason})", evidence_for(parts, reason),
-              shared_cache?(ctx, resp, parts) && signed_in?(ctx, resp) ? Store::Severity::Medium : Store::Severity::Low)
+              shared_cache?(ctx, resp, parts) && CacheableApi.signed_in?(ctx, resp) ? Store::Severity::Medium : Store::Severity::Low)
           end
         end
 
         # Only an answer to GET or HEAD is reused without the server naming both a lifetime and the
         # URL it stands for (RFC 9110 §9.3.3): a GraphQL POST or a JSON write is not kept.
         private def private_answer?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          ctx.req.method.in?("GET", "HEAD") && authenticated?(ctx, resp) && !public_document?(ctx, resp)
+          ctx.req.method.in?("GET", "HEAD") && CacheableApi.authenticated?(ctx, resp) && !public_document?(ctx, resp)
         end
 
         private def emit(ctx : Context, acc : Array(Detection), code : String, title : String, evidence : String,
@@ -64,12 +64,16 @@ module Gori
         # Does what the request or the answer carries look like a login? `geo=KR` and `basketCount=0` are
         # an app's cookies too, and nearly every one of the answers a CDN keeps for all is asked for with
         # some such.
-        private def signed_in?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          return true if AUTH_HEADERS.any? { |name| ctx.req.headers.get?(name) }
-          return true if resp.headers.get_all("Set-Cookie").any? { |line| CacheableApi.session_cookie?(line.partition(';')[0]) }
-          # Kept under the cookie it came with, the answer is nobody else's (a CDN may not ask, so Low).
-          return false if resp.headers.get_all("Vary").any? { |v| v.split(',').any?(&.strip.compare("cookie", case_insensitive: true).==(0)) }
-          CacheableApi.session_sent?(ctx)
+        def self.signed_in?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
+          # Kept under the header or the cookie it came with, the answer is nobody else's (a CDN may not
+          # ask, so Low).
+          return true if AUTH_HEADERS.any? { |name| ctx.req.headers.get?(name) && !kept_under?(resp, name) }
+          return true if resp.headers.get_all("Set-Cookie").any? { |line| session_cookie?(line.partition(';')[0]) }
+          !kept_under?(resp, "Cookie") && session_sent?(ctx)
+        end
+
+        def self.kept_under?(resp : Proxy::Codec::RawResponse, name : String) : Bool
+          resp.headers.get_all("Vary").any? { |v| v.split(',').any?(&.strip.compare(name, case_insensitive: true).==(0)) }
         end
 
         AUTH_HEADERS = {"Authorization", "X-Auth-Token", "X-Access-Token"}
@@ -122,11 +126,11 @@ module Gori
         # marketing page looked authenticated. Nor do the cookies a CDN, bot manager or load
         # balancer sets on every visitor (`__cf_bm`, `AWSALB`), in either direction. Only a cookie
         # outside that set (any session, CSRF or app cookie) makes the response one user's.
-        private def authenticated?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
+        def self.authenticated?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           req = ctx.req.headers
           return true if req.get?("Authorization").try { |v| !v.strip.empty? }
-          return true if resp.headers.get_all("Set-Cookie").any? { |line| CacheableApi.app_cookie?(line.to_slice, first_only: true) }
-          req.get_all("Cookie").any? { |line| CacheableApi.app_cookie?(line.to_slice) }
+          return true if resp.headers.get_all("Set-Cookie").any? { |line| app_cookie?(line.to_slice, first_only: true) }
+          req.get_all("Cookie").any? { |line| app_cookie?(line.to_slice) }
         end
 
         # The edge's cookies are `Cookies.edge?`; the last lines are display settings a page keeps for
