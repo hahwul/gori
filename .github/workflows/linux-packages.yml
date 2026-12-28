@@ -1,0 +1,68 @@
+---
+name: Linux packages
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/linux-packages.yml
+      - .github/workflows/release-binary.yml
+      - packaging/linux/**
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+            sha256: 7fa1f4dbc7a140f1f9d4ec5117456baabf47ff99d3c40b42a30a52703c0c3554
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            sha256: 04b36aa24b5d5db11eb934427bbbf4f4280d332aa28b4469f188c4425e9a7292
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      SHA256: ${{ matrix.sha256 }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      # A pinned release exercises the native static binary without repeating
+      # a full Crystal release build or publishing anything from a PR.
+      - name: Package a verified release binary
+        run: |
+          mkdir build
+          bin="build/gori-v0.12.0-linux-$ARCH"
+          curl -fsSL --retry 3 "https://github.com/hahwul/gori/releases/download/v0.12.0/${bin##*/}" -o "$bin"
+          echo "$SHA256  $bin" | sha256sum -c -
+          chmod +x "$bin"
+          if packaging/linux/package.sh "$ARCH" "$bin" v0.12.1; then
+            echo "::error::Accepted a mismatched tag"
+            exit 1
+          fi
+          packaging/linux/package.sh "$ARCH" "$bin" v0.12.0
+          # Both runners upload to the same release, so the names must be distinct.
+          test -s "build/gori_0.12.0-1_${ARCH/x86_64/amd64}.deb"
+          test -s "build/gori-0.12.0-1.${ARCH/arm64/aarch64}.rpm"
+
+      - name: Install, verify and remove both packages offline
+        run: |
+          for image in debian:13-slim fedora:43; do
+            docker run --rm --network none -v "$PWD/build:/pkg:ro" -e SHA256 "$image" sh -ec '
+              if command -v dpkg >/dev/null; then
+                dpkg -i /pkg/gori_*.deb
+                dpkg-query -S /usr/bin/gori
+                test -s /usr/share/doc/gori/copyright
+              else
+                rpm -i /pkg/gori-*.rpm
+                rpm -qf /usr/bin/gori
+                test -s /usr/share/licenses/gori/LICENSE
+              fi
+              echo "$SHA256  /usr/bin/gori" | sha256sum -c -
+              test "$(gori --version)" = "gori 0.12.0"
+              if command -v dpkg >/dev/null; then dpkg -r gori; else rpm -e gori; fi
+              test ! -e /usr/bin/gori
+            '
+          done

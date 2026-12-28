@@ -1,6 +1,6 @@
 +++
 title = "gori 설치"
-description = "curl, Chocolatey, Homebrew, AUR, Snap, Nix, Docker, 사전 빌드 바이너리(Linux, macOS, Windows), 또는 소스에서 gori를 설치합니다."
+description = "curl, DEB, RPM, Chocolatey, Homebrew, AUR, Snap, Nix, Docker, 사전 빌드 바이너리(Linux, macOS, Windows), 또는 소스에서 gori를 설치합니다."
 weight = 10
 +++
 
@@ -33,7 +33,7 @@ curl -fsSL https://gori.hahwul.com/install.sh | bash
 
 ### 직접 다운로드 (Dockerfile, CI) {#direct-download-dockerfiles-ci}
 
-모든 릴리스에는 버전이 없는 사본도 함께 올라갑니다. 버전 조회도 API 호출도 없이 고정된 URL로 최신 빌드를 받을 수 있습니다. v0.2.0부터 제공되며, 그 이전 릴리스에는 버전이 붙은 이름만 있습니다:
+독립 실행 바이너리와 압축 파일은 버전이 없는 사본도 함께 올라갑니다. 버전 조회도 API 호출도 없이 고정된 URL로 최신 빌드를 받을 수 있습니다. v0.2.0부터 제공되며, 그 이전 릴리스에는 버전이 붙은 이름만 있습니다:
 
 ```bash
 # Linux x86_64 / arm64: 정적 바이너리
@@ -48,13 +48,29 @@ curl -fsSL -o gori.exe https://github.com/hahwul/gori/releases/latest/download/g
 
 버전이 붙은 이름(`gori-v0.12.0-linux-x86_64`)도 계속 게시되니, 특정 빌드에 고정하려면 그쪽을 쓰세요.
 
-각 릴리스에는 두 이름 체계를 모두 담은 `SHA256SUMS`도 함께 올라갑니다. 설치 스크립트와 `gori update`는 이 파일로 자동 검증합니다. 설치 스크립트는 검증에 성공하면 `sha256 verified`를 출력하고, 검증할 수 없으면 설치하지 않습니다. `SHA256SUMS`가 없거나(릴리스는 파일 업로드가 끝나기 전 몇 분 동안 먼저 보일 수 있습니다), 그 에셋에 해당하는 줄이 없거나, 머신에 `sha256sum`/`shasum`이 없는 경우입니다. 그래도 설치하려면 `GORI_INSTALL_ALLOW_UNVERIFIED=1`을 설정하세요. 경고와 함께 설치합니다. 체크섬이 맞지 않으면 언제나 거부합니다. 직접 받은 파일을 확인하려면:
+각 릴리스에는 버전이 붙은 파일과 버전이 없는 사본의 체크섬을 담은 `SHA256SUMS`도 함께 올라갑니다. 설치 스크립트와 `gori update`는 이 파일로 자동 검증합니다. 설치 스크립트는 검증에 성공하면 `sha256 verified`를 출력하고, 검증할 수 없으면 설치하지 않습니다. `SHA256SUMS`가 없거나(릴리스는 파일 업로드가 끝나기 전 몇 분 동안 먼저 보일 수 있습니다), 그 에셋에 해당하는 줄이 없거나, 머신에 `sha256sum`/`shasum`이 없는 경우입니다. 그래도 설치하려면 `GORI_INSTALL_ALLOW_UNVERIFIED=1`을 설정하세요. 경고와 함께 설치합니다. 체크섬이 맞지 않으면 언제나 거부합니다. 직접 받은 파일을 확인하려면:
 
 ```bash
 curl -fsSL -O https://github.com/hahwul/gori/releases/latest/download/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS       # Linux
 shasum -a 256 -c --ignore-missing SHA256SUMS   # macOS
 ```
+
+## Linux 패키지 {#linux-packages}
+
+[GitHub Releases](https://github.com/hahwul/gori/releases/latest)에서 같은 릴리스의 `SHA256SUMS`와 패키지 하나를 받으세요.
+x86_64는 `amd64.deb` 또는 `x86_64.rpm`으로, ARM64는 `arm64.deb` 또는 `aarch64.rpm`으로 끝나는 파일을 선택하세요.
+
+두 파일만 있는 디렉터리에서 체크섬을 검증하세요. 패키지 이름 옆에 `OK`가 표시되면 배포판에 맞는 설치 명령 하나를 실행하세요.
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+sudo apt install ./gori_*.deb    # Debian 또는 Ubuntu
+sudo dnf install ./gori-*.rpm    # Fedora 또는 RHEL
+```
+
+패키지 관리자가 `/usr/bin/gori`를 관리합니다. 릴리스 파일을 설치해도 패키지 저장소는 추가되지 않습니다.
+업그레이드할 때는 새 릴리스 파일로 같은 절차를 반복하세요. `gori update`는 설치된 파일을 그대로 두고 업그레이드 방법을 안내합니다.
 
 ## Homebrew {#homebrew}
 

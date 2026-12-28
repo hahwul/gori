@@ -1,0 +1,29 @@
+name: gori
+arch: ${GOARCH}
+platform: linux
+version: ${GORI_VERSION}
+release: 1
+maintainer: hahwul <hahwul@gmail.com>
+description: TUI web proxy for inspecting, intercepting and replaying HTTP traffic
+homepage: https://github.com/hahwul/gori
+license: Apache-2.0
+section: net
+# The musl binary is static. TLS verification and local time use system data.
+recommends:
+  - ca-certificates
+  - tzdata
+contents:
+  - src: gori
+    dst: /usr/bin/gori
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: /usr/share/doc/gori/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/gori/LICENSE
+    packager: rpm
+    file_info:
+      mode: 0644

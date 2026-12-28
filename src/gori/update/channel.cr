@@ -233,12 +233,16 @@ module Gori::Update
       }
     when .deb?
       {
-        message: "Debian/Ubuntu package install detected (dpkg owns this binary). Upgrade with apt (do not overwrite /usr/bin):\n  sudo apt update && sudo apt install --only-upgrade gori",
+        message: "Debian/Ubuntu package install detected. Download the new .deb for your architecture from #{RELEASES_LATEST_URL} and install it with apt.\n" \
+                 "  sudo apt install ./PACKAGE.deb\n" \
+                 "If you installed from an apt repository, run sudo apt update && sudo apt install --only-upgrade gori.",
         command: nil,
       }
     when .rpm?
       {
-        message: "RPM package install detected. Upgrade with your package manager (do not overwrite /usr/bin):\n  sudo dnf upgrade gori\n  # or: sudo yum upgrade gori\n  # or: sudo zypper update gori",
+        message: "RPM package install detected. Download the new .rpm for your architecture from #{RELEASES_LATEST_URL} and install it with your package manager.\n" \
+                 "  sudo dnf install ./PACKAGE.rpm\n" \
+                 "For repository installs, use sudo dnf upgrade gori, sudo yum upgrade gori or sudo zypper update gori.",
         command: nil,
       }
     when .nix?
