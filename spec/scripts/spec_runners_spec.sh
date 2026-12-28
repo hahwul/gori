@@ -674,7 +674,7 @@ driver 21 8 unchanged
 EXPECTED
 
 # A cache miss and a direct build must select the same GC settings.
-# Keep the conservative settings for mixed batches and the runner tree.
+# Keep the conservative settings for mixed, controller and oversized batches.
 (
   : > steps
   touch spec/tui/many/{89..108}_spec.cr
@@ -684,8 +684,15 @@ EXPECTED
   GORI_SPEC_COMPILER_KEY=bin/spec-compiler/fixture python3 scripts/spec_cache.py "${ui[@]:0:108}"
   GC_FREE_SPACE_DIVISOR=13 compile_fixture "${ui[@]:0:108}"
   compile_fixture "${ui[@]}"
-  for extra in spec/tui/{runner_spec.cr,runner/project_spec.cr,controllers/history_spec.cr} spec/app_spec.cr; do
+  runner=(spec/tui/runner_spec.cr "${ui[@]:0:107}")
+  scripts/run_specs.sh batch "${runner[@]}"
+  GORI_SPEC_COMPILER_KEY=bin/spec-compiler/fixture python3 scripts/spec_cache.py "${runner[@]}"
+  compile_fixture "${ui[@]:0:88}" spec/tui/runner/project_spec.cr
+  compile_fixture "${runner[@]}" "${ui[107]}"
+  GC_FREE_SPACE_DIVISOR=13 compile_fixture "${runner[@]}"
+  for extra in spec/tui/controllers/history_spec.cr spec/app_spec.cr; do
     compile_fixture "${ui[@]:0:107}" "$extra"
+    compile_fixture "${runner[@]:0:107}" "$extra"
   done
   diff -u - steps <<'EXPECTED'
 driver 89 8 24 unmap=1
@@ -696,6 +703,13 @@ driver 108 8 24 unmap=1
 run
 driver 108 13 unchanged
 driver 109 22 64 unmap=1
+driver 108 15 80 unmap=1
+run
+driver 108 15 80 unmap=1
+run
+driver 89 15 80 unmap=1
+driver 109 22 64 unmap=1
+driver 108 13 unchanged
 driver 108 22 64 unmap=1
 driver 108 22 64 unmap=1
 driver 108 22 64 unmap=1

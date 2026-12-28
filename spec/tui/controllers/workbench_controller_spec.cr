@@ -1,6 +1,4 @@
-require "../../spec_helper"
-require "../../support/fake_host"
-require "file_utils"
+require "../../support/tui_contract"
 
 include Gori::Tui
 
@@ -9,9 +7,6 @@ include Gori::Tui
 # DECODED / OUTPUT cards and the same focus ring, with the lens panes each tool's own. Every
 # example here runs against BOTH controllers, so the half they share is pinned as one
 # contract — and a difference between them shows up as a failing tool, not a silent drift.
-
-private WB_CA = File.tempname("gori-workbench-ca")
-Spec.after_suite { FileUtils.rm_rf(WB_CA) }
 
 private JWT_TOKEN    = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 private FLASK_COOKIE = "eyJ1c2VyX2lkIjo0MiwiYWRtaW4iOnRydWUsIm5hbWUiOiJhbGljZSJ9.am71Yg.gd2MWkbBsGdhg4rScrYWBdGoj-Q"
@@ -30,16 +25,8 @@ private COOKIE_TOOL = WbTool.new("Cookie", "cookie", :forge, "FORGE lens",
   [:decoded, :output], [:payload], FLASK_COOKIE)
 
 private def with_wb_session(&)
-  root = File.tempname("gori-workbench")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("workbench")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(WB_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("workbench") do |session|
     yield session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

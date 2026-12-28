@@ -1,7 +1,6 @@
-require "../../spec_helper"
-require "../../support/fake_host"
+require "../../support/tui_contract"
+require "file_utils"
 require "../../support/fake_context"
-require "../../support/memory_backend"
 require "../../support/sse_origin"
 require "../../support/tui_probes"
 require "../../support/demo_descriptor"
@@ -13,22 +12,11 @@ include Gori::Tui
 # hex-edits; the response pane toggles the hex dump, the same toggle Display…'s `Z x` runs
 # there, so the one chord answers both panes and both routes refuse a transcript alike.
 
-private REPEATER_CTL_CA = File.tempname("gori-repeater-ctl-ca")
-Spec.after_suite { FileUtils.rm_rf(REPEATER_CTL_CA) }
-
 private def with_repeater_controller(seed : Proc(Gori::Store, Nil)? = nil, &)
-  root = File.tempname("gori-repeater-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("repeater")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(REPEATER_CTL_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("repeater") do |session|
     seed.try &.call(session.store) # rows the controller's constructor reads back, as a reopen does
     host = FakeHost.new(session)
     yield RepeaterController.new(host), host
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

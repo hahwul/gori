@@ -1,7 +1,5 @@
-require "../../spec_helper"
-require "../../support/fake_host"
+require "../../support/tui_contract"
 require "../../support/history_search"
-require "../../support/memory_backend"
 
 private class PausedHistoryView < Gori::Tui::HistoryView
   property? pause = false
@@ -33,41 +31,33 @@ private class PausedHistoryView < Gori::Tui::HistoryView
   end
 end
 
-private SEARCH_CA = File.tempname("gori-search-ca")
-Spec.after_suite { FileUtils.rm_rf(SEARCH_CA) }
-
 private def with_search_controller(&)
-  root = File.tempname("gori-search-controller")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("search")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(SEARCH_CA), Gori::Verbs.registry, project)
-  view = PausedHistoryView.new
-  controller = Gori::Tui::HistoryController.new(FakeHost.new(session), view)
-  begin
-    3.times do |i|
-      session.store.insert_flow(Gori::Store::CapturedRequest.new(
-        created_at: i.to_i64, scheme: "http", host: "host#{i}.test", port: 80,
-        method: "GET", target: "/#{i}", http_version: "HTTP/1.1",
-        head: "GET /#{i} HTTP/1.1\r\n\r\n".to_slice, source: Gori::FlowSource::Kind::Proxy))
+  TuiContract.with_session("search") do |session|
+    view = PausedHistoryView.new
+    controller = Gori::Tui::HistoryController.new(FakeHost.new(session), view)
+    begin
+      3.times do |i|
+        session.store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: i.to_i64, scheme: "http", host: "host#{i}.test", port: 80,
+          method: "GET", target: "/#{i}", http_version: "HTTP/1.1",
+          head: "GET /#{i} HTTP/1.1\r\n\r\n".to_slice, source: Gori::FlowSource::Kind::Proxy))
+      end
+      view.reload(session.store)
+      settle_history(controller)
+      yield controller, view, session
+    ensure
+      view.pause = false
+      view.pause_hosts = false
+      controller.cancel_searches
+      select
+      when view.resume.send(nil)
+      else
+      end
+      select
+      when view.hosts_resume.send(nil)
+      else
+      end
     end
-    view.reload(session.store)
-    settle_history(controller)
-    yield controller, view, session
-  ensure
-    view.pause = false
-    view.pause_hosts = false
-    controller.cancel_searches
-    select
-    when view.resume.send(nil)
-    else
-    end
-    select
-    when view.hosts_resume.send(nil)
-    else
-    end
-    session.close
-    FileUtils.rm_rf(root)
   end
 end
 

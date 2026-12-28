@@ -1,24 +1,11 @@
-require "../../spec_helper"
-require "../../support/fake_host"
-require "file_utils"
+require "../../support/tui_contract"
 require "../../support/tui_probes"
 
 include Gori::Tui
 
-private DISCOVER_CTL_CA = File.tempname("gori-discover-ctl-ca")
-Spec.after_suite { FileUtils.rm_rf(DISCOVER_CTL_CA) }
-
 private def with_discover_controller(&)
-  root = File.tempname("gori-discover-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("discover")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(DISCOVER_CTL_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("discover") do |session|
     yield DiscoverController.new(FakeHost.new(session))
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

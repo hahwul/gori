@@ -1,26 +1,13 @@
-require "../../spec_helper"
-require "../../support/fake_host"
 require "../../support/tui_contract"
 
 include Gori::Tui
 
 # ProbeController — the triage toasts. The list itself is pinned in spec/tui/probe_view_spec.cr.
 
-private PROBE_CTL_CA = File.tempname("gori-probe-ctl-ca")
-Spec.after_suite { FileUtils.rm_rf(PROBE_CTL_CA) }
-
 private def with_probe_controller(&)
-  root = File.tempname("gori-probe-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("probe")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(PROBE_CTL_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("probe") do |session|
     host = FakeHost.new(session)
     yield ProbeController.new(host), host, session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

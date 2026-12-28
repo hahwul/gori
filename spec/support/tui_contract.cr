@@ -49,16 +49,29 @@ module TuiContract
     end
   end
 
-  def self.with_session(name : String = "contract", &)
+  # Keep setup outside the yielding method. Crystal specializes that method
+  # for every block. Each session still gets its own directory and database.
+  private def self.open_session(name : String) : {Gori::Session, String}
     root = File.tempname("gori-#{name}")
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp(name)
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(CA_ROOT), Gori::Verbs.registry, project)
+    Dir.mkdir(root, 0o700)
+    begin
+      project = Gori::ProjectRegistry.new(root).temp(name)
+      EmptyStoreFixture.seed(project.db_path)
+      session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
+        Gori::Proxy::Tls::CertAuthority.load_or_create(CA_ROOT), Gori::Verbs.registry, project)
+      {session, root}
+    rescue ex
+      FileUtils.rm_rf(root)
+      raise ex
+    end
+  end
+
+  def self.with_session(name : String = "contract", &)
+    session, root = open_session(name)
     # A `Runner` built on the session hands its registry to the empty-state cards for good.
     registry = Gori::Tui::TrafficEmptyState.registry
     begin
-      yield session
+      yield session, root
     ensure
       Gori::Tui::TrafficEmptyState.registry = registry
       session.close

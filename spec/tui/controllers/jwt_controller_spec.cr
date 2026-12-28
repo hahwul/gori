@@ -1,7 +1,4 @@
-require "../../spec_helper"
-require "../../support/memory_backend"
-require "../../support/fake_host"
-require "file_utils"
+require "../../support/tui_contract"
 
 include Gori::Tui
 
@@ -13,21 +10,10 @@ module Gori::Tui
   end
 end
 
-private JWT_CTL_CA = File.tempname("gori-jwt-ctl-ca")
-Spec.after_suite { FileUtils.rm_rf(JWT_CTL_CA) }
-
 private def with_jwt_controller(&)
-  root = File.tempname("gori-jwt-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("jwtctl")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(JWT_CTL_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("jwtctl") do |session|
     host = FakeHost.new(session)
     yield JwtController.new(host), host
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

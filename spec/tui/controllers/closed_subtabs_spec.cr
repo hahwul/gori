@@ -1,25 +1,12 @@
-require "../../spec_helper"
-require "../../support/fake_host"
-require "file_utils"
+require "../../support/tui_contract"
 
 include Gori::Tui
-
-private CLOSED_CA = File.tempname("gori-closed-ca")
-Spec.after_suite { FileUtils.rm_rf(CLOSED_CA) }
 
 private CLOSED_REQ = "GET /login HTTP/1.1\r\nHost: shop.test\r\n\r\n"
 
 private def with_closed_host(&)
-  root = File.tempname("gori-closed-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("closed")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(CLOSED_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("closed") do |session|
     yield FakeHost.new(session), session.store
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

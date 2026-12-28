@@ -1,25 +1,11 @@
-require "../../spec_helper"
-require "../../support/fake_host"
-require "../../support/memory_backend"
-require "file_utils"
+require "../../support/tui_contract"
 require "../../support/tui_probes"
 
 include Gori::Tui
 
-private FUZZ_CTL_CA = File.tempname("gori-fuzz-ctl-ca")
-Spec.after_suite { FileUtils.rm_rf(FUZZ_CTL_CA) }
-
 private def with_fuzzer_controller(&)
-  root = File.tempname("gori-fuzz-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("fuzz")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(FUZZ_CTL_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("fuzz") do |session|
     yield FuzzerController.new(FakeHost.new(session)), session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 
