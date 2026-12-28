@@ -17,6 +17,7 @@
       <h1>{{ page.title | e }}</h1>
     </header>
     <div class="toc-placeholder" aria-hidden="true"></div>
+    {% if page.extra.wallpaper_playground %}{% include "partials/wallpaper-playground.html" %}{% endif %}
     <article class="document-body">{{ content }}</article>
     {% include "partials/page-navigation.html" %}
   </main>

@@ -17,8 +17,9 @@ def check_reading(page, prefix):
     expect(page.locator('#tocRail a[href^="#group-"]')).to_have_count(4)
 
     page.goto(prefix + "guide/hotkeys/")
+    expect(page.locator('main a[rel="prev"]')).to_have_attribute("href", urljoin(page.url, "../wallpapers/"))
     expect(page.locator("article")).not_to_contain_text("**")
-    expect(page.locator("article strong code", has_text="settings:hotkeys").first).to_be_visible()
+    expect(page.locator("article strong code", has_text="Settings: Key Bindings").first).to_be_visible()
     chord = page.locator(".key-input", has_text="Ctrl + P").first
     expect(chord.locator("kbd")).to_have_text(["Ctrl", "P"])
     expect(page.locator("pre kbd")).to_have_count(0)

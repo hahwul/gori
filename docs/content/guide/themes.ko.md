@@ -14,6 +14,8 @@ shot = "theme-dancheong"
 
 한국어와 영어를 오가도 편집한 색, 잠금 상태, 생성 모드는 유지됩니다. **링크 공유**를 누르면 팔레트만 담은 링크가 복사됩니다. 대비 경고를 펼치면 읽기 어려운 색 조합을 확인할 수 있습니다.
 
+[프로젝트 선택 화면의 배경](/ko/guide/wallpapers/)에 직접 그린 ASCII 그림을 추가하면 선택한 테마에 맞춰 색이 바뀝니다.
+
 <details class="theme-list">
 <summary>내장 테마 34개 보기</summary>
 

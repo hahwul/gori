@@ -14,6 +14,8 @@ Switch between light and dark themes or create your own colour palette.
 
 Switching between English and Korean keeps your edits, locked colours and generation mode. **Share** copies a link with just the palette. If a contrast warning appears, expand it to see which colours are hard to read together.
 
+Add an [ASCII wallpaper to the project picker](/guide/wallpapers/) and its colours will follow your theme.
+
 <details class="theme-list">
 <summary>Browse all 34 built-in themes</summary>
 

@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "../support/wallpapers"
 require "../support/memory_backend"
 require "../support/scripted_terminal"
 
@@ -42,11 +43,44 @@ private class ResizedProjectPicker < ProjectPicker
     @backend.as(MemoryBackend).grid.map(&.join).join('\n')
   end
 
+  def browse_and_close : Nil
+    @preferences.open_default
+    "/picker wallpaper".each_char { |c| handle_preferences(Termisu::Event::Key.new(Termisu::Input::Key.from_char(c), char: c)) }
+    handle_preferences(Termisu::Event::Key.new(Termisu::Input::Key::Enter))
+    handle_preferences(Termisu::Event::Key.new(Termisu::Input::Key::Space, char: ' '))
+    2.times { handle_preferences(Termisu::Event::Key.new(Termisu::Input::Key::Escape)) }
+  end
+
   private def start_update_check : Nil
   end
 end
 
 describe "ProjectPicker wallpaper selection" do
+  it "caches a drawing across repaints and size changes, and refreshes after browsing" do
+    with_wallpapers do |dir|
+      path = File.join(dir, "cat.txt")
+      File.write(path, "=^.^=")
+      Gori::Settings.picker_wallpaper = "custom:cat"
+      picker = ResizedProjectPicker.new(Gori::ProjectRegistry.new(Gori::Paths.projects_dir), 80, 24)
+      picker.settled_frame.contains?("=^.^=").should be_true
+      File.delete(path)
+      100.times { picker.settled_frame.contains?("=^.^=").should be_true }
+      picker.resize(40, 20)
+      picker.settled_frame.contains?("=^.^=").should be_false
+      picker.resize(80, 24)
+      picker.settled_frame.contains?("=^.^=").should be_true
+      picker.browse_and_close
+      picker.settled_frame.contains?("Wallpaper file missing").should be_true
+      File.write(path, "=^o^=")
+      100.times { picker.settled_frame.contains?("=^o^=").should be_false }
+      picker.browse_and_close
+      picker.settled_frame.contains?("=^o^=").should be_true
+      Gori::Settings.picker_wallpaper.should eq("custom:cat")
+      Gori::Settings.picker_wallpaper = "stars"
+      picker.settled_frame.contains?("=^o^=").should be_false
+    end
+  end
+
   it "defaults to twinkling stars and switches to gold and back without resizing" do
     root = File.tempname("gori-picker-wallpaper")
     saved = Gori::Settings.picker_wallpaper

@@ -1,0 +1,131 @@
+require "../support/wallpapers"
+require "../../src/gori/tui/custom_wallpaper"
+require "../support/memory_backend"
+
+include Gori::Tui
+
+describe CustomWallpaper do
+  it "keeps indentation and blank lines within the drawing" do
+    art = CustomWallpaper.parse("\uFEFF \r\n    A   \r\n\r\n  B   C \n   \n").as(CustomWallpaper)
+    art.lines.should eq(["  A", "", "B   C"])
+    art.width.should eq(5)
+    art.height.should eq(3)
+  end
+
+  it "rejects blank drawings, controls, invalid bytes and wide characters" do
+    ["", " \n \n", "\uFEFF\uFEFFa", "\t", "hi\r", "a\rb", "a\e[2J", "b\0", "\u007F", "산", "☃", "\xFF"].each do |bad|
+      CustomWallpaper.parse(bad).should be_a(String)
+    end
+  end
+
+  it "limits raw bytes, columns and rows before trimming" do
+    max = ("x" * 255 + "\n") * 256
+    CustomWallpaper.parse(max).should be_a(CustomWallpaper)
+    CustomWallpaper.parse(max + " ").should eq("File exceeds 64 KiB")
+    CustomWallpaper.parse("x" * 512).should be_a(CustomWallpaper)
+    CustomWallpaper.parse("x" + " " * 512).should be_a(String)
+    CustomWallpaper.parse("x\n" * 257).should be_a(String)
+    with_wallpapers do |dir|
+      File.write(File.join(dir, "big.txt"), max * 3)
+      CustomWallpaper.load("custom:big").should eq("File exceeds 64 KiB")
+    end
+  end
+
+  it "lists only portable regular files in order, even when a drawing is invalid" do
+    with_wallpapers do |dir|
+      CustomWallpaper.choices.should eq(%w[stars gold])
+      %w[zed.txt gold.txt Bad.txt x.TXT .hidden.txt invalid.txt a-1_2.txt].each do |file|
+        File.write(File.join(dir, file), file == "invalid.txt" ? "\e[2J" : file)
+      end
+      Dir.mkdir(File.join(dir, "sub.txt"))
+      {% unless flag?(:win32) %}
+        File.symlink("gold.txt", File.join(dir, "link.txt"))
+        CustomWallpaper.load("custom:link").should be_a(String)
+        Process.run("mkfifo", [File.join(dir, "pipe.txt")]).success?.should be_true
+        CustomWallpaper.load("custom:pipe").should be_a(String)
+      {% end %}
+      CustomWallpaper.choices.should eq(%w[stars gold custom:a-1_2 custom:gold custom:invalid custom:zed])
+      CustomWallpaper.load("custom:gold").as(CustomWallpaper).lines.should eq(["gold.txt"])
+      CustomWallpaper.load("custom:invalid").should eq("Use printable ASCII only")
+      CustomWallpaper.load("custom:bad").should be_a(String)
+      CustomWallpaper.load("custom:../gold").should be_a(String)
+      CustomWallpaper.load("custom:sub").should be_a(String)
+    end
+  end
+
+  it "can share a single file with a second home and preserve a local namesake" do
+    with_wallpapers do |source|
+      File.write(File.join(source, "cat.txt"), "=^.^=")
+      with_wallpapers do |dest|
+        CustomWallpaper.load("custom:cat").should be_a(String)
+        File.write(File.join(dest, "cat.txt"), "local")
+        FileUtils.cp(File.join(source, "cat.txt"), File.join(dest, "cat-2.txt"))
+        CustomWallpaper.load("custom:cat-2").as(CustomWallpaper).lines.should eq(["=^.^="])
+        CustomWallpaper.load("custom:cat").as(CustomWallpaper).lines.should eq(["local"])
+      end
+    end
+  end
+
+  it "places the published samples whole in the advertised margins, respecting the companion" do
+    samples = File.expand_path("../../docs/static/samples/wallpapers", __DIR__)
+    {"coffee" => {12, 8}, "rocket" => {12, 8}, "terminal-cat" => {11, 6}, "sailboat" => {27, 12}, "moon-ridge" => {109, 8}}.each do |name, size|
+      art = CustomWallpaper.parse(File.read(File.join(samples, "#{name}.txt"))).as(CustomWallpaper)
+      {art.width, art.height}.should eq(size)
+      [{80, 24}, {120, 36}, {160, 48}, {80, 24}].each do |w, h|
+        box = ProjectPicker.card_metrics(w, h).first
+        rect = art.placement(w, h, true)
+        if size.first < box.x
+          rect.not_nil!.right.should be < box.x
+        elsif w == 160
+          rect.not_nil!.y.should be >= box.bottom + ProjectPicker::DETAIL_ROWS
+          rect.not_nil!.right.should be < ProjectPicker.companion_place(w, h).not_nil!.x
+        else
+          rect.should be_nil
+          next
+        end
+        rect.not_nil!.bottom.should be <= h - 3
+        backend = MemoryBackend.new(w, h)
+        art.draw(Screen.new(backend), rect.not_nil!, 10)
+        art.lines.each_with_index do |line, i|
+          backend.row(rect.not_nil!.y + i)[rect.not_nil!.x, line.size].should eq(line)
+        end
+      end
+    end
+  end
+end
+
+describe CustomWallpaper, "rendering" do
+  it "keeps spaces transparent and follows the current palette and fade" do
+    original = Theme.active_name
+    art = CustomWallpaper.parse("x x").as(CustomWallpaper)
+    rect = art.placement(80, 24).not_nil!
+    grid = MemoryBackend.new(80, 24)
+    screen = Screen.new(grid)
+    screen.cell(rect.x + 1, rect.y, '!', Theme.text)
+    Theme.apply("goridark")
+    art.draw(screen, rect, 0)
+    grid.row(rect.y).strip.should eq("!")
+    art.draw(screen, rect, 1)
+    early = grid.fg_grid[rect.y][rect.x]
+    art.draw(screen, rect, 10)
+    dark = grid.fg_grid[rect.y][rect.x]
+    early.should_not eq(dark)
+    Theme.apply("goriday")
+    art.draw(screen, rect, 10)
+    grid.fg_grid[rect.y][rect.x].should_not eq(dark)
+    grid.row(rect.y).strip.should eq("x!x")
+  ensure
+    Theme.apply(original) if original
+  end
+
+  it "accounts for the logo, form screens and the companion when trying the bottom" do
+    art = CustomWallpaper.parse("x" * 40).as(CustomWallpaper)
+    art.placement(100, 30).should_not be_nil
+    art.placement(100, 31).should be_nil
+    art.placement(100, 30, below: false).should be_nil
+    wide = CustomWallpaper.parse(("x" * 150 + "\n") * 8).as(CustomWallpaper)
+    wide.placement(160, 48, false).should_not be_nil
+    wide.placement(160, 48, true).should be_nil
+    wide.placement(39, 12).should be_nil
+  end
+end

@@ -76,6 +76,7 @@ module Gori::Settings
   DEFAULT_TERMINAL_TITLE   = "project" # "project" | "tab" | "off"
   PICKER_WALLPAPERS        = %w[stars gold]
   DEFAULT_PICKER_WALLPAPER = "stars"
+
   # Upper bound on the preview cap (KiB): kib*1024 must stay within Int32 or
   # preview_body_cap raises on the History navigation path. 65536 KiB = 64 MiB.
   MAX_PREVIEW_BODY_KIB = 65536
@@ -214,8 +215,7 @@ module Gori::Settings
     end
   end
 
-  # Tolerant display section: absent/non-object keeps current; enums clamped to their
-  # two-value sets; preview cap floored at 1 KiB.
+  # Keep existing values for absent fields. Clamp display modes and floor the preview cap at 1 KiB.
   private def self.parse_display(node : JSON::Any?) : Nil
     return unless o = node.try(&.as_h?)
     if v = o["detail_pane"]?.try(&.as_s?)
@@ -235,8 +235,22 @@ module Gori::Settings
       self.terminal_title = normalize_terminal_title(v)
     end
     if v = o["picker_wallpaper"]?.try(&.as_s?)
-      self.picker_wallpaper = PICKER_WALLPAPERS.includes?(v) ? v : DEFAULT_PICKER_WALLPAPER
+      valid = PICKER_WALLPAPERS.includes?(v) || custom_wallpaper_name(v)
+      self.picker_wallpaper = valid ? v : DEFAULT_PICKER_WALLPAPER
     end
+  end
+
+  # A portable filename stem. Profiles keep the selection even on machines
+  # where the drawing hasn't been installed yet.
+  def self.valid_wallpaper_name?(name : String) : Bool
+    name.valid_encoding? && /\A[a-z0-9][a-z0-9_-]{0,63}\z/.matches?(name) &&
+      !Paths.device_name?(name, windows: true)
+  end
+
+  def self.custom_wallpaper_name(value : String) : String?
+    return unless value.starts_with?("custom:")
+    name = value.lchop("custom:")
+    name if valid_wallpaper_name?(name)
   end
 
   # Allowed terminal-title modes; anything else falls back to the default.

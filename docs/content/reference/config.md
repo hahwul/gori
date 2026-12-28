@@ -17,6 +17,7 @@ Everything lives under `GORI_HOME` (`$GORI_HOME` if set and non-empty, otherwise
 | `projects/` | One subdirectory per named project, each with its own DB |
 | `ca/` | Root CA: `root.crt.pem` and `root.key.pem` |
 | `themes/` | User themes |
+| `wallpapers/` | [ASCII wallpapers for the project picker](/guide/wallpapers/) (`.txt`) |
 | `wordlists/` | The global [wordlist catalog](/guide/repeater-and-fuzzer/#wordlist-catalog): named lists for the Fuzzer, Miner, Discover and Cookie cracking (owner-only files) |
 | `protos/` | gRPC descriptor sets (`protoc --descriptor_set_out`), loaded by any project with no path of its own |
 | `redaction.key` | The secret behind [redaction tags](#redaction), made on first use (`0600`) |
@@ -584,7 +585,7 @@ Message-body and chrome prefs (command palette → **Settings: Display**). Omitt
 | `preview_body_kib` | integer | `64` | How many body bytes the History list preview reads (display only, not the capture limit) |
 | `resource_meter` | bool | `true` | CPU/memory readout for gori's own process, at the far right of the bottom bar |
 | `terminal_title` | string | `"project"` | Terminal window title: `"project"` → `Gori - <project> - <tab>`, `"tab"` → `Gori - <tab>`, `"off"` → gori never writes the title (leave it to your shell or tmux) |
-| `picker_wallpaper` | string | `"stars"` | Project picker background. Choose the default [twinkling stars](/images/picker-stars.png) (`"stars"`) or [Five Peaks in Gold](/images/picker-gold.png) (`"gold"`). |
+| `picker_wallpaper` | string | `"stars"` | Project picker background. Choose the default [twinkling stars](/images/picker-stars.png) (`"stars"`) or [Five Peaks in Gold](/images/picker-gold.png) (`"gold"`). For a [custom drawing](/guide/wallpapers/), use `"custom:terminal-cat"` without the extension. |
 
 ### hostname_overrides
 

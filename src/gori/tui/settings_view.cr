@@ -3,6 +3,7 @@ require "./theme"
 require "./frame"
 require "./overlay"
 require "./viewport"
+require "./custom_wallpaper"
 require "../settings"
 
 module Gori::Tui
@@ -239,7 +240,7 @@ module Gori::Tui
         "what gori writes into the terminal window title — off leaves it to your shell/tmux — ←/→ cycles",
         choices: DISPLAY_TITLE_CHOICES, choice_labels: DISPLAY_TITLE_LABELS),
       Field.new("Picker wallpaper",
-        "project picker background — twinkling stars or Five Peaks in Gold",
+        "Space to preview · ←/→ cycles stars, Five Peaks in Gold and custom ASCII .txt files",
         choices: Settings::PICKER_WALLPAPERS),
     ]
     # Companion: Miss Ring, the mascot in the body's bottom-right corner.
@@ -388,6 +389,7 @@ module Gori::Tui
     # editor opens). Defaults to :network so the no-arg picker call keeps working.
     def reload(section : Symbol = :network) : Nil
       @section = section
+      @wallpaper_choices = nil
       Theme.load_custom if section == :theme # pick up theme files dropped since startup
       @values = case section
                 when :editor          then editor_values
@@ -806,6 +808,7 @@ module Gori::Tui
         row.note("Type to edit")
         row.arrows("Caret", horizontal: true)
       elsif bool_field? || choice_field?
+        row.add("Space", "Preview", :essential) if wallpaper_field?
         row.arrows(bool_field? ? "Toggle" : "Options", :primary, horizontal: true)
       end
       row.enter(focused_opener ? "Open" : "Save", :essential)
@@ -816,6 +819,32 @@ module Gori::Tui
     # a toggle, a letter cycles a choice), so a clipboard pasted there would change settings.
     def text_field? : Bool
       !(bool_field? || choice_field? || opener_field? || readonly_field? || disabled_field?)
+    end
+
+    @wallpaper_choices : Array(String)?
+
+    def wallpaper_field? : Bool
+      @section == :display && @focused == DISPLAY_WALLPAPER
+    end
+
+    def field_hint(index : Int32, width : Int32) : String
+      field = fields[index]
+      return field.hint unless @section == :display && index == DISPLAY_WALLPAPER
+      hint = "#{field.hint} in #{CustomWallpaper.folder_label}"
+      width < 60 ? "#{CustomWallpaper.label(wallpaper_value)} · #{hint}" : hint
+    end
+
+    def refresh_wallpapers : Array(String)
+      @wallpaper_choices = CustomWallpaper.choices
+    end
+
+    def wallpaper_value : String
+      @values[DISPLAY_WALLPAPER]
+    end
+
+    def wallpaper_value=(value : String) : Nil
+      @values[DISPLAY_WALLPAPER] = value
+      @status = nil
     end
 
     private def bool_field? : Bool
@@ -871,10 +900,10 @@ module Gori::Tui
         @status = nil
         return
       end
-      choices = fields[@focused].choices
+      choices = wallpaper_field? ? (@wallpaper_choices || refresh_wallpapers) : fields[@focused].choices
       return unless choices
       previous = @values[@focused]
-      i = choices.index(@values[@focused]) || 0
+      i = choices.index(previous) || (wallpaper_field? && delta > 0 ? -1 : 0)
       @values[@focused] = choices[(i + delta) % choices.size]
       update_proxy_default_port(previous, @values[@focused]) if @section == :network && @focused == NETWORK_PROXY_PROTOCOL
       @status = nil
@@ -1051,6 +1080,15 @@ module Gori::Tui
     end
 
     private def prepare_display_save : String | Proc(Nil)
+      # A portable profile may reference a drawing that isn't installed here.
+      # Only a newly chosen file has to pass validation for this save.
+      if wallpaper_value != @baseline[DISPLAY_WALLPAPER] && !Settings::PICKER_WALLPAPERS.includes?(wallpaper_value)
+        if (problem = CustomWallpaper.load(wallpaper_value)).is_a?(String)
+          @invalid_field = DISPLAY_WALLPAPER
+          @status = problem
+          return "Picker wallpaper · #{problem}"
+        end
+      end
       kib = @values[DISPLAY_PREVIEW_KIB].strip.to_i?
       unless kib && kib >= 1
         @invalid_field = DISPLAY_PREVIEW_KIB
@@ -1319,6 +1357,7 @@ module Gori::Tui
         return
       end
       @focused = selectable(idx, 1)
+      refresh_wallpapers if wallpaper_field?
       @cursor = @values[@focused].size
       @preedit = ""
     end
@@ -1368,10 +1407,28 @@ module Gori::Tui
         screen.text(rect.x + 2 + label_w + 1, ry, "›", focused ? Theme.accent : Theme.muted, bg)
         vx = rect.x + 2 + label_w + 3
         vw = {rect.right - vx, 1}.max
+        if @section == :display && i == DISPLAY_WALLPAPER
+          draw_wallpaper_value(screen, vx, ry, vw, focused, bg)
+          next
+        end
         render_field_value(screen, field, @values[i], vx, ry, vw, focused, bg,
           disabled: disabled_field?(i))
         draw_bind_run_note(screen, i, vx, ry, rect.right, focused, bg)
       end
+    end
+
+    private def draw_wallpaper_value(screen, x, y, width, focused, bg) : Nil
+      label = CustomWallpaper.label(wallpaper_value)
+      color = focused ? Theme.text_bright : Theme.text
+      if choices = @wallpaper_choices
+        if index = choices.index(wallpaper_value)
+          label += "  #{index + 1}/#{choices.size}"
+        else
+          label += "  (missing)"
+          color = Theme.yellow
+        end
+      end
+      screen.text(x, y, Screen.fit(label, width), color, bg)
     end
 
     # These rows edit the GLOBAL default, so a `-p` flag or a project pin leaves the proxy on

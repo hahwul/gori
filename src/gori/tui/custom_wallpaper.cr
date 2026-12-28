@@ -1,0 +1,129 @@
+require "../settings"
+require "./project_picker_layout"
+require "./picker_wallpaper"
+
+module Gori::Tui
+  # One plain text drawing. Only the selected file is read. Cache the result
+  # (including an error) in the view, so a redraw never needs to poll the disk.
+  class CustomWallpaper
+    MAX_BYTES = 64 * 1024
+    MAX_COLS  = 512
+    MAX_ROWS  = 256
+
+    getter lines : Array(String)
+    getter width : Int32
+
+    private def initialize(@lines)
+      @width = @lines.max_of(&.bytesize)
+    end
+
+    def height : Int32
+      @lines.size
+    end
+
+    def self.label(value : String) : String
+      name = Settings.custom_wallpaper_name(value)
+      name ? "#{name}.txt" : value
+    end
+
+    def self.folder_label : String
+      ENV["GORI_HOME"]?.presence ? "$GORI_HOME/wallpapers/" : "~/.gori/wallpapers/"
+    end
+
+    private def self.directory? : String?
+      dir = Paths.wallpapers_dir
+      dir if File.info?(dir, follow_symlinks: false).try(&.directory?)
+    end
+
+    def self.choices : Array(String)
+      custom = [] of String
+      if dir = directory?
+        Dir.each_child(dir) do |file|
+          next unless file.ends_with?(".txt")
+          name = file.rchop(".txt")
+          next unless Settings.valid_wallpaper_name?(name)
+          next unless File.info?(File.join(dir, file), follow_symlinks: false).try(&.file?)
+          custom << "custom:#{name}"
+        end
+      end
+      Settings::PICKER_WALLPAPERS + custom.sort!
+    rescue IO::Error
+      Settings::PICKER_WALLPAPERS.dup
+    end
+
+    def self.load(value : String) : CustomWallpaper | String
+      return "Invalid wallpaper name" unless name = Settings.custom_wallpaper_name(value)
+      return "Wallpaper folder missing" unless dir = directory?
+      file = "#{name}.txt"
+      # Require an exact spelling on case-insensitive filesystems too.
+      return "Wallpaper file missing" unless Dir.open(dir, &.each_child.includes?(file))
+      io = SidecarFile.open(File.join(dir, file), "r")
+      begin
+        raw = IO::Memory.new
+        IO.copy(io, raw, MAX_BYTES + 1)
+        parse(raw.to_s)
+      ensure
+        io.close
+      end
+    rescue SidecarFile::NotRegular
+      "Use a regular .txt file"
+    rescue IO::Error
+      "Cannot read wallpaper file"
+    end
+
+    def self.parse(raw : String) : CustomWallpaper | String
+      return "File exceeds 64 KiB" if raw.bytesize > MAX_BYTES
+      rows = [] of String
+      indent = MAX_COLS
+      raw.lchop('\uFEFF').each_line(chomp: false) do |line|
+        return "More than #{MAX_ROWS} lines" if rows.size == MAX_ROWS
+        line = line.ends_with?("\r\n") ? line.rchop("\r\n") : line.rchop('\n')
+        return "Line exceeds #{MAX_COLS} columns" if line.bytesize > MAX_COLS
+        return "Replace tabs with spaces" if line.includes?('\t')
+        return "Use printable ASCII only" unless Screen.printable_ascii?(line)
+        line = line.rstrip
+        indent = {indent, line.bytesize - line.lstrip.bytesize}.min unless line.empty?
+        rows << line
+      end
+      while rows.last?.try(&.empty?)
+        rows.pop
+      end
+      return "Empty drawing" if rows.empty?
+      while rows.first.empty?
+        rows.shift
+      end
+      new(rows.map! { |row| row.empty? ? row : row.byte_slice(indent) })
+    end
+
+    # Use the same card, detail and sprite bounds as the picker. Reserve the
+    # last three lines for notices and hints even when they happen to be empty.
+    def placement(w : Int32, h : Int32, companion : Bool = Settings.companion?, *, below : Bool = true) : Rect?
+      return unless ProjectPicker.fits?(w, h)
+      box, _ = ProjectPicker.card_metrics(w, h)
+      side = Rect.new(0, 0, box.x - 1, h - 3)
+      return side.center(width, height) if width <= side.w && height <= side.h
+      return unless below
+
+      top = box.bottom + ProjectPicker::DETAIL_ROWS
+      return if height > h - 3 - top
+      y = top + (h - 3 - top - height) // 2
+      right = w
+      if companion && (sprite = ProjectPicker.companion_place(w, h)) && y + height > sprite.y
+        right = sprite.x - 1
+      end
+      return if width > right
+      Rect.new({(w - width) // 2, right - width}.min, y, width, height)
+    end
+
+    def draw(screen : Screen, rect : Rect, frame : Int32) : Nil
+      return if frame <= 0
+      fade = {frame / PickerWallpaper::FADE, 1.0}.min
+      ink = Theme.blend(Theme.focus_gold, Theme.bg, 0.65 * fade)
+      @lines.each_with_index do |line, y|
+        line.each_byte.with_index do |byte, x|
+          screen.cell(rect.x + x, rect.y + y, byte.chr, ink) unless byte == 32
+        end
+      end
+    end
+  end
+end

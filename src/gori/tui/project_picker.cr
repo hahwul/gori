@@ -20,7 +20,9 @@ require "./theme"
 require "./frame"
 require "./confirm_dialog"
 require "./project_marks"
+require "./project_picker_layout"
 require "./picker_wallpaper"
+require "./custom_wallpaper"
 require "./notifications"
 require "./companion"
 require "./settings_view"
@@ -65,9 +67,6 @@ module Gori::Tui
   # ProjectSearchOverlay). A chord for the same reason: every printable key is already the
   # name filter's.
   class ProjectPicker
-    # The plain header, one project row and the footer and notice rows must fit together.
-    MIN_HEIGHT = 13
-
     # Throttle flock + status-file probes so the 50 ms poll loop doesn't hammer
     # the filesystem on every visible project row every frame.
     RUNNING_PROBE_TTL = 400.milliseconds
@@ -157,6 +156,7 @@ module Gori::Tui
     def initialize(@term : Termisu, @registry : ProjectRegistry, notice : String? = nil,
                    resume_search : ProjectSearchOverlay? = nil)
       @open_error = notice
+      refresh_wallpaper
       # Held as the base Backend: TermisuBackend is generic over the terminal type.
       @backend = TermisuBackend.new(@term).as(Backend)
       # ENTRIES, not `list`: the search narrows on the same spellings (and tags) the two headless
@@ -552,24 +552,6 @@ module Gori::Tui
       ProjectPicker.companion_place(w, h)
     end
 
-    # The placement rule itself, free of Settings and of any picker instance so a spec can
-    # sweep it over terminal sizes — the one thing about her here that geometry can get
-    # wrong. `companion_stage` is the rect Companion.place measures from; the caller hands the SAME
-    # rect to Companion.draw, so what is tested is what is painted.
-    def self.companion_stage(w : Int32, h : Int32) : Rect
-      Rect.new(0, 0, w, h - 1)
-    end
-
-    def self.companion_place(w : Int32, h : Int32) : Rect?
-      return nil unless rect = Companion.place(companion_stage(w, h))
-      box, _ = card_metrics(w, h)
-      # rect.x - 1: Companion.draw claims a column of plate either side of the sprite.
-      # The detail rows are painted before her and she is opaque, so a sprite that
-      # merely touches them covers the counts. Same rule as the card.
-      return nil if rect.x - 1 < box.right && rect.y < box.bottom + DETAIL_ROWS
-      rect
-    end
-
     # Whether she is mid-sentence. Not the text — nothing here paints her line, she says it
     # in her own bubble — only whether the notice row must stand down while she does.
     private def companion_speaking? : Bool
@@ -814,8 +796,10 @@ module Gori::Tui
       @preedit = "" # a committed key ends any in-progress IME composition (the modal owns its own)
       outcome = @preferences.handle_key(ev)
       case outcome.kind
-      when :close then @mode = :list
+      when :close
+        close_preferences
       when :saved
+        refresh_wallpaper if outcome.section == :display || outcome.sections.try(&.includes?(:display))
         @resized = true # a saved Display/Layout pref may change how the picker draws
         # Mouse capture is armed once for the whole process in `App` and reconciled only
         # by the in-app save seam, so toggling it here used to persist and do nothing —
@@ -2220,7 +2204,14 @@ module Gori::Tui
 
     private def handle_preferences_mouse(w : Int32, h : Int32, mx : Int32, my : Int32) : Nil
       # click outside the card → the view returns :close, which pops back to the list
-      @mode = :list if @preferences.click(Rect.new(0, 0, w, h), mx, my).kind == :close
+      close_preferences if @preferences.click(Rect.new(0, 0, w, h), mx, my).kind == :close
+    end
+
+    private def close_preferences : Nil
+      @mode = :list
+      # The current drawing may have been edited or restored while browsing,
+      # even if the saved selection is unchanged.
+      refresh_wallpaper if @preferences.browsed_wallpapers?
     end
 
     private def handle_theme_mouse(w : Int32, h : Int32, mx : Int32, my : Int32) : Nil
@@ -2252,8 +2243,6 @@ module Gori::Tui
     end
 
     # --- rendering -----------------------------------------------------------
-
-    MENU_WIDTH = 50
 
     # Decorative wordmark that rides above the "gori" title on the picker. Drawn
     # as a block (every line shares one left edge so the internal spacing — and
@@ -2309,37 +2298,8 @@ module Gori::Tui
     WORDMARK_START = REVEAL_DONE - 3
     TAGLINE_START  = REVEAL_DONE + 1
     ART_ANIM_DONE  = {GLINT_DONE, TAGLINE_START + TEXT_FADE}.max
-    # Nudge the whole hero (art + wordmark + card) a hair above dead-centre so the
-    # logo reads as the focal point rather than floating mid-screen.
-    ART_LIFT = 2
-    # Blank rows between the art block and the "gori" wordmark, so the logo has a
-    # little breathing room instead of sitting flush on the text.
-    ART_GAP = 1
     # The strapline under the wordmark (fades in last during the entrance).
     TAGLINE = Brand::TAGLINE
-
-    # The art is a nicety, not load-bearing — only show it when the terminal is
-    # tall enough to keep a usable project list beneath the logo and wide enough
-    # to fit the block without clipping; otherwise fall back to the wordmark.
-    #
-    # Both bounds derive from the figure, because it gets redrawn and a literal
-    # stops matching it. Height: `card_metrics` spends `ART_H + 4` rows on the
-    # brand block, 10 more on the card's chrome and margins and DETAIL_ROWS under it, so
-    # `ART_H + 18 + DETAIL_ROWS` is the shortest terminal that still leaves 4 project rows —
-    # go lower and the card slides under the hint row. Width: ART_MIN_W plus a little air,
-    # so the figure never sits flush against both edges.
-    ART_MIN_H = Brand::ART_H + 18 + DETAIL_ROWS
-    ART_MIN_W = Brand::ART_MIN_W + 6
-
-    def self.art_shown?(w : Int32, h : Int32) : Bool
-      h >= ART_MIN_H && w >= ART_MIN_W
-    end
-
-    # Rows reserved above the picker card for the brand block. With the art the
-    # stack is [art][ART_GAP][gori][subtitle][gap]; without it just [gori][subtitle][gap].
-    def self.brand_h(w : Int32, h : Int32) : Int32
-      art_shown?(w, h) ? ART_H + ART_GAP + 3 : 3
-    end
 
     # --- starfield ------------------------------------------------------------
     # A sparse field of stars behind the picker — the space backdrop the gold
@@ -2392,11 +2352,26 @@ module Gori::Tui
       end
     end
 
+    @wallpaper_key : String?
+    @custom_wallpaper : CustomWallpaper | String?
+
+    private def refresh_wallpaper : Nil
+      value = Settings.picker_wallpaper
+      @wallpaper_key = value
+      @custom_wallpaper = Settings.custom_wallpaper_name(value) ? CustomWallpaper.load(value) : nil
+    end
+
     private def draw_wallpaper(screen : Screen, w : Int32, h : Int32) : Nil
+      refresh_wallpaper if @wallpaper_key != Settings.picker_wallpaper
       case Settings.picker_wallpaper
       when "gold"
         (@gold_wallpaper ||= PickerWallpaper.new).draw(screen, @art_frame)
       else
+        art = @custom_wallpaper
+        below = @mode != :new && @mode != :rename
+        if art.is_a?(CustomWallpaper) && (rect = art.placement(w, h, below: below))
+          return art.draw(screen, rect, @art_frame)
+        end
         draw_starfield(screen, w, h)
       end
     end
@@ -2450,7 +2425,7 @@ module Gori::Tui
     end
 
     private def fits?(w : Int32, h : Int32) : Bool
-      Layout.usable?(w, h) && h >= MIN_HEIGHT
+      ProjectPicker.fits?(w, h)
     end
 
     private def present(screen : Screen) : Nil
@@ -2492,31 +2467,6 @@ module Gori::Tui
     #   🔍 Search   <--- arrow here ("enter" the search area) then type for fuzzy
     #   [gap]
     #   project matches (or all when no query)
-    # The picker card rect + the number of project rows it shows, for `w`×`h`. The
-    # ONE source of this geometry — render_list and the mouse hit-test (entry_at)
-    # both call it so a click maps to exactly the row that was drawn. The card is laid out
-    # with DETAIL_ROWS under it for the cursor project's details.
-    def self.card_metrics(w : Int32, h : Int32) : {Rect, Int32}
-      cw = {w - 4, MENU_WIDTH}.min
-      cx = {(w - cw) // 2, 0}.max
-      actions = 3
-      bh = brand_h(w, h) # rows reserved above the card for the brand block
-      # Keep the notice (h-3) and footer (h-2) below the card, even with one project row.
-      art = art_shown?(w, h)
-      footer_rows = 3
-      card_chrome = actions + 1 + 2 # divider and borders
-      max_rows = h - bh - footer_rows - card_chrome - DETAIL_ROWS
-      res_rows = (max_rows - (art ? 1 : 0)).clamp(1, 8)
-      card_h = card_chrome + res_rows
-      # Bias the hero slightly above centre when the art shows, but keep at least
-      # one blank row above it so it never slams flush against the top edge.
-      lift = art ? ART_LIFT : 0
-      floor = art ? 1 : 0
-      last_top = {h - bh - card_h - DETAIL_ROWS - footer_rows, floor}.max
-      top = ((h - (bh + card_h + DETAIL_ROWS)) // 2 - lift).clamp(floor, last_top)
-      {Rect.new(cx, top + bh, cw, card_h), res_rows}
-    end
-
     private def render_list(screen : Screen, w : Int32, h : Int32) : Nil
       fp = filtered_projects
 
@@ -2624,9 +2574,6 @@ module Gori::Tui
       row
     end
 
-    # The rows under the card that `card_metrics` leaves for the cursor project's details.
-    DETAIL_ROWS = 2
-
     # The cursor project's details, centred under the card: its counts and creation date, then
     # its tags. Tags are found by search (`#tag`) and read here, never drawn on the rows. Only
     # on rows clear of the notice row (h - 3) and the hint.
@@ -2713,6 +2660,8 @@ module Gori::Tui
       elsif notice = @update_notice
         centered(screen, h - 3, notice, Theme.yellow, w)
         persist_update_notice
+      elsif (problem = @custom_wallpaper).is_a?(String)
+        centered(screen, h - 3, "#{problem} · showing stars", Theme.muted, w, width: w - 2)
       end
     end
 

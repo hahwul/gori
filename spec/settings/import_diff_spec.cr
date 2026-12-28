@@ -77,3 +77,36 @@ describe Gori::Settings, ".import_diff" do
     Gori::Settings.warning_io = previous
   end
 end
+
+describe Gori::Settings, "wallpaper profiles" do
+  it "keeps built-in diffs readable and hides custom names in both directions" do
+    previous = Gori::Settings.picker_wallpaper
+    Gori::Settings.picker_wallpaper = "stars"
+    gold = JSON.parse(%({"display":{"picker_wallpaper":"gold"}}))
+    custom = JSON.parse(%({"display":{"picker_wallpaper":"custom:secret"}}))
+    field = "display.picker_wallpaper"
+    Gori::Settings.import_diff(gold).changes["display"].should contain("#{field}  stars → gold")
+    Gori::Settings.import_diff(custom).changes["display"].should contain("#{field}  changed (values hidden)")
+    Gori::Settings.picker_wallpaper = "custom:secret"
+    Gori::Settings.import_diff(gold).changes["display"].should contain("#{field}  changed (values hidden)")
+    profile = JSON.parse(Gori::Settings.export_document(["display"]))
+    profile["display"]["picker_wallpaper"].should eq("custom:secret")
+    Gori::Settings.import_diff(profile).changes["display"].should be_empty
+  ensure
+    Gori::Settings.picker_wallpaper = previous if previous
+  end
+
+  it "accepts only portable stems and treats bad profile values as stars" do
+    previous = Gori::Settings.picker_wallpaper
+    Gori::Settings.picker_wallpaper = "gold"
+    ["", ".", "..", "/bad", "foo.txt", "a\\b", "a/b", "A", "x\n", "한", "con", "com1", "nul", "lpt0", "-dash", "_foo", "x" * 65].each do |name|
+      raw = {"display" => {"picker_wallpaper" => "custom:#{name}"}}.to_json
+      rows = Gori::Settings.import_diff(JSON.parse(raw)).changes["display"]
+      rows.should contain("display.picker_wallpaper  gold → stars")
+    end
+    Gori::Settings.valid_wallpaper_name?("1_-" + "a" * 61).should be_true
+    Gori::Settings.valid_wallpaper_name?("\xFF").should be_false
+  ensure
+    Gori::Settings.picker_wallpaper = previous if previous
+  end
+end
