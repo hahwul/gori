@@ -46,7 +46,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       # weight halves both the file and byte budgets.
       max_files = 176
       isolated_cap = 192
-      runner_weight = 1.6
+      runner_weight = 1.7
       max_bytes = 3584 * 1024
       ui_weight = 2
       controller_target = 24

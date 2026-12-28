@@ -99,8 +99,8 @@ compile_specs() (
             # The CLI and the send-path test that imports TUI probes
             # both bring large builds close to 4.5 GiB.
             if needs_large_batch_gc; then
-              divisor=12
-              driver_flags=(--codegen-gc 48)
+              divisor=16
+              driver_flags=(--codegen-gc 64)
             else
               divisor=10
               driver_flags=(--codegen-gc 32)
@@ -123,8 +123,9 @@ compile_specs() (
                 ;;
             esac
           else
-            divisor=16
-            driver_flags=(--codegen-gc 64)
+            # The reserved controller batch also reaches most of the UI.
+            divisor=18
+            driver_flags=(--codegen-gc 80)
           fi
         fi
       elif (( count > 28 )); then

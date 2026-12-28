@@ -733,11 +733,11 @@ run
 run
 driver 23 8 unchanged
 run
-driver 24 16 64 unmap=1
+driver 24 18 80 unmap=1
 run
-driver 25 16 64 unmap=1
+driver 25 18 80 unmap=1
 run
-driver 28 16 64 unmap=1
+driver 28 18 80 unmap=1
 run
 driver 29 12 16
 run
@@ -816,12 +816,12 @@ EXPECTED
   compile_fixture spec/client_spec.cr "${many[@]:0:128}"
   GC_FREE_SPACE_DIVISOR=13 compile_fixture "${cli[@]}"
   diff -u - steps <<'EXPECTED'
-driver 129 12 48 unmap=1
+driver 129 16 64 unmap=1
 run
-driver 129 12 48 unmap=1
+driver 129 16 64 unmap=1
 run
-driver 129 12 48 unmap=1
-driver 129 12 48 unmap=1
+driver 129 16 64 unmap=1
+driver 129 16 64 unmap=1
 driver 128 22 64 unmap=1
 driver 128 22 64 unmap=1
 driver 129 10 32 unmap=1

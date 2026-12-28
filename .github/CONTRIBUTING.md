@@ -141,12 +141,12 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | Files per batch | Type inference | Code generation |
 | --- | ---: | ---: |
 | 21–23 | 8 | 8 |
-| 24–28 (reserved for controllers) | 16 | 64 |
+| 24–28 (reserved for controllers) | 18 | 80 |
 | 29–88 | 12 | 16 |
 | 89–108, TUI only, excluding runner and controller specs | 16 | 64 |
 | 89–108, TUI only, including runner specs but no controller specs | 18 | 96 |
 | Other batches of 89–128 | 22 | 64 |
-| 129 or more, including `spec/cli_spec.cr`, `spec/cli/` or `spec/env_send_paths_spec.cr` | 12 | 48 |
+| 129 or more, including `spec/cli_spec.cr`, `spec/cli/` or `spec/env_send_paths_spec.cr` | 16 | 64 |
 | Other batches of 129 or more | 10 | 32 |
 
 The TUI runner exercises multiple views and controllers in one build.
@@ -228,7 +228,7 @@ planner gives them their own batches of up to 192 files. These specs omit
 the application entry point and keep the TUI byte limit. The planner
 shifts the boundaries between neighbouring integration specs to reduce
 the largest TUI batch. Above 88 files per integration batch, the planner
-scores the batch containing `spec/tui/runner_spec.cr` as 60% larger because
+scores the batch containing `spec/tui/runner_spec.cr` as 70% larger because
 it compiles every controller. It can then trade large files from that batch
 for smaller ones in other batches. Runner specs stay in place. Each batch
 keeps its file count, sorted paths and byte limit on actual source sizes.
