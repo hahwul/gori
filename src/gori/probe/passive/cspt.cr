@@ -15,7 +15,7 @@ module Gori
         def info : RuleInfo
           RuleInfo.new("cspt", "Client-side path traversal (suspected)",
             "Flags a URL-controlled value (location.hash, a router param, …) placed unencoded in the URL " \
-            "argument of a request call (fetch, XMLHttpRequest, axios, jQuery.ajax) in a page/bundle script.",
+            "argument of a request call (fetch, XMLHttpRequest, axios, jQuery.ajax, jQuery.load) in a page/bundle script.",
             Category::CLIENT)
         end
 

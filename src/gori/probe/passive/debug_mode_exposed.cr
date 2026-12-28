@@ -21,7 +21,8 @@ module Gori
         def info : RuleInfo
           RuleInfo.new("debug_mode_exposed", "Debug mode exposed",
             "Detects framework debug mode, interactive debuggers, and profilers reachable in " \
-            "production (Symfony, Werkzeug/Flask, Django, Starlette, Laravel, Rails, ASP.NET).",
+            "production (Symfony, Werkzeug/Flask, Django, Starlette, Laravel, Rails, ASP.NET, IIS), and " \
+            "a Vite or Next.js development server.",
             Category::INFOLEAK)
         end
 
