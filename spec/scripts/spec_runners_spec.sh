@@ -1060,9 +1060,8 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   done
   diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
 
-  # A minute-long file puts the regular batch ahead of both UI builds.
-  # With another 14 seconds of tests, dense UI outweighs the controller
-  # build on Linux but follows it on Windows.
+  # A minute-long file puts a regular build ahead of the dense UI build.
+  # Only Linux puts the reserved controller build ahead of both.
   (
     mkdir -p costs/scripts
     cp -R spec plan costs/
@@ -1074,20 +1073,19 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
       scripts/spec_shard.sh "$i" 4 > "linux-$i"
       scripts/spec_shard.sh --windows "$i" 4 > "windows-$i"
     done
-    diff -u <(echo spec/app_spec.cr) linux-0
-    diff -u <(awk -F '\t' '$1 == 0 { print $2 }' plan) linux-1
-    diff -u <(awk -F '\t' '$1 == 1 { print $2 }' plan) linux-2
-    diff -u linux-0 windows-0
-    diff -u linux-1 windows-2
-    diff -u linux-2 windows-1
+    diff -u <(awk -F '\t' '$1 == 1 { print $2 }' plan) linux-0
+    diff -u <(echo spec/app_spec.cr) linux-1
+    diff -u <(awk -F '\t' '$1 == 0 { print $2 }' plan) linux-2
+    diff -u linux-1 windows-0
+    diff -u linux-0 windows-1
+    diff -u linux-2 windows-2
 
-    # At 30 seconds a regular Linux batch falls between the dense UI
-    # build and the reserved controller build.
+    # A shorter file falls behind both UI builds on Linux.
     mv spec/app_spec.cr spec/short_spec.cr
     printf 'spec/short_spec.cr\t0\t30\t30\n' >> scripts/spec_weights.tsv
-    diff -u linux-1 <(scripts/spec_shard.sh 0 4)
-    diff -u <(echo spec/short_spec.cr) <(scripts/spec_shard.sh 1 4)
-    diff -u linux-2 <(scripts/spec_shard.sh 2 4)
+    diff -u linux-0 <(scripts/spec_shard.sh 0 4)
+    diff -u linux-2 <(scripts/spec_shard.sh 1 4)
+    diff -u <(echo spec/short_spec.cr) <(scripts/spec_shard.sh 2 4)
   )
 
   # Use at most four extra controller slots to avoid another UI build.

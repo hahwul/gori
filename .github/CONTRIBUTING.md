@@ -244,7 +244,7 @@ The planner checks both limits and preserves earlier batch boundaries.
 The planner assigns whole batches to runners. Its fixed estimate for a
 shared application build is 90 seconds on Linux and 100 on Windows.
 For TUI integration batches above 88 files it uses 135 seconds on Linux
-and 115 on Windows. A reserved controller batch costs 115 seconds
+and 115 on Windows. A reserved controller batch costs 170 seconds
 on Linux and 155 on Windows. Isolated batches skip this charge.
 The planner adds one second per 64 KiB of weighted
 source and the recorded example times. TUI and mixed batches count
