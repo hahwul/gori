@@ -5,8 +5,8 @@
 ### New features
 
 - Linux releases now include DEB and RPM packages for x86_64 and ARM64. `gori update` explains how to upgrade from a downloaded package (#2471)
-- Probe finds GraphQL CSRF, JWTs accepted under a key anyone can know (algorithm confusion, `kid` of `/dev/null`) and values pasted unencoded into backend requests (#2465)
-- Probe flags one-time codes, reset tokens and passwords in responses, pages sent with a redirect, Firebase and Supabase data open to anyone, broad Azure SAS tokens, browser-side OAuth client secrets, echoed session cookies, client-supplied LLM system prompts and open MCP servers. It also recognizes database dumps, credential files, logs and 13 more takeover providers (#2464)
+- Probe finds GraphQL CSRF, CSRF tokens that the server does not check, JWTs accepted under a key anyone can know (algorithm confusion, `kid` of `/dev/null`) and values pasted unencoded into backend requests (#2465, #2469)
+- Probe flags one-time codes, reset tokens and passwords in responses, pages sent with a redirect, Firebase and Supabase data open to anyone, broad Azure SAS tokens and upload policies, predictable account tokens, browser-side OAuth client secrets, echoed session cookies, client-supplied LLM system prompts and open MCP servers. It also recognizes database dumps, credential files, logs and 13 more takeover providers (#2464, #2469)
 
 ### Changes
 

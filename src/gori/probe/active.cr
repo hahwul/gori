@@ -14,6 +14,7 @@ require "./active/backend_request_injection"
 require "./active/graphql_introspection"
 require "./active/graphql_batching"
 require "./active/graphql_csrf"
+require "./active/csrf_token_unchecked"
 require "./active/nextjs_middleware_bypass"
 require "./active/java_deserialization_oast"
 require "./active/lfi_param_traversal"
@@ -85,7 +86,8 @@ module Gori
                OAuthRedirectUri.new, SourcemapActive.new,
                CmdInjection.new, CmdInjectionTimeBased.new, GraphqlBatching.new,
                NextjsMiddlewareBypass.new, JavaDeserializationOast.new,
-               GraphqlCsrf.new, JwtKeyConfusion.new, BackendRequestInjection.new] of Rule
+               GraphqlCsrf.new, JwtKeyConfusion.new, BackendRequestInjection.new,
+               CsrfTokenUnchecked.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of
