@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### New features
+
+- Probe flags one-time codes, reset tokens and passwords in responses, pages sent with a redirect, Firebase and Supabase data open to anyone, broad Azure SAS tokens, browser-side OAuth client secrets, echoed session cookies, client-supplied LLM system prompts and open MCP servers. It also recognizes database dumps, credential files, logs and 13 more takeover providers (#2464)
+
 ### Changes
 
 - Probe's passive rules report fewer false findings on static files, consent scripts, analytics ids and refused cookies, and find broken database constraints, exception messages and exposed IIS, Vite and Next.js pages. They use about 28% less memory (#2463)
