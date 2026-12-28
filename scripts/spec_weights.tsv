@@ -306,6 +306,7 @@ spec/tui/controllers/sequencer_controller_spec.cr	0	0	3
 spec/tui/controllers/workbench_controller_spec.cr	0	2	6
 spec/tui/controllers/ws_session_spec.cr	0	3	5
 spec/tui/cookie_controller_spec.cr	0	2	6
+spec/tui/custom_wallpaper_spec.cr	1	0	0
 spec/tui/decoder_library_spec.cr	0	0	2
 spec/tui/decoder_output_spec.cr	1	0	0
 spec/tui/decoder_sessions_spec.cr	1	0	0
@@ -441,6 +442,7 @@ spec/tui/ui_state_selection_spec.cr	1	0	0
 spec/tui/undo_history_spec.cr	1	0	0
 spec/tui/user_agents_overlay_spec.cr	1	0	0
 spec/tui/viewport_spec.cr	1	0	0
+spec/tui/wallpaper_browser_spec.cr	1	0	0
 spec/tui/wheel_at_spec.cr	0	0	2
 spec/tui/wide_label_geometry_spec.cr	1	0	0
 spec/tui/wrap_spec.cr	1	0	0

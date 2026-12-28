@@ -57,11 +57,11 @@ dense_ui_kind() {
   printf '%s' "$kind"
 }
 
-has_cli_specs() {
+needs_large_batch_gc() {
   local file
   for file in "${files[@]}"; do
     case $file in
-      spec/cli_spec.cr|spec/cli/*) return 0 ;;
+      spec/cli_spec.cr|spec/cli/*|spec/env_send_paths_spec.cr) return 0 ;;
     esac
   done
   return 1
@@ -96,17 +96,22 @@ compile_specs() (
           # Return free pages sooner as LLVM grows alongside the typed AST.
           export GC_UNMAP_THRESHOLD=${GC_UNMAP_THRESHOLD:-1}
           if (( count > 128 )); then
-            # The full CLI batch can reach 4.5 GiB during code generation.
-            if has_cli_specs; then
-              divisor=12
-              driver_flags=(--codegen-gc 48)
+            # The CLI and the send-path test that imports TUI probes
+            # both bring large builds close to 4.5 GiB.
+            if needs_large_batch_gc; then
+              divisor=16
+              driver_flags=(--codegen-gc 64)
             else
               divisor=10
               driver_flags=(--codegen-gc 32)
             fi
           elif (( count > 88 )); then
             case $(dense_ui_kind) in
-              views) driver_flags=(--codegen-gc 24) ;;
+              views)
+                # These groups take larger files from the runner batch.
+                divisor=16
+                driver_flags=(--codegen-gc 64)
+                ;;
               runner)
                 # The runner keeps more of the typed program alive beside LLVM.
                 divisor=18
@@ -118,8 +123,9 @@ compile_specs() (
                 ;;
             esac
           else
-            divisor=12
-            driver_flags=(--codegen-gc 46)
+            # The reserved controller batch also reaches most of the UI.
+            divisor=18
+            driver_flags=(--codegen-gc 80)
           fi
         fi
       elif (( count > 28 )); then
