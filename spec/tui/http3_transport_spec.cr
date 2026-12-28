@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -9,20 +6,9 @@ include Gori::Tui
 # labels that say so, the seeds that start there from an HTTP/3 capture, the saved session that
 # keeps it, and the refusals that say why not. `^V` keeps its h1 ⇄ h2 meaning throughout.
 
-private H3_CA_ROOT = File.tempname("gori-h3-tui-ca")
-Spec.after_suite { FileUtils.rm_rf(H3_CA_ROOT) }
-
 private def with_h3_session(&)
-  root = File.tempname("gori-h3-tui")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("h3")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(H3_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("h3") do |session|
     yield session, FakeHost.new(session, :repeater)
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

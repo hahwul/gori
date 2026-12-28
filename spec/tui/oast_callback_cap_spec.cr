@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -27,28 +24,15 @@ include Gori::Tui
 # halves: the buffer stops growing, the dedup state does not grow in its place, and the operator
 # can see it.
 
-# The CA is the one slow part of standing a Session up (a root keypair), and it is pure
-# infrastructure here — no example asserts anything about it — so it is built once.
-private CAP_CA_ROOT = File.tempname("gori-oast-cap-ca")
-Spec.after_suite { FileUtils.rm_rf(CAP_CA_ROOT) }
-
 # A real Session (the controller reads `session.store` on construction and on every fold) with
 # ONE persisted OAST session row, so the folded rows get a real session_id and a real label —
 # the same path a reopened project takes, no test-only seam.
 private def with_oast_controller(&)
-  root = File.tempname("gori-oast-cap")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("oastcap")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(CAP_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("oastcap") do |session|
     sid = session.store.insert_oast_session(nil, "interactsh", "https://oast.test",
       "c0rr3lat10n", "s3cret", nil, nil)
     host = FakeHost.new(session, :oast)
     yield OastController.new(host), host, session, sid
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

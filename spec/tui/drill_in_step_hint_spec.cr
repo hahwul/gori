@@ -1,8 +1,6 @@
-require "../spec_helper"
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "../support/fake_host"
 require "../support/history_search"
-require "file_utils"
 require "../../src/gori/tui/controllers/history_controller"
 require "../../src/gori/tui/controllers/issues_controller"
 require "../../src/gori/tui/controllers/probe_controller"
@@ -20,9 +18,6 @@ include Gori::Tui
 #     The crumb already dropped its `12/123` there and no rail was drawn — the status line
 #     was the one surface still claiming a key that did nothing.
 #   • the list holds exactly one row, which is the one already open.
-private STEP_HINT_CA = File.tempname("gori-step-hint-ca")
-Spec.after_suite { FileUtils.rm_rf(STEP_HINT_CA) }
-
 # History keeps the drill-in's OPEN state in the shell, so the controller has to be told.
 private class StepDetailHost < FakeHost
   def overlay : Symbol
@@ -31,16 +26,8 @@ private class StepDetailHost < FakeHost
 end
 
 private def with_step_session(name : String, &)
-  root = File.tempname("gori-step-hint")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp(name)
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(STEP_HINT_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session(name) do |session|
     yield session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

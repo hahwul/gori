@@ -145,7 +145,7 @@ spec/proxy/binding_extract_spec.cr	0	2	3
 spec/proxy/codec/gunzip_spec.cr	1	0	0
 spec/proxy/conn/client_conn_page_hook_spec.cr	0	0	2
 spec/proxy/dictionary_strip_spec.cr	0	0	2
-spec/proxy/h2/stream_gate/body_rule_spec.cr	0	96	14
+spec/proxy/h2/stream_gate/body_rule_spec.cr	0	15	14
 spec/proxy/h2/stream_gate_spec.cr	0	3	5
 spec/proxy/h2c_listener_spec.cr	0	0	2
 spec/proxy/intercept_client_gone_spec.cr	0	2	2

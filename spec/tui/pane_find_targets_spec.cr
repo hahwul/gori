@@ -1,6 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -14,21 +12,9 @@ include Gori::Tui
 # its own: a write to INPUT that skips `touch` leaves OUTPUT showing the chain's answer for the
 # text that was there BEFORE the replace, which reads as a real decode.
 
-private PANE_FIND_CA = File.tempname("gori-pane-find-ca")
-Spec.after_suite { FileUtils.rm_rf(PANE_FIND_CA) }
-
 private def with_pane_find_host(&)
-  root = File.tempname("gori-pane-find")
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("panefind")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(PANE_FIND_CA), Gori::Verbs.registry, project)
+  TuiContract.with_session("panefind") do |session|
     yield FakeHost.new(session, :jwt)
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

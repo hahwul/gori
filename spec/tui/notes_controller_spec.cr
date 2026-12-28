@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -24,26 +21,14 @@ private class NotesFakeHost < FakeHost
   end
 end
 
-# The CA is the slow part of standing a Session up and no example asserts anything about it.
-private NOTES_CA_ROOT = File.tempname("gori-notes-ca")
-Spec.after_suite { FileUtils.rm_rf(NOTES_CA_ROOT) }
-
 private def with_notes_controller(&)
-  root = File.tempname("gori-notes")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("notes")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(NOTES_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("notes") do |session|
     controller = NotesController.new(NotesFakeHost.new(session, :notes))
     # Two notes, so the sub-tab strip and the `/ filter` bar are both on the pane — the two
     # rows the link preview must not land on.
     3.times { controller.notes_new }
     controller.view.link_preview = "[repeater] XSS PoC (+2)"
     yield controller
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

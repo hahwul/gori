@@ -1,6 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -33,23 +31,10 @@ private class SpyProbeController < Gori::Tui::ProbeController
   end
 end
 
-# The CA is the one slow part of standing a Session up (a root keypair) and no example asserts
-# anything about it, so it is built once.
-private PROBE_DRAIN_CA_ROOT = File.tempname("gori-probe-drain-ca")
-Spec.after_suite { FileUtils.rm_rf(PROBE_DRAIN_CA_ROOT) }
-
 private def with_probe_controller(&)
-  root = File.tempname("gori-probe-drain")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("probedrain")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(PROBE_DRAIN_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("probedrain") do |session|
     host = FakeHost.new(session, :probe)
     yield SpyProbeController.new(host), host, session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

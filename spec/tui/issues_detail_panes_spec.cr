@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "file_utils"
-require "../support/memory_backend"
-require "../support/fake_host"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -21,23 +18,9 @@ include Gori::Tui
 # the TAB BAR — and the shell's `handle_detail_key` arm is gated on `@focus == :body`. One ⇥
 # and the detail was still fully drawn with every key dead, back keys included.
 
-private ISSUE_PANES_CA = File.tempname("gori-issue-panes-ca")
-Spec.after_suite { FileUtils.rm_rf(ISSUE_PANES_CA) }
-
 private def with_session(&)
-  root = File.tempname("gori-issue-panes")
-  Dir.mkdir_p(root)
-  begin
-    project = Gori::ProjectRegistry.new(root).temp("issuepanes")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(ISSUE_PANES_CA), Gori::Verbs.registry, project)
-    begin
-      yield FakeHost.new(session), session
-    ensure
-      session.close
-    end
-  ensure
-    FileUtils.rm_rf(root) if Dir.exists?(root)
+  TuiContract.with_session("issuepanes") do |session|
+    yield FakeHost.new(session), session
   end
 end
 

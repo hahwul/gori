@@ -1,6 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 # `space > m` (Mine parameters) and `space > s` (Send to Sequencer) in the Repeater tab hand
 # the editor's text to `build_seed_from_request`, whose first statement normalizes line
@@ -26,23 +24,10 @@ require "file_utils"
 # and `sequence_from_text` — so the examples pin the shipped path rather than a re-implemented
 # helper.
 
-# The CA root keypair is the slow part of standing a Session up; no example asserts anything
-# about it, so it is built once.
-private SEED_BYTES_CA_ROOT = File.tempname("gori-seedbytes-ca")
-Spec.after_suite { FileUtils.rm_rf(SEED_BYTES_CA_ROOT) }
-
 private def with_seed_bytes_controllers(&)
-  root = File.tempname("gori-seedbytes")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("seedbytes")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(SEED_BYTES_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("seedbytes") do |session|
     host = FakeHost.new(session, :repeater)
     yield Gori::Tui::MinerController.new(host), Gori::Tui::SequencerController.new(host), host
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

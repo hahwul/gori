@@ -1,8 +1,5 @@
-require "../spec_helper"
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
 
 include Gori::Tui
 
@@ -34,28 +31,15 @@ private def render_lens(mode : Symbol, *, insert : Bool = false,
   {view, b, rect}
 end
 
-# The CA is the one slow part of standing a Session up (a root keypair), and nothing here
-# asserts on it, so it is built once for the file.
-private JWT_CHIP_CA = File.tempname("gori-jwt-chip-ca")
-Spec.after_suite { FileUtils.rm_rf(JWT_CHIP_CA) }
-
 # A JWT controller rendered once into a 100x40 screen, so the chip's real screen position —
 # frame, sub-tab strip and all — is what the click is aimed at.
 private def with_jwt_controller(&)
-  root = File.tempname("gori-jwt-chip")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("jwtchip")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(JWT_CHIP_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("jwtchip") do |session|
     ctl = JwtController.new(FakeHost.new(session, :jwt))
     ctl.session_from_text(TOKEN) # a seeded sub-tab, so the panes hold text a gesture can reach
     yield ctl, ->(b : MemoryBackend) do
       ctl.render_body(Screen.new(b), Rect.new(0, 0, W, 40), :body)
     end
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

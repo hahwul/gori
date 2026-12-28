@@ -1,8 +1,5 @@
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
 
 include Gori::Tui
 
@@ -38,9 +35,6 @@ private class CountingHost < FakeHost
   end
 end
 
-private CTRL_GUARD_CA = File.tempname("gori-ctrl-guard-ca")
-Spec.after_suite { FileUtils.rm_rf(CTRL_GUARD_CA) }
-
 private def key(k : Termisu::Input::Key, mods : Termisu::Input::Modifier = :none,
                 char : Char? = nil) : Termisu::Event::Key
   Termisu::Event::Key.new(k, mods, char)
@@ -53,16 +47,8 @@ private def ctrl(k : Termisu::Input::Key) : Termisu::Event::Key
 end
 
 private def with_session(name : String, &)
-  root = File.tempname("gori-#{name}")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp(name)
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(CTRL_GUARD_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session(name) do |session|
     yield CountingHost.new(session)
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

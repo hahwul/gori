@@ -1,6 +1,4 @@
-require "../spec_helper"
-require "file_utils"
-require "../support/fake_host"
+require "../support/tui_contract"
 
 # `y` with NOTHING selected copies the WHOLE focused pane. That is the rule `Runner#read_copy`
 # states for every read pane in the tree ("selection if active, else the whole focused pane"),
@@ -20,18 +18,8 @@ require "../support/fake_host"
 # keeps a spec run from writing OSC 52 at the developer's terminal and taking their clipboard
 # with it.
 
-# The CA is the slow part of standing a Session up and nothing here asserts about it.
-private READ_COPY_CA = File.tempname("gori-read-copy-ca")
-Spec.after_suite { FileUtils.rm_rf(READ_COPY_CA) }
-
 private def with_session(&)
-  root = File.tempname("gori-read-copy")
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("readcopy")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(READ_COPY_CA), Gori::Verbs.registry, project)
+  TuiContract.with_session("readcopy") do |session|
     host = FakeHost.new(session)
     prev = Gori::Settings.clipboard_osc52?
     Gori::Settings.clipboard_osc52 = false
@@ -40,9 +28,6 @@ private def with_session(&)
     ensure
       Gori::Settings.clipboard_osc52 = prev
     end
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

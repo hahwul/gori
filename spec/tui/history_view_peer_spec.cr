@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 require "socket"
 require "../../src/gori/tui/controllers/history_controller"
 
@@ -27,22 +24,10 @@ end
 # cannot see it, since both `gori run views rm` and MCP `delete_view` clear the project's
 # `history_view` pointer on their way out, leaving no dangling key to notice.
 
-# The CA is the slow part of standing a Session up and no example asserts anything about it.
-private HISTORY_VIEW_CTRL_CA_ROOT = File.tempname("gori-history-view-ctrl-ca")
-Spec.after_suite { FileUtils.rm_rf(HISTORY_VIEW_CTRL_CA_ROOT) }
-
 private def with_history_controller(&)
-  root = File.tempname("gori-history-view-ctrl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("historyviewctrl")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(HISTORY_VIEW_CTRL_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("historyviewctrl") do |session|
     host = FakeHost.new(session, :history)
     yield Gori::Tui::HistoryController.new(host), host, session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

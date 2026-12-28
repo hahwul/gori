@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 require "socket"
 
 include Gori::Tui
@@ -14,20 +11,9 @@ include Gori::Tui
 private alias Frame2 = Gori::Proxy::H2::Frame
 private alias HPACK2 = Gori::Proxy::H2::HPACK
 
-private FL_CA_ROOT = File.tempname("gori-fl-ca")
-Spec.after_suite { FileUtils.rm_rf(FL_CA_ROOT) }
-
 private def with_fl_session(&)
-  root = File.tempname("gori-fl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("fl")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(FL_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("fl") do |session|
     yield session, FakeHost.new(session, :repeater)
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

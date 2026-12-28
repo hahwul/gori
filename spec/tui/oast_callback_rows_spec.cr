@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -9,9 +6,6 @@ include Gori::Tui
 # DB and are read for the one callback that is opened or filed. These examples pin what that
 # must not cost — the detail and the issue draft still say every byte, a callback the DB refused
 # is not lost, and one that two processes saw is shown once.
-
-private ROWS_CA_ROOT = File.tempname("gori-oast-rows-ca")
-Spec.after_suite { FileUtils.rm_rf(ROWS_CA_ROOT) }
 
 private ENTER = Termisu::Event::Key.new(Termisu::Input::Key::Enter)
 private ESC   = Termisu::Event::Key.new(Termisu::Input::Key::Escape)
@@ -28,19 +22,11 @@ class Gori::Tui::OastController
 end
 
 private def with_oast_controller(&)
-  root = File.tempname("gori-oast-rows")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("oastrows")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(ROWS_CA_ROOT), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("oastrows") do |session|
     sid = session.store.insert_oast_session(nil, "interactsh", "https://oast.test",
       "c0rr3lat10n", "s3cret", nil, nil)
     host = FakeHost.new(session, :oast)
     yield OastController.new(host), host, session.store, sid
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

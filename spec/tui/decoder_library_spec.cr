@@ -1,8 +1,5 @@
-require "../spec_helper"
-require "../support/fake_host"
+require "../support/tui_contract"
 require "file_utils"
-require "../support/memory_backend"
-require "../support/memory_backend"
 
 include Gori::Tui
 
@@ -12,21 +9,9 @@ include Gori::Tui
 # that used to be left behind by that: the other sub-tabs' cached results, and a saved name
 # that no spec could ever reach.
 
-private DECODER_LIB_CA = File.tempname("gori-decoder-lib-ca")
-Spec.after_suite { FileUtils.rm_rf(DECODER_LIB_CA) }
-
 private def with_decoder_host(&)
-  root = File.tempname("gori-decoder-lib")
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("decoderlib")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(DECODER_LIB_CA), Gori::Verbs.registry, project)
+  TuiContract.with_session("decoderlib") do |session|
     yield FakeHost.new(session, :jwt)
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

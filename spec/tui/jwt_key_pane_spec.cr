@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "../support/memory_backend"
-require "../support/fake_host"
-require "file_utils"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -47,20 +44,10 @@ private def render_decode_lens(token : String, input_jwe : Bool = false) : Memor
   b
 end
 
-private KEY_PANE_CA = File.tempname("gori-jwt-keypane-ca")
-
 private def with_jwt_key_controller(&)
-  root = File.tempname("gori-jwt-keypane")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("jwtkeypane")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(KEY_PANE_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("jwtkeypane") do |session|
     host = FakeHost.new(session)
     yield JwtController.new(host), host
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

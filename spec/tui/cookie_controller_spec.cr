@@ -1,8 +1,5 @@
-require "../spec_helper"
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
 
 include Gori::Tui
 
@@ -35,22 +32,10 @@ private H =  40
 private SECRET = "s3cr3t-key"
 private FLASK  = "eyJ1c2VyX2lkIjo0MiwiYWRtaW4iOnRydWUsIm5hbWUiOiJhbGljZSJ9.am71Yg.gd2MWkbBsGdhg4rScrYWBdGoj-Q"
 
-private COOKIE_CA = File.tempname("gori-cookie-ca")
-Spec.after_suite { FileUtils.rm_rf(COOKIE_CA) }
-
 private def with_cookie_controller(&)
-  root = File.tempname("gori-cookie")
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("cookie")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(COOKIE_CA), Gori::Verbs.registry, project)
+  TuiContract.with_session("cookie") do |session|
     host = FakeHost.new(session, :cookie)
     yield CookieController.new(host), host
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

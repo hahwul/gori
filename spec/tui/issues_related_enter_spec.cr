@@ -1,7 +1,5 @@
-require "../spec_helper"
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "file_utils"
-require "../support/fake_host"
 require "../support/overlay_harness"
 require "../../src/gori/tui/controllers/issues_controller"
 
@@ -29,20 +27,9 @@ private def method_body(name : String) : String
   runner_evidence_code[/(private )?def #{Regex.escape(name)}.*?\n  end/m].not_nil!
 end
 
-private ENTER_CA = File.tempname("gori-related-enter-ca")
-Spec.after_suite { FileUtils.rm_rf(ENTER_CA) }
-
 private def with_issues_tab(&)
-  root = File.tempname("gori-related-enter")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("relatedenter")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(ENTER_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("relatedenter") do |session|
     yield Gori::Tui::IssuesController.new(FakeHost.new(session)), session.store
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

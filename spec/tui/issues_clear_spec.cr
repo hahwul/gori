@@ -1,7 +1,5 @@
-require "../spec_helper"
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "file_utils"
-require "../support/fake_host"
 require "../../src/gori/tui/controllers/issues_controller"
 
 # `IssuesController#issues_clear` — the Issues tab's ⇧X, the fifth member of the clear-all
@@ -14,25 +12,12 @@ require "../../src/gori/tui/controllers/issues_controller"
 # specific to this tab — a filter narrowing the list to nothing does not turn the wipe into a
 # "nothing to clear", because the count is read from the STORE and never from the visible rows.
 
-# The CA is the slow part of standing a Session up and nothing here asserts about it.
-private ISSUES_CLEAR_CA = File.tempname("gori-issues-clear-ca")
-Spec.after_suite { FileUtils.rm_rf(ISSUES_CLEAR_CA) }
-
 private def with_issues_tab(&)
-  root = File.tempname("gori-issues-clear")
-  session = nil
-  begin
-    Dir.mkdir_p(root)
-    project = Gori::ProjectRegistry.new(root).temp("issuesclear")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(ISSUES_CLEAR_CA), Gori::Verbs.registry, project)
+  TuiContract.with_session("issuesclear") do |session|
     host = FakeHost.new(session)
     ctl = Gori::Tui::IssuesController.new(host)
     ctl.view.reload(session.store)
     yield ctl, host, session.store
-  ensure
-    session.try(&.close)
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

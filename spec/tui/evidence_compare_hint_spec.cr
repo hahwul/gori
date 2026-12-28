@@ -1,7 +1,5 @@
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "../spec_helper"
-require "../support/fake_host"
-require "file_utils"
 require "../../src/gori/tui/controllers/evidence_controller"
 
 include Gori::Tui
@@ -11,20 +9,9 @@ include Gori::Tui
 # `evidence_compare` orders the pair by `created_at` — the OLDER copy is always the Comparer's
 # left side — and the pin order does not choose that. `A=#7 · move to B · c compare` read as if
 # it did: pin the newer copy and the diff comes back mirrored from what the strip promised.
-private EVIDENCE_HINT_CA = File.tempname("gori-evidence-hint-ca")
-Spec.after_suite { FileUtils.rm_rf(EVIDENCE_HINT_CA) }
-
 private def with_evidence_hint_session(&)
-  root = File.tempname("gori-evidence-hint")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("evhint")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(EVIDENCE_HINT_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("evhint") do |session|
     yield session
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 

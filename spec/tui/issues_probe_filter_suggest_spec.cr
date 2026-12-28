@@ -1,7 +1,4 @@
-require "../spec_helper"
-require "file_utils"
-require "../support/memory_backend"
-require "../support/fake_host"
+require "../support/tui_contract"
 
 include Gori::Tui
 
@@ -302,21 +299,8 @@ private def stray_sizes(ctl) : Array(String)
 end
 
 private def with_qsession(&)
-  root = File.tempname("gori-qbounds")
-  Dir.mkdir_p(root)
-  ca = File.tempname("gori-qbounds-ca")
-  begin
-    project = Gori::ProjectRegistry.new(root).temp("qbounds")
-    session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-      Gori::Proxy::Tls::CertAuthority.load_or_create(ca), Gori::Verbs.registry, project)
-    begin
-      yield FakeHost.new(session), session
-    ensure
-      session.close
-    end
-  ensure
-    FileUtils.rm_rf(root)
-    FileUtils.rm_rf(ca)
+  TuiContract.with_session("qbounds") do |session|
+    yield FakeHost.new(session), session
   end
 end
 
@@ -477,38 +461,25 @@ end
 
 describe "`?` on a filter bar opens THIS backend's reference" do
   it "routes Issues and Probe to their own surfaces, not to QL's" do
-    root = File.tempname("gori-qhelp")
-    Dir.mkdir_p(root)
-    ca = File.tempname("gori-qhelp-ca")
-    begin
-      project = Gori::ProjectRegistry.new(root).temp("qhelp")
-      session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-        Gori::Proxy::Tls::CertAuthority.load_or_create(ca), Gori::Verbs.registry, project)
-      begin
-        qmark = Termisu::Event::Key.new(Termisu::Input::Key::LowerA, char: '?')
+    TuiContract.with_session("qhelp") do |session|
+      qmark = Termisu::Event::Key.new(Termisu::Input::Key::LowerA, char: '?')
 
-        ihost = FakeHost.new(session)
-        ictl = IssuesController.new(ihost)
-        ictl.view.reload(session.store)
-        ictl.view.start_query
-        ictl.handle_query_key(qmark).should be_true
-        ihost.help_query_surfaces.should eq([:issues])
-        # It is the `?` arm, not the printable arm: the key must not land in the bar.
-        ictl.view.query.should eq("")
+      ihost = FakeHost.new(session)
+      ictl = IssuesController.new(ihost)
+      ictl.view.reload(session.store)
+      ictl.view.start_query
+      ictl.handle_query_key(qmark).should be_true
+      ihost.help_query_surfaces.should eq([:issues])
+      # It is the `?` arm, not the printable arm: the key must not land in the bar.
+      ictl.view.query.should eq("")
 
-        phost = FakeHost.new(session)
-        pctl = ProbeController.new(phost)
-        pctl.view.reload(session.store)
-        pctl.view.start_query
-        pctl.handle_query_key(qmark).should be_true
-        phost.help_query_surfaces.should eq([:probe])
-        pctl.view.query.should eq("")
-      ensure
-        session.close
-      end
-    ensure
-      FileUtils.rm_rf(root)
-      FileUtils.rm_rf(ca)
+      phost = FakeHost.new(session)
+      pctl = ProbeController.new(phost)
+      pctl.view.reload(session.store)
+      pctl.view.start_query
+      pctl.handle_query_key(qmark).should be_true
+      phost.help_query_surfaces.should eq([:probe])
+      pctl.view.query.should eq("")
     end
   end
 end

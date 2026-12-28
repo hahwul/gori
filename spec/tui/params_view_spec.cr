@@ -1,8 +1,5 @@
+require "../support/tui_contract"
 require "../support/tui_probes"
-require "../spec_helper"
-require "../support/fake_host"
-require "../support/memory_backend"
-require "file_utils"
 
 include Gori::Tui
 
@@ -134,22 +131,11 @@ describe ParamsView do
   end
 end
 
-private PARAMS_CA = File.tempname("gori-params-ca")
-Spec.after_suite { FileUtils.rm_rf(PARAMS_CA) }
-
 private def with_params_controller(&)
-  root = File.tempname("gori-params-ctl")
-  Dir.mkdir_p(root)
-  project = Gori::ProjectRegistry.new(root).temp("params")
-  session = Gori::Session.open(Gori::Config.new(listen: "127.0.0.1", port: 0),
-    Gori::Proxy::Tls::CertAuthority.load_or_create(PARAMS_CA), Gori::Verbs.registry, project)
-  begin
+  TuiContract.with_session("params") do |session|
     host = FakeHost.new(session)
     sitemap = SitemapController.new(host)
     yield ParamsController.new(host, sitemap.view), sitemap, session, host
-  ensure
-    session.close
-    FileUtils.rm_rf(root) if Dir.exists?(root)
   end
 end
 
