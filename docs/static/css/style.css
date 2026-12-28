@@ -95,6 +95,7 @@
   --transition: 180ms cubic-bezier(0.16, 1, 0.3, 1);
   --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", "Apple SD Gothic Neo", "Helvetica Neue", Arial, sans-serif;
   --font-serif: "Charis SIL", Georgia, "Noto Sans KR", "Apple SD Gothic Neo", serif;
+  --font-pixel: "DotGothic16", var(--font-mono);
   --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
 }
 
@@ -522,9 +523,8 @@ img {
   color: var(--accent-strong);
 }
 
-/* Tools cluster: one drawn control (language pill) + quiet icon hits.
-   Search first (docs muscle memory), then locale, source, theme. */
 .header-right {
+  --tool-size: 2.25rem;
   display: flex;
   align-items: center;
   gap: 0.3rem;
@@ -537,7 +537,8 @@ img {
   display: inline-flex;
   align-items: center;
   gap: 0.1rem;
-  padding: 0.2rem;
+  height: var(--tool-size);
+  padding: 3px;
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
   background: rgb(var(--ink-rgb) / 0.045);
@@ -548,6 +549,7 @@ img {
   align-items: center;
   justify-content: center;
   min-width: 2.1rem;
+  height: 100%;
   padding: 0.26rem 0.5rem;
   border-radius: var(--radius-pill);
   color: var(--muted);
@@ -577,8 +579,8 @@ img {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
+  width: var(--tool-size, 2.25rem);
+  height: var(--tool-size, 2.25rem);
   padding: 0;
   border: 0;
   border-radius: var(--radius-pill);
@@ -592,23 +594,25 @@ img {
 /* Show the keyboard shortcut only where the header has room. */
 .search-trigger :is(span, kbd) { display: none; }
 @media (min-width: 1100px) {
+  .header-right { --tool-size: 2rem; }
   .search-trigger {
-    width: 202px;
+    width: auto;
+    min-width: 11.75rem;
+    white-space: nowrap;
     padding: 0 9px 0 12px;
-    margin-right: 12px;
-    gap: 9px;
-    border: 1px solid var(--line-strong);
-    border-radius: 8px;
-    background: var(--bg-panel);
+    margin-right: 6px;
+    gap: 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    background: rgb(var(--ink-rgb) / 0.045);
     font: 13px var(--font-sans);
   }
   .search-trigger :is(span, kbd) { display: inline; }
   .search-trigger kbd {
     margin-left: auto;
-    padding: 3px 5px;
-    border: 1px solid var(--line-strong);
-    border-radius: 4px;
-    font: 11px var(--font-mono);
+    min-height: 0;
+    padding: 2px 5px;
+    font: 11px/1.25 var(--font-mono);
   }
 }
 
@@ -2145,6 +2149,7 @@ html[lang="ko"] .search-result-snippet { word-break: keep-all; }
   }
 
   .header-right {
+    --tool-size: 2.1rem;
     gap: 0.15rem;
   }
 
@@ -2153,9 +2158,6 @@ html[lang="ko"] .search-result-snippet { word-break: keep-all; }
     padding: 0.26rem 0.38rem;
   }
 
-  .search-trigger,
-  .github-link,
-  .theme-toggle,
   .nav-compact-trigger {
     width: 2.1rem;
     height: 2.1rem;
@@ -2203,7 +2205,6 @@ body.is-home {
   --art-1: #3a3d58;
   --art-2: #c8a860;
   --art-3: #f6f5f1;
-  --font-pixel: "DotGothic16", var(--font-mono);
 }
 
 :root[data-theme="light"] body.is-home {

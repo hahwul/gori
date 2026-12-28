@@ -1,6 +1,6 @@
 +++
-title = "HTTP 프록시와 웹 보안 가이드"
-description = "gori의 탭 구성과 단축키, HTTP 인터셉트, Repeater, 퍼징, 스캔, MCP 연동을 다룹니다."
+title = "가이드"
+description = "터미널 화면과 단축키를 익히고 HTTP 요청을 가로채거나 Repeater와 Fuzzer를 사용하는 방법을 살펴봅니다."
 weight = 20
 +++
 

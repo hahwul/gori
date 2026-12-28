@@ -1,6 +1,6 @@
 +++
-title = "gori 설정과 루트 CA"
-description = "gori가 데이터를 저장하는 위치, 네트워크 설정 방법, 루트 CA를 다룹니다."
+title = "설정과 루트 CA"
+description = "프로젝트 파일 위치를 확인하고 네트워크와 루트 CA를 설정합니다."
 weight = 40
 +++
 

@@ -1,6 +1,6 @@
 +++
-title = "HTTP Proxy and Web Security Guides"
-description = "In-depth gori guides for HTTP interception, Repeater, fuzzing, scanning, and MCP workflows."
+title = "Guide"
+description = "Explore the terminal interface, intercept HTTP traffic, and work with tools like Repeater and Fuzzer."
 weight = 20
 +++
 

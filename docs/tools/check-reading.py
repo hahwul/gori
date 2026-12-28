@@ -7,6 +7,31 @@ from urllib.parse import urljoin
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_header(page, prefix):
+    page.goto(prefix + "getting-started/")
+    expect(page.locator("h1")).to_have_text("시작하기" if prefix == "/ko/" else "Getting Started")
+    controls = page.locator(".header-right > *")
+    expect(controls).to_have_count(4)
+    boxes = [control.bounding_box() for control in controls.all()]
+    assert len({(box["y"], box["height"]) for box in boxes}) == 1, boxes
+    trigger = page.locator(".search-trigger")
+    if page.viewport_size["width"] >= 1100:
+        assert boxes[0]["height"] == 32, boxes
+        expect(trigger.locator("span")).to_be_visible()
+        expect(trigger.locator("kbd")).to_be_visible()
+    else:
+        expect(trigger.locator("span")).to_be_hidden()
+        expect(trigger.locator("kbd")).to_be_hidden()
+    for label in trigger.locator(":is(span, kbd):visible").all():
+        assert label.evaluate("""el => {
+            const range = document.createRange()
+            range.selectNodeContents(el)
+            return range.getClientRects().length === 1
+        }""")
+    page.locator('.catalog-card[href$="/quick-start/"]').click()
+    expect(page.locator("h1")).to_have_text("빠른 시작" if prefix == "/ko/" else "Quick Start")
+
+
 def check_reading(page, prefix):
     page.goto(prefix + "guide/")
     paths = page.locator("#topics a")
@@ -18,7 +43,7 @@ def check_reading(page, prefix):
 
     page.goto(prefix + "guide/hotkeys/")
     expect(page.locator("article")).not_to_contain_text("**")
-    expect(page.locator("article strong code", has_text="settings:hotkeys").first).to_be_visible()
+    expect(page.locator("article strong code", has_text="Settings: Key Bindings").first).to_be_visible()
     chord = page.locator(".key-input", has_text="Ctrl + P").first
     expect(chord.locator("kbd")).to_have_text(["Ctrl", "P"])
     expect(page.locator("pre kbd")).to_have_count(0)
@@ -41,10 +66,6 @@ def check_reading(page, prefix):
 def check_search_and_contents(page, prefix):
     # Search within the open article. A fragment jump keeps the dialog's DOM.
     trigger = page.locator(".search-trigger")
-    if page.viewport_size["width"] >= 1200:
-        expect(trigger.locator("kbd")).to_be_visible()
-    else:
-        expect(trigger.locator("kbd")).to_be_hidden()
     trigger.focus()
     page.keyboard.press("Control+k")
     field = page.locator("#searchInput")
@@ -122,6 +143,7 @@ if __name__ == "__main__":
         for prefix in ("/", "/ko/"):
             for width in (1440, 390):
                 page.set_viewport_size({"width": width, "height": 844})
+                check_header(page, prefix)
                 check_reading(page, prefix)
                 check_search_and_contents(page, prefix)
                 check_viewer(page, prefix)

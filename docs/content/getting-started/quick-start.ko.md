@@ -1,6 +1,6 @@
 +++
-title = "gori 빠른 시작"
-description = "직접 따라 하는 튜토리얼입니다. CA를 신뢰하고, 실제 요청을 캡처해 살펴본 뒤 Repeater에서 재전송합니다."
+title = "빠른 시작"
+description = "HTTPS 요청을 캡처하고 내용을 확인한 뒤 Repeater에서 다시 보냅니다."
 weight = 20
 +++
 

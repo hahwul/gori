@@ -144,13 +144,11 @@ book_parts = "총 4부"
 book_chapters = "14장"
 book_workflows = "캡처부터 보고서까지"
 book_return = "전체 목차로 돌아가기"
-catalog = "워크벤치 둘러보기"
 browse_reference = "레퍼런스 살펴보기"
 learn_by_doing = "직접 따라 하며 배우기"
 read_playbooks = "플레이북 읽기"
 path = "현재 위치"
 page_nav = "이어서 읽기"
-reference_kicker = "명령어 / 설정 / 쿼리"
 
 [playground]
 preview_failed = "미리보기를 불러오지 못했습니다. 테마는 계속 편집하고 다운로드할 수 있습니다."

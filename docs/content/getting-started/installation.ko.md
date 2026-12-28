@@ -1,7 +1,10 @@
 +++
-title = "gori 설치"
+title = "설치"
 description = "curl, DEB, RPM, Chocolatey, Homebrew, AUR, Snap, Nix, Docker, 사전 빌드 바이너리(Linux, macOS, Windows), 또는 소스에서 gori를 설치합니다."
 weight = 10
+
+[extra]
+card_description = "패키지 관리자나 바이너리로 설치하거나 소스에서 직접 빌드합니다."
 +++
 
 gori는 [Crystal](https://crystal-lang.org/)로 작성되었습니다. 아래에서 사전 빌드된 채널을 고르거나, 플랫폼에 맞는 것이 없으면 [소스에서 빌드](#build-from-source)하세요. `gori`가 `PATH`에 올라가면 [설치 확인](#verify-the-installation)으로 넘어가세요.

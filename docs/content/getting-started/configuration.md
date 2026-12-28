@@ -1,6 +1,6 @@
 +++
-title = "Configure gori and Its Root CA"
-description = "Where gori stores data, how to configure the network, and the root CA."
+title = "Configuration and Root CA"
+description = "Find your project files, configure the network, and manage the root CA."
 weight = 40
 +++
 

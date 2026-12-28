@@ -1,6 +1,6 @@
 +++
-title = "gori MCP와 AI 에이전트 설정"
-description = "MCP로 AI 에이전트를 gori에 연결합니다. 클라이언트에 서버를 설치하고, 프로젝트를 고정하고, 첫 요청을 보냅니다."
+title = "AI 에이전트 설정"
+description = "MCP로 AI 에이전트를 프로젝트에 연결하고 첫 요청을 보냅니다."
 weight = 30
 +++
 

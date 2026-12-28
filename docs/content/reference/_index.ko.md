@@ -1,5 +1,5 @@
 +++
-title = "CLI, 설정, 쿼리 레퍼런스"
+title = "레퍼런스"
 description = "CLI 명령, 설정 키, 쿼리 문법, Probe 규칙을 한곳에서 찾아볼 수 있습니다."
 weight = 30
 +++
