@@ -48,6 +48,16 @@ dense_ui_kind() {
   printf '%s' "$kind"
 }
 
+has_cli_specs() {
+  local file
+  for file in "${files[@]}"; do
+    case $file in
+      spec/cli_spec.cr|spec/cli/*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 # Keep the compiler flags and GC policy identical on cache misses and CI.
 # Set GC and allocator options only on the compiler process.
 compile_specs() (
@@ -77,8 +87,14 @@ compile_specs() (
           # Return free pages sooner as LLVM grows alongside the typed AST.
           export GC_UNMAP_THRESHOLD=${GC_UNMAP_THRESHOLD:-1}
           if (( count > 128 )); then
-            divisor=10
-            driver_flags=(--codegen-gc 32)
+            # The full CLI batch can reach 4.5 GiB during code generation.
+            if has_cli_specs; then
+              divisor=12
+              driver_flags=(--codegen-gc 48)
+            else
+              divisor=10
+              driver_flags=(--codegen-gc 32)
+            fi
           elif (( count > 88 )); then
             case $(dense_ui_kind) in
               views) driver_flags=(--codegen-gc 24) ;;

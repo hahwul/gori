@@ -146,7 +146,8 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 89–108, TUI only, excluding runner and controller specs | 8 | 24 |
 | 89–108, TUI only, including runner specs but no controller specs | 18 | 96 |
 | Other batches of 89–128 | 22 | 64 |
-| 129 or more | 10 | 32 |
+| 129 or more, including `spec/cli_spec.cr` or files under `spec/cli/` | 12 | 48 |
+| Other batches of 129 or more | 10 | 32 |
 
 The TUI runner exercises multiple views and controllers in one build.
 For `spec/tui/runner_spec.cr` and files under `spec/tui/runner/`, the

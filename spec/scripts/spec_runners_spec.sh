@@ -717,6 +717,28 @@ driver 108 22 64 unmap=1
 EXPECTED
 )
 
+# Large CLI batches use the same budget on a direct build and a cache miss.
+(
+  : > steps
+  cli=("${many[@]:0:128}" spec/cli/run_spec.cr)
+  scripts/run_specs.sh batch "${cli[@]}"
+  GORI_SPEC_COMPILER_KEY=bin/spec-compiler/fixture python3 scripts/spec_cache.py "${cli[@]}"
+  compile_fixture spec/cli_spec.cr "${many[@]:0:128}"
+  compile_fixture spec/cli/run_spec.cr "${many[@]:0:127}"
+  compile_fixture spec/client_spec.cr "${many[@]:0:128}"
+  GC_FREE_SPACE_DIVISOR=13 compile_fixture "${cli[@]}"
+  diff -u - steps <<'EXPECTED'
+driver 129 12 48 unmap=1
+run
+driver 129 12 48 unmap=1
+run
+driver 129 12 48 unmap=1
+driver 128 22 64 unmap=1
+driver 129 10 32 unmap=1
+driver 129 13 unchanged
+EXPECTED
+)
+
 # A Windows shard must compile only what its per-file driver receives.
 cat > bin/crystal <<'EOF_BUILD'
 #!/usr/bin/env bash
