@@ -1,5 +1,6 @@
 require "uri"
 require "./types"
+require "./evidence"
 require "./insertion_points"
 require "../../ascii_bytes"
 require "../../miner/types"
@@ -33,11 +34,14 @@ module Gori
       #
       # Engines covered: `{{}}` Jinja2, Twig, Tornado, Pebble, Nunjucks; `${}` FreeMarker, JSP EL;
       # `#{}` Pug, Spring EL templates; `<%= %>` ERB, EJS; `@()` Razor; Django and Go templates by
-      # their error, where the page prints it. Known misses:
-      # Mako evaluates `${}` but rejects the whole template at the `<%=` python block, so it never
-      # renders; Thymeleaf evaluates only inside `[[…]]` or an attribute; Handlebars has no inline
-      # arithmetic; Smarty, Velocity and Liquid spell arithmetic in forms
-      # this polyglot does not carry. Each would need its own expression.
+      # their error, where the page prints it.
+      #
+      # An engine may evaluate one of the five and reject the whole template at another, as Mako does
+      # at `<%=`, which it takes for a python block. All the page shows of that is a 500. So a group
+      # answered with one is asked again with `${E}` alone, which Smarty reads too, as `{E}` behind a
+      # dollar sign.
+      # Known misses: Thymeleaf evaluates only inside `[[…]]` or an attribute, Handlebars has no
+      # inline arithmetic, and Velocity and Liquid spell it in forms of their own.
       #
       # Gated to body-comparable methods (GET by default, HEAD out; Options#allow_unsafe widens), since
       # the confirmation reads response bodies. Insertion points come from the shared
@@ -50,27 +54,54 @@ module Gori
         EXPR_B    = "7*8"
         PRODUCT_B = "56"
 
+        # A plan holds one request per group of parameters in each round: the polyglot for either product,
+        # then the expression that stands alone for either.
+        ROUNDS = 4
+
         def info : RuleInfo
           RuleInfo.new("ssti", "Server-side template injection",
             "Injects a template arithmetic polyglot (Jinja2, Twig, FreeMarker, ERB, Razor and others) and flags a parameter whose value is evaluated.",
             Category::ACTIVE)
         end
 
+        # As many as `ReflectedParam` for product 49, and again for product 56 where 49 came back.
         def requests_per_flow : Range(Int32, Int32)
-          1..(2 * MAX_GROUPS) # as many as `ReflectedParam` for product 49, and again for product 56 where 49 came back
+          1..(2 * MAX_GROUPS)
         end
 
-        # No parameter evaluated the first product, so the second has nothing to confirm. The first
-        # half of a plan asks for the first product, one request per group of parameters.
+        # No parameter evaluated the first product, so the second has nothing to confirm, and no group
+        # made the server fail, so there is nothing to ask in another way.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          groups = (plan.followups.size + 1) // 2
-          results.size == groups && results.none? { |r| parsed_first?(plan, r) }
+          groups = group_count(plan)
+          results.size == groups && results.none? { |r| parsed_first?(plan, r) || server_error?(r) }
         end
 
-        # Nor has the second product anything to confirm in a group that did not show the first.
+        # Nor has the second product anything to confirm in a group that did not show the first. The
+        # expression alone is for a group that made the server fail, as long as no parameter was found.
         def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
-          group = results.size - (plan.followups.size + 1) // 2
-          group >= 0 && !parsed_first?(plan, results[group])
+          groups = group_count(plan)
+          round, group = results.size.divmod(groups)
+          return false if round == 0
+          return !parsed_first?(plan, results[results.size - groups]) if round.odd?
+          !failed(plan, results, detail).includes?(group) || results.any? { |result| parsed_first?(plan, result) }
+        end
+
+        private def group_count(plan : Plan) : Int32
+          (plan.followups.size + 1) // ROUNDS
+        end
+
+        # The groups whose polyglot made the server fail. One that was split up for that (`marked`)
+        # leaves it to those of its parts that failed as well. A part of its own parameters, that is: one
+        # that takes numbers only waits for this group too, and says nothing about the rest of it.
+        private def failed(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Int32)
+          failed = (0...group_count(plan)).select { |i| server_error?(results[i]) && probe_status(results[i]) != detail.row.status }
+          failed.reject do |group|
+            failed.any? { |part| part > 0 && plan.standby[part - 1]? == group && (names_in(plan, part) - names_in(plan, group)).empty? }
+          end
+        end
+
+        private def server_error?(result : Repeater::Result) : Bool
+          Evidence.answered?(result) && probe_status(result) >= 500
         end
 
         # Whether an engine evaluated the first expression, or refused it.
@@ -93,28 +124,33 @@ module Gori
           groups = batch_groups(s, detail, opts) || return nil
 
           batch = marked(groups, payload: 130, respelled: true)
-          requests = {EXPR_A, EXPR_B}.to_a.flat_map do |expr|
+          requests = [polyglot(EXPR_A), polyglot(EXPR_B), alone(EXPR_A), alone(EXPR_B)].flat_map do |payload|
             batch.groups.map_with_index do |slots, i|
-              InsertionPoints.build(detail, slots.map { |(slot, canary)| {slot, in_place(slot, polyglot(canary, expr), again: i >= batch.spares)} })
+              InsertionPoints.build(detail, slots.map do |(slot, canary)|
+                {slot, in_place(slot, "#{canary}#{payload}#{closing(canary)}", again: i >= batch.spares)}
+              end)
             end
           end
           key = InsertionPoints.dedup_key("ssti", detail, s.method, s.path, groups.flatten)
-          Plan.new(requests[0], batch.params, key, requests[1..], standby: batch.standby(rounds: 2))
+          Plan.new(requests[0], batch.params, key, requests[1..], standby: batch.standby(rounds: ROUNDS))
         end
 
-        # Flag a parameter with a canary region that evaluated BOTH products (49 in A, 56 in B).
+        # Flag a parameter with a canary region that evaluated BOTH products (49 in A, 56 in B) of one
+        # expression.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          groups = (plan.followups.size + 1) // 2
+          groups = group_count(plan)
           return [] of Detection if groups == 0 || results.size <= groups
           if refusal = refusal(plan, results, detail)
             return [refusal]
           end
-          a_bodies = answers(results.first(groups))
-          b_bodies = answers(results[groups..])
+          answers = answers(results).in_slices_of(groups)
           # Any copy of the value counts: a page may print it raw in an attribute and render it elsewhere.
           hits = plan.params.compact_map do |p|
-            leg = a_bodies.index { |body| evaluated?(p.canary, body, PRODUCT_A) } || next
-            {p.name, leg} if b_bodies.any? { |body| evaluated?(p.canary, body, PRODUCT_B) }
+            leg = answers.each_slice(2).with_index.compact_map do |(first, second), pair|
+              at = first.index { |body| evaluated?(p.canary, body, PRODUCT_A) }
+              2 * pair * groups + at if at && second.try(&.any? { |body| evaluated?(p.canary, body, PRODUCT_B) })
+            end.first?
+            {p.name, leg} if leg
           end
           return [] of Detection if hits.empty?
           [Detection.new("ssti", Category::ACTIVE, detail.row.host, detail.row.url,
@@ -134,7 +170,7 @@ module Gori
         # The finding for an engine that refused both expressions of a group, of several the group with
         # the fewest parameters, since the message does not say which of them it read.
         private def refusal(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Detection?
-          groups = (plan.followups.size + 1) // 2
+          groups = group_count(plan)
           refused = (0...groups).select { |i| refused?(results[i]?, EXPR_A) && refused?(results[groups + i]?, EXPR_B) }
           return nil if refused.empty?
           head = detail.response_head
@@ -194,12 +230,15 @@ module Gori
           "gq" + canary[2..].tr("0123456789abcdef", "fedcba9876543210")
         end
 
-        # The template polyglot `<open>{{E}}${E}#{E}<%= E %>@(E)<close>` for expression E, built
-        # by concatenation so Crystal never interprets the `#{` as its own interpolation. `@(E)`
-        # follows `%>` rather than the alphanumeric canary, so no letter or digit precedes its `@`.
-        private def polyglot(canary : String, expr : String) : String
-          canary + "{{" + expr + "}}" + "${" + expr + "}" + "\#{" + expr + "}" + "<%= " + expr + " %>" +
-            "@(" + expr + ")" + closing(canary)
+        # `{{E}}${E}#{E}<%= E %>@(E)` for expression E, built by concatenation so Crystal never
+        # interprets the `#{` as its own interpolation. `@(E)` follows `%>` rather than the
+        # alphanumeric canary, so no letter or digit precedes its `@`.
+        private def polyglot(expr : String) : String
+          "{{" + expr + "}}" + "${" + expr + "}" + "\#{" + expr + "}" + "<%= " + expr + " %>" + "@(" + expr + ")"
+        end
+
+        private def alone(expr : String) : String
+          "${" + expr + "}"
         end
       end
     end

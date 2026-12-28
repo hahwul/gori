@@ -78,14 +78,17 @@ module Gori
           X-Appengine-User-Ip
         ]
 
+        # RFC 7239's own header, which names what the value is (`Forwarded: for=127.0.0.1`).
+        FORWARDED = "Forwarded"
+
         # The aggressive superset (base + extra), in a stable order for deterministic probes.
         BYPASS_HEADERS_AGGRESSIVE = BYPASS_HEADERS + BYPASS_HEADERS_EXTRA
 
         # Downcased names, for dropping any the browser already sent (so we insert exactly one of
         # each and the forged value can't be diluted by a second header line). One set per header
         # list; the rebuild drops EXACTLY the set it is about to insert (never a header it won't).
-        BYPASS_HEADER_SET            = BYPASS_HEADERS.map(&.downcase).to_set
-        BYPASS_HEADER_SET_AGGRESSIVE = BYPASS_HEADERS_AGGRESSIVE.map(&.downcase).to_set
+        BYPASS_HEADER_SET            = [*BYPASS_HEADERS, FORWARDED].map(&.downcase).to_set
+        BYPASS_HEADER_SET_AGGRESSIVE = [*BYPASS_HEADERS_AGGRESSIVE, FORWARDED].map(&.downcase).to_set
 
         # The dedup key WITHOUT rebuilding the probe — same gates as `plan` (eligible method,
         # response was 401/403), same key. nil exactly when `plan` returns nil. Both gates read
@@ -227,7 +230,7 @@ module Gori
         def self.bypass_edit(aggressive : Bool, insert : Bool, value : String = BYPASS_VALUE) : {Set(String), Array(String)}
           headers = aggressive ? BYPASS_HEADERS_AGGRESSIVE : BYPASS_HEADERS
           drop_set = aggressive ? BYPASS_HEADER_SET_AGGRESSIVE : BYPASS_HEADER_SET
-          {drop_set, insert ? headers.map { |name| "#{name}: #{value}" } : [] of String}
+          {drop_set, insert ? headers.map { |name| "#{name}: #{value}" } << "#{FORWARDED}: for=#{value}" : [] of String}
         end
       end
     end

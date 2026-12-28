@@ -665,12 +665,13 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # baselines + 2 families × 2 delays × 2 params) — see Probe::DEFAULT_DISABLED_RULES.
       # `sqli_error_based` asks a parameter whose probe crashed the handler for the parity of its quotes,
       # and ssti and cmd_injection ask about fewer parameters when the server refused them all.
-      # Five default rules reach past 8 only when a probe already looks like a hit: backslash_powered,
+      # Six default rules reach past 8 only when a probe already looks like a hit: backslash_powered,
       # sqli_boolean_based and nosql_operator_injection ask their pairs twice more after three
       # controls (the time-based rules repeat theirs),
-      # path_normalization_bypass and forbidden_method_bypass add their controls and two repeats.
-      cap = {"request_smuggling" => 21, "backslash_powered" => 23, "sqli_boolean_based" => 62,
-             "nosql_operator_injection" => 23, "path_normalization_bypass" => 25, "forbidden_method_bypass" => 14,
+      # path_normalization_bypass and forbidden_method_bypass add their controls and two repeats, and
+      # lfi_param_traversal asks what confines the value.
+      cap = {"request_smuggling" => 21, "backslash_powered" => 23, "sqli_boolean_based" => 72,
+             "nosql_operator_injection" => 23, "lfi_param_traversal" => 11, "path_normalization_bypass" => 25, "forbidden_method_bypass" => 14,
              "sqli_error_based" => 20, "ssti" => 12, "cmd_injection" => 12, "sqli_time_based" => 18, "cmd_injection_time_based" => 10,
              # Three requests a parameter, eleven for one that looks like a hit; the key and two forged tokens.
              "backend_request_injection" => 43, "jwt_key_confusion" => 11,
@@ -685,7 +686,7 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["backslash_powered"].should eq(2..23)
     # TimeBlindSqli (off-by-default): TWO baselines + 2 delays × 2 families × 2 params, and those
     # again to confirm → 6..18.
-    by_id["sqli_boolean_based"].should eq(2..62)
+    by_id["sqli_boolean_based"].should eq(2..72)
     by_id["nosql_operator_injection"].should eq(2..23)
     by_id["sqli_time_based"].should eq(4..18)
     # The bypass family each carry a control leg, so none of them is a single request:
@@ -699,7 +700,7 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["jwt_key_confusion"].should eq(1..11)
     by_id["graphql_csrf"].should eq(1..5)
     by_id["backend_request_injection"].should eq(2..43)
-    by_id["lfi_param_traversal"].should eq(2..7)
+    by_id["lfi_param_traversal"].should eq(2..11)
     by_id["ssti"].should eq(1..12)
     by_id["cmd_injection"].should eq(1..12)
     by_id["path_normalization_bypass"].should eq(5..25)
@@ -735,8 +736,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
       est.map(&.info.id).sort!.should eq(["api_docs_active", "backend_request_injection", "backslash_powered", "cmd_injection", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (7) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤23) + crlf_injection (7) + ssti (12) + sqli_error_based (≤20) + sqli_boolean_based (≤62) + insecure_http_methods (2) + nosql_operator_injection (≤23) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (12) + backend_request_injection (≤43) = 236
-      est.sum(&.requests.end).should eq(236)
+      # reflected_param (7) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤23) + crlf_injection (7) + ssti (12) + sqli_error_based (≤20) + sqli_boolean_based (≤72) + insecure_http_methods (2) + nosql_operator_injection (≤23) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (12) + backend_request_injection (≤43) = 246
+      est.sum(&.requests.end).should eq(246)
     end
   end
 
@@ -911,6 +912,7 @@ describe "Gori::Probe::Active early stops" do
           target: target, status: status, body: "x")
         n = -1
         origin = ProbeSimOrigin.new(->(_req : String) { answers[{n += 1, answers.size - 1}.min] })
+        Gori::Probe::Active::UrlRewriteBypass::ROOTS.clear
         probe_run_only(id, flow, origin)
         origin.wire.size.should eq(sent)
       end

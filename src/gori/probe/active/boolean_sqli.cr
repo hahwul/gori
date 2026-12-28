@@ -97,6 +97,10 @@ module Gori
             change(2 * round + 1, 2 * round + 2, broken.presence)
           end
 
+          def quoted? : Bool
+            suffix.includes?("%27") || suffix.includes?("%22")
+          end
+
           private def change(a : Int32, b : Int32, instead : String? = nil) : InsertionPoints::Change
             wire = {prefix, suffix}.map { |part| part.empty? ? part : (instead || part).sub("{a}", a).sub("{b}", b) }
             InsertionPoints::Change.new(prefix: wire[0], suffix: wire[1])
@@ -104,13 +108,14 @@ module Gori
         end
 
         # The spellings a page prints one payload byte in.
-        private QUOTE = %q((?:\\?'|&#0?39;|&#x27;|&apos;|%27|\\u0027))
-        private GAP   = %q((?: |\+|%20|&nbsp;))
-        private EQUAL = %q((?:=|%3D|&#0?61;|&#x3D;|\\u003d))
-        private OPEN  = "(?:\\(|%28|&#0?40;|&#x28;)"
-        private CLOSE = "(?:\\)|%29|&#0?41;|&#x29;)"
-        private SLASH = %q((?:\\?/|%2F|&#0?47;|&#x2F;))
-        private STAR  = %q((?:\*|%2A|&#0?42;|&#x2A;))
+        private QUOTE  = %q((?:\\?'|&#0?39;|&#x27;|&apos;|%27|\\u0027))
+        private DOUBLE = %q((?:\\?"|&#0?34;|&#x22;|&quot;|%22|\\u0022))
+        private GAP    = %q((?: |\+|%20|&nbsp;))
+        private EQUAL  = %q((?:=|%3D|&#0?61;|&#x3D;|\\u003d))
+        private OPEN   = "(?:\\(|%28|&#0?40;|&#x28;)"
+        private CLOSE  = "(?:\\)|%29|&#0?41;|&#x29;)"
+        private SLASH  = %q((?:\\?/|%2F|&#0?47;|&#x2F;))
+        private STAR   = %q((?:\*|%2A|&#0?42;|&#x2A;))
 
         # Single-quote STRING context: `' AND '1'='1` / `' AND '1'='2`. Asked of every parameter,
         # because quoted-string parameters (search, name/username lookups, filters) are the blind-
@@ -127,6 +132,13 @@ module Gori
         # any other text.
         LIKE_CTX = Breakout.new("like", "", "%25%27%20and%20%27{a}%25%27%3D%27{b}",
           Utf8.tolerant(/(?:%25|%)#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[135](?:%25|%)#{QUOTE}#{EQUAL}#{QUOTE}[1-6]/i))
+
+        # Double-quote STRING context: `" AND "1"="1` / `" AND "1"="2`, for the PHP that writes
+        # `"… WHERE name = \"$name\""`. MySQL reads those as strings, and the single quotes of the pairs
+        # above are then a part of the value. Few queries are written so, so it goes last, and only where
+        # the quotes and the string pair leave it open (`barred?`).
+        DOUBLE_CTX = Breakout.new("double quote", "", "%22%20and%20%22{a}%22%3D%22{b}",
+          Utf8.tolerant(/#{DOUBLE}#{GAP}AND#{GAP}#{DOUBLE}[135]#{DOUBLE}#{EQUAL}#{DOUBLE}[1-6]/i))
 
         # NUMERIC context: ` AND 1=1` / ` AND 1=2`, for `id=42`-style parameters where the string
         # breakout above cannot land. By default only a value that is a number gets this second
@@ -172,8 +184,8 @@ module Gori
             Category::ACTIVE)
         end
 
-        # One request for the captured page and one per parameter that reaches no query, two for a
-        # number and for text, or three for a column; `PairedRule` has what a candidate adds. AGGRESSIVE
+        # One request for the captured page and two per parameter that reaches no query (its quotes and
+        # a false leg), one more for a number or two for a column; `PairedRule` has what a candidate adds. AGGRESSIVE
         # sends more (every breakout, ≤10 params) but the sub-tab annotation reports the default
         # posture, like the sibling rules.
         def requests_per_flow : Range(Int32, Int32)
@@ -207,8 +219,9 @@ module Gori
         end
 
         # One gate per parameter, the quotes of `error_based_sqli`: behind them no query parses. They
-        # speak for the LIKE pair of a parameter that is no search field, which few need, and for the
-        # comment behind a number, since every list has one and few concatenate it. The other
+        # speak for the LIKE pair of a parameter that is no search field, for the double quotes, which
+        # few need, and for the comment behind a number, since every list has one and few concatenate it.
+        # The other
         # pairs are asked in any case, since a handler that catches the error may answer with the very
         # page that was captured (`{"available":false}`), or takes the quotes out.
         private def gates(plan : Plan) : Int32
@@ -218,17 +231,34 @@ module Gori
         private def gate(plan : Plan, index : Int32) : Int32?
           owner, breakout = asked(plan)[index]? || return nil
           param = plan.params[owner]
+          return owner if breakout.label == DOUBLE_CTX.label
           owner if (!breakout.broken.empty? && numeric?(param.canary)) || (breakout.label == LIKE_CTX.label && !search?(param.name))
         end
 
-        # Nor is the LIKE pair asked of a validator, which refuses the string pair's false leg as it
-        # did the quotes. In a LIKE that leg is a query that parses.
+        # Every parameter's quotes say whether its value is looked up.
+        private def teller(plan : Plan, index : Int32) : Int32?
+          asked(plan)[index]?.try(&.[0])
+        end
+
+        # Neither the LIKE pair nor the double quotes are asked of a validator, which refuses the string
+        # pair as it did the quotes. In a LIKE, or behind a double quote, that pair is a query that parses.
+        # A number in double quotes is still compared as one (`"7' and '1'='2"` is 7), so there either leg
+        # of the string pair finds what was captured.
         private def barred?(plan : Plan, results : Array(Repeater::Result), index : Int32) : Bool
           return true if super
           owner = gate(plan, index) || return false
-          return false unless asked(plan)[index][1].label == LIKE_CTX.label
+          label = asked(plan)[index][1].label
+          return false unless label.in?(LIKE_CTX.label, DOUBLE_CTX.label)
           string = asked(plan).index { |(param, _)| param == owner } || return false
-          quotes, leg = results[1 + owner]?, results[unlike_leg(plan, string)]?
+          return true if label == DOUBLE_CTX.label && numeric?(plan.params[owner].canary) && !even?(plan, results, string)
+          validator?(plan, results[1 + owner]?, results[first_leg(plan, results, string)]?)
+        end
+
+        private def quoted?(plan : Plan, index : Int32) : Bool
+          asked(plan)[index][1].quoted?
+        end
+
+        private def validator?(plan : Plan, quotes : Repeater::Result?, leg : Repeater::Result?) : Bool
           return false unless quotes && leg && Evidence.complete?(quotes) && Evidence.complete?(leg)
           probe_status(quotes).in?(400, 422) && !Differential::Baseline.moved?(page(plan, quotes), page(plan, leg))
         end
@@ -257,12 +287,18 @@ module Gori
         # The param, by index, and the breakout of each pair of the plan. A default plan has fewer pairs
         # than an AGGRESSIVE one, whatever its parameters are.
         private def asked(plan : Plan) : Array({Int32, Breakout})
-          login = login?(plan.params.map(&.name))
-          default, every = {false, true}.map do |aggressive|
-            plan.params.each_with_index.flat_map { |(p, i)| contexts(p.name, p.canary, aggressive, login).map { |b| {i, b} } }.to_a
+          pairs = pair_count(plan)
+          ASKED.fetch({plan.params, pairs}) do
+            login = login?(plan.params.map(&.name))
+            default, every = {false, true}.map do |aggressive|
+              plan.params.each_with_index.flat_map { |(p, i)| contexts(p.name, p.canary, aggressive, login).map { |b| {i, b} } }.to_a
+            end
+            pairs == default.size ? default : every
           end
-          pair_count(plan) == default.size ? default : every
         end
+
+        # Asked for several times a request. As many plans are under way as hosts are scanned at once.
+        private ASKED = Recent({Array(Param), Int32?}, Array({Int32, Breakout})).new(8)
 
         # Every breakout's echo is taken out, not only the pair's own: the longer ones hold none of
         # the others, so this cannot touch the page.
@@ -277,13 +313,13 @@ module Gori
         end
 
         # What AGGRESSIVE asks of every parameter, and those that need a value of their kind (`fitted`).
-        GENERAL   = [STRING_CTX, NUMERIC_CTX, LIKE_CTX]
+        GENERAL   = [STRING_CTX, NUMERIC_CTX, LIKE_CTX, DOUBLE_CTX]
         FITTED    = {"sort" => ORDER_CTX, "dir" => DIRECTION_CTX, "list" => LIST_CTX, "comment" => COMMENT_CTX, "before" => COMMENT_BEFORE_CTX}
         BREAKOUTS = GENERAL + FITTED.values
 
         # What every `echo` holds. PCRE looks for its first letters far faster than for the many
         # spellings of a quote that the patterns themselves start with.
-        ECHO = Utf8.tolerant(/AND#{GAP}(?:#{QUOTE}|#{OPEN})?[135](?:%25|%)?#{QUOTE}?#{EQUAL}|#{STAR}#{SLASH}|CASE#{GAP}WHEN#{GAP}[135]/i)
+        ECHO = Utf8.tolerant(/AND#{GAP}(?:#{QUOTE}|#{DOUBLE}|#{OPEN})?[135](?:%25|%)?(?:#{QUOTE}|#{DOUBLE})?#{EQUAL}|#{STAR}#{SLASH}|CASE#{GAP}WHEN#{GAP}[135]/i)
 
         # The quotes of a gate, as a page prints them behind the value.
         GATE_ECHO = Utf8.tolerant(/#{QUOTE}(?:\\?"|&#0?34;|&#x22;|&quot;|%22|\\u0022)/i)
@@ -293,7 +329,7 @@ module Gori
           names.any? { |name| PASSWORD.matches?(name.scrub) }
         end
 
-        PASSWORD = /(?:pass(?:word|wd|phrase)?|pwd)\]?\z/i
+        PASSWORD = /(?:pass(?:word|wd|phrase|code)?|pwd|(?:\A|[^a-z])(?:pin|otp))\]?\z/i
 
         private def search?(name : String) : Bool
           LfiParamTraversal::SEARCH_PARAMS.includes?(field(name))
@@ -310,11 +346,19 @@ module Gori
           return GENERAL + fitted if aggressive
           # No query compares anything with `desc`.
           return fitted if fitted.includes?(DIRECTION_CTX)
-          return [STRING_CTX, LIKE_CTX] if fitted.empty? && search?(name)
-          return [STRING_CTX, NUMERIC_CTX] + fitted if numeric?(raw_value) && !paging?(field(name))
+          return [STRING_CTX, LIKE_CTX, DOUBLE_CTX] if fitted.empty? && search?(name)
+          return numbers(fitted, login) if numeric?(raw_value) && !paging?(field(name))
           return [STRING_CTX] + fitted unless fitted.empty?
           # A filter by a part of a name goes by the name of its column (`?title=lamp`).
-          login || raw_value.empty? || TYPED_VALUE.matches?(raw_value.scrub) ? [STRING_CTX] : [STRING_CTX, LIKE_CTX]
+          return [STRING_CTX] if login || raw_value.empty?
+          TYPED_VALUE.matches?(raw_value.scrub) ? [STRING_CTX, DOUBLE_CTX] : [STRING_CTX, LIKE_CTX, DOUBLE_CTX]
+        end
+
+        # The breakouts of a number. A login counts its failures, so it gets no pair that needs the quotes
+        # asked first.
+        private def numbers(fitted : Array(Breakout), login : Bool) : Array(Breakout)
+          fitted = [DOUBLE_CTX] if fitted.empty? && !login
+          [STRING_CTX, NUMERIC_CTX] + fitted
         end
 
         private def fitted(key : String, value : String) : Array(Breakout)
