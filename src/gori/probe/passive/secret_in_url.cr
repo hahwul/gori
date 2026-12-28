@@ -65,6 +65,7 @@ module Gori
           getter pairs : Array({String, String})
           # Where the URL points, which is not the flow's host for a URL inside a parameter.
           getter host : String
+          getter path : String
           # Each pair's name, normalized.
           getter norms : Array(String) { @pairs.map { |(name, _)| SecretInUrl.normalize(name) } }
           # The first value under each normalized name.
@@ -74,7 +75,7 @@ module Gori
           getter? login : Bool { values.each_key.any? { |name| LOGIN_NAMES.includes?(name) } }
           getter? login_id : Bool { login? || values.each_key.any? { |name| LOGIN_IDS.includes?(name) } }
 
-          def initialize(@pairs : Array({String, String}), @host : String)
+          def initialize(@pairs : Array({String, String}), @host : String, @path : String)
           end
 
           def named?(*names : String) : Bool
@@ -129,7 +130,19 @@ module Gori
 
         # Whether it opens one file, page or payment and nothing else.
         private def one_file?(query : Query, name : String, value : String) : Bool
-          meant_for_a_page?(value) || SecretInUrl.payment_secret.matches?(value) || firebase_download?(query) || (name == "authkey" && SecretInUrl.cdn_signature.matches?(value))
+          meant_for_a_page?(value) || SecretInUrl.payment_secret.matches?(value) || firebase_download?(query) ||
+            (name == "authkey" && SecretInUrl.cdn_signature.matches?(value)) || signs_path?(query, value)
+        end
+
+        # A JWT that names the file it was asked with, as Wix signs an image (`"obj":[[{"path":"/f/a.png"}]]`).
+        class_getter signed_path : Regex { Utf8.tolerant(/"path"\s*:\s*"((?:\\?\/[^"\\\/]{1,200}){2,20})"/) }
+
+        private def signs_path?(query : Query, value : String) : Bool
+          return false unless query.path.size > 1 && (claims = SecretInUrl.claims(value))
+          claims.scan(SecretInUrl.signed_path).any? do |m|
+            named = m[1].delete('\\')
+            query.path == named || query.path.starts_with?("#{named}/")
+          end
         end
 
         private def session_severity(query : Query, name : String, value : String, tier : Store::Severity) : Store::Severity?
@@ -151,20 +164,26 @@ module Gori
 
         # A parameter that only shares its name with a credential: the CSRF field of a Laravel or
         # Symfony form (`_token`), which a search form submits by GET; the order PayPal sends a buyer
-        # back with (`?token=5O190127TN364715T&PayerID=…`, `?token=EC-…`); and the search a Shopify
-        # result link belongs to (`?_pos=2&_sid=c1f4d0a83&_ss=r`).
+        # back with (`?token=5O190127TN364715T&PayerID=…`, `?token=EC-…`); the search a Shopify
+        # result link belongs to (`?_pos=2&_sid=c1f4d0a83&_ss=r`); and the site a measuring service
+        # counts for (6sense's beacon, DoubleVerify's settings of a campaign).
         private def names_another_thing?(query : Query, idx : Int32) : Bool
           raw, value = query.pairs[idx]
           case query.norms[idx]
           when "token"
             return !value.starts_with?("eyJ") if decode(raw) == "_token"
-            SecretInUrl.paypal_order.matches?(value) &&
-              (value.starts_with?("EC-") || query.named?("payerid") || query.host.downcase.ends_with?("paypal.com"))
-          when "sid" then query.named?("pos", "ss")
+            query.named?("svisitor") || query.host.downcase.ends_with?(".doubleverify.com") || paypal_order?(query, value)
+          when "sid"     then query.named?("pos", "ss")
+          when "session" then query.named?("svisitor")
             # The signature of a SAML message, which stands beside it to be checked.
           when "signature" then query.named?("sigalg") && (query.named?("samlrequest") || query.named?("samlresponse"))
           else                  false
           end
+        end
+
+        private def paypal_order?(query : Query, value : String) : Bool
+          SecretInUrl.paypal_order.matches?(value) &&
+            (value.starts_with?("EC-") || query.named?("payerid") || query.host.downcase.ends_with?("paypal.com"))
         end
 
         class_getter paypal_order : Regex { /\A(?:EC-)?[0-9A-Z]{17}\z/ }
@@ -197,14 +216,19 @@ module Gori
         end
 
         def self.supabase_role?(value : String, role : String) : Bool
-          return false unless value.starts_with?("eyJ") && (segment = value.split('.', 3)[1]?)
+          return false unless claims = claims(value)
+          claims.includes?(%("iss":"supabase")) && claims.includes?(%("role":"#{role}"))
+        end
+
+        # What the JWT `value` says, as text; nil for one too short to say anything asked here.
+        def self.claims(value : String) : String?
+          return unless value.starts_with?("eyJ") && (segment = value.split('.', 3)[1]?)
           # Not for Base64 to refuse: it raises, which cost a URL of ten thousand short tokens half a
           # second. `"iss":"supabase"` alone is 22 characters of it.
-          return false if segment.bytesize < 22 || segment.bytesize % 4 == 1 || !segment.each_byte.all? { |b| base64url?(b) }
-          claims = Base64.decode_string(segment)
-          claims.includes?(%("iss":"supabase")) && claims.includes?(%("role":"#{role}"))
+          return if segment.bytesize < 22 || segment.bytesize % 4 == 1 || !segment.each_byte.all? { |b| base64url?(b) }
+          Utf8.text(Base64.decode(segment))
         rescue Base64::Error
-          false
+          nil
         end
 
         private def self.base64url?(b : UInt8) : Bool
@@ -269,7 +293,7 @@ module Gori
           pairs = ctx.query_pairs
           best = nil.as({String, Store::Severity}?)
           unless pairs.empty?
-            query = Query.new(pairs, ctx.host)
+            query = Query.new(pairs, ctx.host, Utf8.subject(ctx.req.target.partition('?')[0]))
             # A JWT-shaped value under any name is the strongest, lowest-FP signal — flag High.
             best = jwt_param(ctx, query)
             best = named_param(query, best, ctx) unless best && best[1].high?
@@ -300,12 +324,13 @@ module Gori
             break if (looked += 1) > INNER_MAX
             url = decode(value)
             at = url.index(/[?#]/) || next
-            host = url[0, at].partition("://")[2].partition('/')[0].partition(':')[0]
+            site, slash, path = url[0, at].partition("://")[2].partition('/')
+            host = site.partition(':')[0]
             inner = url[at + 1..].split(/[&#]/, remove_empty: true).map do |pair|
               n, _, v = pair.partition('=')
               {n, v}
             end
-            query = Query.new(inner, host.empty? ? ctx.host : host)
+            query = Query.new(inner, host.empty? ? ctx.host : host, "#{slash}#{path}")
             found = jwt_param(ctx, query) || named_param(query, nil) || next
             return {"#{found[0]} in #{name}", Store::Severity::Medium} if found[1] >= Store::Severity::Medium
           end
@@ -321,6 +346,7 @@ module Gori
           query.pairs.each do |(n, v)|
             next unless SecretInUrl.jwt_value.matches?(v) && !SecretInUrl.public_value?(v)
             next unless sev = SecretInUrl.supabase_anon?(v) ? Store::Severity::Low : jwt_severity(ctx, query, n)
+            sev = Store::Severity::Low if signs_path?(query, v)
             best = {n, sev} if best.nil? || sev > best[1]
           end
           best

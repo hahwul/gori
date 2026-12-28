@@ -152,6 +152,7 @@ module Gori
       "private_ip_leak"                => "Strip internal hostnames/IPs from responses; they aid network reconnaissance.",
       "error_stack_leak"               => "Return generic errors to clients; log stack traces server-side only.",
       "secret_in_body"                 => "Rotate the exposed credential and remove it from the response; never ship keys/tokens to clients.",
+      "named_secret_in_body"           => "The response gives a random-looking value to a name that calls it a secret. Find out what it opens (a signing key, an API account, an encryption key). If it is one, rotate it, and do on the server what the page needs it for.",
       "secret_in_ws"                   => "Rotate the exposed credential and stop sending secrets over the WebSocket; treat frames like any other client-visible channel.",
       "ws_cross_site_cookie"           => "Review whether the observed site is expected to initiate this WebSocket connection. For cookie-authenticated WebSockets, validate Origin against the application's allowed origins before accepting the handshake.",
       "google_api_key_in_body"         => "A Google API key is meant to ship in a page, so this is not a leak by itself. In the Google Cloud console, check that the key is restricted to your sites and to the APIs the page uses; an unrestricted key can be used, and billed, from anywhere.",
@@ -348,6 +349,7 @@ module Gori
       # --- information disclosure --------------------------------------------------------
       "private_ip_leak"        => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
       "secret_in_body"         => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
+      "named_secret_in_body"   => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
       "secret_in_ws"           => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
       "graphql_introspection"  => {200, "Exposure of Sensitive Information to an Unauthorized Actor"},
       "graphql_batching"       => {799, "Improper Control of Interaction Frequency"},

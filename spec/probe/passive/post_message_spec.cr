@@ -429,6 +429,56 @@ describe Gori::Probe::Passive::PostMessage do
     end
   end
 
+  it "knows a check that a bundler calls out of another module" do
+    with_store do |store|
+      js(store, %q(window.addEventListener("message",e=>{if((0,A.db)(e))switch(e.data.type){case"a":run(e.data)}});)).should_not contain("postmessage_no_origin")
+      js(store, %q(window.addEventListener("message",e=>{if(!(0,A.db)(e))return;run(e.data)});)).should_not contain("postmessage_no_origin")
+      js(store, %q(window.addEventListener("message",e=>{if((0,A.isString)(e))return;run(e.data)});)).should contain("postmessage_no_origin")
+      js(store, %q(window.addEventListener("message",e=>{if((0,A.db)(q))run(e.data)});)).should contain("postmessage_no_origin")
+      js(store, %q(window.addEventListener("message",e=>{(0,A.isObject)(e)&&run(e.data)});)).should contain("postmessage_no_origin")
+      js(store, %q(window.addEventListener("message",e=>{isObject(e)&&run(e.data)});)).should contain("postmessage_no_origin")
+      js(store, %q(window.addEventListener("message",e=>{(0,A.ours)(e)&&run(e.data)});)).should_not contain("postmessage_no_origin")
+      js(store, %q(window.addEventListener("message",e=>{return(0,A.ours)(e)&&run(e.data)});)).should_not contain("postmessage_no_origin")
+    end
+  end
+
+  it "judges a handler by the function that reads the message for it" do
+    with_store do |store|
+      handler = %q(window.addEventListener("message",function(e){var r=X(e,n);t._set(r)});)
+      js(store, handler + %q(function X(t,e){var n=t.data["k"];return"*"!==e&&t.origin!==e||!n?{}:n})).should_not contain("postmessage_no_origin")
+      js(store, handler + %q(function X(t,e){return t.data["k"]})).should contain("postmessage_no_origin")
+      js(store, handler).should_not contain("postmessage_no_origin") # it is made elsewhere
+      js(store, %q(window.addEventListener("message",function(e){var r=X(e,n);t._set(e.data)});)).should contain("postmessage_no_origin")
+      # The handler checks the sender itself, or reads the message from what the function made of it.
+      parse = %q(function parse(e){return JSON.parse(e.data)}window.addEventListener("message",function(e){var m=parse(e);%s;run(m)});)
+      {"if(e.origin!==\"https://a.test\")return", "if(e.source!==frame.contentWindow)return", "if(!trusted(e))return"}.each do |check|
+        js(store, parse % check).should_not contain("postmessage_no_origin"), check
+      end
+      js(store, parse % "log(m)").should contain("postmessage_no_origin")
+      ["", "function norm(e){return e||window.event}"].each do |norm|
+        read = norm + %q(window.addEventListener("message",function(e){var o=norm(e);%srun(o.data)});)
+        js(store, read % "").should contain("postmessage_no_origin")
+        js(store, read % %q(if(o.origin!=="https://a.test")return;)).should_not contain("postmessage_no_origin")
+        js(store, read % "var{data:d}=o;").should contain("postmessage_no_origin")
+      end
+      # The function checks, whatever the handler does with its answer and with an `e` of its own.
+      checked = %q(function parse(e){if(e.origin===ours)return JSON.parse(e.data)}window.addEventListener("message",function(e){var t=parse(e);%s});)
+      {"t&&resize(t.data)", "t&&t.items.forEach(function(e){add(e)})"}.each do |rest|
+        js(store, checked % rest).should_not contain("postmessage_no_origin"), rest
+      end
+    end
+  end
+
+  it "is through a script of one name's functions, and one of nothing but brackets, at once" do
+    with_store do |store|
+      listener = %q(window.addEventListener("message",function(e){return n(e)});)
+      [listener * 64 + "function n(e){run(e.data)}" * 2_000 + listener * 64,
+       listener + ")/" * 120_000].each do |body|
+        Time.measure { js(store, body) }.should be < 500.milliseconds
+      end
+    end
+  end
+
   it "takes a parameter for its own function's alone" do
     with_store do |store|
       code = %q(function C(e){hook(()=>{let e=e=>{"x"===e.data.type&&run(1)};return window.addEventListener("message",e),()=>{}})})

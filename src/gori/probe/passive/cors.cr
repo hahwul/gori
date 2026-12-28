@@ -1,6 +1,7 @@
 require "socket"
 require "./rule"
 require "./cache_control"
+require "./cacheable_api"
 require "../active/look_alike"
 require "../../media_type"
 
@@ -65,14 +66,25 @@ module Gori
         class_getter media_type : Regex { /\A(?:image|audio|video)\// }
 
         # Is the body the same for everyone? A font, a stylesheet and a module are by their type. A script,
-        # an image or a recording is when the answer is one a shared cache may keep for a day.
+        # an image or a recording is when the answer is one a shared cache may keep for a day: it says so,
+        # or it is a file by its name, says nothing else (`max-age=31536000, must-revalidate`) and has
+        # nothing to do with a session or a cookie.
         private def public_file?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           type = Gori::MediaType.essence(ctx.ct_low || "") || return false
           return true if Cors.file_type.matches?(type)
           return false unless ctx.js? || Cors.media_type.matches?(type)
           parts = ctx.cache_control
-          return false unless CacheControl.shared_storeable?(parts)
+          return false unless CacheControl.shared_storeable?(parts) || plain_file?(ctx, resp, parts)
           (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age") || 0) >= PUBLIC_FILE_AGE
+        end
+
+        KEPT_BACK = {"private", "no-store", "no-cache"}
+        class_getter file_name : Regex { /\.(?:m?js|png|jpe?g|gif|webp|avif|svg|ico|mp[34]|webm)\z/i }
+
+        private def plain_file?(ctx : Context, resp : Proxy::Codec::RawResponse, parts : Array(String)) : Bool
+          Cors.file_name.matches?(Utf8.subject(ctx.req.target.partition('?')[0])) &&
+            KEPT_BACK.none? { |name| CacheControl.directive?(parts, name) } &&
+            !CacheableApi.kept_under?(resp, "Cookie") && !CacheableApi.authenticated?(ctx, resp)
         end
 
         PUBLIC_FILE_AGE = 86_400
@@ -97,10 +109,11 @@ module Gori
 
         # The request came from a page of that origin: the browser calls it cross-site and names the
         # page, or the asset host's own stylesheet or script that asked for it. An Origin edited by hand
-        # leaves a Referer that says otherwise.
+        # leaves a Referer that says otherwise. A page may keep its Referer to itself
+        # (`Referrer-Policy: no-referrer`): then its `fetch` still says `Sec-Fetch-Mode: cors`.
         private def page_asked?(origin : String, ctx : Context) : Bool
           return false unless ctx.req.headers.get_all("Sec-Fetch-Site") == ["cross-site"]
-          referer = ctx.req.headers.get?("Referer").try(&.strip) || return false
+          referer = ctx.req.headers.get?("Referer").try(&.strip) || return ctx.req.headers.get_all("Sec-Fetch-Mode") == ["cors"]
           return true if under?(referer, origin.strip)
           ctx.js? && under?(referer, Url.request_url(ctx.scheme, ctx.host, "/", ctx.row.port).rchop('/'))
         end

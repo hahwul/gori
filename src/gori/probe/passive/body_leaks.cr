@@ -1,6 +1,7 @@
 require "./rule"
 require "./markup"
 require "./secrets"
+require "./named_secret"
 require "./cleartext_credentials"
 require "./secret_in_url"
 require "../../media_type"
@@ -66,10 +67,11 @@ module Gori
         # The last field is a prefilter for a pattern PCRE cannot skip a clean body on, because it
         # opens on whitespace or on a word every page holds (`at `): a piece of the pattern's own
         # source that every match must contain. `spec/probe/passive/prefilter_spec.cr` checks that.
+        # `TextSieve` reads what else a match must contain off the source itself.
         # A `'` as JSON and HTML may have it too.
         private QUOTE = %q((?:\\?'|\\u0027|&#(?:0?39|x27);))
 
-        class_getter error_signatures : Array({Regex, String, Shown, Regex?}) do
+        class_getter error_signatures : Array({Regex, String, Shown, Regex?, TextSieve::Needs}) do
           ([
             # A real CPython traceback is ALWAYS the header followed by its first `File "…",
             # line N` frame, so the frame is required here — the header ALONE is prose (a
@@ -245,7 +247,7 @@ module Gori
             # CGI::Carp's `fatalsToBrowser`.
             {/<h1>Software error:<\/h1>/, "Perl error", Shown::OnError},
           ] of {Regex, String, Shown} | {Regex, String, Shown, Regex}).map do |entry|
-            {Utf8.tolerant(entry[0]), entry[1], entry[2], Utf8.tolerant(entry[3]?)}
+            {Utf8.tolerant(entry[0]), entry[1], entry[2], Utf8.tolerant(entry[3]?), TextSieve.needs(entry[0])}
           end
         end
 
@@ -327,19 +329,23 @@ module Gori
           return check_served_file(ctx, acc, content_type) unless texty?(content_type)
           text = ctx.body_text.presence || return
           check_private_ip(ctx, acc, text) unless scripty?(content_type)
-          check_errors(ctx, acc, text, resp.status)
           # The larger prefix, as `check_html_sinks` reads: a bundle's configuration is as often in
           # its second 64 KiB as in its first, and past the client cap in a long one.
           client = ctx.client_body_text || text
-          check_secrets(ctx, acc, ctx.long_script_text || client)
-          check_public_tokens(ctx, acc, client)
+          whole = ctx.long_script_text || client
+          # `text` is the front of `whole`, so what is not in there is not in `text` either.
+          sieve = TextSieve.read(whole)
+          check_errors(ctx, acc, text, sieve, resp.status)
+          check_secrets(ctx, acc, whole, sieve)
+          check_named_secret(ctx, acc, whole) if sieve.admits?(BodyLeaks.named_needs)
+          check_public_tokens(ctx, acc, client, sieve)
           # The tag-shaped checks read the LARGER prefix (client_body_text, CLIENT_BODY_CAP) —
           # see check_html_sinks. It is nil only when the body is empty, which `text` above has
           # already ruled out for this branch, so the fallback is belt-and-braces.
           check_html_sinks(ctx, acc, ctx.client_body_text || text) if ctx.html?
         end
 
-        private def check_errors(ctx : Context, acc : Array(Detection), text : String, status : Int32) : Nil
+        private def check_errors(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve, status : Int32) : Nil
           # Report EVERY distinct error-signature / secret TYPE present, not just the
           # first: a body leaking both a Java exception and a Go panic (or an AWS key
           # AND a GitHub token) previously surfaced only the earliest array entry, so
@@ -352,7 +358,8 @@ module Gori
           # One kind of error once, though two of its spellings are there.
           seen = nil.as(Array(String)?)
           scripty = scripty?(ctx.ct_low)
-          BodyLeaks.error_signatures.each do |(pat, label, shown, gate)|
+          BodyLeaks.error_signatures.each do |(pat, label, shown, gate, needs)|
+            next unless sieve.admits?(needs)
             next if (status < 400 && (shown.error_only? || shown.message?)) || seen.try(&.includes?(label))
             next if scripty && shown.message?
             next unless disclosed?(pat, gate, text)
@@ -362,11 +369,15 @@ module Gori
           end
         end
 
-        private def check_public_tokens(ctx : Context, acc : Array(Detection), text : String) : Nil
+        class_getter named_needs : TextSieve::Needs { TextSieve.needs(NamedSecret.literal) }
+        class_getter google_needs : TextSieve::Needs { TextSieve.needs(Secrets.google_api_key[0]) }
+        class_getter jwt_needs : TextSieve::Needs { TextSieve.needs(Secrets.jwt[0]) }
+
+        private def check_public_tokens(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve) : Nil
           # A Google API key is made to be shipped in a page (see Secrets.google_api_key).
           acc << leak(ctx, "google_api_key_in_body", "Google API key in a response body",
-            Store::Severity::Low, nil) if Secrets.google_api_key[0].matches?(text)
-          return unless Secrets.jwt[0].matches?(text)
+            Store::Severity::Low, nil) if sieve.admits?(BodyLeaks.google_needs) && Secrets.google_api_key[0].matches?(text)
+          return unless sieve.admits?(BodyLeaks.jwt_needs) && Secrets.jwt[0].matches?(text)
           # A Supabase project has two keys, both of them JWTs. The `anon` one is for the page; the
           # `service_role` one passes over every row-level policy.
           scanned = 0
@@ -399,18 +410,26 @@ module Gori
         private def check_served_file(ctx : Context, acc : Array(Detection), low : String?) : Nil
           return unless low && FILE_TYPES.includes?(Gori::MediaType.essence(low))
           text = ctx.text_file_body
-          check_secrets(ctx, acc, text) if text
+          check_secrets(ctx, acc, text, TextSieve.read(text)) if text
         end
 
-        private def check_secrets(ctx : Context, acc : Array(Detection), text : String) : Nil
-          Secrets.patterns.each do |(pat, label, gate)|
-            next unless Secrets.leaked?(pat, gate, text)
+        private def check_secrets(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve) : Nil
+          Secrets.patterns.each do |(pat, label, gate, needs)|
+            next unless sieve.admits?(needs) && Secrets.leaked?(pat, gate, text)
             severity = Store::Severity::High
             if label == Secrets::AWS_KEY_ID && issues_credentials?(ctx.host) && !BodyLeaks.long_term_key.matches?(text)
               severity, label = Store::Severity::Low, "temporary AWS credentials"
             end
             acc << leak(ctx, "secret_in_body", "Credential/secret disclosed in response body", severity, label)
           end
+        end
+
+        # Not `secret_in_body`: nobody but the name says what it opens, and it is dismissed on its own.
+        private def check_named_secret(ctx : Context, acc : Array(Detection), text : String) : Nil
+          names = NamedSecret.names(ctx, text)
+          return if names.empty?
+          acc << leak(ctx, "named_secret_in_body", "Value named as a secret in a response body",
+            ctx.html? && !ctx.anonymous? ? Store::Severity::Low : Store::Severity::Medium, names.join(", "))
         end
 
         class_getter long_term_key : Regex { Utf8.tolerant(/\bAKIA[0-9A-Z]{16}\b/) }
@@ -451,6 +470,7 @@ module Gori
           # The flow's own address is not a disclosure: an intranet app served from
           # `https://10.20.0.15` links its own pages by that address.
           own = ctx.host.downcase
+          drawn = nil.as(Bool?)
           text.scan(BodyLeaks.private_ip) do |m|
             next if m[0] == own || NETWORK_NAMES.includes?(m[0])
             # Only the few bytes BEFORE the match decide version-context; slice a bounded window
@@ -460,11 +480,29 @@ module Gori
             # `Utf8.text` repairs a window cut mid-character.
             start = m.byte_begin(0)
             from = {start - 24, 0}.max
-            next if version_context?(Utf8.text(text.to_slice[from, start - from]))
+            before = Utf8.text(text.to_slice[from, start - from])
+            next if version_context?(before)
+            if path_data?(before, text.to_slice, m.byte_end(0))
+              drawn = BodyLeaks.drawing.matches?(text) if drawn.nil?
+              next if drawn
+            end
             acc << leak(ctx, "private_ip_leak", "Private IP address disclosed", Store::Severity::Low, m[0])
             break
           end
         end
+
+        # An SVG path runs its numbers together (`l7.09,3.58,10.63.18.84-1.11,1.02`): a fraction stands on
+        # either side, as it may in a table of measurements, so the text has to have a path at all.
+        class_getter drawing : Regex { Utf8.tolerant(/<(?:path|svg)\b|u003[cC](?:path|svg)\b|\bd\\?["']?\s*[:=]\s*\\?["'`][Mm]|["'`]\s*[Mm]\s?-?\.?\d/) }
+        class_getter fraction_before : Regex { Utf8.tolerant(/\.\d+[, \-]\z/) }
+        class_getter fraction_behind : Regex { Utf8.tolerant(/\A(?:[, ]-?|-)\d*\.\d++(?![.\d])/) }
+
+        private def path_data?(before : String, bytes : Bytes, stop : Int32) : Bool
+          BodyLeaks.fraction_before.matches?(before) &&
+            BodyLeaks.fraction_behind.matches?(Utf8.text(bytes[stop, {PATH_NUMBER_WINDOW, bytes.size - stop}.min]))
+        end
+
+        PATH_NUMBER_WINDOW = 24
 
         # HTML-only client-side sink checks: mixed content (active/passive), insecure form
         # actions, javascript: URLs, and reverse-tabnabbing links. Split out of check so each
