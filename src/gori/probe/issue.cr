@@ -113,6 +113,8 @@ module Gori
 
     # Display-only remediation hints, keyed by issue code (shown in the Probe detail pane).
     # Dynamic-titled codes (tech_server / tech_powered_by) share the generic tech hint.
+    # `nextjs_action_no_auth` has no rule any more: it is kept, here and in CWES, for the findings a
+    # project already holds.
     REMEDIATION = {
       "missing_hsts"                   => "Send Strict-Transport-Security with a long max-age (and includeSubDomains/preload) on HTTPS responses.",
       "short_hsts"                     => "Raise HSTS max-age to at least several months (e.g. 31536000) so browsers retain the HTTPS-only policy across visits.",

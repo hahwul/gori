@@ -5,8 +5,7 @@ require "../spec_helper"
 # origin cut short — or that hit the capture ceiling — comes back `ok? == true` but
 # `incomplete? == true` (Repeater::Result). Treating its short body as real turns a
 # transient truncation on one leg into a differential the rule reports as a finding.
-# NextjsActionNoAuth already guards this; its siblings (backslash_powered,
-# url_rewrite_bypass, error_based_sqli) must too.
+# Pinned here for backslash_powered, url_rewrite_bypass and error_based_sqli.
 
 private def capture_flow(store, resp_head : String, *, target = "/", status = 200,
                          content_type : String? = "text/html", method = "GET") : Gori::Store::FlowDetail
