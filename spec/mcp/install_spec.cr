@@ -402,6 +402,40 @@ describe Gori::MCP::Install do
       end
     end
 
+    it "keeps inline and sequence values out of Hermes installation errors" do
+      [" {client: {env: {TOKEN: demo_secret}}}", "\n  - {token: demo_secret}"].each do |value|
+        original = "mcp_servers:#{value}\n"
+        File.tempfile("hermes", ".yaml") do |file|
+          file.close
+          File.write(file.path, original)
+          ex = expect_raises(Exception, /Refusing to edit/) do
+            Gori::MCP::Install.install_yaml(file.path, "/bin/gori", ["mcp"])
+          end
+          ex.message.not_nil!.should_not contain("demo_secret")
+          File.read(file.path).should eq(original)
+        ensure
+          file.delete
+        end
+      end
+    end
+
+    it "replaces the entire entry across outdented comments without consuming the next caption" do
+      existing = <<-YAML
+        mcp_servers:
+          gori:
+            command: old
+        # previous options
+            env: {STALE: x}
+          # next server
+          other:
+            command: keep
+        YAML
+      text = Gori::MCP::Install.upsert_yaml_server(existing, "mcp_servers", "gori", body)
+      text.should contain("  # next server\n  other:")
+      text.should_not contain("STALE")
+      YAML.parse(text)["mcp_servers"]["other"]["command"].as_s.should eq("keep")
+    end
+
     it "does not mistake a nested args sequence for one" do
       # `args:`' items are sequence lines too; only the block's OWN indent decides.
       text = Gori::MCP::Install.upsert_yaml_server(
@@ -729,6 +763,20 @@ describe Gori::MCP::Install do
       end
     end
 
+    it "can add and reinstall a table beside dotted keys under the same parent" do
+      sibling = %(mcp_servers.other.command = "keep"\n)
+      with_toml(sibling + %(mcp_servers.gori.command = "old"\n)) do |path|
+        2.times { Gori::MCP::Install.install_toml(path, "/new", ["mcp"]) }
+        text = File.read(path)
+        text.should start_with(sibling)
+        text.scan("[mcp_servers.gori]").size.should eq(1)
+        text.should_not contain("old")
+      end
+      expect_raises(Gori::MCP::Install::TomlError, /twice/) do
+        Gori::MCP::Install::TomlDoc.parse(sibling + "[mcp_servers]\n")
+      end
+    end
+
     it "raises the client's tool timeout past 60 s, and keeps one already set on a re-install" do
       with_toml(nil) do |path|
         Gori::MCP::Install.install_toml(path, "/opt/gori", ["mcp"])
@@ -1024,8 +1072,28 @@ describe Gori::MCP::Install do
       end
     end
 
-    it "leaves an unexpected mcpServers value and malformed UTF-8 untouched" do
-      [%({"mcpServers":[{"name":"other"}]}), %({"name":"bad\xff"})].each do |raw|
+    it "keeps exact JSON numbers and nested settings on reinstall" do
+      File.tempfile("client", ".json") do |file|
+        file.close
+        File.write(file.path, %({"id":18446744073709551615,"mcpServers":{"other":{"rate":1.234567890123456789}}}))
+        2.times { Gori::MCP::Install.install_json(file.path, "/bin/gori", ["mcp"]) }
+        text = File.read(file.path)
+        text.should contain("18446744073709551615")
+        text.should contain("1.234567890123456789")
+        Gori::RawJson.parse(text)["mcpServers"]["gori"]["command"].as_s.should eq("/bin/gori")
+      ensure
+        file.delete
+      end
+    end
+
+    it "leaves ambiguous server keys, unexpected shapes and malformed UTF-8 untouched" do
+      [
+        %({"mcpServers":[{"name":"other"}]}),
+        %({"mcpServers":{"other":{}},"mcpServers":{}}),
+        %({"mcpServers":{"gori":{},"g\\u006fri":{}}}),
+        %({"mcpServers":{"gori":["unexpected"]}}),
+        %({"name":"bad\xff"}),
+      ].each do |raw|
         File.tempfile("client", ".json") do |file|
           file.close
           File.write(file.path, raw)

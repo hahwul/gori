@@ -417,24 +417,7 @@ module Gori::CLI
       read_only: read_only, insecure_upstream: insecure_upstream,
       use_active_project: use_active_project, no_project: no_project,
       settings_path: settings_path, tools_spec: tools_spec, pin_project: pin_project)
-    outcomes.each do |outcome|
-      if path = outcome.path
-        puts "Successfully installed gori MCP server configuration to #{path}"
-        if outcome.target == "pi"
-          puts "Pi requires an MCP adapter (e.g. pi install npm:pi-mcp-adapter). Restart Pi to load the configuration."
-        end
-      else
-        STDERR.puts "Failed to install MCP config for #{outcome.target}: #{outcome.error}"
-      end
-    end
-    # Once, and read back off an Outcome: the argv is identical for every target, and this
-    # is the array the installs actually wrote rather than a second build of it.
-    outcomes.first?.try do |first|
-      puts "Command: #{mcp_install_display_arg(exe)} #{first.args.map { |arg| mcp_install_display_arg(arg) }.join(" ")}"
-      MCP::Install.tools_note(first.args).try { |note| puts note }
-    end
-    install_db_note(db_path).try { |note| STDERR.puts note }
-    outcomes.all?(&.ok?)
+    report_mcp_install(outcomes, exe, db_path, pin_project, STDOUT, STDERR)
   rescue ex
     # `executable_path` (gori invoked through a PATH entry that has since moved) and
     # `build_args` (a deleted working directory) both raise before any target is attempted.
@@ -444,19 +427,43 @@ module Gori::CLI
     abort "Failed to install MCP config: #{ex.message.presence || ex.class}"
   end
 
+  # :nodoc:
+  def self.report_mcp_install(outcomes : Array(MCP::Install::Outcome), exe : String, db_path : String?,
+                              pin_project : Bool, output : IO, error : IO) : Bool
+    outcomes.each do |outcome|
+      if path = outcome.path
+        output.puts "Successfully installed gori MCP server configuration to #{path}"
+        if outcome.target == "pi"
+          output.puts "Pi requires an MCP adapter (e.g. pi install npm:pi-mcp-adapter). Restart Pi to load the configuration."
+        end
+      else
+        error.puts "Failed to install MCP config for #{outcome.target}: #{outcome.error}"
+      end
+    end
+    # Once, and read back off an Outcome: the argv is identical for every target, and this
+    # is the array the installs actually wrote rather than a second build of it.
+    if first = outcomes.find(&.ok?)
+      output.puts "Command: #{mcp_install_display_arg(exe)} #{first.args.map { |arg| mcp_install_display_arg(arg) }.join(" ")}"
+      MCP::Install.tools_note(first.args).try { |note| output.puts note }
+      install_db_note(db_path, pin_project).try { |note| error.puts note }
+    end
+    outcomes.all?(&.ok?)
+  end
+
   # This is display-only; the installed configuration keeps its original argv array.
   def self.mcp_install_display_arg(arg : String) : String
     arg.matches?(/[\s*?\[\]]/) ? %("#{arg}") : arg
   end
 
   # Said at install when `--db` names a file that does not exist yet: a served `--db` is never
-  # created (#1667), so every spawn of the installed command would start unbound until it does.
+  # created (#1667). A pinned server refuses to start unbound.
   # A note, not a refusal — the file may well be created before the client first launches.
-  def self.install_db_note(db_path : String?) : String?
+  def self.install_db_note(db_path : String?, pin_project : Bool = false) : String?
     return nil unless db_path && !db_path.empty?
     path = File.expand_path(db_path, home: true)
     return nil if File.exists?(path)
-    "note: --db #{path} does not exist yet; the installed server starts unbound until it does " \
+    effect = pin_project ? "--pin-project prevents the installed server from starting" : "the installed server starts unbound"
+    "note: --db #{path} does not exist yet; #{effect} until it does " \
     "(open it once with `gori --db #{path}` to create it)"
   end
 

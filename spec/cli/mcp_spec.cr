@@ -197,3 +197,23 @@ describe "gori mcp installed command display" do
     Gori::CLI.mcp_install_display_arg("--read-only").should eq("--read-only")
   end
 end
+
+describe "gori mcp installation results" do
+  it "only reports an installed command when at least one target succeeded" do
+    args = Gori::MCP::Install.build_args
+    failed = Gori::MCP::Install::Outcome.new("pi", nil, "invalid config", args)
+    installed = Gori::MCP::Install::Outcome.new("codex", "config.toml", nil, args)
+    output = IO::Memory.new
+    error = IO::Memory.new
+    Gori::CLI.report_mcp_install([failed], "gori", nil, false, output, error).should be_false
+    output.to_s.should be_empty
+    error.to_s.should contain("pi: invalid config")
+
+    missing = File.tempname("missing", ".db")
+    Gori::CLI.report_mcp_install([failed, installed], "gori", missing, true, output, error).should be_false
+    output.to_s.scan("Command: ").size.should eq(1)
+    output.to_s.should contain("Tools: the @recon profile")
+    error.to_s.should contain("--pin-project prevents the installed server from starting")
+    error.to_s.should_not contain("starts unbound")
+  end
+end

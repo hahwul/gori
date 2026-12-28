@@ -11,6 +11,10 @@
 
 - Probe's passive rules report fewer false findings on static files, consent scripts, analytics ids and refused cookies, and find broken database constraints, exception messages and exposed IIS, Vite and Next.js pages. They use about 28% less memory (#2463)
 
+### Fixes
+
+- `gori mcp --install-*` preserves JSON numbers, refuses ambiguous JSON settings and accepts dotted TOML server keys. Hermes reinstalls clear stale options and keep configuration values out of refusal messages (#2470)
+
 ## v0.12.0
 
 ### New features
