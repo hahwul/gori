@@ -176,13 +176,25 @@ An explicit `GC_FREE_SPACE_DIVISOR` bypasses this default too.
 The native Windows compiler leaves the unmap threshold alone. On GitHub-hosted
 Windows runners, batches of 24–28 files and batches above 88 files use the
 smoke build's divisors of 8 for inference and 12 for code generation.
+Both hosted builds use `GC_USE_ENTIRE_HEAP=1` with the prepared compiler
+unless you set the initial heap size or heap reuse policy. The test
+processes inherit the caller's GC settings.
 Other Windows runners use 20 and 30 for the 24–28 and 89–128 ranges,
 and 8 and 22 above 128 files.
 
-The Linux compiler job uses APT to resolve and download the native packages
-once. The build and test jobs install the full set with `dpkg` when the
-runner image, package names and checksums match the compiler job. Otherwise
-they use APT. A failed installation fails the job.
+The Linux compiler job looks up a native package bundle published by
+`main` for the same Ubuntu image, package script and UTC week. The cache key
+records the LLVM and jemalloc version digest and a checksum covering all
+package names and contents. On a hit the job can select the compiler cache
+without contacting an Ubuntu mirror. A lookup failure or cache miss runs
+APT to refresh the index and download the packages. A PR can use its own
+bundle within the run. Only `main` supplies keys for subsequent runs.
+
+The compiler, application, test and benchmark jobs verify the bundle before
+installing with `dpkg`. Missing or mismatched packages fall back to APT. A
+failed installation fails the job. To force a refresh before the weekly
+rollover, evict the matching `noble-debs-` cache on `main` or update
+`.github/actions/setup-build/packages.sh` when dependencies change.
 
 All compiler processes exit before the tests start. Batches run sequentially
 on each machine. Full CI uses nine Linux runners. For batches over 20 files,
@@ -238,9 +250,11 @@ GitHub-hosted runners start with five slots. Each file with a recorded
 Windows time of at least 20 seconds adds one slot, up to eight per batch.
 This lets shorter files run while longer files wait on I/O. Local and
 self-hosted runs keep four slots.
-The longest recorded files start first, with ties in source order.
-Failed files run once more, one at a time, after the initial queue
-finishes. Both attempts inherit the caller's GC settings.
+The two files listed in `SERIAL` in `scripts/windows_specs.py` run alone
+before the pool starts. This protects a 20 ms check and a frame deadline
+that have failed under contention. The remaining files start longest first,
+with ties in source order. Failed files run once more, one at a time, after
+the initial queue finishes. Both attempts inherit the caller's GC settings.
 
 Crystal evaluates every `describe` block before it applies the file filter.
 Use `before_all` for expensive fixtures shared by a group, such as building
@@ -273,7 +287,7 @@ compilation cost in seconds using recent full runs.
 | Isolated | 0 | 0 |
 | Regular application build | 90 | 100 |
 | Over 128 files with the 12/64 Linux GC budget | 115 | 100 |
-| TUI integration above 88 files with controllers spread across builds | 80 | 115 |
+| TUI integration above 88 files with controllers spread across builds | 95 | 115 |
 | TUI integration above 88 files with a separate controller build | 135 | 115 |
 | Reserved controller build | 170 | 155 |
 

@@ -1,0 +1,20 @@
+name: Install Linux build packages
+description: Verify the compiler job's native packages or fall back to APT.
+inputs:
+  packages-key:
+    description: Expected package key from the compiler job
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Restore build packages
+      if: inputs.packages-key != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/gori-debs
+        key: ${{ inputs.packages-key }}
+    - name: Install native dependencies
+      shell: bash
+      env:
+        PACKAGES_KEY: ${{ inputs.packages-key }}
+      run: bash "$GITHUB_ACTION_PATH/../packages.sh" install

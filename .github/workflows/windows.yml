@@ -118,6 +118,9 @@ jobs:
           GC_FREE_SPACE_DIVISOR: "8"
         # Keep static linking and use the spec builds' low-memory flags for smoke.
         run: |
+          if [[ -n ${GORI_WINDOWS_COMPILER:-} && -z ${GC_INITIAL_HEAP_SIZE:-} ]]; then
+            export GC_USE_ENTIRE_HEAP=${GC_USE_ENTIRE_HEAP:-1}
+          fi
           pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$(cygpath -w "$BASH")" \
             scripts/build-windows.sh --smoke bin/gori.exe
       - name: Smoke test

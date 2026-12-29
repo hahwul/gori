@@ -348,13 +348,13 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
           # One worker must finish the longest file on its own.
           cost[last] += (elapsed > longest ? elapsed : longest)
           # Approximate compiler seconds from full runs on each platform.
-          # Linux builds with controllers spread across batches finish
-          # sooner than regular builds after accounting for weighted bytes.
+          # Keep the isolated tail off the dense UI builds. On Linux even
+          # the smallest one can take over 100s to compile.
           if (full) {
             # Schedule the controller build early. Its tighter Linux GC
             # budget can make it the longest compile despite its file count.
             if (controllers[g] && count[g] == controller_target) cost[last] += (windows ? 155 : 170)
-            else if (dense[g]) cost[last] += (windows ? 115 : (mixed[g] ? 80 : 135))
+            else if (dense[g]) cost[last] += (windows ? 115 : (mixed[g] ? 95 : 135))
             else if (!windows && batch_size[last] > 128 && tight_gc) cost[last] += 115
             else cost[last] += (windows ? 100 : 90)
           }

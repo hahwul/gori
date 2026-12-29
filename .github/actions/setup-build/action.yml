@@ -16,17 +16,9 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Restore build packages
-      if: inputs.packages-key != ''
-      uses: actions/cache/restore@v4
+    - uses: ./.github/actions/setup-build/native
       with:
-        path: ${{ runner.temp }}/gori-debs
-        key: ${{ inputs.packages-key }}
-    - name: Install native dependencies
-      shell: bash
-      env:
-        PACKAGES_KEY: ${{ inputs.packages-key }}
-      run: bash "$GITHUB_ACTION_PATH/packages.sh" install
+        packages-key: ${{ inputs.packages-key }}
     - uses: crystal-lang/install-crystal@v1
       with:
         crystal: ${{ inputs.crystal-version }}

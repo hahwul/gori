@@ -4,6 +4,7 @@
 set -euo pipefail
 script="$PWD/scripts/build-windows.sh"
 unset GORI_VCPKG_CACHE_HIT GORI_WINDOWS_SMOKE_SHARD GORI_WINDOWS_COMPILER
+unset GC_USE_ENTIRE_HEAP GC_INITIAL_HEAP_SIZE
 unset GORI_SPEC_COMPILER CRYSTAL_OPTS GC_FREE_SPACE_DIVISOR GC_MARKERS GC_UNMAP_THRESHOLD
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -235,7 +236,9 @@ if [[ $3 == */spec.exe ]]; then
     25|108|129)
       if [[ $RUNNER_ENVIRONMENT == github-hosted ]]; then
         [[ $2 == 12 && $GC_FREE_SPACE_DIVISOR == 8 ]]
+        [[ ${GC_USE_ENTIRE_HEAP:-unset} == "${EXPECTED_ENTIRE:-1}" ]]
       elif [[ $count == 129 ]]; then
+        [[ -z ${GC_USE_ENTIRE_HEAP:-} ]]
         [[ $2 == 22 && $GC_FREE_SPACE_DIVISOR == 8 ]]
       else
         [[ $2 == 30 && $GC_FREE_SPACE_DIVISOR == 20 ]]
@@ -265,6 +268,8 @@ for runner in github-hosted self-hosted; do
   RUNNER_ENVIRONMENT=$runner bash "$script" --specs ui
   diff -u <(printf 'check\nshards\nspecs\nrun\ncheck\nshards\nspecs\nrun\n') steps
 done
+RUNNER_ENVIRONMENT=github-hosted GC_USE_ENTIRE_HEAP=0 EXPECTED_ENTIRE=0 bash "$script" --specs ui
+RUNNER_ENVIRONMENT=github-hosted GC_INITIAL_HEAP_SIZE=32M EXPECTED_ENTIRE=unset bash "$script" --specs ui
 touch ui/{109..129}_spec.cr
 for runner in github-hosted self-hosted; do
   : >steps
