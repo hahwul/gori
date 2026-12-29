@@ -83,10 +83,11 @@ sudo dnf install ./gori-*.rpm    # Fedora 또는 RHEL
 brew install hahwul/gori/gori
 ```
 
-tap을 먼저 추가하는 과정을 줄인 형태입니다:
+위 명령은 gori 포뮬러만 신뢰합니다. tap 전체를 신뢰하려면 다음 명령을 실행하세요.
 
 ```bash
 brew tap hahwul/gori
+brew trust hahwul/gori
 brew install gori
 ```
 

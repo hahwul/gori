@@ -83,10 +83,11 @@ Works on **macOS** (Apple Silicon & Intel) and **Linux** (x86_64 & arm64):
 brew install hahwul/gori/gori
 ```
 
-It is shorthand for tapping first:
+The command above trusts only the gori formula. To trust the entire tap, use these commands.
 
 ```bash
 brew tap hahwul/gori
+brew trust hahwul/gori
 brew install gori
 ```
 
