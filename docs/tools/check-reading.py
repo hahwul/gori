@@ -7,9 +7,19 @@ from urllib.parse import urljoin
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_cover(page, name):
+    art = page.locator(".section-heading .section-orbit")
+    expect(art).to_have_attribute("data-orbit", name)
+    expect(art).to_have_attribute("aria-hidden", "true")
+    assert art.evaluate("svg => svg.getBBox().width > 0")
+    title = page.locator(".section-heading h1").bounding_box()
+    assert title["x"] + title["width"] <= art.bounding_box()["x"] + 1
+
+
 def check_header(page, prefix):
     page.goto(prefix + "getting-started/")
     expect(page.locator("h1")).to_have_text("시작하기" if prefix == "/ko/" else "Getting Started")
+    check_cover(page, "horizon")
     controls = page.locator(".header-right > *")
     expect(controls).to_have_count(4)
     boxes = [control.bounding_box() for control in controls.all()]
@@ -34,6 +44,7 @@ def check_header(page, prefix):
 
 def check_reading(page, prefix):
     page.goto(prefix + "guide/")
+    check_cover(page, "binary")
     paths = page.locator("#topics a")
     expect(paths).to_have_count(2)
     expect(paths.first).to_have_attribute("href", urljoin(page.url, "../getting-started/quick-start/"))
@@ -122,6 +133,9 @@ def check_tables(page, prefix):
     fields = page.locator("article table").first
     expect(fields).to_have_class("prose-table")
     assert fields.evaluate("t => t.scrollWidth <= t.clientWidth")
+
+    page.goto(prefix + "reference/")
+    check_cover(page, "saturn")
 
     page.goto(prefix + "reference/capabilities/")
     table = page.locator("article table").first
