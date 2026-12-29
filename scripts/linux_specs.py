@@ -38,6 +38,11 @@ def partition(files, workers):
             fields = row.split("\t")
             if len(fields) >= 3 and fields[2].isdigit():
                 seconds[fields[0]] = int(fields[2])
+    # Long files can leave the other processes idle. Match the planner's
+    # Linux estimate in spec_shard.sh. Explicit local counts stay fixed.
+    if workers == "auto":
+        long_files = sum(seconds.get(f, 0) >= 15 for f in files)
+        workers = 4 + min(2, long_files)
     costs = {f: seconds.get(f, 0) + sum(lines.values()) * 0.01 for f, lines in files.items()}
     groups = [{} for _ in range(min(workers, len(files)))]
     loads = [0] * len(groups)
@@ -60,6 +65,9 @@ def run(runner, workers, temp, reports):
         raise ValueError("no examples discovered")
     serial = {f: files.pop(f) for f in list(files) if SHORT_BUDGET.search(Path(f).read_bytes())}
     groups = partition(files, workers)
+    parallel = len(groups)
+    if workers == "auto":
+        print(f"Linux spec pool: {parallel} workers", flush=True)
     if serial:
         groups.insert(0, serial)
     timed = Path("/usr/bin/time").is_file()
@@ -88,8 +96,9 @@ def run(runner, workers, temp, reports):
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     results = [execute(0)] if serial else []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        results.extend(pool.map(execute, range(len(results), len(groups))))
+    if parallel:
+        with ThreadPoolExecutor(max_workers=parallel) as pool:
+            results.extend(pool.map(execute, range(len(results), len(groups))))
     for i in range(len(groups)):
         with (temp / str(i) / "log").open("rb") as log:
             shutil.copyfileobj(log, sys.stdout.buffer)
@@ -110,13 +119,16 @@ def run(runner, workers, temp, reports):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[2] not in ("2", "3", "4"):
-            raise ValueError("expected 2, 3 or 4 spec workers")
+        workers = sys.argv[2]
+        if workers != "auto":
+            if workers not in ("2", "3", "4"):
+                raise ValueError("expected 2, 3, 4 or auto for spec workers")
+            workers = int(workers)
         with tempfile.TemporaryDirectory() as directory:
             temp = Path(directory).resolve()
             reports = temp / "results"
             reports.mkdir()
-            status = run(sys.argv[1], int(sys.argv[2]), temp, reports)
+            status = run(sys.argv[1], workers, temp, reports)
             if len(sys.argv) > 3 and sys.argv[3]:
                 shutil.move(reports, sys.argv[3])
             sys.exit(status)

@@ -337,8 +337,9 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
             if (path ~ /^spec\/(cli_spec[.]cr$|cli\/|env_send_paths_spec[.]cr$)/) tight_gc = 1
             elapsed += seconds[path]
             if (seconds[path] > longest) longest = seconds[path]
-            # Match the extra slots for long files in windows_specs.py.
+            # Match the extra slots for long files in the two spec runners.
             if (hosted_windows && seconds[path] >= 20 && workers < 8) workers++
+            if (!windows && seconds[path] >= 15 && workers < 6) workers++
             cost[last] += weight_bytes[path] / 65536
           }
           # JUnit omits process startup and teardown, even for short files.

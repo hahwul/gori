@@ -132,7 +132,7 @@ The path-specific limits still apply.
 For example, `GORI_SPEC_BATCH_FILES=64 just test-shard 2` still runs every file
 in shard 2. The runner applies the lower limit after assigning batches to CI.
 Use `scripts/spec_shard.sh --batches spec` to see the local plan without compiling.
-Inspect the third Linux shard with `scripts/spec_shard.sh --plan 2 8` or the third
+Inspect the third Linux shard with `scripts/spec_shard.sh --plan 2 9` or the third
 Windows CI shard with
 `RUNNER_ENVIRONMENT=github-hosted GORI_WINDOWS_SMOKE_SHARD=9 scripts/spec_shard.sh --windows --plan 2 10`.
 
@@ -156,13 +156,18 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 29–88 | 12 | 16 |
 | 89–120, TUI only, including runner and controller specs | 8 | 22 |
 | Other batches of 89–128 | 22 | 64 |
-| 129 or more, including `spec/cli_spec.cr`, `spec/cli/` or `spec/env_send_paths_spec.cr` | 16 | 64 |
+| 129 or more, including `spec/cli_spec.cr`, `spec/cli/` or `spec/env_send_paths_spec.cr` | 12 | 64 |
 | Other batches of 129 or more | 10 | 32 |
 
 The 8/22 budget for dense TUI batches applies when every file is
 under `spec/tui/`. A selection of 89–128 files that includes other
 paths or exceeds 120 files keeps the 22/64 budget. Cache misses and
 CI use the same file list to make this choice.
+
+The 12/64 builds use `GC_USE_ENTIRE_HEAP=1` so the compiler can reuse
+available space before collecting. Setting `GC_INITIAL_HEAP_SIZE` or
+`GC_USE_ENTIRE_HEAP` keeps your setting and the previous 16/64 divisors.
+An explicit `GC_FREE_SPACE_DIVISOR` overrides both phases as usual.
 
 For the controller range and batches above 88 files the prepared compiler
 also defaults to `GC_UNMAP_THRESHOLD=1` to return free pages sooner.
@@ -180,9 +185,10 @@ runner image, package names and checksums match the compiler job. Otherwise
 they use APT. A failed installation fails the job.
 
 All compiler processes exit before the tests start. Batches run sequentially
-on each machine. Full CI uses eight Linux runners. For batches over 20 files,
-each runner executes one compiled binary in up to four processes. A dry
-run lists the current examples. The runner keeps whole files together, runs
+on each machine. Full CI uses nine Linux runners. For batches over 20 files,
+`GORI_SPEC_WORKERS=auto` starts with four processes per runner. Each file
+with a Linux estimate of at least 15 seconds adds one slot, up to six.
+A dry run lists the current examples. The runner keeps whole files together, runs
 files with tight timing checks first on their own and uses the Linux timing
 weights to balance the rest. Each worker gets its own temporary directory.
 The batch fails if any worker reports a different number of examples at
@@ -266,7 +272,7 @@ compilation cost in seconds using recent full runs.
 | --- | ---: | ---: |
 | Isolated | 0 | 0 |
 | Regular application build | 90 | 100 |
-| Over 128 files with the 16/64 Linux GC budget | 115 | 100 |
+| Over 128 files with the 12/64 Linux GC budget | 115 | 100 |
 | TUI integration above 88 files with controllers spread across builds | 80 | 115 |
 | TUI integration above 88 files with a separate controller build | 135 | 115 |
 | Reserved controller build | 170 | 155 |
@@ -274,7 +280,7 @@ compilation cost in seconds using recent full runs.
 The planner adds one second per 64 KiB of weighted source. TUI and mixed
 batches count bytes twice. Each platform uses its own recorded example
 times to estimate execution. The estimate is the greater of the longest
-file time and the total divided by the CI worker count. Linux uses four
+file time and the total divided by the CI worker count. Linux uses four to six
 for planning even if the local run uses fewer workers. On GitHub-hosted
 Windows runners the planner adds 0.16 seconds per file before dividing
 by the batch's slot count to account for work outside the JUnit timer.
