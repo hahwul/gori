@@ -319,8 +319,8 @@ files = ["new", "slow here", "same", "slow elsewhere"]
 os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
 assert win.schedule(files) == (files, 5)
 weights.write_text("file\tlight\tseconds\twindows_seconds\n"
-                   "slow elsewhere\t0\t99\t19\nslow here\t1\t0\t20\n"
-                   "removed\t1\t0\t100\nsame\t0\t1\t20\n")
+                   "slow elsewhere\t0\t99\t9\nslow here\t1\t0\t10\n"
+                   "removed\t1\t0\t100\nsame\t0\t1\t10\n")
 order = ["slow here", "same", "slow elsewhere", "new"]
 assert win.schedule(files) == (order, 7)
 for runner in ("self-hosted", ""):
@@ -328,8 +328,11 @@ for runner in ("self-hosted", ""):
     assert win.schedule(files) == (order, 4)
 os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
 weights.write_text("".join(f"{file}\t0\t0\t25\n" for file in files))
-assert win.schedule(files) == (files, 8)
-weights.write_text("same\t0\t10\n")
+assert win.schedule(files) == (files, 9)
+many = files + ["fifth", "sixth"]
+weights.write_text("".join(f"{file}\t0\t0\t10\n" for file in many))
+assert win.schedule(many) == (many, 10)
+weights.write_text("same\t0\t9\n")
 assert win.schedule(files) == (["same", "new", "slow here", "slow elsewhere"], 5)
 weights.unlink()
 
@@ -1000,9 +1003,12 @@ check_windows_order self-hosted 57 0
 check_windows_order github-hosted 57 1
 # Five workers need 52.8 seconds plus the cost of starting 88 processes.
 check_windows_order github-hosted 54 0
-# Four long files add three slots. The first batch costs 43.26 seconds.
-check_windows_order github-hosted 44 1 4
-check_windows_order github-hosted 43 0 4
+# Four long files add four slots. The first batch costs 38.45 seconds.
+check_windows_order github-hosted 39 1 4
+check_windows_order github-hosted 38 0 4
+# Six long files still use only ten slots. The first batch costs 38.01s.
+check_windows_order github-hosted 39 1 6
+check_windows_order github-hosted 38 0 6
 check_windows_order self-hosted 44 0 4
 # Two long Linux files make the first batch cost 288 / 6 = 48s.
 # The second batch is bounded by its one long file.
