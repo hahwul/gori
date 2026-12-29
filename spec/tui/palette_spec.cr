@@ -903,3 +903,17 @@ describe "Navigation help on a palette miss" do
     state.results.should be_empty
   end
 end
+
+describe Gori::Tui::PaletteState::Sample do
+  it "uses the curated browse and searches the remaining examples by keyword" do
+    registry = Gori::Verbs.registry
+    sample = Tutorial.palette_sample(registry)
+    palette = PaletteState.new(registry)
+    palette.reset(sample)
+    palette.results.first(3).map(&.id).should eq(Gori::Verb::Registry::PALETTE_START)
+    palette.results.map(&.id).should_not contain("settings.theme")
+    palette.tab_count.should eq(0)
+    "dark mode".each_char { |ch| palette.append(ch, sample) }
+    palette.selected_verb.try(&.id).should eq("settings.theme")
+  end
+end

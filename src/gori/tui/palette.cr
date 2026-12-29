@@ -24,6 +24,11 @@ module Gori::Tui
     TAB_HEADER = "THIS TAB"
     APP_HEADER = "APP"
 
+    # A fixed set of examples can use the same search, input and rendering as
+    # a session without opening a project or constructing an execution context.
+    record Sample, tab : Array(Verb::Definition), browse : Array(Verb::Definition), search : Array(Verb::Definition)
+    alias Source = Verb::ExecContext | Sample
+
     getter query : String
     getter results : Array(Verb::Definition)
     getter selected : Int32
@@ -89,7 +94,8 @@ module Gori::Tui
       (banner = @banner) && @tab_count > 0 ? "COMMANDS · #{banner}" : "COMMANDS"
     end
 
-    def reset(ctx : Verb::ExecContext) : Nil
+    def reset(ctx : Source) : Nil
+      @tab_all = ctx.tab.dup if ctx.is_a?(Sample)
       @query = ""
       @qcx = 0
       @selected = 0
@@ -99,14 +105,14 @@ module Gori::Tui
 
     @query_undo = LineUndo.new
 
-    def append(ch : Char, ctx : Verb::ExecContext) : Nil
+    def append(ch : Char, ctx : Source) : Nil
       @query, @qcx = LineEdit.insert(ch, @query, @qcx, @query_undo)
       @selected = 0
       @preedit = ""
       refresh(ctx)
     end
 
-    def backspace(ctx : Verb::ExecContext) : Nil
+    def backspace(ctx : Source) : Nil
       return if @qcx == 0
       @query, @qcx = LineEdit.apply(:backspace, @query, @qcx, @query_undo)
       @selected = 0
@@ -117,7 +123,7 @@ module Gori::Tui
     # word, Home/End, Delete, ⌥⌫ (`LineEdit`, the `/` bars' keymap) and the bare ←/→. True
     # when `ev` was one of them; the list is re-scored only when the text changed, so a
     # motion keeps the cursor row.
-    def edit(ev : Termisu::Event::Key, ctx : Verb::ExecContext) : Bool
+    def edit(ev : Termisu::Event::Key, ctx : Source) : Bool
       key = ev.key
       if key.up?
         move(-1)
@@ -164,10 +170,10 @@ module Gori::Tui
     # of both groups, so the group order stays and `cert` no longer opens on Clear history.
     # With no such row the scattered ones stay — `stp` still finds what an abbreviation
     # means — but the cursor starts on the first one that destroys nothing.
-    def refresh(ctx : Verb::ExecContext) : Nil
+    def refresh(ctx : Source) : Nil
       query = @query.strip
       tab = query.empty? ? [] of Verb::Definition : @registry.rank(@tab_all, query, titles: @tab_titles)
-      app = @registry.for_scope(Verb::Scope::Global, ctx, query)
+      app = app_rows(ctx, query)
       q = query.downcase # `cert ` on the way to `cert path` is still `cert`
       said = ->(v : Verb::Definition) { Verb::Registry.strong?(v, q, @tab_titles[v.id]?) }
       scattered = !q.empty? && tab.none?(&said) && app.none?(&said)
@@ -182,6 +188,14 @@ module Gori::Tui
                     end
       @selected = (@results.index { |v| !v.group.in?(:danger, :wipe) } || 0) if scattered && @selected == 0
       @selected = @selected.clamp(0, {@results.size - 1, 0}.max)
+    end
+
+    private def app_rows(ctx : Verb::ExecContext, query : String) : Array(Verb::Definition)
+      @registry.for_scope(Verb::Scope::Global, ctx, query)
+    end
+
+    private def app_rows(sample : Sample, query : String) : Array(Verb::Definition)
+      query.empty? ? sample.browse : @registry.rank(sample.search, query)
     end
 
     # Inverts render's centered-box math: same w/h clamp + centering as render.
