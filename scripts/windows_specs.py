@@ -47,7 +47,7 @@ def locations(file):
     return args
 
 
-def run(runner, args, env=None):
+def run(runner, args):
     # One process per file. On Windows a native FAST_FAIL can abort the
     # executable while unwinding an exception. Keep all other results.
     command = [runner, "--verbose", *args]
@@ -55,7 +55,7 @@ def run(runner, args, env=None):
     # can hang after a timeout if another process inherited the write end.
     with tempfile.TemporaryFile() as log:
         try:
-            result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=log,
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, timeout=TIMEOUT)
             if result.returncode == 0:
                 return None
@@ -67,12 +67,8 @@ def run(runner, args, env=None):
 
 def attempt(runner, cases, workers, log):
     failed = []
-    env = os.environ.copy()
-    if workers > 1 and env.get("RUNNER_ENVIRONMENT") == "github-hosted":
-        # Avoid a full pool of GC threads in every concurrent test process.
-        env.setdefault("GC_MARKERS", "1")
     with ThreadPoolExecutor(max_workers=workers) as pool, open(log, "w", encoding="utf-8") as stream:
-        jobs = {pool.submit(run, runner, args, env): file for file, args in cases.items()}
+        jobs = {pool.submit(run, runner, args): file for file, args in cases.items()}
         for job in as_completed(jobs):
             file = jobs[job]
             output = job.result()

@@ -251,6 +251,8 @@ cat > bin/runner <<'EOF'
 #!/usr/bin/env bash
 set -eu
 [[ $1 == --verbose && $# -gt 1 ]]
+# Parallel attempts and isolated retries inherit the caller's GC settings.
+[[ ${GC_MARKERS-unset} == "${EXPECTED_MARKERS-unset}" ]]
 shift
 file=${2%:*}
 while (( $# )); do
@@ -287,6 +289,9 @@ RUNNER_ENVIRONMENT=github-hosted GORI_SPEC_JUNIT_DIR=reports scripts/windows_spe
 grep -q 'Windows spec pool: 5 workers' retry.log
 diff -u <(printf '2\n3\n4\n') 'sample tests.cr.lines'
 [[ $(cat retry.txt) == retry.cr && $(wc -l < retry.cr.lines) == 2 ]]
+RUNNER_ENVIRONMENT=github-hosted GC_MARKERS=2 EXPECTED_MARKERS=2 \
+  scripts/windows_specs.sh runner retry.cr > explicit.log
+grep -q 'of 0 retried alone' explicit.log
 # One report per file, even after a retry. Keep only the final attempt.
 python3 scripts/spec_profile.py --junit reports > reports.tsv
 diff -u <(printf 'file\tline\tseconds\nspec/retry.cr\t1\t2\nspec/sample tests.cr\t1\t3\nspec/suite/nested/other.cr\t1\t1\n') reports.tsv
@@ -329,20 +334,6 @@ weights.unlink()
 
 win.TIMEOUT = 0.1
 assert "TIMEOUT" in win.run("sleeper", [])
-
-# Preserve explicit GC settings and leave isolated retries alone.
-def check_marker(runner, args, env):
-    assert env.get("GC_MARKERS") == args
-
-win.run = check_marker
-os.environ.pop("GC_MARKERS", None)
-assert not win.attempt("runner", {"a": "1"}, 8, "parallel")
-assert not win.attempt("runner", {"a": None}, 1, "retry")
-os.environ["GC_MARKERS"] = "2"
-assert not win.attempt("runner", {"a": "2"}, 5, "override")
-os.environ.pop("GC_MARKERS")
-os.environ["RUNNER_ENVIRONMENT"] = "self-hosted"
-assert not win.attempt("runner", {"a": None}, 4, "local")
 PY
 
 # Local reruns reuse the existing cache and execute again, CI always builds.
