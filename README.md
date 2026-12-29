@@ -97,6 +97,7 @@ choco install gori
 
 ```bash
 brew tap hahwul/gori
+brew trust hahwul/gori
 brew install gori
 ```
 
