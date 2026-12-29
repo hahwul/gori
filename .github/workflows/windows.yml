@@ -61,41 +61,47 @@ env:
   GORI_WINDOWS_SMOKE_SHARD: '9'
 
 jobs:
+  # Pushes and manual runs already know the scope. Only a PR needs
+  # the first parent of the merge commit to select its test matrix.
   scope:
-    # Which specs the Windows runner compiles and runs, by ci.yml's selector: a pull request
-    # gets the specs mirroring its change, and the full suite only when the selector says so or
-    # this workflow's own machinery changed. Pushes and manual runs always run the full suite.
-    # Only the full suite splits specs across all Windows runners.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
     steps:
       - uses: actions/checkout@v6
         with:
-          # Only PRs diff against a base, the first parent of the merge commit.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - name: Check vcpkg checkout safety
-        run: bash spec/scripts/build_windows_spec.sh
+          fetch-depth: 2
       - id: scope
         shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
         run: |
-          mode=full
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            mode=$(scripts/ci_test_scope.sh 'HEAD^1')
-            if ! git diff --quiet 'HEAD^1...HEAD' -- .github/workflows/windows.yml \
-              .github/actions/setup-windows scripts/build-windows.sh \
-              scripts/windows_specs.sh scripts/windows_specs.py packaging/windows/vcpkg.json; then
-              mode=full
-            fi
+          mode=$(scripts/ci_test_scope.sh 'HEAD^1')
+          if ! git diff --quiet 'HEAD^1...HEAD' -- .github/workflows/windows.yml \
+            .github/actions/setup-windows scripts/build-windows.sh \
+            scripts/windows_specs.sh scripts/windows_specs.py packaging/windows/vcpkg.json; then
+            mode=full
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "Windows spec scope: $mode"
 
+  # These fixtures only use stand-ins. Check them alongside the native
+  # builds and require their result in the final Windows check.
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            .github/actions/setup-windows
+            scripts
+            spec/scripts
+      - name: Check vcpkg checkout safety and smoke scheduling
+        run: bash spec/scripts/build_windows_spec.sh
+
   # Start the application build alongside the dedicated spec runners.
   smoke:
     needs: scope
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.scope.result == 'success') }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -132,110 +138,20 @@ jobs:
           wait "$pid"
           ./bin/gori.exe run history | tee "$RUNNER_TEMP/history.txt"
           test "$(grep -c example.com "$RUNNER_TEMP/history.txt")" -eq 2
-      - name: TUI smoke (ConPTY)
-        # The TUI under a real Windows pseudo-console: termisu's console backend (modes, size,
-        # VT input) and the renderer, with stdout redirected. Drive a local request through
-        # History and verify that the Windows clipboard receives the original Unicode text.
+      - name: TUI smoke (ConPTY) and remaining specs
+        # Keep the TUI and its redirected stdout in a separate home.
+        # Only a full run shares this runner with a test shard.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        shell: python
+        env:
+          MODE: ${{ needs.scope.outputs.mode || 'full' }}
+          CRYSTAL_LIBRARY_PATH: ${{ steps.build.outputs.library-path }}
+          GORI_SPEC_EXAMPLE_TIMEOUT: "60"
+          GORI_SPEC_TIMINGS_DIR: bin/timings/${{ env.GORI_WINDOWS_SMOKE_SHARD }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
-          import http.server, os, socket, subprocess, sys, threading, time
-          from pathlib import Path
-          sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-          subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pywinpty", "pyte"], check=True)
-          import pyte
-          from winpty import PtyProcess
-
-          home = os.path.join(os.environ["RUNNER_TEMP"], "tui-home")
-          os.makedirs(home, exist_ok=True)
-          env = dict(os.environ, GORI_HOME=home)
-          for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TMUX"):
-              env.pop(key, None)
-          redirected = Path(home, "stdout.txt")
-          launch = Path(home, "launch.cmd")
-          exe = Path("bin", "gori.exe").resolve()
-          db = Path(home, "t.db")
-          launch.write_text(f'@echo off\n"{exe}" --db "{db}" --port 18094 >"{redirected}"\n', encoding="ascii")
-          p = PtyProcess.spawn([os.environ["COMSPEC"], "/d", "/c", str(launch)],
-                               dimensions=(40, 120), env=env)
-          # The renderer redraws only the cells that changed, so the raw stream is not text to
-          # search: replay it into a VT screen and read the screen.
-          screen = pyte.Screen(120, 40)
-          stream = pyte.Stream(screen)
-          lock = threading.Lock()
-
-          def pump():
-              while True:
-                  try:
-                      chunk = p.read(4096)
-                  except EOFError:
-                      return
-                  with lock:
-                      stream.feed(chunk)
-
-          threading.Thread(target=pump, daemon=True).start()
-
-          def shown():
-              with lock:
-                  return "\n".join(screen.display)
-
-          def wait_for(text, timeout=60):
-              end = time.time() + timeout
-              while time.time() < end:
-                  if text in shown():
-                      print(f"saw {text!r}")
-                      return
-                  time.sleep(0.2)
-              print(shown())
-              sys.exit(f"the TUI never showed {text!r}")
-
-          wait_for("setup wizard")
-          p.write("\x1b")
-          time.sleep(1)
-          p.write("\x1b")
-          wait_for("waiting for traffic")
-          class Origin(http.server.BaseHTTPRequestHandler):
-              def do_GET(self):
-                  self.send_response(204)
-                  self.end_headers()
-
-          marker = "console-copy-한글-😀"
-          with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin) as origin:
-              threading.Thread(target=origin.serve_forever, daemon=True).start()
-              host = f"127.0.0.1:{origin.server_port}"
-              request = (f"GET http://{host}/clipboard-check HTTP/1.1\r\n"
-                         f"Host: {host}\r\nX-Gori-Test: {marker}\r\nConnection: close\r\n\r\n")
-              with socket.create_connection(("127.0.0.1", 18094), timeout=20) as client:
-                  client.sendall(request.encode("utf-8"))
-                  while client.recv(4096):
-                      pass
-              origin.shutdown()
-          wait_for("clipboard-check")
-          p.write("\r")  # Leave the tab bar and focus the History list.
-          time.sleep(0.3)
-          p.write("y")
-          wait_for("copied GET /clipboard-check")
-          # Starting PowerShell takes a few seconds here, and once took more than ten.
-          clipboard = subprocess.run(
-              ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-               "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Get-Clipboard -Raw"],
-              check=True, stdout=subprocess.PIPE, encoding="utf-8", timeout=60,
-          ).stdout
-          if marker not in clipboard:
-              sys.exit("the Windows clipboard did not contain the copied Unicode request")
-          p.write("\x03")
-          time.sleep(1)
-          p.write("\x03")
-          end = time.time() + 20
-          while p.isalive() and time.time() < end:
-              time.sleep(0.2)
-          if p.isalive():
-              p.terminate(force=True)
-              sys.exit("the TUI did not quit on ^C ^C")
-          if b"\x1b[?1002" in redirected.read_bytes():
-              sys.exit("mouse mode escapes leaked into redirected stdout")
-          print(f"exit status {p.exitstatus}")
-          sys.exit(0 if p.exitstatus == 0 else 1)
+          pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 -WithTui "$(cygpath -w "$BASH")" \
+            .github/actions/setup-windows/smoke.sh
 
       # Publish once from the smoke job. All ten test jobs restore the
       # same libraries and would otherwise race to save the same key.
@@ -246,20 +162,8 @@ jobs:
           path: C:/vcpkg/installed
           key: ${{ steps.setup.outputs.vcpkg-key }}
 
-      - name: Run the remaining full-suite batches
-        if: ${{ !cancelled() && needs.scope.outputs.mode == 'full' && steps.build.outcome == 'success' }}
-        env:
-          CRYSTAL_LIBRARY_PATH: ${{ steps.build.outputs.library-path }}
-          GORI_SPEC_EXAMPLE_TIMEOUT: "60"
-          GORI_SPEC_TIMINGS_DIR: bin/timings/${{ env.GORI_WINDOWS_SMOKE_SHARD }}
-          TMP: ${{ runner.temp }}
-          TEMP: ${{ runner.temp }}
-        run: |
-          test -n "$CRYSTAL_LIBRARY_PATH"
-          pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$(cygpath -w "$BASH")" \
-            scripts/run_specs.sh windows shard "$GORI_WINDOWS_SMOKE_SHARD" "$((GORI_WINDOWS_SMOKE_SHARD + 1))"
       - name: Save example timings
-        if: ${{ !cancelled() && needs.scope.outputs.mode == 'full' }}
+        if: ${{ !cancelled() && (needs.scope.outputs.mode || 'full') == 'full' }}
         uses: actions/upload-artifact@v6
         with:
           name: spec-times-windows-${{ env.GORI_WINDOWS_SMOKE_SHARD }}-${{ github.run_attempt }}
@@ -269,13 +173,15 @@ jobs:
 
   specs:
     needs: scope
-    if: needs.scope.outputs.mode != 'none'
+    if: >-
+      ${{ !cancelled() && (github.event_name != 'pull_request' ||
+          (needs.scope.result == 'success' && needs.scope.outputs.mode != 'none')) }}
     # Compiling all specs together spikes memory before sharding can help.
     # Each runner builds just the files that it will execute.
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '[0,1,2,3,4,5,6,7,8]' || '[0]') }}
+        shard: ${{ fromJSON((needs.scope.outputs.mode || 'full') == 'full' && '[0,1,2,3,4,5,6,7,8]' || '[0]') }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -288,11 +194,11 @@ jobs:
       - uses: ./.github/actions/setup-windows
         id: setup
         with:
-          prepare-compiler: ${{ needs.scope.outputs.mode == 'full' && matrix.shard == 0 }}
+          prepare-compiler: ${{ (needs.scope.outputs.mode || 'full') == 'full' && matrix.shard == 0 }}
       - name: Build and run selected specs
         env:
           GORI_VCPKG_CACHE_HIT: ${{ steps.setup.outputs.vcpkg-hit }}
-          MODE: ${{ needs.scope.outputs.mode }}
+          MODE: ${{ needs.scope.outputs.mode || 'full' }}
           GORI_SPEC_EXAMPLE_TIMEOUT: "60"
           # Keep temporary SQLite databases and their journals on the runner's work drive.
           TMP: ${{ runner.temp }}
@@ -309,7 +215,7 @@ jobs:
           fi
 
       - name: Save example timings
-        if: ${{ !cancelled() && needs.scope.outputs.mode == 'full' }}
+        if: ${{ !cancelled() && (needs.scope.outputs.mode || 'full') == 'full' }}
         uses: actions/upload-artifact@v6
         with:
           name: spec-times-windows-${{ matrix.shard }}-${{ github.run_attempt }}
@@ -320,17 +226,20 @@ jobs:
   # Keep the build check as the combined verdict. A skipped job is only
   # expected when the selected scope explicitly excludes it.
   build:
-    needs: [scope, smoke, specs]
+    needs: [scope, checks, smoke, specs]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Check Windows results
         env:
-          MODE: ${{ needs.scope.outputs.mode }}
+          MODE: ${{ github.event_name != 'pull_request' && 'full' || needs.scope.outputs.mode }}
           SPEC_RESULT: ${{ needs.specs.result }}
         run: |
           echo "Windows mode=$MODE smoke=${{ needs.smoke.result }} specs=$SPEC_RESULT"
-          test "${{ needs.scope.result }}" = success
+          test "${{ needs.checks.result }}" = success
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            test "${{ needs.scope.result }}" = success
+          fi
           test "${{ needs.smoke.result }}" = success
           case "$MODE" in
             none)         test "$SPEC_RESULT" = skipped ;;

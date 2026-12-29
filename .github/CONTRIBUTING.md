@@ -168,13 +168,11 @@ For the controller range and batches above 88 files the prepared compiler
 also defaults to `GC_UNMAP_THRESHOLD=1` to return free pages sooner.
 An explicit `GC_FREE_SPACE_DIVISOR` bypasses this default too.
 
-The native Windows compiler leaves the unmap threshold alone. It uses 8
-for inference and 22 for code generation above 128 files. For the 24–28
-and 89–128 ranges it uses 20 and 30, except on GitHub-hosted Windows
-runners where it uses 8 and 22. These runners separately cap the
-compiler working set at 4.25 GiB. The logged private bytes can exceed this
-limit. The native Windows smoke build uses 8 for inference and 12 for
-code generation.
+The native Windows compiler leaves the unmap threshold alone. On GitHub-hosted
+Windows runners, batches of 24–28 files and batches above 88 files use the
+smoke build's divisors of 8 for inference and 12 for code generation.
+Other Windows runners use 20 and 30 for the 24–28 and 89–128 ranges,
+and 8 and 22 above 128 files.
 
 All compiler processes exit before the tests start. Batches run sequentially
 on each machine. Full CI uses eight Linux runners. For batches over 20 files,
@@ -191,8 +189,13 @@ opt in. This works on cache hits and misses. Debug and small batches stay
 serial. When GNU time is installed the runner logs the sum of the parallel
 workers' individual peak RSS values, which can occur at different times.
 
-Windows uses nine dedicated test runners and assigns a tenth shard to
-the application runner after its smoke checks, reusing its dependencies.
+Windows selects a test scope only for pull requests. Pushes and manual
+runs start the full suite immediately. The checkout safety and scheduling
+checks run independently and must pass for the Windows build to pass.
+
+Full runs use nine dedicated test runners. After the static app build and
+HTTP smoke check, the application runner runs the tenth shard alongside
+the ConPTY check. Each has its own database and both must finish successfully.
 The planner budgets 165 seconds for the extra build and smoke checks. Windows
 prepares native dependencies once per runner and builds one static executable
 per batch. The Windows workflow reuses installed vcpkg libraries on an exact
@@ -376,12 +379,14 @@ batches run. Windows records the last attempt when a file is retried.
 Other runs still stop at the first failed batch. Full Linux builds log the
 compiler wall time and maximum individual process RSS in KiB. On hosted
 Windows runners the build step asks Windows to cap each large Crystal
-process at a 4,352 MiB resident working set. Private memory can be larger
-and Windows may page it out. Twice a second the step checks individual
-process peaks and samples private bytes and the sum of the current
-compiler working sets. It records the combined working set of the test
-processes separately. These sums can count shared pages more than once
-and exclude other programs on the runner.
+compiler process at a 4,352 MiB resident working set. The shard sharing
+the runner with ConPTY uses a 3,584 MiB cap to leave room for the TUI.
+Private memory can be larger and Windows may page it out. Twice a second
+the step checks individual process peaks and samples private bytes and
+the sum of the current compiler working sets. It records the test processes
+separately. During the ConPTY step it also samples the combined working set
+of the compiler, tests, application and console helpers. These sums can
+count shared pages more than once and exclude other programs on the runner.
 
 To refresh `scripts/spec_weights.tsv`, generate an inventory for each full
 run as above, then pass the Linux inventories in chronological order. For

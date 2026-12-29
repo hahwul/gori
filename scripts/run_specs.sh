@@ -79,8 +79,11 @@ compile_specs() (
     if [[ -z ${GC_FREE_SPACE_DIVISOR:-} ]]; then
       if (( count > 88 || (count >= 24 && count <= 28) )); then
         if [[ $mode == windows ]]; then
-          # Hosted Windows caps the working set separately.
-          if (( count > 128 )) || [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+          # On hosted Windows use the smoke compiler's GC settings.
+          # The workflow caps the resident working set separately.
+          if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+            driver_flags=(--codegen-gc 12)
+          elif (( count > 128 )); then
             driver_flags=(--codegen-gc 22)
           else
             divisor=20
@@ -101,8 +104,8 @@ compile_specs() (
             fi
           elif (( count > 88 )); then
             if dense_ui_batch; then
-              # Short resource diagnostics leave room for the same
-              # GC budget as hosted Windows, even with controllers.
+              # Short resource diagnostics leave room for less
+              # frequent collections even with controllers.
               driver_flags=(--codegen-gc 22)
             else
               divisor=22
