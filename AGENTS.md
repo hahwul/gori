@@ -220,7 +220,7 @@ Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to
 | Specs mirroring your change | `just test-changed` uses the same change selector as `just test-light` without the file limit. Shared files can select the entire suite. |
 | One file or dir with debug info | `just test-file spec/gori_spec.cr` |
 | One area | `just test AREA` runs `spec/AREA/`, e.g. `just test tui` or `just t store` |
-| One CI shard | `just test-shard 2` runs the third of eight Linux shards |
+| One CI shard | `just test-shard 2` runs the third of nine Linux shards |
 | Format + lint check | `just check` (`crystal tool format --check src spec bench scripts eval`, `scripts/nix_shards_check.cr`, then the ameba diff gate; `just check REF` selects the base) |
 | Full lint report (includes existing findings) | `just lint all` |
 | Lint diff gate | `just lint` (`scripts/ameba_gate.sh`, fails when a changed file gained ameba findings) |

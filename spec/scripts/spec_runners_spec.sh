@@ -10,6 +10,7 @@ cp scripts/{linux,windows}_specs.py "$tmp/scripts/"
 mkdir -p "$tmp"/typecheck/{bench,eval,scripts}
 cp scripts/{bench,script}_check.sh "$tmp/typecheck/scripts/"
 cd "$tmp"
+unset GC_INITIAL_HEAP_SIZE GC_USE_ENTIRE_HEAP
 unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR GORI_SPEC_COMPILER CRYSTAL_OPTS MALLOC_CONF GC_MARKERS
 unset GORI_SPEC_WORKERS GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR GORI_WINDOWS_SMOKE_SHARD GC_UNMAP_THRESHOLD
 export GORI_SPEC_CACHE=0
@@ -440,8 +441,10 @@ import xml.etree.ElementTree as ET
 report = Path(sys.argv[sys.argv.index("--junit_output") + 1])
 cases = ["spec/limit_gate_spec.cr:5", "spec/a b_spec.cr:3", "spec/a b_spec.cr:3",
          "spec/a b_spec.cr:6", "spec/01_spec.cr:7", "spec/02_spec.cr:9", "spec/04_spec.cr:8",
-         "spec/03_spec.cr:11"]
+         "spec/05_spec.cr:13", "spec/06_spec.cr:15", "spec/07_spec.cr:17", "spec/03_spec.cr:11"]
 mode = os.getenv("RESULT")
+if mode == "serial":
+    cases = [cases[0], cases[-1]]
 if "--dry-run" not in sys.argv:
     selected = [sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "--location"]
     assert selected and len(selected) == len(set(selected))
@@ -474,11 +477,27 @@ ET.ElementTree(root).write(report)
 sys.exit(int(mode == "fail"))
 RUN
     GORI_SPEC_TIMINGS_DIR=times scripts/run_specs.sh ci spec
-    [[ $(wc -l < times/0.tsv) == 9 && $(sort -u runs | wc -l) == 4 ]]
+    [[ $(wc -l < times/0.tsv) == 12 && $(sort -u runs | wc -l) == 4 ]]
     [[ $(grep -c $'^spec/a b_spec.cr\t3\t' times/0.tsv) == 2 ]]
+    # Only slow, discovered Linux files add workers. Exclude serial files,
+    # Windows hints and stale rows. Explicit counts still win.
+    printf '%s\t0\t15\t0\n' spec/{limit_gate,missing}_spec.cr > scripts/spec_weights.tsv
+    printf 'spec/01_spec.cr\t0\t14\t50\n' >> scripts/spec_weights.tsv
+    check_linux_workers() {
+      : > runs
+      GORI_SPEC_WORKERS=$1 GORI_SPEC_TIMINGS_DIR=auto scripts/run_specs.sh ci spec
+      [[ $(wc -l < auto/0.tsv) == 12 && $(sort -u runs | wc -l) == $(($2 + 1)) ]]
+    }
+    check_linux_workers auto 4
+    printf 'spec/02_spec.cr\t0\t15\t0\n' >> scripts/spec_weights.tsv
+    check_linux_workers auto 5
+    printf '%s\t0\t15\t0\n' spec/{04,05}_spec.cr >> scripts/spec_weights.tsv
+    check_linux_workers auto 6
+    check_linux_workers 4 4
     : > runs
-    GORI_SPEC_WORKERS=4 GORI_SPEC_TIMINGS_DIR=four scripts/run_specs.sh ci spec
-    [[ $(wc -l < four/0.tsv) == 9 && $(sort -u runs | wc -l) == 5 ]]
+    RESULT=serial GORI_SPEC_WORKERS=auto GORI_SPEC_TIMINGS_DIR=serial scripts/run_specs.sh ci spec
+    [[ $(wc -l < serial/0.tsv) == 3 && $(wc -l < runs) == 1 ]]
+    if GORI_SPEC_WORKERS=auto scripts/run_specs.sh local spec; then exit 1; fi
     for result in fail missing duplicate crash; do
       status=0
       GORI_SPEC_TIMINGS_DIR="$result" RESULT="$result" scripts/run_specs.sh ci spec || status=$?
@@ -707,13 +726,13 @@ if [[ $1 == --codegen-gc ]]; then
 fi
 [[ $# == 1 && -n $MALLOC_CONF && $GC_MARKERS == 4 ]]
 count=$(awk 'END { print NR }')
-echo "driver $count $GC_FREE_SPACE_DIVISOR $codegen${GC_UNMAP_THRESHOLD:+ unmap=$GC_UNMAP_THRESHOLD}" >> steps
+echo "driver $count $GC_FREE_SPACE_DIVISOR $codegen${GC_UNMAP_THRESHOLD:+ unmap=$GC_UNMAP_THRESHOLD}${GC_USE_ENTIRE_HEAP:+ entire=$GC_USE_ENTIRE_HEAP}" >> steps
 [[ -z ${BUILD_FAIL:-} ]]
 cat > "$1" <<'RUN'
 #!/usr/bin/env bash
 set -eu
 [[ -z ${GC_FREE_SPACE_DIVISOR:-} && -z ${MALLOC_CONF:-} && -z ${GC_MARKERS:-} ]]
-[[ -z ${GC_UNMAP_THRESHOLD:-} ]]
+[[ -z ${GC_UNMAP_THRESHOLD:-} && -z ${GC_USE_ENTIRE_HEAP:-} ]]
 echo run >> steps
 RUN
 chmod +x "$1"
@@ -827,17 +846,21 @@ EXPECTED
   compile_fixture spec/env_send_paths_spec.cr "${many[@]:0:127}"
   compile_fixture spec/cli/run_spec.cr "${many[@]:0:127}"
   compile_fixture spec/client_spec.cr "${many[@]:0:128}"
+  GC_INITIAL_HEAP_SIZE=64M compile_fixture "${cli[@]}"
+  GC_USE_ENTIRE_HEAP=0 compile_fixture "${cli[@]}"
   GC_FREE_SPACE_DIVISOR=13 compile_fixture "${cli[@]}"
   diff -u - steps <<'EXPECTED'
-driver 129 16 64 unmap=1
+driver 129 12 64 unmap=1 entire=1
 run
-driver 129 16 64 unmap=1
+driver 129 12 64 unmap=1 entire=1
 run
-driver 129 16 64 unmap=1
-driver 129 16 64 unmap=1
+driver 129 12 64 unmap=1 entire=1
+driver 129 12 64 unmap=1 entire=1
 driver 128 22 64 unmap=1
 driver 128 22 64 unmap=1
 driver 129 10 32 unmap=1
+driver 129 16 64 unmap=1
+driver 129 16 64 unmap=1 entire=0
 driver 129 13 unchanged
 EXPECTED
 )
@@ -959,6 +982,17 @@ check_windows_order github-hosted 54 0
 check_windows_order github-hosted 44 1 4
 check_windows_order github-hosted 43 0 4
 check_windows_order self-hosted 44 0 4
+# Two long Linux files make the first batch cost 288 / 6 = 48s.
+# The second batch is bounded by its one long file.
+for longest in 47 49; do
+  printf '%s\t1\t0\t0\n' spec/tui/y_spec.cr 'spec/tui/z light_spec.cr' > scripts/spec_weights.tsv
+  awk -F '\t' -v longest="$longest" '
+    $1 == 0 { print $2 "\t0\t" (NR <= 2 ? 15 : 3) "\t0" }
+    $1 == 1 && !seen++ { print $2 "\t0\t" longest "\t0" }
+  ' measured-plan >> scripts/spec_weights.tsv
+  diff -u <(awk -F '\t' -v first="$((longest > 48))" '$1 == first { print $2 }' measured-plan) \
+    <(scripts/spec_shard.sh 0 3)
+done
 printf 'spec/tui/z light_spec.cr\t1\t240\nspec/tui/y_spec.cr\t1\t0\n' > scripts/spec_weights.tsv
 diff -u measured-plan <(scripts/spec_shard.sh --batches spec)
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 0 3)

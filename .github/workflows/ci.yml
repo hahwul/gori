@@ -372,7 +372,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
     name: tests (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
     steps:
@@ -390,7 +390,7 @@ jobs:
         # spec/support/unit.cr loads linux_link.cr, which supplies the
         # --no-export-dynamic workaround for large Linux binaries.
         env:
-          GORI_SPEC_WORKERS: '4'
+          GORI_SPEC_WORKERS: auto
           GORI_SPEC_TIMINGS_DIR: bin/timings/${{ matrix.shard }}
         run: scripts/run_specs.sh ci shard "${{ matrix.shard }}" "${{ strategy.job-total }}"
       - name: Save example timings

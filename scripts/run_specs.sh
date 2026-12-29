@@ -16,6 +16,7 @@ if [[ $OSTYPE == linux* && ( $mode == ci || $mode == local || $mode == batch ) ]
   workers=${GORI_SPEC_WORKERS:-1}
   case $workers in
     1|2|3|4) ;;
+    auto) [[ $mode == ci ]] || { echo 'Automatic spec workers require CI mode' >&2; exit 2; } ;;
     *) echo 'GORI_SPEC_WORKERS must be 1, 2, 3 or 4' >&2; exit 2 ;;
   esac
 fi
@@ -97,6 +98,12 @@ compile_specs() (
             # both bring large builds close to 4.5 GiB.
             if needs_large_batch_gc; then
               divisor=16
+              if [[ -z ${GC_INITIAL_HEAP_SIZE:-} && -z ${GC_USE_ENTIRE_HEAP:-} ]]; then
+                # Reuse free pages in the growing heap before another
+                # collection. Keep expansion tight when LLVM starts.
+                export GC_USE_ENTIRE_HEAP=1
+                divisor=12
+              fi
               driver_flags=(--codegen-gc 64)
             else
               divisor=10
@@ -230,7 +237,7 @@ run_batch() {
   else
     requires . | compile_specs "$tmp/spec"
     set -- "$tmp/spec"
-    if (( count > 1 )); then
+    if [[ $count == auto ]] || (( count > 1 )); then
       set -- python3 scripts/linux_specs.py "$tmp/spec" "$count" "$report"
     elif [[ -n $line ]]; then
       set -- "$@" -l "$line"
