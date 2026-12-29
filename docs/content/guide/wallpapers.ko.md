@@ -1,6 +1,6 @@
 +++
-title = "프로젝트 선택 화면의 ASCII 배경"
-description = "여러 개의 ASCII 그림을 미리 보고 프로젝트 선택 화면에 적용하는 방법과 파일이나 링크로 공유하는 방법을 소개합니다."
+title = "프로젝트 선택 화면의 배경"
+description = "내장 배경과 직접 만든 ASCII 그림을 미리 보고 프로젝트 선택 화면에 적용하세요. 그림은 파일이나 링크로 공유할 수 있습니다."
 weight = 105
 
 [extra]
@@ -8,14 +8,31 @@ group = "커스터마이즈"
 wallpaper_playground = true
 +++
 
-## 배경 추가하기 {#install}
+## 내장 배경 선택하기 {#built-in}
+
+`Ctrl-,`를 누르고 **Appearance → Display → Picker wallpaper**에서 `Space`를 누르세요. `↑`와 `↓`로 미리 보고 `Enter`로 선택한 뒤, 설정 행에서 `Enter`를 한 번 더 눌러 저장하세요. 내장 배경은 별도 파일이 필요 없습니다.
+
+| 설정값 | 배경 |
+|---|---|
+| `stars` | [별](/images/picker-stars.png) (기본값) |
+| `gold` | [금선 오봉](/images/picker-gold.png) |
+| `orbit` | 고리의 궤도 |
+| `hanriver` | 한강 야경 |
+| `neon` | 네온 지평선 |
+| `plum` | 홍매화 |
+| `contours` | 청록 등고선 |
+| `aurora` | 극광의 숲 |
+
+![고리의 궤도, 한강 야경, 네온 지평선, 홍매화, 청록 등고선, 극광의 숲을 적용한 프로젝트 선택 화면](/images/picker-scenes.png)
+
+## ASCII 배경 추가하기 {#install}
 
 1. [예제를 한꺼번에 ZIP으로 받거나](/samples/wallpapers/wallpapers.zip) 아래에서 원하는 그림 한 장을 받으세요. ZIP은 먼저 압축을 풉니다.
 2. `~/.gori/wallpapers/` 폴더를 만들고 원하는 `.txt` 파일을 넣으세요. Windows에서는 `%USERPROFILE%\.gori\wallpapers\`를 사용합니다. `GORI_HOME`을 설정했다면 그 안의 `wallpapers/`를 사용하세요. `--config`와 `GORI_CONFIG`는 설정 파일 위치만 바꿉니다.
 3. `Ctrl-,`로 [Settings](/ko/guide/settings/#appearance)를 열고 `picker wallpaper`를 검색하거나 **Appearance → Display → Picker wallpaper**로 이동하세요. 프로젝트를 열기 전에도 사용할 수 있습니다.
 4. `Space`로 목록을 열고 `↑`와 `↓`로 미리 보세요. `Enter`로 선택하거나 `Esc`로 취소하세요. 설정 행에서 **`Enter`를 한 번 더 눌러 Display를 저장합니다.** 여러 설정을 한꺼번에 저장하려면 `Ctrl-S`로 변경 사항을 검토한 뒤 `Ctrl-S`를 다시 누르세요.
 
-설정 행에서 `←`와 `→`로 바로 전환할 수도 있습니다. 내장 배경인 [별](/images/picker-stars.png)과 [금선 오봉](/images/picker-gold.png) 다음에 파일이 이름순으로 나타납니다. 파일명이 길면 이름 끝부분과 목록 순번으로 구분하세요. 파일을 추가하거나 고쳤다면 목록을 다시 여세요. Display를 초기화하고 저장하면 기본 배경인 별로 돌아갑니다. 그림 파일은 그대로 남습니다.
+설정 행에서 `←`와 `→`로 바로 전환할 수도 있습니다. 내장 배경 다음에 파일이 이름순으로 나타납니다. 파일명이 길면 이름 끝부분과 목록 순번으로 구분하세요. 파일을 추가하거나 고쳤다면 목록을 다시 여세요. Display를 초기화하고 저장하면 기본 배경인 별로 돌아갑니다. 그림 파일은 그대로 남습니다.
 
 ## 예제 내려받기 {#examples}
 

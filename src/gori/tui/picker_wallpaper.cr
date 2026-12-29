@@ -2,7 +2,7 @@ require "./screen"
 require "./theme"
 
 module Gori::Tui
-  # Five Peaks in Gold (docs/static/images/wallpaper.webp). Two by four
+  # Five Peaks in Gold and the full-screen scenes. Two by four
   # Braille dots per cell give a nearly square pixel on a terminal grid.
   class PickerWallpaper
     private record Cell, x : Int32, y : Int32, glyph : String, fg : Color
@@ -12,26 +12,142 @@ module Gori::Tui
     FADE  = 8
 
     @cells = [] of Cell
-    @key : Tuple(Int32, Int32, UInt32)?
+    @key : Tuple(Int32, Int32, UInt32, Bool)?
+    @scene : String?
 
-    def initialize(@ascii : Bool = ConsoleGlyphs.ascii?)
+    def initialize(@ascii : Bool = ConsoleGlyphs.ascii?, *, name = "gold")
+      @scene = SCENES[name] unless name == "gold"
     end
 
     # The picker repaints on a 50 ms poll. Keep only the inked cells and
     # reuse their strings and settled colours throughout the idle loop.
-    def draw(screen : Screen, frame : Int32) : Nil
+    def draw(screen : Screen, frame : Int32, *, preview : Rect? = nil) : Nil
       return if frame <= 0
-      key = {screen.width, screen.height, Theme.revision}
+      area = preview || Rect.new(0, 0, screen.width, screen.height)
+      return if area.empty?
+      key = {area.w, area.h, Theme.revision, !preview.nil?}
       if @key != key
         @cells.clear
-        compose(screen.width, screen.height)
+        if scene = @scene
+          compose_scene(scene, area.w, area.h, !preview.nil?)
+        else
+          compose(area.w, area.h)
+        end
         @key = key
       end
       bg = Theme.bg
       @cells.each do |cell|
         fg = frame >= FADE ? cell.fg : Theme.blend(cell.fg, bg, frame / FADE)
-        screen.cell(cell.x, cell.y, cell.glyph, fg, bg)
+        screen.cell(area.x + cell.x, area.y + cell.y, cell.glyph, fg, bg)
       end
+    end
+
+    # Original art at 160x45 cells (160x48 minus the footer). Each row-major
+    # cell is four bytes: a Braille dot mask followed by its R, G and B.
+    # Keep the complete scene so the thumbnail has no picker-shaped hole.
+    COLS   = 160
+    ROWS   =  45
+    SCENES = Hash(String, String).new.tap do |scenes|
+      {% for name, _ in Gori::Settings::PICKER_SCENES %}
+        scenes[{{ name }}] = {{ read_file("#{__DIR__}/wallpapers/#{name.id}.bin") }}
+      {% end %}
+    end
+
+    private def compose_scene(scene, w, h, preview) : Nil
+      return scale(scene, Rect.new(0, 0, w, h)) if preview
+      box, _ = ProjectPicker.card_metrics(w, h)
+      return if box.x < 9 || h < 18
+      # The 50-column card stays the same width when the window shrinks.
+      # Fit each flank in the remaining space so the sun and planet stay whole.
+      rows = {h - 3, box.x}.min
+      area = Rect.new(0, (h - 3 - rows) // 2, w, rows)
+      scale(scene, area, box)
+    end
+
+    private def scale(scene, area, box : Rect? = nil) : Nil
+      light = Theme.luma(Theme.bg) > 0.5
+      xs = columns(area.w, box)
+      area.h.times do |row|
+        y = area.y + row
+        area.w.times do |x|
+          fade = box ? clearance(x, y, box) : 1.0
+          next if fade.zero?
+          mask, offset = sample(scene, x, row, xs, area.h)
+          next if mask.zero?
+          paint(scene, x, y, mask, offset, fade, light)
+        end
+      end
+    end
+
+    private def columns(w, box)
+      Array.new(w * 2) do |dot|
+        if box && w < COLS
+          margin = (COLS - box.w) // 2
+          if dot < box.x * 2
+            span(dot, margin, box.x)
+          elsif dot >= box.right * 2
+            span(dot - box.right * 2, margin, w - box.right, (COLS - margin) * 2)
+          else
+            start = dot + (margin - box.x) * 2
+            start...(start + 1)
+          end
+        else
+          span(dot, COLS, w)
+        end
+      end
+    end
+
+    # Fade toward the logo, list and tags. Leave a gutter on narrow screens too.
+    private def clearance(x, y, box) : Float64
+      dx = {box.x - x - 1, x - box.right, 0}.max
+      dy = {y - box.bottom - ProjectPicker::DETAIL_ROWS + 1, 0}.max * 2
+      return 0.0 if dx == 0 && dy == 0
+      radius = {box.x // 3, 9}.min
+      {Math.hypot(dx, dy) / radius, 1.0}.min ** 0.82
+    end
+
+    # Downsample at dot resolution. Keep thin lines and isolated stars by
+    # collecting all source dots in each footprint. The brightest sets the ink.
+    private def sample(scene, x, y, columns, h)
+      mask = best = offset = 0
+      DOTS.each_with_index do |bit, i|
+        xs = columns[x * 2 + i % 2]
+        ys = span(y * 4 + i // 2, ROWS, h)
+        ys.each do |sy|
+          xs.each do |sx|
+            pos = ((sy // 4) * COLS + sx // 2) * 4
+            next if (scene.byte_at(pos) & DOTS[(sy % 4) * 2 + sx % 2]) == 0
+            mask |= bit
+            strength = {scene.byte_at(pos + 1), scene.byte_at(pos + 2), scene.byte_at(pos + 3)}.max
+            if strength > best
+              best = strength
+              offset = pos
+            end
+          end
+        end
+      end
+      {mask, offset}
+    end
+
+    private def span(dot, source, target, offset = 0)
+      first = offset + dot * source // target
+      first...{first + 1, offset + (dot + 1) * source // target}.max
+    end
+
+    private def paint(scene, x, y, mask, offset, fade, light)
+      r = scene.byte_at(offset + 1)
+      g = scene.byte_at(offset + 2)
+      b = scene.byte_at(offset + 3)
+      strength = {r, g, b}.max
+      return if strength * fade < 17
+      # Preserve the hue but reverse the intensity on light backgrounds.
+      if light
+        hue = Color.rgb(r // 2, g // 2, b // 2)
+        fade *= strength / 255
+      else
+        hue = Color.rgb(r, g, b)
+      end
+      ink(x, y, mask, hue, fade)
     end
 
     private def compose(w : Int32, h : Int32) : Nil

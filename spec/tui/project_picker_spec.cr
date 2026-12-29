@@ -56,6 +56,19 @@ private class ResizedProjectPicker < ProjectPicker
 end
 
 describe "ProjectPicker wallpaper selection" do
+  it "switches between all six scenes without resizing or opening a project" do
+    with_wallpapers do
+      picker = ResizedProjectPicker.new(Gori::ProjectRegistry.new(Gori::Paths.projects_dir), 160, 48)
+      screens = %w[orbit hanriver neon plum contours aurora].map do |name|
+        Gori::Settings.picker_wallpaper = name
+        picker.settled_frame.contains?("+ New project").should be_true
+        picker.screen_text.should_not contain("✦")
+        picker.screen_text
+      end
+      screens.uniq.size.should eq(6)
+    end
+  end
+
   it "caches a drawing across repaints and size changes, and refreshes after browsing" do
     with_wallpapers do |dir|
       path = File.join(dir, "cat.txt")

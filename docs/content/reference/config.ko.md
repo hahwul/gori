@@ -583,7 +583,7 @@ TUI 맨 아래에 선택적으로 추가되는 행입니다 (Settings → **Gene
 | `preview_body_kib` | integer | `64` | History 목록 미리보기가 읽는 본문 바이트 수 (표시 전용이며 캡처 상한과는 별개) |
 | `resource_meter` | bool | `true` | 하단 바 맨 오른쪽에 표시되는 gori 자신의 CPU/메모리 |
 | `terminal_title` | string | `"project"` | 터미널 창 제목: `"project"` → `Gori - <프로젝트> - <탭>`, `"tab"` → `Gori - <탭>`, `"off"` → gori가 제목을 건드리지 않음 (셸이나 tmux에 맡김) |
-| `picker_wallpaper` | string | `"stars"` | 프로젝트 선택 화면의 배경입니다. 기본값은 [별이 반짝이는 우주](/images/picker-stars.png)(`"stars"`)이며, [금선 오봉](/images/picker-gold.png)(`"gold"`)을 선택할 수 있습니다. [사용자 배경](/ko/guide/wallpapers/)은 `"custom:terminal-cat"`처럼 확장자 없이 지정합니다. |
+| `picker_wallpaper` | string | `"stars"` | 프로젝트 선택 화면의 [내장 배경](/ko/guide/wallpapers/#built-in)은 `"stars"`, `"gold"`, `"orbit"`, `"hanriver"`, `"neon"`, `"plum"`, `"contours"` 또는 `"aurora"`입니다. 사용자 배경은 `"custom:terminal-cat"`처럼 확장자 없이 지정합니다. |
 
 ### hostname_overrides {#hostname-overrides}
 

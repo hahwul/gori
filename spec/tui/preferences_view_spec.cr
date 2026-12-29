@@ -780,6 +780,23 @@ private def focus_wallpaper(view)
 end
 
 describe PreferencesView, "picker wallpapers" do
+  it "keeps a selected scene pending until Display is saved" do
+    with_wallpapers do
+      v = PreferencesView.new
+      v.open_default
+      focus_wallpaper(v)
+      type_setting(v, " ")
+      v.wheel(Gori::Settings::PICKER_WALLPAPERS.index!("hanriver"))
+      enter = pkey(Termisu::Input::Key::Enter)
+      v.handle_key(enter)
+      v.@forms[:display].wallpaper_value.should eq("hanriver")
+      Gori::Settings.picker_wallpaper.should eq("stars")
+      v.handle_key(enter).section.should eq(:display)
+      Gori::Settings.picker_wallpaper.should eq("hanriver")
+      JSON.parse(File.read(Gori::Settings.path))["display"]["picker_wallpaper"].should eq("hanriver")
+    end
+  end
+
   it "keeps the file suffix and position visible while cycling long names" do
     with_wallpapers do |dir|
       stem = "guide-for-our-application-wallpaper-"
@@ -787,14 +804,15 @@ describe PreferencesView, "picker wallpapers" do
       v = PreferencesView.new
       v.open_default
       focus_wallpaper(v)
-      v.handle_key(pkey(RIGHT))
+      builtins = Gori::Settings::PICKER_WALLPAPERS.size
+      (builtins - 1).times { v.handle_key(pkey(RIGHT)) }
       %w[01 02].each_with_index do |suffix, i|
         v.handle_key(pkey(RIGHT))
         [40, 64, 100].each do |width|
           grid = MemoryBackend.new(width, 20)
           v.render(Screen.new(grid), Rect.new(0, 0, width, 20))
           row = grid.grid.map(&.join).find!(&.includes?("Picker wallpaper"))
-          row.should contain("#{i + 3}/12")
+          row.should contain("#{builtins + i + 1}/#{builtins + 10}")
           row.should contain(width >= 64 ? "#{suffix}.txt" : suffix)
           row.should contain("guide") if width >= 64
         end
@@ -808,7 +826,7 @@ describe PreferencesView, "picker wallpapers" do
       v = PreferencesView.new(Set{:theme})
       v.open_default
       focus_wallpaper(v)
-      %w[gold custom:bird custom:gold stars].each do |value|
+      %w[gold orbit hanriver neon plum contours aurora custom:bird custom:gold stars].each do |value|
         v.handle_key(pkey(RIGHT))
         v.@forms[:display].wallpaper_value.should eq(value)
       end
@@ -834,7 +852,7 @@ describe PreferencesView, "picker wallpapers" do
       type_setting(v, " ")
       v.takes_pasted?(pkey(Termisu::Input::Key::Space, ' ')).should be_false
       v.set_preedit("text").should be_false
-      v.wheel(2)
+      v.wheel(Gori::Settings::PICKER_WALLPAPERS.size)
       area = Rect.new(0, 0, 80, 24)
       grid = MemoryBackend.new(80, 24)
       v.render(Screen.new(grid), area)
@@ -844,7 +862,7 @@ describe PreferencesView, "picker wallpapers" do
       v.dirty?.should be_false
       File.write(path, "\e[0m")
       type_setting(v, " ")
-      2.times { v.handle_key(pkey(DOWN)) }
+      Gori::Settings::PICKER_WALLPAPERS.size.times { v.handle_key(pkey(DOWN)) }
       v.render(Screen.new(grid), area)
       grid.contains?("Use printable ASCII only").should be_true
       v.handle_key(pkey(Termisu::Input::Key::Enter))
@@ -852,7 +870,7 @@ describe PreferencesView, "picker wallpapers" do
       v.handle_key(pkey(ESC))
       File.write(path, "new cat")
       type_setting(v, " ")
-      v.wheel(2)
+      v.wheel(Gori::Settings::PICKER_WALLPAPERS.size)
       v.render(Screen.new(grid), area, standalone: false)
       grid.contains?("new cat").should be_true
       v.handle_key(pkey(Termisu::Input::Key::Enter))
@@ -872,7 +890,7 @@ describe PreferencesView, "picker wallpapers" do
       v.@forms[:general].@values[1] = original ? "off" : "on"
       focus_wallpaper(v)
       type_setting(v, " ")
-      v.wheel(2)
+      v.wheel(Gori::Settings::PICKER_WALLPAPERS.size)
       v.handle_key(pkey(Termisu::Input::Key::Enter))
       File.write(file, "bad\tcat")
       review_settings(v)
@@ -926,7 +944,7 @@ describe PreferencesView, "wallpaper preview dimensions" do
       area = Rect.new(0, 0, 160, 48)
       before = v.overlay_box(area)
       type_setting(v, " ")
-      v.wheel(2)
+      v.wheel(Gori::Settings::PICKER_WALLPAPERS.size)
       grid = MemoryBackend.new(area.w, area.h)
       v.render(Screen.new(grid), area)
       grid.contains?("^" * 109).should be_true

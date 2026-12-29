@@ -1,6 +1,6 @@
 +++
-title = "ASCII wallpapers for the project picker"
-description = "Preview, install and switch between ASCII drawings in the project picker. Share your favourites as text files or links."
+title = "Project picker wallpapers"
+description = "Preview and switch between built-in backgrounds and custom ASCII drawings. Share your drawings as text files or links."
 weight = 105
 
 [extra]
@@ -8,14 +8,31 @@ group = "Customize"
 wallpaper_playground = true
 +++
 
-## Install a wallpaper {#install}
+## Choose a built-in wallpaper {#built-in}
+
+Press `Ctrl-,`, go to **Appearance → Display → Picker wallpaper** and press `Space`. Preview with `↑` and `↓`, press `Enter` to choose, then press `Enter` again on the settings row to save. These backgrounds ship with gori.
+
+| Setting | Wallpaper |
+|---|---|
+| `stars` | [Twinkling stars](/images/picker-stars.png) (default) |
+| `gold` | [Five Peaks in Gold](/images/picker-gold.png) |
+| `orbit` | Orbital Rings |
+| `hanriver` | Han River at Night |
+| `neon` | Neon Horizon |
+| `plum` | Plum Blossoms |
+| `contours` | Jade Contours |
+| `aurora` | Aurora Forest |
+
+![Project picker with Orbit, Han River, Neon, Plum, Contours and Aurora backgrounds](/images/picker-scenes.png)
+
+## Install an ASCII wallpaper {#install}
 
 1. [Download the gallery as a ZIP](/samples/wallpapers/wallpapers.zip) or pick a single file below. Extract the ZIP first.
 2. Create `~/.gori/wallpapers/` and copy the `.txt` files you want into it. On Windows use `%USERPROFILE%\.gori\wallpapers\`. If you set `GORI_HOME`, use its `wallpapers/` directory. `--config` and `GORI_CONFIG` only relocate the settings file.
 3. Press `Ctrl-,` to open [Settings](/guide/settings/#appearance). Search for `picker wallpaper` or go to **Appearance → Display → Picker wallpaper**. This works before opening a project too.
 4. Press `Space` to browse, then `↑` or `↓` to preview. Press `Enter` to choose or `Esc` to cancel. Back on the row, **press `Enter` again to save Display**. To save several sections together, review with `Ctrl-S` and press `Ctrl-S` again to save.
 
-You can also cycle with `←` and `→` on the settings row. Files appear in name order after [twinkling stars](/images/picker-stars.png) and [Five Peaks in Gold](/images/picker-gold.png). For long filenames, look at the end of the name and the position in the list. Reopen the list to pick up new or edited files. Resetting Display and saving restores the stars and leaves your drawings in place.
+You can also cycle with `←` and `→` on the settings row. Files appear in name order after the built-in wallpapers. For long filenames, look at the end of the name and the position in the list. Reopen the list to pick up new or edited files. Resetting Display and saving restores the stars and leaves your drawings in place.
 
 ## Download examples {#examples}
 

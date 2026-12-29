@@ -74,7 +74,15 @@ module Gori::Settings
   DEFAULT_PREVIEW_BODY_KIB = 64
   DEFAULT_RESOURCE_METER   = true
   DEFAULT_TERMINAL_TITLE   = "project" # "project" | "tab" | "off"
-  PICKER_WALLPAPERS        = %w[stars gold]
+  PICKER_SCENES            = {
+    "orbit"    => "Orbital Rings",
+    "hanriver" => "Han River at Night",
+    "neon"     => "Neon Horizon",
+    "plum"     => "Plum Blossoms",
+    "contours" => "Jade Contours",
+    "aurora"   => "Aurora Forest",
+  }
+  PICKER_WALLPAPERS        = %w[stars gold] + PICKER_SCENES.keys
   DEFAULT_PICKER_WALLPAPER = "stars"
 
   # Upper bound on the preview cap (KiB): kib*1024 must stay within Int32 or
