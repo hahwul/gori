@@ -1,0 +1,35 @@
+<defs>
+  <path id="compass-ray" d="M120 8L126 32H114Z"/>
+  <path id="compass-tick" d="M118 26H122V37H118Z"/>
+</defs>
+<g fill="var(--muted)">
+  <path d="M26 104h2v2h-2zM62 20h3v3h-3zM184 40h2v2h-2zM216 87h3v3h-3zM163 128h2v2h-2zM55 117h2v2h-2z"/>
+  <use href="#orbit-compass-spark" x="50" y="89"/>
+</g>
+<use href="#orbit-compass-spark" x="35" y="39"/>
+<use href="#orbit-compass-spark" x="205" y="27"/>
+<use href="#orbit-compass-spark" x="192" y="114"/>
+<path d="M8 71H232V73H8Z" fill="var(--orbit-shadow)"/>
+<circle cx="120" cy="72" r="59" fill="url(#orbit-compass-dust)"/>
+<circle cx="120" cy="72" r="52" fill="var(--orbit-shadow)" stroke="currentColor" stroke-width="2"/>
+<circle cx="120" cy="72" r="52" fill="url(#orbit-compass-dots)"/>
+<use href="#compass-ray"/>
+<use href="#compass-ray" transform="rotate(90 120 72)"/>
+<use href="#compass-ray" transform="rotate(180 120 72)"/>
+<use href="#compass-ray" transform="rotate(270 120 72)"/>
+<circle cx="120" cy="72" r="45" fill="var(--bg)" stroke="var(--heading)" stroke-width="2"/>
+<circle cx="120" cy="72" r="39" stroke="currentColor" stroke-dasharray="2 6.168" stroke-width="4" fill="none"/>
+<use href="#compass-tick"/>
+<use href="#compass-tick" transform="rotate(90 120 72)"/>
+<use href="#compass-tick" transform="rotate(180 120 72)"/>
+<use href="#compass-tick" transform="rotate(270 120 72)"/>
+<g transform="rotate(38 120 72)">
+  <path d="M86 72L120 63L154 72L120 81Z" fill="var(--orbit-shadow)"/>
+  <path d="M86 72L120 63L154 72L120 81Z" fill="url(#orbit-compass-dots)"/>
+  <path d="M120 20L133 72L120 124L107 72Z" stroke="var(--bg)" stroke-width="3"/>
+  <path d="M120 20V72H107Z" fill="var(--heading)"/>
+  <path d="M120 124V72H133Z" fill="var(--orbit-shadow)"/>
+  <path d="M120 124V72H133Z" fill="url(#orbit-compass-dots)"/>
+</g>
+<circle cx="120" cy="72" r="8" fill="var(--bg)" stroke="var(--heading)" stroke-width="2"/>
+<circle cx="120" cy="72" r="3"/>

@@ -8,12 +8,21 @@ from playwright.sync_api import expect, sync_playwright
 
 
 def check_cover(page, name):
-    art = page.locator(".section-heading .section-orbit")
+    art = page.locator("main .section-orbit")
     expect(art).to_have_attribute("data-orbit", name)
     expect(art).to_have_attribute("aria-hidden", "true")
     assert art.evaluate("svg => svg.getBBox().width > 0")
-    title = page.locator(".section-heading h1").bounding_box()
-    assert title["x"] + title["width"] <= art.bounding_box()["x"] + 1
+    bounds = art.bounding_box()
+    if name == "moonrise":
+        assert page.locator(".book-front").evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+        title = page.locator(".cover-title").bounding_box()
+        assert title["y"] + title["height"] <= bounds["y"]
+        assert bounds["y"] + bounds["height"] <= page.locator(".cover-foot").bounding_box()["y"]
+    else:
+        title = page.locator("main h1").bounding_box()
+        assert title["x"] + title["width"] <= bounds["x"] + 1
+    if page.locator(".intro-heading").count():
+        assert bounds["y"] + bounds["height"] <= page.locator(".document-body").bounding_box()["y"]
 
 
 def check_header(page, prefix):
@@ -40,6 +49,17 @@ def check_header(page, prefix):
         }""")
     page.locator('.catalog-card[href$="/quick-start/"]').click()
     expect(page.locator("h1")).to_have_text("빠른 시작" if prefix == "/ko/" else "Quick Start")
+    check_cover(page, "comet")
+    for slug, art in (("installation", "liftoff"), ("ai-setup", "relay"), ("configuration", "compass")):
+        page.goto(prefix + "getting-started/" + slug + "/")
+        check_cover(page, art)
+    page.goto(prefix + "playbooks/")
+    check_cover(page, "moonrise")
+    viewport = page.viewport_size
+    if viewport["width"] == 390:
+        page.set_viewport_size({"width": 320, "height": viewport["height"]})
+        check_cover(page, "moonrise")
+        page.set_viewport_size(viewport)
 
 
 def check_reading(page, prefix):

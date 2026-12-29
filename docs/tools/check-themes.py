@@ -20,6 +20,12 @@ def check(page, prefix, width):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert page.locator("h1").bounding_box()["y"] >= page.locator(".docs-header").bounding_box()["height"]
 
+    art = page.locator(".pg-title .section-orbit")
+    expect(art).to_have_attribute("data-orbit", "meridian")
+    expect(art).to_have_attribute("aria-hidden", "true")
+    assert art.bounding_box()["width"] > 60
+    assert art.evaluate("svg => svg.getBBox().width > 0")
+
     expect(page.locator("#history")).to_contain_text("METHOD")
     expect(page.locator("#history")).to_contain_text("/preview")
     cards = page.locator(".pg-card")

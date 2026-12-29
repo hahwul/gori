@@ -7,7 +7,11 @@
       {% if not is_book %}{% for sec in site.sections %}{% if sec.name == page.section and sec.language == page_language %}<span aria-hidden="true">/</span><a href="{{ base_url }}{{ sec.url }}">{{ sec.title | e }}</a>{% endif %}{% endfor %}{% endif %}
       {% if page.extra.group %}<span aria-hidden="true">/</span><span>{{ page.extra.group | e }}</span>{% endif %}
     </nav>
-    <header class="document-heading">
+    {% if page.section == "getting-started" %}
+      {% set topic = page.url | replace(lang_prefix ~ "/getting-started/", "") %}
+      {% set orbit = {"installation/": "liftoff", "quick-start/": "comet", "ai-setup/": "relay", "configuration/": "compass"}[topic] %}
+    {% endif %}
+    <header class="document-heading{% if orbit %} intro-heading{% endif %}">
       {% if is_book %}
       {% for sec in site.sections %}{% if sec.name == "playbooks" and sec.language == page_language %}
       {% for p in sec.pages | rejectattr("is_index") | sort(attribute="weight") %}{% if p.url == page.url %}
@@ -15,6 +19,7 @@
       {% endif %}{% endfor %}{% endif %}{% endfor %}
       {% endif %}
       <h1>{{ page.title | e }}</h1>
+      {% if orbit %}{% include "partials/section-orbit.html" %}{% endif %}
     </header>
     <div class="toc-placeholder" aria-hidden="true"></div>
     {% if page.extra.wallpaper_playground %}{% include "partials/wallpaper-playground.html" %}{% endif %}
