@@ -68,8 +68,8 @@ module Gori::Tui
       list, canvas = panes(box)
       width = box.w - 4
       count = "#{@selected + 1}/#{@choices.size}"
-      label = CustomWallpaper.label(current)
-      screen.text(list.x, box.y + 1, Screen.fit(label, width - count.size - 1), Theme.text_bright, Theme.panel)
+      label = CustomWallpaper.label(current, width - count.size - 1)
+      screen.text(list.x, box.y + 1, label, Theme.text_bright, Theme.panel)
       screen.text(list.x + width - count.size, box.y + 1, count, Theme.muted, Theme.panel)
       render_list(screen, list)
       screen.fill(canvas, Theme.bg)
@@ -89,7 +89,7 @@ module Gori::Tui
         y = list.y + offset
         screen.fill(Rect.new(list.x, y, list.w, 1), bg)
         screen.cell(list.x, y, '▎', Theme.accent, bg) if active
-        label = CustomWallpaper.label(value)
+        label = CustomWallpaper.label(value, list.w - 2)
         label += "  built-in" if Settings::PICKER_WALLPAPERS.includes?(value)
         screen.text(list.x + 2, y, Screen.fit(label, list.w - 2), fg, bg)
       end

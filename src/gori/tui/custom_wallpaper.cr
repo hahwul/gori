@@ -21,9 +21,21 @@ module Gori::Tui
       @lines.size
     end
 
-    def self.label(value : String) : String
+    # Stems are portable ASCII. Keep the distinguishing suffix visible even
+    # when the field is too small for the extension and both ends of the name.
+    def self.label(value : String, columns : Int32? = nil) : String
       name = Settings.custom_wallpaper_name(value)
-      name ? "#{name}.txt" : value
+      label = name ? "#{name}.txt" : value
+      return label unless columns && label.bytesize > columns
+      return "" if columns <= 0
+      return Screen.fit(label, columns) unless name
+      extension = columns >= 7 ? ".txt" : ""
+      room = columns - extension.bytesize
+      return name if name.bytesize <= room
+      return name[-room..] if room < 3
+      head = (room - 1) // 2
+      tail = room - 1 - head
+      "#{name[0, head]}…#{name[-tail..]}#{extension}"
     end
 
     def self.folder_label : String
@@ -105,14 +117,19 @@ module Gori::Tui
       return unless below
 
       top = box.bottom + ProjectPicker::DETAIL_ROWS
-      return if height > h - 3 - top
-      y = top + (h - 3 - top - height) // 2
-      right = w
-      if companion && (sprite = ProjectPicker.companion_place(w, h)) && y + height > sprite.y
-        right = sprite.x - 1
-      end
-      return if width > right
-      Rect.new({(w - width) // 2, right - width}.min, y, width, height)
+      space = Rect.new(0, top, w, h - 3 - top)
+      return if width > space.w || height > space.h
+      rect = space.center(width, height)
+      return rect unless companion && (sprite = ProjectPicker.companion_place(w, h))
+      avoid_companion(rect, top, sprite)
+    end
+
+    private def avoid_companion(rect : Rect, top : Int32, sprite : Rect) : Rect?
+      right = sprite.x - 1 # The companion's plate extends one column to the left.
+      return rect if rect.bottom <= sprite.y || rect.right <= right
+      return Rect.new(right - width, rect.y, width, height) if width <= right
+      # A landscape too wide to sit beside her can still fit just above her.
+      Rect.new(rect.x, sprite.y - height, width, height) if sprite.y - height >= top
     end
 
     def draw(screen : Screen, rect : Rect, frame : Int32) : Nil

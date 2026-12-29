@@ -5,6 +5,23 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe WallpaperBrowser do
+  it "distinguishes long filenames in both the list and the preview heading" do
+    with_wallpapers do |dir|
+      stem = "a" * 62
+      %w[01 02].each { |n| File.write(File.join(dir, "#{stem}#{n}.txt"), n) }
+      browser = WallpaperBrowser.new(CustomWallpaper.choices, "custom:#{stem}02")
+      [40, 64].each do |width|
+        grid = MemoryBackend.new(width, 24)
+        browser.render(Screen.new(grid), Rect.new(2, 1, width - 4, 22), true)
+        grid.row(2).should contain("02.txt")
+        grid.row(2).should contain("4/4")
+        grid.row(5).should contain("01.txt")
+        grid.row(6).should contain("02.txt")
+        browser.choice.should eq("custom:#{stem}02")
+      end
+    end
+  end
+
   it "scrolls long lists in both layouts, clips the preview and hit-tests the visible rows" do
     with_wallpapers do |dir|
       40.times do |i|

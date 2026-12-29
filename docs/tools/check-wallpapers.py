@@ -33,7 +33,7 @@ drawings = {}
 for path in sorted(samples.glob("*.txt")):
     drawings[path.stem] = read_drawing(path)
     for guide in ("wallpapers.md", "wallpapers.ko.md"):
-        if f'href="/samples/wallpapers/{path.name}"' not in (docs / "content/guide" / guide).read_text():
+        if f'href="/samples/wallpapers/{path.name}"' not in (docs / "content/guide" / guide).read_text(encoding="utf-8"):
             raise ValueError(f"Add {path.name} to the gallery in {guide} before packaging")
 
 
@@ -119,7 +119,85 @@ def check_open(page):
     with page.expect_download() as download:
         page.click("#wp-download")
     assert download.value.suggested_filename == "my-cat.txt"
-    assert download.value.path().read_text() == art.input_value()
+    assert download.value.path().read_text(encoding="utf-8") == art.input_value()
+
+
+def check_placement(page):
+    page.select_option("#wp-size", "160")
+    fit = page.locator("#wp-fit")
+    for width, height, top in [(150, 3, 39), (150, 4, 38), (150, 5, 37), (150, 6, None), (148, 8, 37), (161, 1, None)]:
+        page.fill("#wp-art", ("x" * width + "\n") * height)
+        if top is None:
+            expect(fit).to_contain_text(fit.get_attribute("data-stars"))
+        else:
+            expect(fit).to_contain_text(fit.get_attribute("data-below"))
+            first = page.locator("#wp-preview text").first
+            assert int(float(first.get_attribute("y")) / 2) == top
+            assert int(first.get_attribute("x")) == (0 if width == 148 else 5)
+
+
+def check_history(page, prefix):
+    guide = prefix + "guide/wallpapers/"
+    art = page.locator("#wp-art")
+    name = page.locator("#wp-name")
+    # Unedited links still work in both directions within one tab.
+    page.goto(guide + "#wallpaper=first&art=first")
+    expect(art).to_have_value("first")
+    page.goto(guide + "#wallpaper=second&art=second")
+    expect(art).to_have_value("second")
+    page.go_back()
+    expect(art).to_have_value("first")
+    page.go_forward()
+    expect(art).to_have_value("second")
+    for fragment, original in [("wallpaper=cat&art=original", "cat"), ("sample=coffee", "coffee")]:
+        page.goto(guide + "#" + fragment)
+        expect(name).to_have_value(original)
+        # Visit a section first, then scroll back to the editor and change the drawing.
+        page.goto(guide + "#install")
+        art.fill("unsaved drawing")
+        name.fill("current-cat")
+        page.select_option("#wp-size", "120")
+        page.go_back()
+        expect(page).to_have_url(guide)
+        expect(name).to_have_value("current-cat")
+        expect(art).to_have_value("unsaved drawing")
+        page.select_option("#wp-sample", "rocket")
+        expect(name).to_have_value("rocket")
+        page.select_option("#wp-sample", "")
+        expect(name).to_have_value("current-cat")
+        expect(art).to_have_value("unsaved drawing")
+        expect(page.locator("#wp-size")).to_have_value("120")
+
+
+def check_delayed_copy(page):
+    art = page.locator("#wp-art")
+    link = page.locator("#wp-link")
+    status = page.locator("#wp-status")
+    page.evaluate("""() => {
+        navigator.clipboard.writeText = () => new Promise((resolve, reject) => {
+            window.finishCopy = resolve;
+            window.denyCopy = reject;
+        });
+    }""")
+    try:
+        page.click("#wp-share")
+        art.fill("newer drawing")
+        page.evaluate("window.denyCopy()")
+        expect(link).to_be_hidden()
+        page.click("#wp-share")
+        art.fill("")
+        page.evaluate("window.finishCopy()")
+        expect(status).to_have_text(status.get_attribute("data-empty"))
+        # A denial for the current drawing still offers a manual copy.
+        art.fill("current")
+        page.click("#wp-share")
+        page.evaluate("window.denyCopy()")
+        expect(link).to_be_visible()
+        assert "art=current&" in link.input_value()
+        page.select_option("#wp-size", "80")
+        expect(link).to_be_hidden()
+    finally:
+        page.evaluate("delete navigator.clipboard.writeText")
 
 
 def check_edits(page, prefix):
@@ -185,6 +263,9 @@ if __name__ == "__main__":
         for prefix in ("/", "/ko/"):
             check_samples(page, prefix)
             check_open(page)
+            check_placement(page)
+            check_history(page, prefix)
+            check_delayed_copy(page)
             check_edits(page, prefix)
             for width in (320, 390, 768, 1024, 1440):
                 page.set_viewport_size({"width": width, "height": 840})

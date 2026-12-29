@@ -780,6 +780,28 @@ private def focus_wallpaper(view)
 end
 
 describe PreferencesView, "picker wallpapers" do
+  it "keeps the file suffix and position visible while cycling long names" do
+    with_wallpapers do |dir|
+      stem = "guide-for-our-application-wallpaper-"
+      1.upto(10) { |i| File.write(File.join(dir, "#{stem}#{i.to_s.rjust(2, '0')}.txt"), "art") }
+      v = PreferencesView.new
+      v.open_default
+      focus_wallpaper(v)
+      v.handle_key(pkey(RIGHT))
+      %w[01 02].each_with_index do |suffix, i|
+        v.handle_key(pkey(RIGHT))
+        [40, 64, 100].each do |width|
+          grid = MemoryBackend.new(width, 20)
+          v.render(Screen.new(grid), Rect.new(0, 0, width, 20))
+          row = grid.grid.map(&.join).find!(&.includes?("Picker wallpaper"))
+          row.should contain("#{i + 3}/12")
+          row.should contain(width >= 64 ? "#{suffix}.txt" : suffix)
+          row.should contain("guide") if width >= 64
+        end
+      end
+    end
+  end
+
   it "cycles through built-ins and sorted files, saves once and resets without deleting files" do
     with_wallpapers do |dir|
       %w[gold bird].each { |name| File.write(File.join(dir, "#{name}.txt"), name) }

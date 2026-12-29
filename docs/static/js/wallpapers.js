@@ -17,7 +17,10 @@
     sample.add(new Option(id, id), sample.options.length - 1);
   }
   const maxLink = 2048;
+  const shareHash = /^#(sample|wallpaper)=/;
+  let hasLocalDrawing = false;
   let request = 0;
+  let copyRequest = 0;
   let draft = null;
   let displayedSample = "";
 
@@ -52,11 +55,17 @@
       return { left: Math.floor((side - width) / 2), y: Math.floor((h - 3 - height) / 2), label: "left" };
     }
     const below = top + 16;
-    if (height > h - 3 - below) return null;
-    const y = below + Math.floor((h - 3 - below - height) / 2);
-    const end = y + height > h - 6 ? w - 12 : w;
-    if (width > end) return null;
-    return { left: Math.min(Math.floor((w - width) / 2), end - width), y, label: "below" };
+    if (width > w || height > h - 3 - below) return null;
+    let y = below + Math.floor((h - 3 - below - height) / 2);
+    let left = Math.floor((w - width) / 2);
+    // Match CustomWallpaper.avoid_companion. Try beside her, then just above.
+    const right = w - 12, spriteY = h - 6;
+    if (y + height > spriteY && left + width > right) {
+      if (width <= right) left = right - width;
+      else if (spriteY - height >= below) y = spriteY - height;
+      else return null;
+    }
+    return { left, y, label: "below" };
   }
 
   function render(drawing) {
@@ -106,17 +115,23 @@
     status.dataset.error = String(!["privacy", "shared"].includes(key));
   }
 
-  function update(fromLink = false) {
-    // Otherwise Back from a section heading reloads the shared drawing over an edit.
-    if (!fromLink && /^#(sample|wallpaper)=/.test(location.hash)) {
+  function detachLink() {
+    if (shareHash.test(location.hash)) {
       history.replaceState(history.state, "", location.pathname + location.search);
     }
+  }
+
+  function update(fromLink = false) {
+    hasLocalDrawing = !fromLink;
+    if (hasLocalDrawing) detachLink();
+    ++copyRequest;
+    link.hidden = true;
+    link.value = "";
     displayedSample = sample.value;
     if (!displayedSample) draft = { name: name.value, art: art.value, size: size.value };
     const drawing = parse(art.value);
     const error = drawing.error || (!validName(name.value) && "invalid");
     render(drawing);
-    link.hidden = true;
     share.disabled = download.disabled = Boolean(error);
     message(error || "privacy");
   }
@@ -176,9 +191,11 @@
 
   function loadLink() {
     const hash = location.hash;
-    if (!/^#(sample|wallpaper)=/.test(hash)) return;
     ++request;
     if (hash.length > maxLink) return message("link");
+    // Mark the entry before a sample fetch or a visit to a section heading.
+    // Only the flag goes in history.state. The draft stays in memory.
+    history.replaceState({...history.state, wallpaperOpened: true}, "");
     const params = new URLSearchParams(hash.slice(1));
     if (params.has("sample")) return loadSample(params.get("sample"), params);
     const stem = params.get("wallpaper"), source = params.get("art");
@@ -209,13 +226,15 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
   share.addEventListener("click", async () => {
+    const token = ++copyRequest;
     const params = sample.value ? {sample: sample.value} : {wallpaper: name.value, art: art.value, size: size.value};
     const url = location.origin + location.pathname + "#" + new URLSearchParams(params);
     if (url.length > maxLink) return message("long");
     try {
       await navigator.clipboard.writeText(url);
-      message("shared");
+      if (token === copyRequest) message("shared");
     } catch {
+      if (token !== copyRequest) return;
       link.value = url;
       link.hidden = false;
       link.select();
@@ -226,7 +245,12 @@
   sample.value = "";
   root.hidden = false;
   update(true);
-  if (/^#(sample|wallpaper)=/.test(location.hash)) loadLink();
+  if (shareHash.test(location.hash)) loadLink();
   else if (samples.size) loadSample(sample.options[0].value);
-  window.addEventListener("hashchange", loadLink);
+  window.addEventListener("hashchange", () => {
+    if (!shareHash.test(location.hash)) return;
+    // Back and Forward can revisit a link after edits made under another hash.
+    if (history.state?.wallpaperOpened && hasLocalDrawing) return detachLink();
+    loadLink();
+  });
 })();

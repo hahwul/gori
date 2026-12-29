@@ -15,7 +15,7 @@ wallpaper_playground = true
 3. Press `Ctrl-,` to open [Settings](/guide/settings/#appearance). Search for `picker wallpaper` or go to **Appearance → Display → Picker wallpaper**. This works before opening a project too.
 4. Press `Space` to browse, then `↑` or `↓` to preview. Press `Enter` to choose or `Esc` to cancel. Back on the row, **press `Enter` again to save Display**. To save several sections together, review with `Ctrl-S` and press `Ctrl-S` again to save.
 
-You can also cycle with `←` and `→` on the settings row. Files appear in name order after [twinkling stars](/images/picker-stars.png) and [Five Peaks in Gold](/images/picker-gold.png). Reopen the list to pick up new or edited files. Resetting Display and saving restores the stars and leaves your drawings in place.
+You can also cycle with `←` and `→` on the settings row. Files appear in name order after [twinkling stars](/images/picker-stars.png) and [Five Peaks in Gold](/images/picker-gold.png). For long filenames, look at the end of the name and the position in the list. Reopen the list to pick up new or edited files. Resetting Display and saving restores the stars and leaves your drawings in place.
 
 ## Download examples {#examples}
 
@@ -29,7 +29,7 @@ These original gori drawings are available under [Apache-2.0](https://github.com
 | <a href="/samples/wallpapers/sailboat.txt" download>sailboat.txt</a> | Sailboat and gulls | 27×12 | Left at 120×36 |
 | <a href="/samples/wallpapers/moon-ridge.txt" download>moon-ridge.txt</a> | Moonlit mountain lake | 109×8 | Below the card at 160×48 |
 
-The picker centres the drawing in the left margin first. A wide drawing can fit below the project details. If neither has enough room, you see stars until you enlarge the terminal. The preview can crop a thumbnail. The picker always displays the whole drawing.
+The picker centres the drawing in the left margin first. Below the project details, a wide drawing can sit beside or just above Miss Ring. If neither area has enough room, you see stars until you enlarge the terminal. The preview can crop a thumbnail. The picker always displays the whole drawing.
 
 ### Cat with a laptop
 
@@ -70,7 +70,9 @@ The picker centres the drawing in the left margin first. A wide drawing can fit 
 
 ## Create and share {#share}
 
-Choose **Open .txt** to preview a file someone sent you. The editor reads it locally and keeps the current drawing if the file is invalid. You can also paste text or start with a sample. After trying another sample, choose **My drawing** to return to your last edit and terminal size. This draft lasts only while the page is open. Choose **Download .txt** to keep a copy before editing another drawing.
+Choose **Open .txt** to preview a file someone sent you. The editor reads it locally and keeps the current drawing if the file is invalid. You can also paste text or start with a sample.
+
+You can move between sections of this guide without losing your edits. After trying another sample, choose **My drawing** to return to your last edit and terminal size. Choose **Download .txt** to keep a copy before reloading, leaving the page or editing another drawing.
 
 - Use a monospaced editor and save as `my-cat.txt`. Use 1–64 lowercase English letters, digits, hyphens or underscores before `.txt`. Start with a letter or digit. Avoid Windows device names such as `con` and `nul`. Use regular files directly in the folder, without symlinks.
 - Use printable ASCII, spaces and line breaks (LF or CRLF). Replace tabs with spaces and remove ANSI colours. One leading UTF-8 BOM is fine. Each file can contain up to 64 KiB, 512 columns per line and 256 lines. gori trims blank edges and shared indentation, keeps the internal spacing and uses your [theme colours](/guide/themes/).

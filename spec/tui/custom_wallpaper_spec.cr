@@ -95,6 +95,19 @@ describe CustomWallpaper do
 end
 
 describe CustomWallpaper, "rendering" do
+  it "moves a wide drawing up just enough to clear the companion" do
+    {3 => 39, 4 => 38, 5 => 37}.each do |height, y|
+      art = CustomWallpaper.parse(("x" * 150 + "\n") * height).as(CustomWallpaper)
+      art.placement(160, 48, true).should eq(Rect.new(5, y, 150, height))
+    end
+    taller = CustomWallpaper.parse(("x" * 150 + "\n") * 6).as(CustomWallpaper)
+    taller.placement(160, 48, true).should be_nil
+    taller.placement(160, 48, false).should eq(Rect.new(5, 38, 150, 6))
+    narrower = CustomWallpaper.parse(("x" * 148 + "\n") * 8).as(CustomWallpaper)
+    narrower.placement(160, 48, true).should eq(Rect.new(0, 37, 148, 8))
+    CustomWallpaper.parse("x" * 161).as(CustomWallpaper).placement(160, 48, true).should be_nil
+  end
+
   it "keeps spaces transparent and follows the current palette and fade" do
     original = Theme.active_name
     art = CustomWallpaper.parse("x x").as(CustomWallpaper)
