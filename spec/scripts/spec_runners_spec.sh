@@ -760,46 +760,46 @@ driver 21 8 unchanged
 EXPECTED
 
 # A cache miss and a direct build must select the same GC settings.
-# Keep the conservative settings for mixed, controller and oversized batches.
+# Keep the conservative settings for mixed non-TUI and oversized batches.
 (
   : > steps
-  touch spec/tui/many/{89..108}_spec.cr
+  touch spec/tui/many/{89..120}_spec.cr
   ui=(spec/tui/many/*)
   scripts/run_specs.sh batch "${ui[@]:0:89}"
-  scripts/run_specs.sh batch "${ui[@]:0:108}"
-  GORI_SPEC_COMPILER_KEY=bin/spec-compiler/fixture python3 scripts/spec_cache.py "${ui[@]:0:108}"
-  GC_FREE_SPACE_DIVISOR=13 compile_fixture "${ui[@]:0:108}"
+  scripts/run_specs.sh batch "${ui[@]:0:120}"
+  GORI_SPEC_COMPILER_KEY=bin/spec-compiler/fixture python3 scripts/spec_cache.py "${ui[@]:0:120}"
+  GC_FREE_SPACE_DIVISOR=13 compile_fixture "${ui[@]:0:120}"
   compile_fixture "${ui[@]}"
-  runner=(spec/tui/runner_spec.cr "${ui[@]:0:107}")
+  runner=(spec/tui/runner_spec.cr "${ui[@]:0:119}")
   scripts/run_specs.sh batch "${runner[@]}"
   GORI_SPEC_COMPILER_KEY=bin/spec-compiler/fixture python3 scripts/spec_cache.py "${runner[@]}"
   compile_fixture "${ui[@]:0:88}" spec/tui/runner/project_spec.cr
-  compile_fixture "${runner[@]}" "${ui[107]}"
+  compile_fixture "${runner[@]}" "${ui[119]}"
   GC_FREE_SPACE_DIVISOR=13 compile_fixture "${runner[@]}"
   for extra in spec/tui/controllers/history_spec.cr spec/app_spec.cr; do
-    compile_fixture "${ui[@]:0:107}" "$extra"
-    compile_fixture "${runner[@]:0:107}" "$extra"
+    compile_fixture "${ui[@]:0:119}" "$extra"
+    compile_fixture "${runner[@]:0:119}" "$extra"
   done
   diff -u - steps <<'EXPECTED'
-driver 89 16 64 unmap=1
+driver 89 8 22 unmap=1
 run
-driver 108 16 64 unmap=1
+driver 120 8 22 unmap=1
 run
-driver 108 16 64 unmap=1
+driver 120 8 22 unmap=1
 run
-driver 108 13 unchanged
-driver 109 22 64 unmap=1
-driver 108 18 96 unmap=1
+driver 120 13 unchanged
+driver 121 22 64 unmap=1
+driver 120 8 22 unmap=1
 run
-driver 108 18 96 unmap=1
+driver 120 8 22 unmap=1
 run
-driver 89 18 96 unmap=1
-driver 109 22 64 unmap=1
-driver 108 13 unchanged
-driver 108 22 64 unmap=1
-driver 108 22 64 unmap=1
-driver 108 22 64 unmap=1
-driver 108 22 64 unmap=1
+driver 89 8 22 unmap=1
+driver 121 22 64 unmap=1
+driver 120 13 unchanged
+driver 120 8 22 unmap=1
+driver 120 8 22 unmap=1
+driver 120 22 64 unmap=1
+driver 120 22 64 unmap=1
 EXPECTED
 )
 
@@ -1172,6 +1172,47 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   scripts/spec_shard.sh --batches spec > plan
   diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
   awk '{ n[$1]++ } END { if (n[0] != 96 || n[1] != 96 || n[2] != 24 || n[3] != 88) exit 1 }' plan
+)
+
+# Three dense builds can absorb the controllers. Keep the same batches on
+# each platform, preserve every path and fall back when we need more builds.
+(
+  mkdir -p combined/{scripts,spec/tui/controllers}
+  cp scripts/spec_shard.sh combined/scripts/
+  cd combined
+  touch spec/tui/controllers/{00..19}_spec.cr spec/tui/app-{000..338}_spec.cr spec/tui/runner_spec.cr
+  touch spec/tui/light-{00..87}_spec.cr
+  printf '%s\t1\t0\n' spec/tui/light-* > scripts/spec_weights.tsv
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
+  awk -F '\t' '
+    { if ($2 < prev[$1]) exit 1; prev[$1] = $2; n[$1]++ }
+    /controllers/ && $1 >= 3 { exit 1 }
+    /light-/ && $1 != 3 { exit 1 }
+    END { if (n[0] != 120 || n[1] != 120 || n[2] != 120 || n[3] != 88) exit 1 }
+  ' plan
+  for platform in linux windows; do
+    flags=()
+    if [[ $platform == windows ]]; then flags=(--windows); fi
+    for i in 0 1 2 3; do
+      scripts/spec_shard.sh "${flags[@]}" --plan "$i" 4 | groups
+    done > assigned
+    diff -u <(groups < plan | sort) <(sort assigned)
+  done
+  for i in 0 1 2 3 4; do
+    scripts/spec_shard.sh "$i" 5 > "worker-$i"
+    [[ -s worker-$i ]]
+  done
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
+
+  # Three builds no longer fit the byte cap. Each pair of large files
+  # exceeds it, so four of them require at least four integration builds.
+  for i in 000 090 180 270; do
+    dd if=/dev/zero of="spec/tui/app-${i}_spec.cr" bs=1048576 count=0 seek=1 2>/dev/null
+  done
+  scripts/spec_shard.sh --batches spec > plan
+  diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
+  awk '/app-(000|090|180|270)_spec/ { if (++big[$1] > 1) exit 1 }' plan
 )
 
 # Integration controllers split at 44 files. Isolated controllers can

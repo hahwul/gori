@@ -41,20 +41,14 @@ exec_compiler() {
   exec "$@"
 }
 
-# Only the planner's dense TUI batches have measured budgets. Check every
-# path because a runner spec can precede a controller or a non-TUI file.
-dense_ui_kind() {
-  local file kind=views
-  (( ${#files[@]} <= 108 )) || return 0
+# Only the planner's TUI batches have a measured budget at this size.
+# A mixed selection may bring in another part of the application.
+dense_ui_batch() {
+  local file
+  (( ${#files[@]} <= 120 )) || return 1
   for file in "${files[@]}"; do
-    case $file in
-      spec/tui/runner_spec.cr|spec/tui/runner/*) kind=runner ;;
-      spec/tui/controllers/*) return 0 ;;
-      spec/tui/*) ;;
-      *) return 0 ;;
-    esac
+    [[ $file == spec/tui/* ]] || return 1
   done
-  printf '%s' "$kind"
 }
 
 needs_large_batch_gc() {
@@ -106,22 +100,14 @@ compile_specs() (
               driver_flags=(--codegen-gc 32)
             fi
           elif (( count > 88 )); then
-            case $(dense_ui_kind) in
-              views)
-                # These groups take larger files from the runner batch.
-                divisor=16
-                driver_flags=(--codegen-gc 64)
-                ;;
-              runner)
-                # The runner keeps more of the typed program alive beside LLVM.
-                divisor=18
-                driver_flags=(--codegen-gc 96)
-                ;;
-              *)
-                divisor=22
-                driver_flags=(--codegen-gc 64)
-                ;;
-            esac
+            if dense_ui_batch; then
+              # Short resource diagnostics leave room for the same
+              # GC budget as hosted Windows, even with controllers.
+              driver_flags=(--codegen-gc 22)
+            else
+              divisor=22
+              driver_flags=(--codegen-gc 64)
+            fi
           else
             # The reserved controller batch also reaches most of the UI.
             divisor=18
