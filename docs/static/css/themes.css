@@ -8,13 +8,15 @@
 .playground h1, .playground h2 { margin: 0; color: var(--heading); line-height: 1.25; }
 .playground h1 { font-size: clamp(26px, 3.2vw, 40px); letter-spacing: -.04em; }
 .playground h2 { font-size: 21px; letter-spacing: -.025em; }
-.pg-heading, .pg-controls, .pg-tabs, .playground button, .pg-field {
+.pg-heading, .pg-title, .pg-controls, .pg-tabs, .playground button, .pg-field {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 .pg-heading, .pg-tools { flex-wrap: wrap; gap: 14px; justify-content: space-between; }
 .pg-heading { margin-bottom: 22px; }
+.pg-title { gap: clamp(14px, 2vw, 30px); }
+.pg-title .section-orbit { width: clamp(92px, 9vw, 128px); flex-shrink: 0; margin-block: -10px; }
 .playground button, .playground select, .pg-field input {
   color: var(--text);
   background: var(--bg-panel);
@@ -28,7 +30,7 @@
 }
 .playground select:disabled { opacity: .55; cursor: default; }
 .playground button:hover, .playground select:hover { border-color: var(--accent); color: var(--accent-strong); }
-.playground svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.playground button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .playground .pg-primary, .playground .pg-primary:hover { color: var(--accent-ink); background: var(--accent-strong); font-weight: 650; }
 .playground #random { color: var(--accent-strong); border-color: rgb(var(--accent-rgb) / .5); }
 .playground #random:hover { background: var(--selection); }
@@ -153,6 +155,9 @@
   .pg-editor { padding: 14px; }
   #actions { flex-wrap: wrap; }
   .pg-heading { margin-bottom: 16px; }
+  .pg-title { width: 100%; justify-content: space-between; }
+  .pg-title .section-orbit { width: clamp(72px, 20vw, 108px); margin-block: -6px; }
+  .pg-title h1 { font-size: clamp(21px, 6vw, 28px); word-break: keep-all; }
 }
 @media (max-width: 550px) {
   #actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }

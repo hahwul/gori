@@ -189,14 +189,19 @@ html[lang="ko"] :is(.document-heading, .document-body p, .catalog-text) { word-b
 }
 .section-orbit {
   --orbit-shadow: #3a3d58;
+  color: var(--accent);
+}
+:root[data-theme="light"] .section-orbit { --orbit-shadow: #cfcbbd; }
+.document-heading .section-orbit {
   position: absolute;
   width: 31%;
   top: 50%;
   right: 0;
   transform: translateY(-50%);
-  color: var(--accent);
 }
-:root[data-theme="light"] .section-orbit { --orbit-shadow: #cfcbbd; }
+/* Share the breadcrumb and title space without narrowing the article. */
+.intro-heading { position: relative; padding-inline-end: min(33%, 188px); }
+.intro-heading .section-orbit { width: min(31%, 168px); top: calc(50% - 17px); }
 .section-heading h1 { font-size: clamp(38px, 3.8vw, 54px); }
 .docs-main .section-description { margin: 16px 0 0; font-size: 17px; line-height: 1.65; text-wrap: balance; }
 .guide-paths { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 10px; scroll-margin-top: calc(var(--header-h) + 16px); }
@@ -280,8 +285,8 @@ html[lang="ko"] :is(.document-heading, .document-body p, .catalog-text) { word-b
 .book-front { display: flex; flex-direction: column; padding: 30px; overflow: hidden; }
 .cover-edition { color: var(--accent-strong); font: 11px/1.5 var(--font-mono); letter-spacing: .1em; text-transform: uppercase; }
 .cover-title { display: block; color: var(--heading); font-family: var(--font-serif); font-weight: 400; font-size: clamp(38px, 4.2vw, 58px); line-height: 1.1; letter-spacing: -.04em; margin-top: 25px; }
-.cover-mark { flex: 1; min-height: 130px; display: flex; align-items: center; justify-content: center; margin: 14px 0; }
-.cover-mark .glyph-knot { font-size: clamp(7px, 0.9vw, 10px); }
+.cover-mark { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; margin: 14px 0; }
+.cover-mark .section-orbit { --bg: var(--bg-panel); width: 100%; max-height: 100%; }
 .cover-foot { display: flex; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line-strong); padding-top: 16px; font: 10px/1.5 var(--font-mono); color: var(--accent-strong); }
 .book-contents { display: grid; grid-template-columns: .75fr 1.5fr; gap: 80px; padding: 52px 0 64px; border-top: 1px solid var(--line-strong); scroll-margin-top: calc(var(--header-h) + 24px); }
 .book-contents-intro { position: sticky; top: calc(var(--header-h) + 40px); align-self: start; }
@@ -346,7 +351,6 @@ html[lang="ko"] .book-reader .docs-main h1 { font-family: var(--font-sans); font
   .book-front { padding: 22px; }
   .cover-title { font-size: 36px; }
   .book-spine { line-height: 22px; }
-  .cover-mark { min-height: 100px; }
   .book-contents { grid-template-columns: 1fr; gap: 30px; }
   .book-contents-intro { position: static; }
   .book-contents-intro p:not(.doc-kicker) { max-width: 38em; }
@@ -359,7 +363,9 @@ html[lang="ko"] .book-reader .docs-main h1 { font-family: var(--font-sans); font
   .docs-main h1 { font-size: 32px; overflow-wrap: anywhere; text-wrap: balance; }
   .section-heading { padding: 0; }
   .section-heading h1 { font-size: clamp(28px, 8vw, 36px); max-width: 73%; }
-  .section-orbit { width: min(27%, 108px); top: 4px; transform: none; }
+  .section-heading .section-orbit { width: min(27%, 108px); top: 4px; transform: none; }
+  .intro-heading h1 { font-size: clamp(28px, 8.5vw, 32px); }
+  .intro-heading .section-orbit { width: min(30%, 112px); top: calc(50% - 10px); }
   .catalog-grid .catalog-card { padding: 16px; }
   .catalog-card:has(.catalog-icon) { flex-direction: row; gap: 14px; }
   .catalog-icon { flex-shrink: 0; width: 20px; height: 20px; }
@@ -384,7 +390,7 @@ html[lang="ko"] .book-reader .docs-main h1 { font-family: var(--font-sans); font
   .book-intro h1 { font-size: 64px; max-width: 7em; }
   .book-intro .doc-kicker { font-size: 10px; margin-bottom: 24px; }
   .book-description { font-size: 15px; }
-  .book-object { width: 76%; max-width: 310px; justify-self: center; }
+  .book-object { width: clamp(266px, 76%, 310px); max-width: 100%; justify-self: center; }
   .cover-title { font-size: 40px; }
   .cover-edition, .cover-foot { font-size: 9px; }
   .book-parts strong { font-size: 17px; }

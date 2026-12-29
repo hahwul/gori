@@ -3,7 +3,11 @@
 {% include "partials/search.html" %}
 <main class="playground" id="main" data-src="{{ base_url }}/data/themes.json">
   <header class="pg-heading">
-    <h1>{{ page.title | e }}</h1>
+    <div class="pg-title">
+      <h1>{{ page.title | e }}</h1>
+      {% set orbit = "meridian" %}
+      {% include "partials/section-orbit.html" %}
+    </div>
     <div class="pg-controls" id="actions" hidden>
       <input type="file" hidden id="file" accept=".json,application/json">
       <button id="import">{{ "playground.import" | t }}</button>

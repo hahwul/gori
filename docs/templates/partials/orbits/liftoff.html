@@ -1,0 +1,32 @@
+<defs>
+  <path id="liftoff-hull" d="M96 48Q146 30 203 72Q146 114 96 96Z"/>
+  <clipPath id="liftoff-shell"><use href="#liftoff-hull"/></clipPath>
+</defs>
+<g fill="var(--muted)">
+  <path d="M14 84h3v3h-3zM64 50h2v2h-2zM79 15h3v3h-3zM128 14h2v2h-2zM202 62h2v2h-2zM224 86h3v3h-3zM162 120h2v2h-2zM86 126h3v3h-3z"/>
+  <use href="#orbit-liftoff-spark" x="51" y="23"/>
+</g>
+<use href="#orbit-liftoff-spark" x="30" y="60"/>
+<use href="#orbit-liftoff-spark" x="209" y="34"/>
+<use href="#orbit-liftoff-spark" x="186" y="100"/>
+<g transform="rotate(-34 120 72)">
+  <path d="M10 72L80 54V90Z" fill="url(#orbit-liftoff-dust)"/>
+  <path d="M25 72L78 59V85Z" fill="url(#orbit-liftoff-dots)"/>
+  <path d="M39 72L78 63V81Z"/>
+  <path d="M55 72L79 67V77Z" fill="var(--heading)"/>
+  <path d="M44 47H72M24 58H45M34 91H66M54 100H80" stroke="currentColor" stroke-width="2"/>
+  <path d="M82 58L93 54V90L82 86ZM126 46Q104 22 67 27L94 51ZM126 98Q104 122 67 117L94 93Z"/>
+  <path d="M67 117L94 93L126 98Z" fill="url(#orbit-liftoff-dots)" color="var(--orbit-shadow)"/>
+  <use href="#liftoff-hull" fill="var(--heading)"/>
+  <g clip-path="url(#liftoff-shell)">
+    <path d="M96 58Q148 42 203 72V100H96Z" fill="url(#orbit-liftoff-dots)"/>
+    <path d="M96 74Q163 56 203 72V100H96Z"/>
+    <path d="M96 86Q168 76 203 72V100H96Z" fill="var(--orbit-shadow)"/>
+    <path d="M96 86Q168 76 203 72V100H96Z" fill="url(#orbit-liftoff-dust)"/>
+    <path d="M170 45Q160 72 170 99H204V45Z" stroke="var(--bg)" stroke-width="3"/>
+    <path d="M108 40V102" stroke="var(--bg)" stroke-width="4"/>
+  </g>
+  <circle cx="141" cy="69" r="14" fill="var(--bg)" stroke="var(--heading)" stroke-width="3"/>
+  <circle cx="141" cy="69" r="9" fill="url(#orbit-liftoff-dots)"/>
+  <path d="M133 69Q133 61 141 61L137 69Z" fill="var(--heading)"/>
+</g>
