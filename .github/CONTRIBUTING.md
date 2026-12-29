@@ -230,12 +230,11 @@ each Windows runner. A full cache hit lets all runners use the same driver.
 After compilation, Windows uses Python 3 to run one process per file.
 GitHub-hosted runners start with five slots. Each file with a recorded
 Windows time of at least 20 seconds adds one slot, up to eight per batch.
-This lets shorter files run while longer files wait on I/O. Parallel
-test processes on those runners default to `GC_MARKERS=1` to limit
-competition for CPU time. Local and self-hosted runs keep four slots.
+This lets shorter files run while longer files wait on I/O. Local and
+self-hosted runs keep four slots.
 The longest recorded files start first, with ties in source order.
 Failed files run once more, one at a time, after the initial queue
-finishes. Retries inherit the original GC settings.
+finishes. Both attempts inherit the caller's GC settings.
 
 Crystal evaluates every `describe` block before it applies the file filter.
 Use `before_all` for expensive fixtures shared by a group, such as building
