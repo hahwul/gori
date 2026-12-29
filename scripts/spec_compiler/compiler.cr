@@ -2,10 +2,71 @@
 # Use the installed compiler sources without the docs and playground dependencies
 # that compiler/requires would pull in through the command line interface.
 
-# Put this flag beside the type ID, before the pointer fields in syntax/ast.
-# The private bindings patch removes the later declaration.
+# This single-threaded frontend processes one build per process. Keep
+# immutable start/end pairs in chunks for that build. Cloning a typed
+# method then copies just the index, and appending a span never moves
+# earlier chunks. A source assignment only changes the receiving node.
+module Crystal::SourceSpans
+  alias Span = Tuple(Location?, Location?)
+  CHUNK      = 4096
+  MAX_CHUNKS = (1_u64 << 31) // CHUNK
+  @@spans = [Array(Span).new(CHUNK) << {nil, nil}]
+
+  def self.get(index : UInt32) : Span
+    @@spans[index // CHUNK][index % CHUNK]
+  end
+
+  def self.add(first : Location?, last : Location?) : UInt32
+    return 0_u32 unless first || last
+    if @@spans.last.size == CHUNK
+      raise "Too many source spans" if @@spans.size == MAX_CHUNKS
+      @@spans << Array(Span).new(CHUNK)
+    end
+    index = (@@spans.size - 1) * CHUNK + @@spans.last.size
+    @@spans.last << {first, last}
+    index.to_u32
+  end
+end
+
 abstract class Crystal::ASTNode
-  @dirty : Bool = false
+  # The top bit holds the inference flag. The remaining bits index a pair
+  # of locations. Zero is the shared pair for nodes without source text.
+  DIRTY = 1_u32 << 31
+  @source : UInt32 = 0
+
+  private def span
+    SourceSpans.get(@source & ~DIRTY)
+  end
+
+  def location
+    span[0]
+  end
+
+  def end_location
+    span[1]
+  end
+
+  def location=(value : Location?)
+    first, last = span
+    @source = (@source & DIRTY) | SourceSpans.add(value, last) unless first.same?(value)
+    value
+  end
+
+  def end_location=(value : Location?)
+    first, last = span
+    @source = (@source & DIRTY) | SourceSpans.add(first, value) unless last.same?(value)
+    value
+  end
+
+  protected def source_index
+    # Some nodes derive a missing location from a child. A clone needs
+    # the resolved positions, just as in Crystal's original clone method.
+    first, last = span
+    start = location
+    finish = end_location
+    return @source & ~DIRTY if first.same?(start) && last.same?(finish)
+    SourceSpans.add(start, finish)
+  end
 end
 
 require "log"

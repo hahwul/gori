@@ -10,6 +10,11 @@
 +    getter dependencies : NodeLinks = NodeLinks.new
 +    @observers : Observers = Observers.new
 
+@@ -215,3 +212,3 @@
+       set_type_from(new_type, from)
+-      @dirty = true
++      @source |= DIRTY
+       propagate
 @@ -246,3 +243,3 @@
      def set_enclosing_call(enclosing_call)
 -      current_enclosing_call = @enclosing_call
@@ -33,55 +38,218 @@
 -      @enclosing_call.try &.propagate
 +      @observers.enclosing_call.try &.propagate
      end
+@@ -290,3 +287,3 @@
+
+-      @dirty = true
++      @source |= DIRTY
+     end
+@@ -294,4 +291,4 @@
+     def propagate
+-      if @dirty
+-        @dirty = false
++      if @source.bits_set?(DIRTY)
++        @source &= ~DIRTY
+         notify_observers
 --- a/compiler/crystal/syntax/ast.cr
 +++ b/compiler/crystal/syntax/ast.cr
-@@ -789,7 +789,6 @@
-     include SpecialVar
-
+@@ -39,12 +39,5 @@
+   abstract class ASTNode
+-    # The location where this node starts, or `nil`
+-    # if the location is not known.
+-    property location : Location?
+-
+-    # The location where this node ends, or `nil`
+-    # if the location is not known.
+-    property end_location : Location?
+-
+     # Updates this node's location and returns `self`
+-    def at(@location : Location?)
++    def at(location : Location?)
++      self.location = location
+       self
+@@ -55,4 +48,3 @@
+     def at(node : ASTNode)
+-      @location = node.location
+-      @end_location = node.end_location
++      @source = (@source & DIRTY) | node.source_index
+       self
+@@ -61,3 +53,4 @@
+     # Updates this node's end location and returns `self`
+-    def at_end(@end_location : Location?)
++    def at_end(end_location : Location?)
++      self.end_location = end_location
+       self
+@@ -68,3 +61,3 @@
+     def at_end(node : ASTNode)
+-      @end_location = node.end_location
++      self.end_location = node.end_location
+       self
+@@ -81,4 +74,3 @@
+       clone = clone_without_location
+-      clone.location = location
+-      clone.end_location = end_location
++      clone.at(self)
+       clone.doc = doc
+@@ -236,3 +228,3 @@
+     def location
+-      @location || @expressions.first?.try &.location
++      super || @expressions.first?.try &.location
+     end
+@@ -240,3 +232,3 @@
+     def end_location
+-      @end_location || @expressions.last?.try &.end_location
++      super || @expressions.last?.try &.end_location
+     end
+@@ -791,3 +783,2 @@
      property name : String
 -    property doc : String?
 
-     def initialize(@name : String)
-     end
-@@ -883,8 +882,7 @@
-     property named_args : Array(NamedArgument)?
+@@ -880,16 +871,14 @@
+     property args : Array(ASTNode)
+-    property block : Block?
+-    property block_arg : ASTNode?
+-    property named_args : Array(NamedArgument)?
      property name_location : Location?
-     @name_size = -1
+-    @name_size = -1
 -    property doc : String?
 -    property visibility = Visibility::Public
-+    property visibility : Visibility = Visibility::Public
++    @name_size : Int32 = -1
      property? global : Bool
-     property? expansion = false
-     property? args_in_brackets = false
-@@ -1109,7 +1107,6 @@
-   class Assign < ASTNode
-     property target : ASTNode
+-    property? expansion = false
+-    property? args_in_brackets = false
+-    property? has_parentheses = false
+-
+-    def initialize(@obj : ASTNode?, @name : String, @args : Array(ASTNode) = [] of ASTNode, @block = nil, @block_arg = nil, @named_args = nil, @global : Bool = false)
+-      if block = @block
++    property? expansion : Bool = false
++    property? args_in_brackets : Bool = false
++    property? has_parentheses : Bool = false
++
++    def initialize(@obj : ASTNode?, @name : String, @args : Array(ASTNode) = [] of ASTNode, block = nil, block_arg = nil, named_args = nil, @global : Bool = false)
++      self.block_arg = block_arg
++      self.named_args = named_args
++      self.block = block
++      if block
+         block.call = self
+@@ -930,9 +919,9 @@
+       @args.each &.accept visitor
+-      @named_args.try &.each &.accept visitor
+-      @block_arg.try &.accept visitor
+-      @block.try &.accept visitor
+-    end
+-
+-    def clone_without_location
+-      clone = Call.new(@obj.clone, @name, @args.clone, @block.clone, @block_arg.clone, @named_args.clone, @global)
++      self.named_args.try &.each &.accept visitor
++      self.block_arg.try &.accept visitor
++      self.block.try &.accept visitor
++    end
++
++    def clone_without_location
++      clone = Call.new(@obj.clone, @name, @args.clone, self.block.clone, self.block_arg.clone, self.named_args.clone, @global)
+       clone.name_location = name_location
+@@ -996,3 +985,3 @@
+     def end_location
+-      @end_location || value.end_location
++      super || value.end_location
+     end
+@@ -1111,3 +1100,2 @@
      property value : ASTNode
 -    property doc : String?
 
-     def initialize(@target, @value)
+@@ -1126,3 +1114,3 @@
+     def end_location
+-      @end_location || value.end_location
++      super || value.end_location
      end
-@@ -1369,7 +1366,6 @@
-     property external_name : String
-     property default_value : ASTNode?
+@@ -1166,3 +1154,3 @@
+     def end_location
+-      @end_location || value.end_location
++      super || value.end_location
+     end
+@@ -1203,3 +1191,3 @@
+     def end_location
+-      @end_location || @values.last.end_location
++      super || @values.last.end_location
+     end
+@@ -1327,3 +1315,3 @@
+     def end_location
+-      @end_location || @right.end_location
++      super || @right.end_location
+     end
+@@ -1371,3 +1359,2 @@
      property restriction : ASTNode?
 -    property doc : String?
      property parsed_annotations : Array(Annotation)?
-
-     def initialize(@name : String, @default_value : ASTNode? = nil, @restriction : ASTNode? = nil, external_name : String? = nil, @parsed_annotations : Array(Annotation)? = nil)
-@@ -1909,7 +1905,7 @@
-   class Path < ASTNode
-     property names : Array(String)
+@@ -1595,3 +1582,3 @@
+     def end_location
+-      @end_location || @exp.end_location
++      super || @exp.end_location
+     end
+@@ -1695,3 +1682,3 @@
+     def end_location
+-      @end_location || @exp.end_location
++      super || @exp.end_location
+     end
+@@ -1911,3 +1898,3 @@
      property? global : Bool
 -    property visibility = Visibility::Public
 +    property visibility : Visibility = Visibility::Public
 
-     def initialize(@names : Array, @global = false)
+@@ -2506,3 +2493,3 @@
+     def end_location
+-      @end_location || @exp.try(&.end_location)
++      super || @exp.try(&.end_location)
+     end
+@@ -2555,3 +2542,3 @@
+     def end_location
+-      @end_location || @exps.last?.try(&.end_location)
++      super || @exps.last?.try(&.end_location)
+     end
+@@ -2586,3 +2573,3 @@
+     def end_location
+-      @end_location || @name.end_location
++      super || @name.end_location
+     end
+@@ -2613,3 +2600,3 @@
+     def end_location
+-      @end_location || @name.end_location
++      super || @name.end_location
+     end
+@@ -2899,3 +2886,3 @@
+     def end_location
+-      @end_location || @to.end_location
++      super || @to.end_location
+     end
+@@ -2931,3 +2918,3 @@
+     def end_location
+-      @end_location || @to.end_location
++      super || @to.end_location
      end
 --- a/compiler/crystal/semantic/ast.cr
 +++ b/compiler/crystal/semantic/ast.cr
-@@ -474,5 +474,9 @@
-     # Local variables associated with this meta variable.
+@@ -141,5 +141,2 @@
+     property vars : MetaVars?
+-    property yield_vars : Array(Var)?
+-    property previous : DefWithMetadata?
+-    property next : Def?
+     property special_vars : Set(String)?
+@@ -161,8 +158,2 @@
+
+-    # Set to the value of the `@[TargetFeature("+sve,+sve2")]` annotation
+-    property target_features : String? = nil
+-
+-    # Set to the value of the `@[TargetFeature(cpu: "apple-m4")]` annotation
+-    property target_cpu : String? = nil
+-
+     # `true` if this def has the `@[Naked]` annotation
+@@ -177,5 +168,2 @@
+     @macro_owner : Type?
+-
+-    # Used to override the meaning of `self` in restrictions
+-    property self_restriction_type : Type?
+
+@@ -475,3 +463,7 @@
      # Can be Var or MetaVar.
 -    property(local_vars) { [] of ASTNode }
 +    @local_vars = NodeLinks.new
@@ -90,28 +258,121 @@
 +      @local_vars.push(var)
 +    end
 
-     def initialize(@name : String, @type : Type? = nil)
-@@ -485,6 +489,5 @@
-       return unless mutably_closured?
+@@ -486,4 +478,3 @@
 
 -      local_vars = @local_vars
 -      return unless local_vars
 +      local_vars = local_vars? || return
 
-       # If a meta var is not readonly and it became a closure we must
-@@ -507,5 +510,5 @@
-     # Is this metavar associated with any local vars?
+@@ -508,3 +499,3 @@
      def local_vars?
 -      @local_vars
 +      @local_vars unless @local_vars.empty?
      end
-
+@@ -616,4 +607,2 @@
+   class Call
+-    property before_vars : MetaVars?
+-
+     def clone_without_location
 --- a/compiler/crystal/semantic/main_visitor.cr
 +++ b/compiler/crystal/semantic/main_visitor.cr
-@@ -3659,5 +3659,5 @@
-         var.bind_to(meta_var)
+@@ -3660,3 +3660,3 @@
        else
 -        meta_var.local_vars << var
 +        meta_var.add_local_var(var)
        end
-     end
+--- a/compiler/crystal/semantic/call.cr
++++ b/compiler/crystal/semantic/call.cr
+@@ -6,8 +6,4 @@
+   property! scope : Type
+-  property with_scope : Type?
+   property! parent_visitor : MainVisitor
+   property target_defs : Array(Def)?
+-  property expanded : ASTNode?
+-  property expanded_macro : Macro?
+-  property? uses_with_scope = false
+
+@@ -80,3 +76,3 @@
+
+-    block = @block
++    block = self.block
+
+@@ -87,3 +83,3 @@
+
+-    if block_arg = @block_arg
++    if block_arg = self.block_arg
+       replace_block_arg_with_block(block_arg)
+@@ -196,3 +192,3 @@
+       lookup_previous_def_matches(arg_types, named_args_types, with_autocast: with_autocast)
+-    elsif with_scope = @with_scope
++    elsif with_scope = self.with_scope
+       lookup_matches_with_scope_in with_scope, arg_types, named_args_types, with_autocast: with_autocast
+@@ -248,3 +244,3 @@
+     if matches.empty?
+-      @uses_with_scope = false
++      self.uses_with_scope = false
+       return lookup_matches_in scope, arg_types, named_args_types, with_autocast: with_autocast
+@@ -252,3 +248,3 @@
+
+-    @uses_with_scope = true
++    self.uses_with_scope = true
+     instantiate signature, matches, owner, self_type: nil, with_autocast: with_autocast
+@@ -277,3 +273,3 @@
+         matches = owner.lookup_matches(signature, analyze_all: with_autocast)
+-      elsif with_scope = @with_scope
++      elsif with_scope = self.with_scope
+         defined_method_missing = with_scope.check_method_missing(signature, self)
+@@ -281,3 +277,3 @@
+           matches = with_scope.lookup_matches(signature, analyze_all: with_autocast)
+-          @uses_with_scope = true
++          self.uses_with_scope = true
+         end
+@@ -366,3 +362,3 @@
+
+-    block = @block
++    block = self.block
+
+@@ -765,3 +761,3 @@
+   def in_macro_target(&)
+-    if with_scope = @with_scope
++    if with_scope = self.with_scope
+       macros = yield with_scope
+@@ -799,3 +795,3 @@
+
+-    block = @block.not_nil!
++    block = self.block.not_nil!
+
+@@ -1140,4 +1136,4 @@
+     obj = @obj
+-    block_arg = @block_arg
+-    named_args = @named_args
++    block_arg = self.block_arg
++    named_args = self.named_args
+
+@@ -1247,3 +1243,3 @@
+
+-    fun_literal = @block.try &.fun_literal
++    fun_literal = self.block.try &.fun_literal
+     if fun_literal && block_arg_type
+@@ -1260,3 +1256,3 @@
+   def attach_subclass_observer(type : Type)
+-    if subclass_notifier = @subclass_notifier
++    if subclass_notifier = self.subclass_notifier
+       # If the new notifier is a subtype of (or equal to) the current one,
+@@ -1270,3 +1266,3 @@
+     type.as(SubclassObservable).add_subclass_observer(self)
+-    @subclass_notifier = type
++    self.subclass_notifier = type
+   end
+--- a/compiler/crystal/semantic/call_error.cr
++++ b/compiler/crystal/semantic/call_error.cr
+@@ -44,3 +44,3 @@
+     obj = @obj
+-    with_scope = @with_scope
++    with_scope = self.with_scope
+
+@@ -1046,3 +1046,3 @@
+
+-    if named_args = @named_args
++    if named_args = self.named_args
+       io << ", " unless first

@@ -25,11 +25,14 @@ foreach ($arg in $args) {
 }
 
 $names = @('crystal', 'gori-crystal', 'spec')
-$limit = 4352MB
+# The waiting driver stays resident alongside its frontend. Leave room
+# for both in the 4.25 GiB budget, including overhead between samples.
+$budget = 4352MB
+$limit = $budget - 64MB
 if ($WithTui) {
     # The last shard normally compiles below 2 GiB. Reserve another
     # 768 MiB for ConPTY and the clipboard check if that shard grows.
-    $limit = 3584MB
+    $limit = $budget - 768MB
     $names += 'gori', 'python', 'powershell', 'cmd', 'conhost', 'OpenConsole', 'winpty-agent'
 }
 $build = [System.Diagnostics.Process]::Start($start)
@@ -62,7 +65,7 @@ while (!$build.WaitForExit(500)) {
         if ($bytes -gt $peak) { $peak = $bytes }
         $allocated = $compiler.PrivateMemorySize64
         if ($allocated -gt $privatePeak) { $privatePeak = $allocated }
-        # Exclude short toolchain probes and leave room below 4.5 GiB.
+        # Exclude short toolchain probes.
         if (!$hosted -or $bytes -lt 512MB -or $seen[$compiler.Id] -eq $started) { continue }
         # A worker can finish after enumeration. Read the handle once and
         # distinguish a later compiler that happens to reuse the same PID.

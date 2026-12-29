@@ -319,8 +319,8 @@ files = ["new", "slow here", "same", "slow elsewhere"]
 os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
 assert win.schedule(files) == (files, 5)
 weights.write_text("file\tlight\tseconds\twindows_seconds\n"
-                   "slow elsewhere\t0\t99\t14\nslow here\t1\t0\t15\n"
-                   "removed\t1\t0\t100\nsame\t0\t1\t15\n")
+                   "slow elsewhere\t0\t99\t11\nslow here\t1\t0\t12\n"
+                   "removed\t1\t0\t100\nsame\t0\t1\t12\n")
 order = ["slow here", "same", "slow elsewhere", "new"]
 assert win.schedule(files) == (order, 7)
 for runner in ("self-hosted", ""):
@@ -330,9 +330,9 @@ os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
 weights.write_text("".join(f"{file}\t0\t0\t25\n" for file in files))
 assert win.schedule(files) == (files, 9)
 many = files + ["fifth", "sixth"]
-weights.write_text("".join(f"{file}\t0\t0\t15\n" for file in many))
+weights.write_text("".join(f"{file}\t0\t0\t12\n" for file in many))
 assert win.schedule(many) == (many, 10)
-weights.write_text("same\t0\t14\n")
+weights.write_text("same\t0\t11\n")
 assert win.schedule(files) == (["same", "new", "slow here", "slow elsewhere"], 5)
 weights.unlink()
 
@@ -993,7 +993,7 @@ check_windows_order() {
   local runner=$1 longest=$2 first=$3 slow=${4:-0}
   printf '%s\t1\t0\t0\n' spec/tui/y_spec.cr 'spec/tui/z light_spec.cr' > scripts/spec_weights.tsv
   awk -F '\t' -v longest="$longest" -v slow="$slow" '
-    $1 == 0 { print $2 "\t0\t0\t" (NR <= slow ? 20 : 3) }
+    $1 == 0 { print $2 "\t0\t0\t" (NR <= slow ? 12 : 3) }
     $1 == 1 && !seen++ { print $2 "\t0\t0\t" longest }
   ' measured-plan >> scripts/spec_weights.tsv
   diff -u <(awk -F '\t' -v first="$first" '$1 == first { print $2 }' measured-plan) \
@@ -1003,12 +1003,12 @@ check_windows_order self-hosted 57 0
 check_windows_order github-hosted 57 1
 # Five workers need 52.8 seconds plus the cost of starting 88 processes.
 check_windows_order github-hosted 54 0
-# Four long files add four slots. The first batch costs 38.45 seconds.
-check_windows_order github-hosted 39 1 4
-check_windows_order github-hosted 38 0 4
-# Six long files still use only ten slots. The first batch costs 38.01s.
-check_windows_order github-hosted 39 1 6
-check_windows_order github-hosted 38 0 6
+# Four 12-second files add four slots. The first batch costs 34.90 seconds.
+check_windows_order github-hosted 35 1 4
+check_windows_order github-hosted 34 0 4
+# Six long files still use only ten slots. The first batch costs 33.21s.
+check_windows_order github-hosted 34 1 6
+check_windows_order github-hosted 33 0 6
 check_windows_order self-hosted 44 0 4
 # Two long Linux files make the first batch cost 288 / 6 = 48s.
 # The second batch is bounded by its one long file.

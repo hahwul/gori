@@ -107,12 +107,36 @@ def labels
   result << label(read.call)
   result
 end
+
+# Exercise named arguments, method overrides and a block cloned for
+# two argument types. Both calls must retain the full source range.
+def decorated(*, prefix : String)
+  prefix + "!"
+end
+
+def decorated(*, prefix : String)
+  previous_def(prefix: prefix).upcase
+end
+
+def source_lines(value, first = __LINE__, last = __END_LINE__)
+  {yield(value), first, last}
+end
+
+def describe_value(value)
+  start = __LINE__ + 1
+  result = source_lines(
+    value
+  ) { |item| decorated(prefix: item.to_s) }
+  {result[0], result[1] - start, result[2] - start}
+end
 EOF
 cat > "$tmp/main.cr" <<'EOF'
 require "./helper"
 abort unless pointerof(FixtureLib.optind).value == FixtureLib.optind
 abort unless last_even([1, 3]).call.nil?
 abort unless labels == ["1", "TWO", "yes", "yes"]
+abort unless describe_value("foo") == {"FOO!", 0, 2}
+abort unless describe_value(23) == {"23!", 0, 2}
 puts last_even([2, 4, 5]).call
 EOF
 export CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)"
