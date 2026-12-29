@@ -18,6 +18,7 @@
 
 ### Fixes
 
+- `gori tutorial` shows menus during navigation practice, uses the session’s command search and keeps the active tab and typed text visible on narrow screens (#2491)
 - `gori mcp --install-*` preserves JSON numbers, refuses ambiguous JSON settings and accepts dotted TOML server keys. Hermes reinstalls clear stale options and keep configuration values out of refusal messages (#2470)
 
 ## v0.12.0

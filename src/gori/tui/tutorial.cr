@@ -39,20 +39,11 @@ module Gori::Tui
   # "first session" checklist.
   # Progression is never blocked — clickable Prev/Next buttons always work.
   class Tutorial
-    # The mock tab bar: the real bar's first five NUMBERED SLOTS, in the order a default
-    # install has them (Chrome::DEFAULT_HIDDEN leaves Project·Target·History·Intercept·
-    # Repeater in slots 1-5).
-    #
-    # Five, not the nine the real bar holds, because a numbered chip costs two cells more
-    # than a bare one and the card is 78 columns at its widest: nine would overflow the
-    # strip and `tab_chip_rects` would drop the right-hand chips — a mock bar whose last
-    # digits point at nothing, in the lesson about the digits. Five fit at 80 columns with
-    # the focus badge beside them, which is the terminal the new users this tour exists for
-    # are most likely to be running.
+    # Five default slots fit beside the focus badge at 80 columns. Narrower
+    # bars scroll to the active slot, keeping its absolute number.
     TABS = %w[Project Target History Intercept Repeater]
 
-    # The mock tab the menu and palette lessons stand on: their rows are History's, so the bar
-    # has to say History, not whichever tab the previous lesson left highlighted.
+    # History is the starting context for both menu lessons.
     HISTORY_TAB = 2
 
     # Short labels for the progress rail — keep them narrow: all ten chips fit at 80 columns
@@ -96,35 +87,18 @@ module Gori::Tui
     # The lesson outranks the mascot, so below ~94 columns she is simply not drawn.
     COMPANION_BAND = Companion::GUTTER + Mascot::W + 1
 
-    # Fake palette rows used by the palette lesson + practice overlay: sigil, label, and the
-    # fake tab index the row switches to (nil = the row only closes the palette). The action
-    # rides its own slot so the label is free to be reworded or translated without the
-    # practice step's "Go to …" quietly turning into a no-op.
-    #
-    # Every index here must name a chip the mock bar actually draws (spec-gated): a row
-    # pointing past TABS set @p_tab to a tab no chip matches, so the palette closed onto a
-    # bar with NOTHING highlighted. Help is the tab that lost its index — it starts off the
-    # bar now (Chrome::DEFAULT_HIDDEN), which is exactly why its row still reads "Open Help"
-    # and carries no number: the palette is one of the doors (`?` twice, `0`, ^P) that reach a
-    # tab no digit does.
-    #
-    # These are the APP half, the one an empty query browses. `Settings: Companion` is there so
-    # the lesson's query (PALETTE_DEMO_QUERY) finds a row in both groups, as it does in the app.
-    PALETTE_ROWS = [
-      {"»", "Go to Repeater", 4},
-      {"≡", "Settings: Theme", nil},
-      {"≡", "Settings: Companion", nil},
-      {"×", "Quit gori", nil},
-      {"»", "Go to History", 2},
-      {"?", "Open Help", nil},
-    ]
-
-    # The palette's THIS TAB half (#1282): real History verbs, read from the registry when the
-    # tour starts. Each row's hint is the one the real palette prints beside it — the direct
-    # key, else the space-menu path — so a rebind or a moved letter moves it here too. Send to
-    # Comparer comes first because it has NO key: its hint is the menu path, which is the
-    # lesson (search once, and the palette tells you the short route for next time).
+    # The palette browses the app's opening rows and a few tab jumps. As in
+    # the session, individual Settings sections only appear in a search.
+    PALETTE_TABS      = {"tab.history" => HISTORY_TAB, "tab.repeater" => 4}
+    PALETTE_APP_VERBS = Verb::Registry::PALETTE_START + PALETTE_TABS.keys + %w[tab.help settings.open app.quit]
     PALETTE_TAB_VERBS = %w[history.compare history.fuzz history.repeater history.copy history.query]
+
+    def self.palette_sample(registry : Verb::Registry) : PaletteState::Sample
+      tab = PALETTE_TAB_VERBS.map { |id| registry[id] }
+      browse = PALETTE_APP_VERBS.map { |id| registry[id] }
+      search = browse + %w[settings.theme settings.companion].map { |id| registry[id] }
+      PaletteState::Sample.new(tab, browse, search)
+    end
 
     # What the palette lesson asks the user to type, and what its demo types: it finds Send to
     # Comparer under THIS TAB and a Settings row under APP, so both groups are on screen.
@@ -153,14 +127,6 @@ module Gori::Tui
       end
     end
 
-    # One command of the mock palette: sigil, label, hint column, the fake tab a "Go to …" row
-    # switches to, and whether it is one of the focused tab's own actions (THIS TAB).
-    record PalRow, sigil : String, label : String, shortcut : Shortcut?, tab : Int32?, this_tab : Bool do
-      def hint(room : Int32 = Int32::MAX) : String
-        shortcut.try(&.fit(room)) || ""
-      end
-    end
-
     def self.space_rows(registry : Verb::Registry) : Array(MenuRow)
       rows = SPACE_VERBS.compact_map { |id| level1_row(registry, id) }
       fam = Verbs::SEND_FLOW
@@ -179,41 +145,6 @@ module Gori::Tui
     # The second card's title, as the real one reads (`SPACE › SEND FLOW TO`).
     def self.send_card_title : String
       "SPACE › #{Verbs::SEND_FLOW.title.rchop('…').upcase}"
-    end
-
-    # The same column `PaletteState#fast_path` draws for a tab row: the chord's label, else the
-    # menu path when there is no direct binding.
-    def self.palette_tab_rows(registry : Verb::Registry) : Array(PalRow)
-      PALETTE_TAB_VERBS.compact_map do |id|
-        next unless v = registry[id]?
-        hint = Hotkeys.binding_for(registry, id).try { |key| Shortcut.chord(key) } || Shortcut.menu(registry, id)
-        PalRow.new("▸", v.title, hint, nil, true)
-      end
-    end
-
-    # The palette's commands for `query`, THIS TAB first. An empty query is the app-wide
-    # browse and lists no tab rows, as in the app.
-    def self.palette_matches(query : String, tab_rows : Array(PalRow)) : Array(PalRow)
-      app = PALETTE_ROWS.map { |(sig, label, tab)| PalRow.new(sig, label, nil, tab, false) }
-      q = query.downcase
-      return app if q.empty?
-      (tab_rows + app).select(&.label.downcase.includes?(q))
-    end
-
-    # The drawn rows: a group header, or an index into `matches`. Grouped only when a tab row
-    # matched, the rule `PaletteState#display_rows` follows, so the browse stays a flat list.
-    def self.palette_display(matches : Array(PalRow)) : Array({String, Int32?})
-      tab = matches.count(&.this_tab)
-      rows = [] of {String, Int32?}
-      if tab > 0
-        rows << {PaletteState::TAB_HEADER, nil}
-        tab.times { |i| rows << {"", i} }
-        rows << {PaletteState::APP_HEADER, nil} if matches.size > tab
-        (tab...matches.size).each { |i| rows << {"", i} }
-      else
-        matches.each_index { |i| rows << {"", i} }
-      end
-      rows
     end
 
     private def self.level1_row(registry : Verb::Registry, id : String) : MenuRow?
@@ -240,13 +171,13 @@ module Gori::Tui
     # POST first, so the REQUEST pane a lesson opens on is a request with a body to type into.
     FLOW_ROWS = [{"POST", "/login", 401}, {"GET ", "/api/users", 200}, {"GET ", "/admin", 500}]
 
-    # The mock tabs that carry a SUBTABS strip, and its chips: the real Project and Target
-    # sets. As in the app, a digit lands on the bar, ↓ on the strip, and ↓ again in the body
-    # (Runner#enter_content) — so the Navigate lesson, which starts on Target, passes one.
+    # Project and Target have fixed sub-tabs. Repeater shows a strip when
+    # it has a session, represented here by one example.
     def self.strip_labels(tab : Int32) : Array(String)?
       case tab
       when 0 then ProjectView::PANE_LABELS
       when 1 then TargetController::SUBS
+      when 4 then ["1:example.com"]
       end
     end
 
@@ -259,8 +190,8 @@ module Gori::Tui
       {1, :strip, 0, "↓"},
       {1, :body, 0, "↓"},
       {1, :body, 1, "⇥"},
-      {1, :strip, 0, "esc"},
-      {1, :menu, 0, "esc"},
+      {1, :strip, 0, "↑"},
+      {1, :menu, 0, "↑"},
       {0, :menu, 0, "1"},
     ]
 
@@ -355,11 +286,18 @@ module Gori::Tui
     end
 
     def self.practice_status_hint(overlay : Symbol, completed : Bool, insert : Bool,
-                                  tabs : String) : String
+                                  tabs : String, registry : Verb::Registry = Verbs.registry) : String
       return "Overlay open · ↵ run · esc close" unless overlay == :none
-      return "✓ Nicely done — click Next or press ↵." if completed
-      return "INS mode — type, then esc back to READ." if insert
-      Hotkeys.retag("#{tabs}/←→ tabs · ↓ in · ↑/esc out · ⇥ panes · space · ^P · i in REQUEST")
+      return "✓ Nicely done · press ↵ for Next" if completed
+      return "INS · type, then esc for READ" if insert
+      "#{tabs} tabs · ↓ in · ↑/esc out · Tab to REQUEST · #{edit_key(registry)} to type"
+    end
+
+    # Enter is always available, even if the user unbound Insert or
+    # assigned it one of the tour's own next/back keys.
+    def self.edit_key(registry : Verb::Registry) : String
+      key = Shortcut.direct(registry, "editor.insert", 10)
+      key && !key.in?("n", "b", "Shift+N", "Shift+B") ? key : "↵"
     end
 
     def self.navigation_try_hint : String
@@ -372,7 +310,7 @@ module Gori::Tui
       when Step::Navigate  then "2, ↓ until BODY, ↑ until TABS · n/b"
       when Step::SpaceMenu then "space menu · n next · b back"
       when Step::Palette   then Hotkeys.retag("^P palette · n next · b back")
-      when Step::Edit      then "i INS · n next · b back"
+      when Step::Edit      then "#{edit_key(registry)} INS · n next · b back"
       when Step::Capture   then "#{reach(registry, "capture.toggle")} capture · n next · b back"
       when Step::Intercept then "#{reach(registry, "intercept.toggle")} hold · n next · b back"
       when Step::Practice  then "n next · b back · keep trying"
@@ -411,7 +349,9 @@ module Gori::Tui
       registry = @registry
       @space_rows = Tutorial.space_rows(registry)
       @send_rows = Tutorial.send_rows(registry)
-      @pal_tab_rows = Tutorial.palette_tab_rows(registry)
+      @palette = PaletteState.new(registry)
+      @sample = Tutorial.palette_sample(registry)
+      @palette.reset(@sample)
       # Held as the base Backend: TermisuBackend is generic over the terminal type.
       @backend = TermisuBackend.new(@term).as(Backend)
       @step = Step::Welcome
@@ -465,14 +405,12 @@ module Gori::Tui
       @overlay = :none # :none | :palette | :space
       # Bracketed pastes: which pasted keys reach the mock under them (see PasteGate).
       @paste = PasteGate.new
-      @pal_sel = 0
-      @pal_query = "" # live filter string (palette lesson + practice)
+      @demo = false
       @space_sel = 0
       @space_level = 1 # 1 = the menu, 2 = the Send flow to… card its family row opens
       @edit_insert = false
+      @badge_insert = false
       @edit_typed = ""
-      # Once the user touches keys on Navigate, stop the auto-demo and hand over.
-      @nav_live = false
       # esc at the top level arms the leave-the-tour prompt; a second esc leaves. See
       # #handle_escape for why one press is not enough.
       @esc_armed = false
@@ -480,12 +418,11 @@ module Gori::Tui
       # Hit-test rects rebuilt every frame for mouse (0-based screen coords).
       @prev_btn = Rect.new(0, 0, 0, 0)
       @next_btn = Rect.new(0, 0, 0, 0)
-      @shell_rect = Rect.new(0, 0, 0, 0)
       @tab_hits = [] of {Rect, Int32}  # mock tab chip → index
       @rail_hits = [] of {Rect, Int32} # progress-rail chip → step value
       @flows_rect = Rect.new(0, 0, 0, 0)
       @request_rect = Rect.new(0, 0, 0, 0)
-      @strip_rect = Rect.new(0, 0, 0, 0)
+      @strip_hits = [] of {Int32, Rect}
       @palette_rect = Rect.new(0, 0, 0, 0)
       @space_rect = Rect.new(0, 0, 0, 0)
 
@@ -572,7 +509,7 @@ module Gori::Tui
       {:capture, "that dot is the recorder"},
       {:intercept, "held, decided, released — nice"},
       {:practice, "all six! you're ready"},
-      {:done, "that's the tour — go break something"},
+      {:done, "you can revisit the tour anytime"},
     ]
 
     # Rising-edge watch over the tour's OWN goal flags, run once per frame.
@@ -721,29 +658,12 @@ module Gori::Tui
         return handle_escape
       end
 
-      # Practice / Navigate live: shell keys first.
-      if @step.practice?
-        handle_live_shell_key(ev, practice: true)
-        return
-      end
-      if @step.navigate? && @nav_live
-        handle_live_shell_key(ev, practice: false)
-        return
-      end
-
-      # Soft try-it on passive lessons (before Next advances).
+      # Navigate hands over on the first key. Route that key through the
+      # same handler as every subsequent key, including overlay openers.
       case @step
-      when Step::Navigate
-        ch = Tutorial.bare_char(ev)
-        if nav_switch_key?(ev) || digit_tab_key?(ev) || key.down? || key.enter? || ch == 'j' ||
-           ch == '0' || edit_enter_key?(ev)
-          start_nav_live
-          handle_live_shell_key(ev, practice: false)
-          return
-        end
-        # Opening either one is not the try-it: the ✓ waits for the move each lesson is about —
-        # a search that turns up THIS TAB rows and runs one, a second card or a row run
-        # (#run_overlay_selection, #open_send_card, #run_space_row).
+      when Step::Navigate, Step::Practice
+        @demo = false
+        return handle_live_shell_key(ev)
       when Step::SpaceMenu
         if space_open_key?(ev)
           open_space
@@ -776,26 +696,12 @@ module Gori::Tui
       advance if key.enter?
     end
 
-    # Keys that move the tutorial itself (not the mock UI). Checked first so
-    # lessons can never trap the user. Uses letter keys every keyboard has:
-    #   n = next · b = back · ⇧⇥ = back
-    # (⇥ alone stays free for pane cycle in the mock.)
-    # While typing in INS or with ANY overlay open (palette filter, or the space
-    # menu that owns its own keys), n/b are NOT tour nav — the overlay consumes
-    # them (the palette types them; the space menu ignores non-mnemonics) instead
-    # of snapping the lesson forward/back. ⇧⇥ still escapes (checked first).
-    #
-    # Body focus in the mock does NOT suppress them, though it used to "to prevent
-    # accidental jumps". Nothing in the mock's body binds n or b — the shell reads arrows,
-    # hjkl, ⇥, ↵, i, space, ^P and digits — so the suppression protected no gesture and
-    # only made two advertised keys dead: `footer_hint` goes on printing "n next · b back" in
-    # exactly that state, and on a short terminal, where the mock does not draw at all, one ↓
-    # left the user pressing them at a blank card with nothing to explain why. Free keys, and
-    # this whole method exists so a lesson can never trap anyone.
+    # An overlay owns all its keys. The shell also owns Shift-Tab as the
+    # reverse focus ring. Outside these contexts it can go back a lesson.
     private def tour_nav_key?(ev : Termisu::Event::Key) : Bool
-      return true if ev.key.back_tab?
-      return false if @edit_insert
       return false unless @overlay == :none
+      return !(@step.navigate? || @step.practice?) if ev.key.back_tab?
+      return false if @edit_insert
       ch = Tutorial.bare_char(ev) # nil for ^P etc. — leave the chords alone
       ch == 'n' || ch == 'N' || ch == 'b' || ch == 'B'
     end
@@ -842,117 +748,84 @@ module Gori::Tui
     end
 
     private def live_shell? : Bool
-      @step.practice? || (@step.navigate? && @nav_live)
+      @step.practice? || (@step.navigate? && !@demo)
     end
 
-    # Shared shell keyboard model for Navigate (live) and Practice — the real app's:
-    # ←/→ on the bar and 1-9 from anywhere switch tabs, esc back to tabs, ⇥ panes, ↑/↓
-    # list, ↵ opens detail / INS on the request, ^P / space openers.
-    #
-    # No [ / ] here: the mock used to cycle tabs on them, and the lesson advertised it as
-    # "[ / ] from anywhere" — a binding the real app does not have (there, [ / ] switch a
-    # tab's SUB-tabs, e.g. Rewriter's rules/extract/bindings). A move that works only in the
-    # tutorial is the one thing a tutorial must not teach.
-    private def handle_live_shell_key(ev : Termisu::Event::Key, *, practice : Bool) : Nil
+    # Navigate and Practice share one keyboard model and one rendering path.
+    private def handle_live_shell_key(ev : Termisu::Event::Key) : Nil
       key = ev.key
-      # Bare, never the letter a chord happens to carry — ^L used to switch a tab and tick
-      # Practice's "switch" goal. See Tutorial.bare_char.
-      bare = Tutorial.bare_char(ev)
-
-      # Digit jump (real app: 1-9 from anywhere). A digit past the mock's last chip is
-      # SWALLOWED rather than passed on: on the real bar those slots exist, so the one thing
-      # it must not do is fall through to another binding and teach that `7` means something
-      # else. It lands on the BAR, as the app's does (a "select" gesture there too): ↓ goes in,
-      # and so does the same digit again (Runner.digit_enters?).
-      if (ch = bare) && ch >= '1' && ch <= '9'
-        if (idx = digit_tab(ch)) && idx == @p_tab && @p_level == :menu
-          enter_body
-        elsif idx
-          @p_tab = idx
-          @p_sub = 0
-          @p_level = :menu
-          mark_switch
-        end
-        return
+      if (digit = Tutorial.bare_char(ev)) && digit.ascii_number?
+        return handle_tab_digit(digit)
       end
-      # `0` is the app's Go to tab… picker, which the mock has no tabs beyond these for. Say
-      # so, rather than let a key the lesson names do nothing at all (#1382).
-      if bare == '0'
-        nudge("#{reach("nav.goto")} opens Go to tab… in gori — this mock has only these")
-        return
+      if direction = tab_direction(ev)
+        return select_tab((@p_tab + direction) % TABS.size, @p_level)
       end
-
-      if palette_open_key?(ev)
-        open_palette
-        @p_palette = true if practice
-        return
+      if key.tab? || key.back_tab?
+        return focus_advance(key.back_tab? || ev.shift? ? -1 : 1)
       end
-      if space_open_key?(ev)
-        open_space
-        @p_space = true if practice
-        return
-      end
-      # The bare family key opens its card from a pane, as in the app (#1295). Practice only:
-      # Navigate is about moving, and a card popping up there would be a lesson out of turn.
-      if practice && @p_level == :body && send_open_key?(ev)
-        open_send_card
-        @p_space = true
-        return
-      end
-
-      # `i` is INS only in an editor; anywhere else in the app it is Global "hold all
-      # traffic". The mock has no intercept to turn on, so it says what the press would have
-      # done instead of doing nothing (#1380).
-      if edit_enter_key?(ev) && !(@p_level == :body && @p_pane == 1)
-        nudge("#{reach("intercept.toggle")} here = intercept on (holds traffic) · ⇥ to REQUEST first")
-        return
+      return if open_shell_overlay?(ev)
+      if verb_key?(ev, "intercept.toggle") && !(@p_level == :body && @p_pane == 1)
+        return nudge("#{reach("intercept.toggle")} here toggles intercept · Tab to REQUEST")
       end
 
       case @p_level
-      when :menu  then return practice_menu_key(ev)
-      when :strip then return strip_key(ev)
+      when :menu  then practice_menu_key(ev)
+      when :strip then strip_key(ev)
+      else             body_key(ev)
       end
+    end
 
-      # --- body --------------------------------------------------------------
-      if key.tab?
-        @p_pane = @p_pane == 0 ? 1 : 0
-        return
+    # As in Runner.digit_enters?, repeating the current digit on the bar
+    # skips the strip. Digits beyond the five examples stay inert.
+    private def handle_tab_digit(ch : Char) : Nil
+      if ch == '0'
+        nudge("#{reach("nav.goto")} lists all tabs · five in this tour")
+      elsif idx = digit_tab(ch)
+        idx == @p_tab && @p_level == :menu ? enter_body : select_tab(idx)
       end
+    end
 
-      # INS only on the REQUEST pane (matches real editors).
+    private def open_shell_overlay?(ev : Termisu::Event::Key) : Bool
+      if palette_open_key?(ev)
+        open_palette
+        @p_palette = true if @step.practice?
+      elsif space_open_key?(ev)
+        open_space
+        @p_space = true if @step.practice?
+      elsif @step.practice? && @p_level == :body && send_open_key?(ev)
+        open_send_card
+        @p_space = true
+      else
+        return false
+      end
+      true
+    end
+
+    # Normalize the same bare motions on the bar, strip, panes and menu.
+    # A modified letter (e.g. Ctrl+L) must never move the selection.
+    private def navigation_key(ev : Termisu::Event::Key) : Termisu::Input::Key
+      case Tutorial.bare_char(ev)
+      when 'h' then Termisu::Input::Key::Left
+      when 'j' then Termisu::Input::Key::Down
+      when 'k' then Termisu::Input::Key::Up
+      when 'l' then Termisu::Input::Key::Right
+      else          ev.key
+      end
+    end
+
+    private def body_key(ev : Termisu::Event::Key) : Nil
+      key = navigation_key(ev)
       if @p_pane == 1 && (edit_enter_key?(ev) || key.enter?)
         enter_insert
-        @p_edit = true if practice
-        return
-      end
-
-      # ↵ on FLOWS focuses the REQUEST pane (open the selected flow).
-      if @p_pane == 0 && key.enter?
+      elsif key.down?
+        select_flow(@p_flow + 1) if @p_pane == 0
+      elsif key.up?
+        # FLOWS moves the cursor before leaving at the first row.
+        @p_pane == 1 || @p_flow == 0 ? step_out : select_flow(@p_flow - 1)
+      elsif key.left?
+        @p_pane = 0
+      elsif key.enter? || key.right?
         @p_pane = 1
-        return
-      end
-
-      if key.down? || bare == 'j'
-        @p_flow = {@p_flow + 1, FLOW_ROWS.size - 1}.min if @p_pane == 0
-        return
-      end
-      # ↑ / k: REQUEST always climbs out. FLOWS moves the list first, and at the top row also
-      # climbs out (same focus-ring as real History).
-      if key.up? || bare == 'k'
-        if @p_pane == 1 || @p_flow == 0
-          step_out
-        else
-          @p_flow -= 1
-        end
-        return
-      end
-      if key.left? || bare == 'h'
-        @p_pane = 0 if @p_pane == 1
-        return
-      end
-      if key.right? || bare == 'l'
-        @p_pane = 1 if @p_pane == 0
-        return
       end
     end
 
@@ -962,9 +835,7 @@ module Gori::Tui
       if @p_level == :body && Tutorial.strip_labels(@p_tab)
         @p_level = :strip
       else
-        @p_level = :menu
-        @p_up = true
-        mark_nav_tried
+        return_to_bar
       end
     end
 
@@ -977,50 +848,72 @@ module Gori::Tui
       end
     end
 
-    private def enter_body : Nil
+    # The session's Tab ring skips the strip. The strip itself takes Tab
+    # into the body. Reaching the bar also completes the return gesture.
+    private def focus_advance(dir : Int32) : Nil
+      case @p_level
+      when :menu  then enter_body(dir > 0 ? 0 : 1)
+      when :strip then enter_body if dir > 0
+      else
+        if (0..1).includes?(@p_pane + dir)
+          @p_pane += dir
+        else
+          return_to_bar
+        end
+      end
+    end
+
+    private def return_to_bar : Nil
+      @p_level = :menu
+      @p_up = true
+      mark_nav_tried
+    end
+
+    private def enter_body(pane : Int32 = 0) : Nil
       @p_level = :body
-      @p_pane = 0
+      @p_pane = pane
       @p_enter = true
       mark_nav_tried
     end
 
     private def practice_menu_key(ev : Termisu::Event::Key) : Nil
-      key = ev.key
-      bare = Tutorial.bare_char(ev)
-      if key.left? || bare == 'h'
-        switch_tab(-1)
-      elsif key.right? || bare == 'l'
-        switch_tab(1)
-      elsif key.down? || key.enter? || bare == 'j'
+      key = navigation_key(ev)
+      if key.left?
+        select_tab((@p_tab - 1) % TABS.size)
+      elsif key.right?
+        select_tab((@p_tab + 1) % TABS.size)
+      elsif key.down? || key.enter?
         step_in
       end
     end
 
     # The strip owns ←/→ (its chips) and ↓/↑ (in and out), as Runner#handle_subtabs_key does.
     private def strip_key(ev : Termisu::Event::Key) : Nil
-      key = ev.key
-      bare = Tutorial.bare_char(ev)
+      key = navigation_key(ev)
       n = Tutorial.strip_labels(@p_tab).try(&.size) || 1
-      if key.left? || bare == 'h'
+      if key.left?
         @p_sub = {@p_sub - 1, 0}.max
-      elsif key.right? || bare == 'l'
+      elsif key.right?
         @p_sub = {@p_sub + 1, n - 1}.min
-      elsif key.down? || key.enter? || bare == 'j'
+      elsif key.down? || key.enter?
         step_in
-      elsif key.up? || bare == 'k'
+      elsif key.up?
         step_out
       end
     end
 
-    private def switch_tab(delta : Int32) : Nil
-      @p_tab = (@p_tab + delta) % TABS.size
+    private def select_tab(idx : Int32, level : Symbol = :menu) : Nil
+      @p_switch = true if idx != @p_tab
+      @p_tab = idx
       @p_sub = 0
-      mark_switch
+      @p_level = level == :strip && !Tutorial.strip_labels(idx) ? :menu : level
+      mark_nav_tried
     end
 
-    private def mark_switch : Nil
-      @p_switch = true
-      mark_nav_tried
+    private def select_flow(row : Int32) : Nil
+      idx = row.clamp(0, FLOW_ROWS.size - 1)
+      @edit_typed = "" if idx != @p_flow
+      @p_flow = idx
     end
 
     # The Navigate lesson's ✓ (and Miss Ring's :nav line): all three moves its try line asks
@@ -1041,8 +934,9 @@ module Gori::Tui
     # `i`/↵ on the REQUEST pane, and a click on the Edit lesson's READ/INS chip — spelled the
     # same three lines each. One home, so they cannot disagree about the field.
     private def enter_insert : Nil
+      @demo = false
       @edit_insert = true
-      @edit_typed = ""
+      @p_edit = true if @step.practice?
     end
 
     # …and one home for the way out, which `esc` and the chip take.
@@ -1065,12 +959,11 @@ module Gori::Tui
       Tutorial.reach(@registry, id)
     end
 
-    # Whether `ev` is `id`'s effective chord — bare letters only, which is all the traffic
-    # lessons bind (c, i, f, d) — so a rebind moves the mock's key with the app's.
+    # Use the same chord normalization as the session, including modified
+    # keys and shifted punctuation. An unbound action never matches.
     private def verb_key?(ev : Termisu::Event::Key, id : String) : Bool
-      return false unless ch = Tutorial.bare_char(ev)
       return false unless chord = Hotkeys.binding_for(@registry, id)
-      !chord.ctrl && !chord.alt && !chord.shift && chord.key == ch.to_s
+      Keybind.from_event(ev) == chord
     end
 
     # The mock REQUEST card's READ/INS chip, inverted at `render_request_pane`'s own three
@@ -1079,7 +972,7 @@ module Gori::Tui
     private def edit_badge_hit?(mx : Int32, my : Int32) : Bool
       r = @request_rect
       return false if r.w < 8 || r.h < 3
-      Frame.mode_badge_hit(mx, my, r.y, r.right - 1, r.x + 10, @edit_insert)
+      Frame.mode_badge_hit(mx, my, r.y, r.right - 1, r.x + 10, @badge_insert)
     end
 
     # The chip is a TOGGLE, the way every real editor's is (`NotesController#handle_click`
@@ -1090,6 +983,11 @@ module Gori::Tui
 
     private def handle_edit_key(ev : Termisu::Event::Key) : Nil
       key = ev.key
+      if key.back_tab? && live_shell?
+        exit_insert
+        focus_advance(-1)
+        return
+      end
       if key.escape?
         exit_insert
         return
@@ -1112,67 +1010,34 @@ module Gori::Tui
 
     private def handle_overlay_key(ev : Termisu::Event::Key) : Nil
       key = ev.key
-      if ev.ctrl_c?
-        @running = false
-        return
-      end
-      # esc steps back ONE level, as in the app: out of the second card to the menu, then shut.
-      if key.escape?
+      if key.escape? || (@overlay == :space && key.backspace?)
         @overlay == :space && @space_level == 2 ? space_back : close_overlay
-        return
-      end
-      if key.enter?
+      elsif key.enter?
         run_overlay_selection
-        return
-      end
-
-      case @overlay
-      when :palette
-        # ONE `rows.size` for both arrows. The ↑ arm used to take the modulo BEFORE its
-        # empty-list guard — `(@pal_sel - 1) % 0` — so typing a character that matches no
-        # PALETTE_ROWS label and then pressing ↑ killed the tour with an unhandled
-        # DivisionByZeroError, while the ↓ arm three lines below had always computed `n`
-        # first. `render_fake_palette` already paints "(no matches)" and `footer_hint`
-        # advertises ↑/↓ in exactly that state, so the empty list was expected everywhere
-        # except on that one line. Hoisted rather than re-guarded so the two cannot drift
-        # apart again. (Crystal's `%` is floored, so -1 wraps to the last row.)
-        n = filtered_palette.size
-        # ARROWS ONLY, and everything else types — the rule Runner#handle_palette_key has.
-        # j/k used to move the selection here, in a field the lesson's own key line calls
-        # "type to fuzzy-filter": two letters the real palette accepts were the two this
-        # mock refused, teaching a model gori does not have. (The space menu below is the
-        # surface that DOES fall back to j/k, and it keeps it.)
-        if key.up?
-          @pal_sel = Tutorial.wrap_sel(@pal_sel, -1, n)
-        elsif key.down?
-          @pal_sel = Tutorial.wrap_sel(@pal_sel, +1, n)
-        elsif key.backspace?
-          @pal_query = @pal_query[0...-1] unless @pal_query.empty?
-          @pal_sel = 0
-        elsif (ch = Tutorial.typed_char(ev)) && @pal_query.size < 20
-          @pal_query += ch
-          @pal_sel = 0
+      elsif @overlay == :palette
+        return if @palette.edit(ev, @sample)
+        if key.backspace?
+          @palette.backspace(@sample)
+        elsif (ch = Tutorial.typed_char(ev)) && @palette.query.size < 20
+          @palette.append(ch, @sample)
         end
-      when :space
-        # Mnemonic FIRST, then the j/k fallback — the helix-leader order
-        # Runner#handle_space_menu_key spells out. No menu row is lettered h/j/k/l
-        # (`Family::NAV_LETTERS`, checked at boot), so the fallback can never shadow a row.
-        rows = space_level_rows
-        bare = Tutorial.bare_char(ev)
-        if bare && (row = rows.find { |r| r.key == bare })
-          run_space_row(row)
-        elsif key.backspace? && @space_level == 2
-          space_back # the app's other way back a level
-        elsif key.up? || bare == 'k'
-          @space_sel = Tutorial.wrap_sel(@space_sel, -1, rows.size)
-        elsif key.down? || bare == 'j'
-          @space_sel = Tutorial.wrap_sel(@space_sel, +1, rows.size)
-        end
+      else
+        handle_space_key(ev)
       end
     end
 
-    private def filtered_palette : Array(PalRow)
-      Tutorial.palette_matches(@pal_query, @pal_tab_rows)
+    private def handle_space_key(ev : Termisu::Event::Key) : Nil
+      key = navigation_key(ev)
+      rows = space_level_rows
+      if (bare = Tutorial.bare_char(ev)) && (row = rows.find { |r| r.key == bare })
+        run_space_row(row)
+      elsif key.up? || key.back_tab?
+        @space_sel = {@space_sel - 1, 0}.max
+      elsif key.down? || key.tab?
+        @space_sel = {@space_sel + 1, rows.size - 1}.min unless rows.empty?
+      elsif !key.left? && !key.right?
+        close_overlay # unmapped key, as in the session's one-column menu
+      end
     end
 
     private def run_overlay_selection : Nil
@@ -1185,16 +1050,13 @@ module Gori::Tui
         return
       end
       if @overlay == :palette
-        rows = filtered_palette
-        if row = rows[@pal_sel]?
-          # The palette lesson's ✓ is its whole try line — a search that turned up this tab's
-          # own actions, then ↵ — not the first character typed (#1382).
-          @tried_palette = true if @step.palette? && rows.any?(&.this_tab)
-          # Mirror a couple of real "Go to …" actions so the palette feels alive.
-          if tab = row.tab
-            @p_tab = tab
-            mark_switch
-          end
+        # No selection means the query stays editable. A pick never calls a
+        # verb. Only the two sample tab jumps change the mock's focus.
+        return unless verb = @palette.selected_verb
+        @tried_palette = true if @step.palette? && @palette.tab_verb?(verb)
+        if tab = PALETTE_TABS[verb.id]?
+          select_tab(tab)
+          enter_body
         end
       end
       close_overlay
@@ -1211,7 +1073,6 @@ module Gori::Tui
       if row.opens
         open_send_card
       else
-        @tried_space = true if @step.space_menu?
         close_overlay
       end
     end
@@ -1230,6 +1091,10 @@ module Gori::Tui
     private def reset_lesson_try : Nil
       reset_mock
       @p_tab = @step.space_menu? || @step.palette? ? HISTORY_TAB : 0
+      @palette.reset(@sample) if @step.palette?
+      # Once the user takes over, closing a menu or leaving INS must not
+      # restart the animation and make the same control look open again.
+      @demo = @step.navigate? || (@step.in?(Step::SpaceMenu, Step::Palette, Step::Edit) && !step_completed?(@step))
     end
 
     private def reset_mock : Nil
@@ -1244,13 +1109,11 @@ module Gori::Tui
       @p_space = false
       @p_edit = false
       @overlay = :none
-      @pal_sel = 0
-      @pal_query = ""
+      @demo = false
       @space_sel = 0
       @space_level = 1
       @edit_insert = false
       @edit_typed = ""
-      @nav_live = false
       @nudge = nil
       @m_capture = true
       @m_cap_off = false
@@ -1258,16 +1121,6 @@ module Gori::Tui
       @m_held = 0
       @m_held_on = false
       @m_released = false
-    end
-
-    private def start_nav_live : Nil
-      return if @nav_live
-      @nav_live = true
-      @p_level = :menu
-      @p_tab = 0
-      @p_pane = 0
-      @p_flow = 0
-      @p_sub = 0
     end
 
     # --- traffic lessons -------------------------------------------------------
@@ -1321,13 +1174,14 @@ module Gori::Tui
 
     private def open_palette : Nil
       @overlay = :palette
-      @pal_sel = 0
-      @pal_query = ""
+      @demo = false
+      @palette.reset(@sample)
       @edit_insert = false
     end
 
     private def open_space : Nil
       @overlay = :space
+      @demo = false
       @space_level = 1
       @space_sel = 0
       @edit_insert = false
@@ -1338,6 +1192,7 @@ module Gori::Tui
     # menu a user cannot guess from the first.
     private def open_send_card : Nil
       @overlay = :space
+      @demo = false
       @space_level = 2
       @space_sel = 0
       @edit_insert = false
@@ -1353,36 +1208,16 @@ module Gori::Tui
     private def close_overlay : Nil
       @overlay = :none
       @space_level = 1
-      @pal_query = ""
     end
 
-    # The three below read a BARE character (Tutorial.bare_char), never the letter a chord
-    # carries — ⌥I is not "press i", and ^Space is not the action menu.
-    private def nav_switch_key?(ev : Termisu::Event::Key) : Bool
-      key = ev.key
-      return true if key.left? || key.right?
-      ch = Tutorial.bare_char(ev)
-      ch == 'h' || ch == 'l'
+    private def tab_direction(ev : Termisu::Event::Key) : Int32?
+      return -1 if verb_key?(ev, "nav.prev-tab")
+      1 if verb_key?(ev, "nav.next-tab")
     end
 
-    # The tab a digit reaches, or nil — both for a bare `Char` and for a whole event, since
-    # the Navigate lesson has to recognise one BEFORE it hands the shell its first key (a
-    # digit is how the lesson now asks the user to move, so it has to be one of the presses
-    # that takes the demo live — see `handle_key`).
     private def digit_tab(ch : Char) : Int32?
-      return nil unless '1' <= ch <= '9'
       idx = ch.ord - '1'.ord
-      # The chips the strip actually PAINTED this frame, not TABS.size: a narrow card — Miss
-      # Ring's band at 80 columns, or a small terminal — packs fewer chips than the mock has,
-      # and a digit past the last one would move a highlight nobody can see while ticking the
-      # lesson's try-it on the way past. @tab_hits is rebuilt every frame by `render_tab_bar`,
-      # and empty on the lessons that draw no bar at all.
-      @tab_hits.any? { |(_, i)| i == idx } ? idx : nil
-    end
-
-    private def digit_tab_key?(ev : Termisu::Event::Key) : Bool
-      return false unless ch = Tutorial.bare_char(ev)
-      !digit_tab(ch).nil?
+      idx if 0 <= idx < TABS.size
     end
 
     private def palette_open_key?(ev : Termisu::Event::Key) : Bool
@@ -1400,13 +1235,13 @@ module Gori::Tui
     end
 
     private def edit_enter_key?(ev : Termisu::Event::Key) : Bool
-      ch = Tutorial.bare_char(ev)
-      ch == 'i' || ch == 'I'
+      verb_key?(ev, "editor.insert") || verb_key?(ev, "editor.insert-line-start")
     end
 
     private def handle_mouse(ev : Termisu::Event::Mouse) : Nil
       return unless ev.button.left? && ev.press? && !too_small?
-      @esc_armed = false          # a click is intent to stay (see #handle_escape)
+      @esc_armed = false # a click is intent to stay (see #handle_escape)
+      @nudge = nil
       mx, my = ev.x - 1, ev.y - 1 # termisu mouse coords are 1-based
 
       # Footer buttons always win (never stuck — Skip/Next/Finish/Prev).
@@ -1450,21 +1285,14 @@ module Gori::Tui
     private def handle_overlay_click(mx : Int32, my : Int32) : Nil
       case @overlay
       when :palette
-        # Click a row → select + run (same as ↵). Bounded by the rows actually PAINTED and
-        # offset by the same scroll window `render_fake_palette` used, not by `rows.size`:
-        # the two disagreed, so a click on the overlay's bottom border ran a command the user
-        # could not see.
-        # A group header is not a command: a click on one does nothing.
-        display, top, vis = palette_window(@palette_rect, filtered_palette, @pal_sel)
-        row = my - (@palette_rect.y + 3)
-        if row >= 0 && row < {vis, display.size - top}.min && (idx = display[top + row][1])
-          @pal_sel = idx
+        if idx = @palette.row_at(@palette_rect, mx, my)
+          @palette.set_selected(idx)
           run_overlay_selection
         end
       when :space
         rows = space_level_rows
         vis = {@space_rect.h - 2, 0}.max
-        top = Tutorial.palette_scroll(@space_sel, rows.size, vis)
+        top = Tutorial.menu_scroll(@space_sel, rows.size, vis)
         row = my - (@space_rect.y + 1)
         if row >= 0 && row < {vis, rows.size - top}.min
           @space_sel = top + row
@@ -1474,64 +1302,53 @@ module Gori::Tui
     end
 
     private def handle_shell_click(mx : Int32, my : Int32) : Nil
-      # Ensure live takeover when interacting with the Navigate demo.
-      start_nav_live if @step.navigate?
-
-      # The Edit lesson draws ONLY the REQUEST pane, and its whole ask is "press i". A click
-      # on it used to fall through to the body-focus branch below — which `render_edit`
-      # ignores entirely, since it always draws that pane focused and reads @edit_insert for
-      # the mode — so the pointer did nothing at all, while still ticking the NAVIGATE
-      # lesson's try-it on the way past.
-      #
-      # What the pointer means here is what it means in the app it is teaching (#1124): a
-      # press on the card's READ/INS chip toggles the mode, and a press anywhere else places a
-      # caret and changes no mode. This card has no caret to place, so the body is inert —
-      # which is the honest mock of "a click does not open the editor". The chip that used to
-      # be painted and dead is the live cell instead, and the lesson's ask is still `i`.
+      # Toggle the mode the user actually saw, even during the demo.
       if @step.edit?
-        toggle_edit_insert if edit_badge_hit?(mx, my)
+        if edit_badge_hit?(mx, my)
+          @edit_insert = @badge_insert
+          @demo = false
+          toggle_edit_insert
+        end
         return
       end
 
       @tab_hits.each do |(rect, idx)|
         if rect.contains?(mx, my)
-          @p_tab = idx
-          @p_sub = 0
-          @p_level = :menu # clicking a tab focuses the bar (real app)
-          mark_switch
+          exit_insert if @edit_insert
+          @demo = false if @step.navigate?
+          select_tab(idx)
           return
         end
       end
 
-      # Pane clicks only where the mock RENDERS focus: Navigate (made live just above) and
-      # Practice. The Palette and SpaceMenu lessons hand `render_shell` a fixed focus so
-      # their panes have nothing to move — moving @p_level/@p_pane there changed nothing on
-      # screen, and the @p_flow it also moved left the REQUEST pane showing a flow the FLOWS
-      # pane was not marking as selected.
+      # Start from the tab whose strip and panes were actually painted.
+      # Menu lessons have a fixed body, so only their tab chips take clicks.
+      if @step.navigate? && @demo
+        @p_tab = nav_demo_frame[0]
+        @demo = false
+      end
       return unless live_shell?
 
-      if @strip_rect.contains?(mx, my)
+      handle_pane_click(mx, my)
+    end
+
+    private def handle_pane_click(mx : Int32, my : Int32) : Nil
+      @strip_hits.each do |(idx, rect)|
+        next unless rect.contains?(mx, my)
+        exit_insert if @edit_insert
+        @p_sub = idx
         @p_level = :strip
         return
       end
 
       if @flows_rect.contains?(mx, my)
-        @p_level = :body
-        @p_pane = 0
-        @p_enter = true
-        mark_nav_tried
-        # Row hit: interior starts at y+1.
+        exit_insert if @edit_insert
+        enter_body
         row = my - (@flows_rect.y + 1)
-        @p_flow = row.clamp(0, FLOW_ROWS.size - 1) if row >= 0
-        return
-      end
-
-      if @request_rect.contains?(mx, my)
-        @p_level = :body
-        @p_pane = 1
-        @p_enter = true
-        mark_nav_tried
-        return
+        select_flow(row) if row >= 0 && row < FLOW_ROWS.size
+      elsif @request_rect.contains?(mx, my)
+        enter_body(1)
+        toggle_edit_insert if edit_badge_hit?(mx, my)
       end
     end
 
@@ -1577,12 +1394,11 @@ module Gori::Tui
       # Clear hit targets each frame (rebuilt by render helpers).
       @prev_btn = Rect.new(0, 0, 0, 0)
       @next_btn = Rect.new(0, 0, 0, 0)
-      @shell_rect = Rect.new(0, 0, 0, 0)
       @tab_hits = [] of {Rect, Int32}
       @rail_hits = [] of {Rect, Int32}
       @flows_rect = Rect.new(0, 0, 0, 0)
       @request_rect = Rect.new(0, 0, 0, 0)
-      @strip_rect = Rect.new(0, 0, 0, 0)
+      @strip_hits = [] of {Int32, Rect}
       @palette_rect = Rect.new(0, 0, 0, 0)
       @space_rect = Rect.new(0, 0, 0, 0)
 
@@ -1683,45 +1499,8 @@ module Gori::Tui
       Rect.new(0, 0, w, h - FOOTER_ROWS)
     end
 
-    # Move a wrapping selection by `delta` over `n` rows, and 0 when there are none.
-    #
-    # A class method rather than two inline expressions because the two arrows had already
-    # drifted: ↑ took `(@pal_sel - 1) % filtered_palette.size` BEFORE its empty-list guard, so
-    # filtering the tour's fake palette down to no matches and pressing ↑ (or `k`) killed the
-    # process with an unhandled DivisionByZeroError — on the first-run path that is after
-    # `SetupWizard#finish` has written settings.json, so the tour never auto-launched again.
-    # ↓ three lines below had always computed the size first. `render_fake_palette` clamps for
-    # an empty list and paints "(no matches)", and `footer_hint` advertises ↑/↓ in exactly that
-    # state, so the empty list was expected everywhere but that one line. One home, spec-able
-    # without a tty. (Crystal's `%` is floored, so -1 wraps to the last row.)
-    def self.wrap_sel(sel : Int32, delta : Int32, n : Int32) : Int32
-      return 0 if n <= 0
-      (sel + delta) % n
-    end
-
-    # Rows `render_fake_palette` can actually paint in `rect`: its interior between the query
-    # divider (rect.y + 2) and the bottom border.
-    #
-    # ONE home for the draw loop, the scroll window and the click hit-test, which had drifted
-    # apart. `draw_palette_overlay` capped the overlay at 8 rows — four short of what five
-    # PALETTE_ROWS need — and there was no scrolling, so "Open Help" could not be drawn at any
-    # terminal size while ↑/↓ still selected it: the ▎ marker simply vanished off the bottom
-    # and ↵ ran a command that had never been on screen. The click path was worse, bounding
-    # the row by `rows.size` instead of by what was painted, so a click on the card's own
-    # bottom border ran an undrawn row. In the one lesson whose subject is "↑/↓ move · ↵ run".
-    def self.palette_rows_visible(rect : Rect) : Int32
-      {rect.h - 4, 0}.max
-    end
-
-    # First row of the scroll window that keeps `sel` on screen.
-    #
-    # Stateless, so the selection rides the window's BOTTOM edge once the list is scrolled at
-    # all: moving up one row scrolls the list up with it rather than leaving it parked. A
-    # sticky window (keep the previous top unless `sel` would fall outside it) would move less,
-    # but it needs the previous top carried across frames, and this is a five-row fake palette
-    # in a tutorial — the thing worth guaranteeing here is that draw, click and ↑/↓ agree on
-    # one window, which they can only do if any of them can recompute it.
-    def self.palette_scroll(sel : Int32, n : Int32, visible : Int32) : Int32
+    # The little space menu shares this window between painting and clicks.
+    def self.menu_scroll(sel : Int32, n : Int32, visible : Int32) : Int32
       return 0 if visible <= 0 || n <= visible
       { {sel - visible + 1, 0}.max, n - visible }.min
     end
@@ -1777,7 +1556,7 @@ module Gori::Tui
 
     private def render_header(screen : Screen, w : Int32) : Nil
       x = screen.text(2, 0, "gori", Theme.text_bright, Theme.bg, attr: Attribute::Bold)
-      screen.text(x + 1, 0, "· tutorial", Theme.muted, Theme.bg)
+      screen.text(x + 1, 0, @demo ? "· tutorial · demo" : "· tutorial", Theme.muted, Theme.bg)
       prog = "#{@step.value + 1}/#{Step.values.size}"
       screen.text({w - prog.size - 2, 0}.max, 0, prog, Theme.muted, Theme.bg)
     end
@@ -1860,13 +1639,13 @@ module Gori::Tui
       case @step
       when Step::Welcome   then "WELCOME"
       when Step::Navigate  then "MOVE AROUND · 1-9, tabs & panes"
-      when Step::Palette   then "COMMAND PALETTE · ^P"
+      when Step::Palette   then "COMMAND PALETTE · #{reach("app.palette")}"
       when Step::SpaceMenu then "ACTION MENU · space"
       when Step::Edit      then "EDIT MODE · READ / INS"
       when Step::Capture   then "CONNECT & CAPTURE · proxy, CA, #{reach("capture.toggle")}"
       when Step::Intercept then "INTERCEPT · #{reach("intercept.toggle")} hold, #{reach("intercept.forward")} forward"
       when Step::Practice  then "TRY IT · four moves, six checks"
-      when Step::Leave     then "HELP & LEAVING · #{reach("help.hotkeys")} · ^D"
+      when Step::Leave     then "HELP & LEAVING · #{reach("help.hotkeys")} · Ctrl+D"
       else                      "YOU'RE READY"
       end
     end
@@ -1936,33 +1715,29 @@ module Gori::Tui
       if n = live_nudge
         return n
       end
+      return "type to search · ↑/↓ · ↵ run · esc close" if @overlay == :palette
+      if @overlay == :space
+        return @space_level == 2 ? "↑/↓ · ↵ or letter · esc back one level" : "↑/↓ · ↵ or letter · esc close"
+      end
       case @step
       when Step::Welcome
         "↵/n start · click Start · esc esc leave"
       when Step::Done
         "↵/n finish · click Finish · esc esc leave"
       when Step::Practice
-        if @overlay != :none
-          # NOT `tour`: `tour_nav_key?` hands n/b to an open overlay (the palette types
-          # them, the space menu ignores them), so printing "n next · b back" here named two
-          # keys that do nothing — the same defect as the esc note above, pointed the other
-          # way. The Palette lesson's own overlay hint already used the "then" form; these
-          # two were the branches that didn't.
-          "↑/↓ · ↵ run · esc close · then n/Next"
+        if practice_done?
+          @edit_insert ? "✓ done · ↵ next · esc to READ" : "✓ done · ↵/n next · or keep exploring"
         elsif @edit_insert
           "type · esc → READ · then n/Next"
-        elsif practice_done?
-          "✓ done — ↵/n/Next · or keep exploring"
         else
-          "roam the mock · #{tour} / Skip anytime"
+          "Tab cycles panes · n skip · b back"
         end
       when Step::Navigate
         if @edit_insert
-          # Reachable here, not just on Edit/Practice — see the note in `render_navigate`.
           "type · esc → READ · then n/Next"
         elsif @tried_nav
           "✓ #{tour} · or keep exploring"
-        elsif @nav_live
+        elsif !@demo
           # The try line's next move, one at a time, so the ✓ that waits for all three is
           # never a mystery (#1382).
           next_move = if !@p_switch
@@ -1977,18 +1752,13 @@ module Gori::Tui
           Tutorial.navigation_try_hint
         end
       when Step::SpaceMenu
-        if @overlay == :space
-          # n/b belong to the menu here — see Practice.
-          @space_level == 2 ? "letter runs · esc back a level · then n/Next" : "letter runs · › opens a card · esc close · then n/Next"
-        elsif @tried_space
+        if @tried_space
           "✓ #{tour}"
         else
           "try space, then #{Verbs::SEND_FLOW.key} · #{skip}"
         end
       when Step::Palette
-        if @overlay == :palette
-          "type a name · ↑/↓ · ↵ run · esc close"
-        elsif @tried_palette
+        if @tried_palette
           "✓ #{tour}"
         else
           Hotkeys.retag("try ^P, then type #{PALETTE_DEMO_QUERY} · #{skip}")
@@ -1999,7 +1769,7 @@ module Gori::Tui
         elsif @tried_edit
           "✓ #{tour}"
         else
-          "try i · #{skip}"
+          "try #{Tutorial.edit_key(@registry)} · #{skip}"
         end
       when Step::Capture
         cap = reach("capture.toggle")
@@ -2043,7 +1813,7 @@ module Gori::Tui
     # Returns {rows of `detail` the prose may keep, the row the mock starts on}. `fixed` is
     # prose rows the lesson always draws (headline, try line, goal chips); `pad` is rows it
     # keeps BELOW the mock.
-    # Class methods, like step_card and wrap_sel, so a spec can sweep them over card heights
+    # Class methods, like step_card and menu_scroll, so a spec can sweep them over card heights
     # without a tty — this is geometry, and the way it breaks is silently, at one end of a
     # size range nobody renders by hand.
     def self.lesson_split(box : Rect, fixed : Int32, detail : Int32, pad : Int32 = 0) : {Int32, Int32}
@@ -2077,64 +1847,62 @@ module Gori::Tui
       iw = {box.w - 4, 1}.max
       y = box.y + 2
       moves = [
-        "1.  tabs & panes     1-9  ·  ←/→  ·  ↓  ·  esc  ·  ⇥",
-        "2.  action menu      space — main actions for where you are",
-        "3.  command palette  #{reach("app.palette")} — all actions, here + app-wide",
-        "4.  edit mode        READ / INS — browse, then type",
-        "5.  traffic          proxy & CA · capture #{reach("capture.toggle")} · intercept #{reach("intercept.toggle")}",
+        "1. Tabs and panes    1-9 · ↓ · esc · Tab",
+        "2. Action menu       Space",
+        "3. Command palette   #{reach("app.palette")}",
+        "4. Editing           READ / INS",
+        "5. Traffic           Capture and intercept",
       ]
+      if iw < 44
+        moves[0] = "1. Tabs and panes    1-9 · Tab"
+        moves[4] = "5. Capture and intercept"
+      end
       gaps = Tutorial.prose_gaps(box, moves.size + 4, 2)
-      screen.text(ix, y, "Welcome to gori — a keyboard-driven HTTP/HTTPS proxy.", Theme.text_bright, Theme.panel, width: iw)
+      screen.text(ix, y, "Get to know gori", Theme.text_bright, Theme.panel, width: iw)
       y += 1
       y += 1 if gaps > 0
-      screen.text(ix, y, "You'll learn the moves you'll use every session:", Theme.text, Theme.panel, width: iw)
+      screen.text(ix, y, "Practice with sample data.", Theme.text, Theme.panel, width: iw)
       y += 1
       moves.each do |ln|
         screen.text(ix + 2, y, ln, Theme.text, Theme.panel, width: {iw - 2, 1}.max)
         y += 1
       end
       y += 1 if gaps > 1
-      screen.text(ix, y, "Each step demos a move, then lets you try it on a live mock.", Theme.muted, Theme.panel, width: iw)
+      screen.text(ix, y, "Try each step or watch the demo.", Theme.muted, Theme.panel, width: iw)
       y += 1
-      screen.text(ix, y, "Tour nav: n next · b back · click Prev/Next · click the step rail.", Theme.muted, Theme.panel, width: iw)
+      screen.text(ix, y, "n next · b back · click a step above", Theme.muted, Theme.panel, width: iw)
+    end
+
+    private def nav_demo_frame : {Int32, Symbol, Int32, String}
+      NAV_DEMO[(@tick // 12) % NAV_DEMO.size]
     end
 
     private def render_navigate(screen : Screen, box : Rect) : Nil
       ix = box.x + 2
       iw = {box.w - 4, 1}.max
       y = box.y + 2
-      # Every key named here is one the real app binds the same way (Help → TABS & FOCUS).
-      # The LAST line names the SUBTABS level Project and Target (and Repeater, Notes…) put
-      # between the bar and the body — the tab in slot 1 has one, and the
-      # try line below passes through Target's. It is last because it is the line a short
-      # card drops first, and the mock shows the strip anyway.
+      prev, nxt = Shortcut.direct(@registry, "nav.prev-tab"), Shortcut.direct(@registry, "nav.next-tab")
+      cycle = prev && nxt ? " · #{prev} / #{nxt} cycle" : ""
       detail = [
-        "1-9 jump to a tab · ←/→ walk the bar · #{reach("nav.goto")} lists every tab, slot or not",
-        "↓ or ↵ steps in · ↑ or esc steps out · ↓ list · ⇥ panes",
-        "Project/Target put a SUBTABS strip before the body · 2 2 skips it",
+        "1-9 select · #{reach("nav.goto")} all tabs#{cycle}",
+        "Tab / Shift+Tab cycle panes.",
+        "Repeat a digit to skip SUBTABS.",
       ]
       keep, sy = Tutorial.lesson_split(box, fixed: 2, detail: detail.size)
-      screen.text(ix, y, "Every screen is a tab; most tabs split into panes.", Theme.text_bright, Theme.panel, width: iw)
+      screen.text(ix, y, "Five tabs share two sample panes.", Theme.text_bright, Theme.panel, width: iw)
       y += 1
       detail[0, keep].each do |ln|
         screen.text(ix, y, ln, Theme.muted, Theme.panel, width: iw)
         y += 1
       end
-      # `2`, and only `2`, because a narrow card packs fewer chips than the mock has and the
-      # second is the last one drawn at every size the tour renders at. Target has a strip, so
-      # "↓ into the body" is two presses there, which the footer walks through (#1382).
-      draw_try_line(screen, ix, y, iw, "Try: press 2, ↓ into the body, then ↑ back up to the tabs.", @tried_nav)
+      draw_try_line(screen, ix, y, iw, "2 → Target · ↓↓ BODY · ↑↑ TABS", @tried_nav)
 
       shell = Rect.new(box.x + 2, sy, box.w - 4, {box.bottom - 1 - sy, 3}.max)
-      if @nav_live
-        # INS included, because the SHARED shell handler can enter it here: ↵ or i on the
-        # REQUEST pane sets @edit_insert on this lesson exactly as it does on Practice, and
-        # an invisible INS mode would swallow n and b with nothing on screen to say why.
-        render_shell(screen, shell, @p_tab, @p_level, @p_pane, "",
-          flow: @p_flow, insert: @edit_insert, typed: @edit_typed, sub: @p_sub)
-      else
-        active, level, pane, keyhint = NAV_DEMO[(@tick // 12) % NAV_DEMO.size]
+      if @demo
+        active, level, pane, keyhint = nav_demo_frame
         render_shell(screen, shell, active, level, pane, keyhint, flow: 0)
+      else
+        render_live_shell(screen, shell)
       end
     end
 
@@ -2144,21 +1912,21 @@ module Gori::Tui
       y = box.y + 2
       fam = Verbs::SEND_FLOW
       detail = [
-        "a letter runs its row · › opens a second card · esc goes back",
-        "the key on the right is the row's shortcut, for next time",
+        "Press a letter or use ↑/↓ and Enter.",
+        "› opens a submenu · esc goes back",
       ]
       keep, sy = Tutorial.lesson_split(box, fixed: 2, detail: detail.size)
-      screen.text(ix, y, "space lists the main actions for the place you're in.", Theme.text_bright, Theme.panel, width: iw)
+      screen.text(ix, y, "Space lists actions for this pane.", Theme.text_bright, Theme.panel, width: iw)
       y += 1
       detail[0, keep].each do |ln|
         screen.text(ix, y, ln, Theme.muted, Theme.panel, width: iw)
         y += 1
       end
-      draw_try_line(screen, ix, y, iw, "Try: space, then #{fam.key} for #{fam.title} — esc steps back.", @tried_space)
+      draw_try_line(screen, ix, y, iw, "Space, then #{fam.key} for #{fam.title}", @tried_space)
 
       shell = Rect.new(box.x + 2, sy, box.w - 4, {box.bottom - 1 - sy, 3}.max)
       live = @overlay == :space
-      demo = live || @tried_space ? nil : space_demo_frame
+      demo = @demo ? space_demo_frame : nil
       # @p_tab, not a hardcoded tab: `render_tab_bar` registers a hit rect for every chip it
       # draws, so a click on one moves @p_tab — this lesson used to ignore it, leaving the
       # chips looking clickable and behaving dead.
@@ -2191,17 +1959,17 @@ module Gori::Tui
       iw = {box.w - 4, 1}.max
       y = box.y + 2
       detail = [
-        "type to search here + app-wide; empty search browses app commands",
-        "each row shows its key or menu path (␣ means space)",
+        "Search shows THIS TAB above APP.",
+        "Shortcuts appear on the right.",
       ]
       keep, sy = Tutorial.lesson_split(box, fixed: 2, detail: detail.size)
-      screen.text(ix, y, "#{reach("app.palette")} searches every action available here.", Theme.text_bright, Theme.panel, width: iw)
+      screen.text(ix, y, "#{reach("app.palette")} finds actions by name.", Theme.text_bright, Theme.panel, width: iw)
       y += 1
       detail[0, keep].each do |ln|
         screen.text(ix, y, ln, Theme.muted, Theme.panel, width: iw)
         y += 1
       end
-      draw_try_line(screen, ix, y, iw, "Try: press #{reach("app.palette")}, type #{PALETTE_DEMO_QUERY}, then Enter.", @tried_palette)
+      draw_try_line(screen, ix, y, iw, "#{reach("app.palette")} → type #{PALETTE_DEMO_QUERY} → Enter", @tried_palette)
 
       shell = Rect.new(box.x + 2, sy, box.w - 4, {box.bottom - 1 - sy, 3}.max)
       # In the body, on History's list: the THIS TAB rows are History's, and the real palette
@@ -2211,7 +1979,7 @@ module Gori::Tui
       # leave a clean shell so it doesn't look like the palette is still open.
       if @overlay == :palette
         draw_palette_overlay(screen, shell, live: true)
-      elsif !@tried_palette
+      elsif @demo
         draw_palette_overlay(screen, shell, live: false)
       end
     end
@@ -2221,28 +1989,25 @@ module Gori::Tui
       iw = {box.w - 4, 1}.max
       y = box.y + 2
       keep, sy = Tutorial.lesson_split(box, fixed: 2, detail: 1)
-      screen.text(ix, y, "Editors open in READ — navigate, select, copy, open the menu.", Theme.text_bright, Theme.panel, width: iw)
+      key = Tutorial.edit_key(@registry)
+      screen.text(ix, y, "READ to browse · INS to type", Theme.text_bright, Theme.panel, width: iw)
       y += 1
       if keep > 0
-        # ≤ 74 columns: the 80-column card's interior. The longer form of this line lost its
-        # closing "(safe by default)" to the ellipsis at exactly the size most users run.
-        screen.text(ix, y, "i or ↵ → INS and type · esc → READ (safe by default)",
-          Theme.muted, Theme.panel, width: iw)
+        screen.text(ix, y, "Click the mode badge to switch.", Theme.muted, Theme.panel, width: iw)
         y += 1
       end
-      draw_try_line(screen, ix, y, iw, "Try: press i, type a username, esc back to READ.", @tried_edit)
+      draw_try_line(screen, ix, y, iw, "#{key} → type a name → esc", @tried_edit)
 
       shell = Rect.new(box.x + 2, sy, box.w - 4, {box.bottom - 1 - sy, 3}.max)
       screen.fill(shell, Theme.bg)
 
-      if @edit_insert || @tried_edit
+      if @demo
+        phase = (@tick // 8) % 9
+        insert = 1 <= phase <= 5
+        typed = "alice"[0, {phase, 5}.min]
+      else
         insert = @edit_insert
         typed = @edit_typed
-      else
-        phase = (@tick // 10) % 6
-        insert = 1 <= phase <= 4
-        typed_full = "alice"
-        typed = insert ? typed_full[0, {phase, typed_full.size}.min] : ""
       end
 
       pw = { {shell.w - 4, 48}.min, 24 }.max
@@ -2251,7 +2016,8 @@ module Gori::Tui
       @request_rect = pane
       render_request_pane(screen, pane, true, insert: insert, typed: typed, flow: 0)
 
-      kh = insert ? "INS · type · esc → READ" : "READ · i or ↵ → INS"
+      keys = key == "↵" ? key : "#{key} or ↵"
+      kh = insert ? "INS · type · esc → READ" : "READ · #{keys} → INS"
       screen.text(shell.x + {(shell.w - Screen.draw_width(kh)) // 2, 0}.max, shell.bottom - 1, kh, Theme.muted, Theme.bg)
     end
 
@@ -2262,32 +2028,34 @@ module Gori::Tui
       ix = box.x + 2
       iw = {box.w - 4, 1}.max
       y = box.y + 2
+      address = @proxy.try { |(h, p)| Tutorial.proxy_addr(h, p) } || Tutorial.proxy_addr
       detail = [
-        "proxy: #{@proxy.try { |(h, p)| Tutorial.proxy_addr(h, p) } || Tutorial.proxy_addr} — the header's ● chip shows the one in use",
+        "proxy: #{address} — the header's ● chip shows the one in use",
         "HTTPS: #{reach("browser.open")} opens one proxied and trusting the CA",
         "other clients: gori ca (or #{reach("ca.export")}), then trust it",
         "● green = capturing · grey and \"off\" = gori isn't listening",
         "test only what you're authorized to · #{reach("scope.toggle-lens")} shows in-scope flows only",
       ]
       keep, sy = Tutorial.lesson_split(box, fixed: 2, detail: detail.size)
-      screen.text(ix, y, "Point a client's proxy at gori, and trust its CA for HTTPS.", Theme.text_bright, Theme.panel, width: iw)
+      title = iw < 58 ? "Capture shows traffic in History." : "Point a client's proxy at gori, and trust its CA for HTTPS."
+      screen.text(ix, y, title, Theme.text_bright, Theme.panel, width: iw)
       y += 1
       detail[0, keep].each do |ln|
         screen.text(ix, y, ln, Theme.muted, Theme.panel, width: iw)
         y += 1
       end
       cap = reach("capture.toggle")
-      draw_try_line(screen, ix, y, iw, "Try: press #{cap} twice — capture off, then back on.", @tried_capture)
+      draw_try_line(screen, ix, y, iw, "#{cap} twice → capture off, then on", @tried_capture)
 
       shell = Rect.new(box.x + 2, sy, box.w - 4, {box.bottom - 1 - sy, 3}.max)
       return if shell.h < 5
       screen.fill(shell, Theme.bg)
       # The session header's right end, as Chrome.listen_chip paints it.
       screen.text(shell.x, shell.y, "gori · demo", Theme.muted, Theme.bg)
-      chip = @m_capture ? "● #{Tutorial.proxy_addr}" : "● #{Tutorial.proxy_addr} · off"
+      chip = @m_capture ? "● #{address}" : "● #{address} · off"
       screen.text({shell.right - Screen.draw_width(chip), shell.x}.max, shell.y, chip,
-        @m_capture ? Theme.green : Theme.muted, Theme.bg)
-      note = @m_capture ? "capturing: each request lands in History" : "off: the listener is closed, so proxied clients can't connect"
+        @m_capture ? Theme.green : Theme.muted, Theme.bg, width: shell.w)
+      note = @m_capture ? "Capturing · see History" : "Off · the listener is closed"
       screen.text(shell.x, shell.y + 1, note, @m_capture ? Theme.text : Theme.muted, Theme.bg, width: shell.w)
       render_flows_pane(screen, Rect.new(shell.x, shell.y + 2, shell.w, shell.h - 2), false, 0)
     end
@@ -2305,13 +2073,13 @@ module Gori::Tui
         "it holds your own browser too — turn it off when you're done",
       ]
       keep, sy = Tutorial.lesson_split(box, fixed: 2, detail: detail.size)
-      screen.text(ix, y, "Intercept holds each request until you forward or drop it.", Theme.text_bright, Theme.panel, width: iw)
+      screen.text(ix, y, "Intercept pauses requests.", Theme.text_bright, Theme.panel, width: iw)
       y += 1
       detail[0, keep].each do |ln|
         screen.text(ix, y, ln, Theme.muted, Theme.panel, width: iw)
         y += 1
       end
-      draw_try_line(screen, ix, y, iw, "Try: #{icpt} to hold, #{fwd} to forward one, then #{icpt} to stop.", @tried_intercept)
+      draw_try_line(screen, ix, y, iw, "#{icpt} hold · #{fwd} forward · #{icpt} stop", @tried_intercept)
 
       shell = Rect.new(box.x + 2, sy, box.w - 4, {box.bottom - 1 - sy, 3}.max)
       return if shell.h < 5
@@ -2325,7 +2093,7 @@ module Gori::Tui
       Frame.card(screen, pane, "HELD", border: Frame.pane_border(true))
       yy = pane.y + 1
       if @m_held == 0
-        msg = @m_intercept ? "nothing held right now" : "off — requests go straight through"
+        msg = @m_intercept ? "nothing held right now" : "Off · no requests held"
         screen.text(pane.x + 2, yy, msg, Theme.muted, Theme.panel, width: pane.w - 4)
         return
       end
@@ -2358,11 +2126,8 @@ module Gori::Tui
       "#{host}:#{port}"
     end
 
-    # "1-N" for the chips this card's mock bar draws — the digits that do something at this
-    # size (#1381). The shell every lesson draws is the card less its two-column margins.
     private def tab_span : String
-      w, h = @backend.size
-      "1-#{Tutorial.chips_drawn(step_card(w, h).w - 4)}"
+      "1-#{TABS.size}"
     end
 
     def self.chips_drawn(shell_w : Int32) : Int32
@@ -2373,24 +2138,23 @@ module Gori::Tui
       ix = box.x + 2
       iw = {box.w - 4, 1}.max
       y = box.y + 2
-      # "1-N" is the chips this card's bar actually draws (#1381), and INS names where it
-      # works: `i` anywhere but the REQUEST pane is intercept in the app (#1380).
+      key = Tutorial.edit_key(@registry)
       goals = [
         {"#{tab_span} tab", @p_switch}, {"↓ body", @p_enter}, {"↑/esc tabs", @p_up},
-        {"space", @p_space}, {Hotkeys.retag("^P"), @p_palette}, {"⇥ i INS", @p_edit},
+        {"space", @p_space}, {Hotkeys.retag("^P"), @p_palette}, {"Tab #{key}", @p_edit},
       ]
-      # Practice carries two rows of prose the other lessons don't — the six goal chips — and
-      # at the shortest card that costs the mock a FLOWS row, on the one step whose key line
-      # teaches "↓ list". So the chips fold onto one row when they fit there, and the status
-      # row under the mock (which restates those same chips, and `footer_hint` under it) is
-      # what goes next. Both are spacing around the mock; the mock is the lesson.
-      one_row = goals.sum { |(label, _)| label.size + 4 } - 2 <= iw
-      fixed = one_row ? 2 : 3
+      one_row = goals.sum { |(label, _)| Screen.draw_width(label) + 4 } - 2 <= iw
+      # Even at 40×16 the list needs three rows. Drop the heading first.
+      rows = one_row ? 1 : 2
+      heading = Tutorial.prose_gaps(box, rows + SHELL_ROWS, 1)
+      fixed = rows + heading
       pad = Tutorial.prose_gaps(box, fixed + SHELL_ROWS, 1)
       _, sy = Tutorial.lesson_split(box, fixed: fixed, detail: 0, pad: pad)
 
-      screen.text(ix, y, "Try six checks · Skip anytime.", Theme.text_bright, Theme.panel, width: iw)
-      y += 1
+      if heading > 0
+        screen.text(ix, y, "Try all six in any order.", Theme.text_bright, Theme.panel, width: iw)
+        y += 1
+      end
 
       per_row = one_row ? goals.size : 3
       goals.each_slice(per_row) do |slice|
@@ -2400,17 +2164,21 @@ module Gori::Tui
       end
 
       shell = Rect.new(box.x + 2, sy, box.w - 4, {box.bottom - 1 - pad - sy, 3}.max)
+      render_live_shell(screen, shell)
+
+      return if pad == 0
+      msg = Tutorial.practice_status_hint(@overlay, practice_done?, @edit_insert, tab_span, @registry)
+      msg = "Tab to REQUEST · #{key} to type" if Screen.draw_width(msg) > iw && !practice_done?
+      screen.text(ix, box.bottom - 2, msg, practice_done? ? Theme.green : Theme.muted, Theme.panel, width: iw)
+    end
+
+    private def render_live_shell(screen : Screen, shell : Rect) : Nil
       render_shell(screen, shell, @p_tab, @p_level, @p_pane, "",
         flow: @p_flow, insert: @edit_insert, typed: @edit_typed, sub: @p_sub)
-
       case @overlay
       when :palette then draw_palette_overlay(screen, shell, live: true)
       when :space   then draw_space_overlay(screen, shell, @space_level, @space_sel, live: true)
       end
-
-      return if pad == 0
-      msg = Tutorial.practice_status_hint(@overlay, practice_done?, @edit_insert, tab_span)
-      screen.text(ix, box.bottom - 2, msg, practice_done? ? Theme.green : Theme.muted, Theme.panel, width: iw)
     end
 
     private def draw_try_line(screen : Screen, x : Int32, y : Int32, w : Int32, text : String, done : Bool) : Nil
@@ -2423,7 +2191,7 @@ module Gori::Tui
       col = done ? Theme.green : Theme.muted
       screen.cell(x, y, done ? '✓' : '○', col, Theme.panel)
       screen.text(x + 2, y, label, done ? Theme.text : Theme.muted, Theme.panel)
-      x + 2 + label.size
+      x + 2 + Screen.draw_width(label)
     end
 
     # Help, quitting and closing a project (#1382): the doors out, and the one key that looks
@@ -2433,17 +2201,16 @@ module Gori::Tui
       iw = {box.w - 4, 1}.max
       y = box.y + 2
       rows = [
-        {reach("help.hotkeys"), "Help: every key, starting where you are"},
-        # A literal: it is the popup's own key (like its `/`), not `help.hotkeys`' chord, so
-        # it does not follow a rebind of the key that opened the card.
-        {"?", "inside that popup: the full Help tab"},
-        {"^D / ^C ×2", "quit — the first press only asks"},
-        {reach("app.back-key"), "on the tab bar: back to the project picker"},
-        {"esc", "one level up; never quits"},
-        {reach("help.tour"), "this tour, from inside a session"},
+        {reach("help.hotkeys"), "Show keys for this pane"},
+        # The popup has its own fixed ? key, even if its opener was rebound.
+        {"?", "Open Help from the popup"},
+        {"Ctrl+D / Ctrl+C", iw < 64 ? "Quit · confirm" : "Quit · press again or confirm when prompted"},
+        {reach("app.back-key"), "Tab bar → project picker"},
+        {"esc", "Go back one level"},
+        {Tutorial.reach(@registry, "help.tour", compact: iw < 42), "Replay this tour"},
       ]
       gaps = Tutorial.prose_gaps(box, rows.size + 1, 1)
-      screen.text(ix, y, "In a gori session:", Theme.text_bright, Theme.panel, width: iw)
+      screen.text(ix, y, "During a session", Theme.text_bright, Theme.panel, width: iw)
       y += 1
       y += 1 if gaps > 0
       # One key column when the widest key and description fit side by side, else each
@@ -2496,14 +2263,14 @@ module Gori::Tui
                              pane : Int32, keyhint : String, *, flow : Int32 = 0,
                              insert : Bool = false, typed : String = "", sub : Int32 = 0) : Nil
       return if rect.h < 5
-      @shell_rect = rect
       screen.fill(rect, Theme.bg)
       in_body = level == :body
       # The focus badge is painted AFTER the tab bar and would overwrite whatever chip
       # happens to reach its columns, so reserve them first (`bar_width`) — otherwise the
       # last tab that still fits gets sheared mid-word.
       scol = level == :menu ? Theme.accent : Theme.focus_gold
-      slabel = " #{Tutorial.focus_badge(level, insert)} "
+      focus = @overlay == :none ? level : @overlay
+      slabel = " #{Tutorial.focus_badge(focus, insert, pane)} "
       sx = rect.right - Screen.draw_width(slabel)
       # ONE condition for both the reservation and the paint. Reserving columns the badge
       # then declines to use (sx <= rect.x, on a shell too narrow to hold it) would spend
@@ -2512,7 +2279,10 @@ module Gori::Tui
       render_tab_bar(screen, rect.x, rect.y, Tutorial.bar_width(rect.w), active, level == :menu)
       screen.text(sx, rect.y, slabel, Theme.ink_on(scol), scol, attr: Attribute::Bold) if badge
       if labels = Tutorial.strip_labels(active)
-        render_strip(screen, Rect.new(rect.x, rect.y + 1, rect.w, 1), labels, sub, level == :strip)
+        room = keyhint.empty? ? rect.w : rect.w - Screen.draw_width(keyhint) - 2
+        strip = Rect.new(rect.x, rect.y + 1, room, 1)
+        Chrome.render_tab_strip(screen, strip, labels, sub, level == :strip)
+        @strip_hits = Chrome.strip_segments(strip, labels, sub)
       end
 
       py = rect.y + 2
@@ -2535,41 +2305,17 @@ module Gori::Tui
       end
     end
 
-    # The badge's word per focus level, as the app's reads (INS while insert is on — the
-    # tour's body is a text pane, so its badge is the pane's mode, as the Runner's is).
-    def self.focus_badge(level : Symbol, insert : Bool = false) : String
+    def self.focus_badge(level : Symbol, insert : Bool = false, pane : Int32 = 0) : String
       case level
-      when :menu  then "TABS"
-      when :strip then "SUBTABS"
-      else             insert ? "INS" : "BODY"
+      when :menu    then "TABS"
+      when :strip   then "SUBTABS"
+      when :palette then "PALETTE"
+      when :space   then "SPACE"
+      else               insert ? "INS" : (pane == 1 ? "READ" : "BODY")
       end
     end
 
-    # The SUBTABS row under the bar: the tab's own chips, the selected one gold while the strip
-    # holds focus (as `TabController#render_subtab_strip` draws it), clipped to the row.
-    private def render_strip(screen : Screen, row : Rect, labels : Array(String), sel : Int32, focused : Bool) : Nil
-      @strip_rect = row
-      cx = row.x
-      labels.each_with_index do |name, i|
-        chip = " #{name} "
-        cw = Screen.draw_width(chip)
-        break if cx + cw > row.right
-        if i == sel
-          bg = focused ? Theme.focus_gold : Theme.elevated
-          screen.text(cx, row.y, chip, focused ? Theme.ink_on(Theme.focus_gold) : Theme.text, bg, attr: Attribute::Bold)
-        else
-          screen.text(cx, row.y, chip, Theme.muted, Theme.bg)
-        end
-        cx += cw
-      end
-    end
-
-    # Cells the tab strip gets once the focus badge has taken its own. The badge's widest word
-    # is ` SUBTABS `, reserved on every frame so the chips do not shift as focus moves, and a
-    # shell too narrow to seat it gives the whole row to the chips (`render_shell`'s `badge`).
-    #
-    # A class method because the lessons ask the same question before they draw: the footer's
-    # "1-N" (`chips_drawn`) and the spec that pins the Navigate demo to chips every size draws.
+    # Reserve the widest badge on every frame so focus changes never shift the tabs.
     BADGE_W = 9
 
     def self.bar_width(w : Int32) : Int32
@@ -2581,11 +2327,13 @@ module Gori::Tui
     # use, so a wide-glyph tab name (the point of the i18n pre-work) pushes the run and its click
     # targets by the same amount instead of drifting one cell per wide char. Stops before the
     # first chip that would overflow `w`.
-    def self.tab_chip_rects(labels : Array(String), x : Int32, y : Int32, w : Int32) : Array({Rect, Int32})
+    def self.tab_chip_rects(labels : Array(String), x : Int32, y : Int32, w : Int32, active : Int32 = 0) : Array({Rect, Int32})
       hits = [] of {Rect, Int32}
+      widths = labels.map { |name| Screen.draw_width(name) + 2 }
+      start = Chrome.scroll_start(widths, active, w)
       cx = x
-      labels.each_with_index do |name, i|
-        lw = Screen.draw_width(" #{name} ")
+      (start...labels.size).each do |i|
+        lw = widths[i]
         break if cx + lw > x + w
         hits << {Rect.new(cx, y, lw, 1), i}
         cx += lw + 1
@@ -2608,11 +2356,11 @@ module Gori::Tui
     private def render_tab_bar(screen : Screen, x : Int32, y : Int32, w : Int32,
                                active : Int32, focused : Bool) : Nil
       labels = Tutorial.tab_labels
-      @tab_hits = Tutorial.tab_chip_rects(labels, x, y, w)
+      @tab_hits = Tutorial.tab_chip_rects(labels, x, y, w, active)
       @tab_hits.each do |(rect, i)|
         if i == active
-          bg = focused ? Theme.focus_gold : Theme.accent_bg
-          fg = focused ? Theme.ink_on(Theme.focus_gold) : Theme.text_bright
+          bg = focused ? Theme.focus_gold : Theme.selection_dim
+          fg = focused ? Theme.ink_on(Theme.focus_gold) : Theme.text
           screen.text(rect.x, y, " #{labels[i]} ", fg, bg, attr: Attribute::Bold)
         else
           # The `N:` run a step dimmer than the name — Chrome.menu_number_ink, the same ink
@@ -2648,6 +2396,7 @@ module Gori::Tui
       return if rect.w < 8 || rect.h < 3
       Frame.card(screen, rect, "REQUEST", border: Frame.pane_border(focused))
       badge_min = rect.x + 10
+      @badge_insert = insert
       Frame.mode_badge(screen, rect.right - 1, rect.y, badge_min, insert)
 
       ix = rect.x + 2
@@ -2659,9 +2408,12 @@ module Gori::Tui
       # on any lesson that draws the shell with a fixed one.
       method, path, _ = FLOW_ROWS[flow]? || FLOW_ROWS[0]
       method = method.strip
-      # A well-formed request, head then a BLANK line then the body (#1382): the mock used to
-      # glue `username=` straight under the headers, on a GET.
-      ["#{method} #{path} HTTP/1.1", "Host: example.com", ""].each do |ln|
+      # At the height floor keep the blank separator and the actual input
+      # line. A fourth row for the host is optional.
+      head = ["#{method} #{path} HTTP/1.1"]
+      head << "Host: example.com" if rect.h >= 6
+      head << ""
+      head.each do |ln|
         break if yy >= rect.bottom - 1
         screen.text(ix, yy, ln, Theme.text, Theme.panel, width: iw)
         yy += 1
@@ -2670,8 +2422,8 @@ module Gori::Tui
       # Only the POST carries a form body; on a GET the body row holds just what was typed.
       prefix = method == "POST" ? "username=" : ""
       if insert
-        px = screen.text(ix, yy, "#{prefix}#{typed}", Theme.text_bright, Theme.panel, width: iw)
-        screen.cell({px, rect.right - 2}.min, yy, ' ', Theme.bg, Theme.accent)
+        line = "#{prefix}#{typed}"
+        screen.input_line(ix, yy, line, line.size, "", Theme.text_bright, Theme.panel, width: iw)
       elsif !typed.empty? || (!prefix.empty? && (focused || @tried_edit))
         screen.text(ix, yy, "#{prefix}#{typed}", Theme.text, Theme.panel, width: iw)
       elsif !prefix.empty?
@@ -2680,16 +2432,17 @@ module Gori::Tui
     end
 
     private def draw_palette_overlay(screen : Screen, shell : Rect, *, live : Bool) : Nil
-      pw = { {shell.w - 8, 40}.min, 24 }.max
-      # Tall enough for the whole browse when the shell can spare it: border + query + divider
-      # + rows + border. Sized by the browse, not by the current matches, so the card does not
-      # jump as the query narrows; a longer list scrolls (`palette_rows_visible`).
-      ph = { {shell.h - 1, PALETTE_ROWS.size + 4}.min, 6 }.max
-      px = shell.x + {(shell.w - pw) // 2, 0}.max
-      py = shell.y + {(shell.h - ph) // 2, 0}.max
-      rect = Rect.new(px, py, pw, ph)
-      @palette_rect = rect if live
-      render_fake_palette(screen, rect, live: live)
+      unless live
+        # Animate just the keystrokes. Once the user opens the palette they
+        # own it, even when they cancel before completing the exercise.
+        query = PALETTE_DEMO_QUERY[0, ((@tick // 5) % 16 - 3).clamp(0, PALETTE_DEMO_QUERY.size)]
+        if @palette.query != query
+          @palette.reset(@sample)
+          query.each_char { |ch| @palette.append(ch, @sample) }
+        end
+      end
+      @palette_rect = @palette.overlay_box(shell) if live
+      @palette.render(screen, shell)
     end
 
     # The menu floats over the panes' bottom-right, as the real card floats over the pane.
@@ -2702,82 +2455,14 @@ module Gori::Tui
       rows = level == 2 ? @send_rows : @space_rows
       title = level == 2 ? Tutorial.send_card_title : "SPACE"
       mw = {SPACE_MENU_W, shell.w - 3}.min
-      mh = {rows.size + 2, shell.h - 1}.min
+      # Keep the tab bar and the pane borders visible at the 40×16 floor.
+      mh = {rows.size + 2, shell.h - 2}.min
       mx = shell.right - mw - 2 # one column clear of the pane's right border
-      my = {shell.bottom - mh - 1, shell.y}.max
+      my = shell.bottom - mh - 1
       return unless mx > shell.x && mh >= 3
       rect = Rect.new(mx, my, mw, mh)
       @space_rect = rect if live
       render_fake_space_menu(screen, rect, title, rows, sel)
-    end
-
-    # The drawn rows, the first one on screen, and how many fit — ONE home for the draw loop
-    # and the click hit-test, which have drifted apart here before (see
-    # `palette_rows_visible`). The window scrolls by the selection's DRAWN row, so a group
-    # header above it counts, as in `PaletteState#ensure_visible`.
-    private def palette_window(rect : Rect, rows : Array(PalRow), sel : Int32) : {Array({String, Int32?}), Int32, Int32}
-      display = Tutorial.palette_display(rows)
-      sel_row = display.index { |(_, i)| i == sel } || 0
-      vis = Tutorial.palette_rows_visible(rect)
-      {display, Tutorial.palette_scroll(sel_row, display.size, vis), vis}
-    end
-
-    private def render_fake_palette(screen : Screen, rect : Rect, *, live : Bool) : Nil
-      return if rect.w < 12 || rect.h < 4
-      Frame.card(screen, rect, "COMMANDS", border: Theme.border_focus)
-      screen.text(rect.x + 2, rect.y + 1, "›", Theme.accent, Theme.panel)
-      # The demo types the lesson's query a letter at a time, then holds it: an empty browse
-      # first, then the grouped result, which is the picture the lesson is about.
-      q = live ? @pal_query : PALETTE_DEMO_QUERY[0, ((@tick // 5) % 16 - 3).clamp(0, PALETTE_DEMO_QUERY.size)]
-      qx = rect.x + 4
-      qw = {rect.right - 2 - qx, 1}.max
-      if q.empty?
-        screen.cell(qx, rect.y + 1, ' ', Theme.bg, Theme.accent)
-      else
-        screen.text(qx, rect.y + 1, q, Theme.text_bright, Theme.panel, width: qw)
-        # COLUMNS, not characters: the query accepts CJK/Hangul now (Tutorial.typed_char),
-        # and each of those is two columns wide — counting them as one parked the caret
-        # inside the text it is supposed to follow.
-        caret_x = qx + {Screen.draw_width(q), qw - 1}.min
-        screen.cell(caret_x, rect.y + 1, ' ', Theme.bg, Theme.accent) if caret_x < rect.right - 1
-      end
-      Frame.tee_divider(screen, rect, rect.y + 2)
-
-      rows = live ? filtered_palette : Tutorial.palette_matches(q, @pal_tab_rows)
-      sel = live && !rows.empty? ? @pal_sel.clamp(0, rows.size - 1) : 0
-      display, top, vis = palette_window(rect, rows, sel)
-      yy = rect.y + 3
-      display[top, vis].each do |(header, idx)|
-        unless idx
-          screen.fill(Rect.new(rect.x + 1, yy, rect.w - 2, 1), Theme.panel)
-          screen.text(rect.x + 3, yy, "─ #{header} ─", Theme.muted, Theme.panel)
-          yy += 1
-          next
-        end
-        row = rows[idx]
-        s = idx == sel
-        bg = Frame.row_band(screen, rect, yy, s)
-        screen.text(rect.x + 3, yy, row.sigil, Theme.muted, bg)
-        # The hint column is the lesson (the route to the row), so the label gives way to it.
-        hint = row.hint(rect.w - 12)
-        hx = rect.right - 2 - Screen.draw_width(hint)
-        screen.text(rect.x + 5, yy, row.label, s ? Theme.text_bright : Theme.text, bg,
-          width: {hx - 1 - (rect.x + 5), 1}.max)
-        screen.text(hx, yy, hint, Theme.text, bg, Attribute::Bold) unless hint.empty?
-        yy += 1
-      end
-      # A scrolled list says so, on the border row it is covering — otherwise a window showing
-      # 2 of 5 reads as a palette with only 2 commands in it. Rows BELOW the window, not rows
-      # hidden in total: it is painted at the bottom edge, so it can only be read as "more
-      # that way", and it went on claiming "+3" with the user parked on the last row.
-      below = display.size - top - vis
-      if vis > 0 && below > 0
-        more = "+#{below}"
-        screen.text({rect.right - 1 - more.size, rect.x + 1}.max, rect.bottom - 1, more, Theme.muted, Theme.panel)
-      end
-      if live && rows.empty? && yy < rect.bottom - 1
-        screen.text(rect.x + 3, yy, "(no matches)", Theme.muted, Theme.panel)
-      end
     end
 
     private def render_fake_space_menu(screen : Screen, rect : Rect, title : String,
@@ -2785,7 +2470,7 @@ module Gori::Tui
       return if rect.w < 8 || rect.h < 3
       Frame.card(screen, rect, title, border: Theme.border_focus)
       vis = rect.h - 2
-      top = Tutorial.palette_scroll(sel, rows.size, vis)
+      top = Tutorial.menu_scroll(sel, rows.size, vis)
       yy = rect.y + 1
       rows[top, vis].each_with_index do |row, i|
         s = top + i == sel

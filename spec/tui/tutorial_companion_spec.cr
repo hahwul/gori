@@ -242,70 +242,30 @@ describe "Gori::Tui::Tutorial.typed_char" do
   end
 end
 
-# The tour's fake palette is filterable, so its row list can be EMPTY — and the ↑ arm took its
-# modulo before checking, so `gori tutorial` → palette step → `^P` → type a non-matching
-# character → ↑ died with an unhandled DivisionByZeroError. Both arrows now go through one
-# helper; these are the cases that used to differ between them.
-describe "Gori::Tui::Tutorial.wrap_sel" do
-  it "returns 0 for an empty list instead of dividing by zero" do
-    Gori::Tui::Tutorial.wrap_sel(0, -1, 0).should eq(0)  # the crash
-    Gori::Tui::Tutorial.wrap_sel(0, +1, 0).should eq(0)  # the arm that was already guarded
-    Gori::Tui::Tutorial.wrap_sel(7, -1, 0).should eq(0)  # a stale selection, list filtered away
-    Gori::Tui::Tutorial.wrap_sel(3, +1, -1).should eq(0) # defensive: n can never be < 0, but 0 is the answer
-  end
-
-  it "wraps both directions over a non-empty list" do
-    Gori::Tui::Tutorial.wrap_sel(0, -1, 4).should eq(3) # floored %, so ↑ from the top goes to the end
-    Gori::Tui::Tutorial.wrap_sel(3, +1, 4).should eq(0)
-    Gori::Tui::Tutorial.wrap_sel(1, -1, 4).should eq(0)
-    Gori::Tui::Tutorial.wrap_sel(1, +1, 4).should eq(2)
-  end
-
-  it "lands in range even when the selection is already past the end" do
-    # `render_fake_palette` clamps for drawing, but the state itself must not stay out of range.
-    Gori::Tui::Tutorial.wrap_sel(9, +1, 3).should be < 3
-    Gori::Tui::Tutorial.wrap_sel(9, -1, 3).should be < 3
-    Gori::Tui::Tutorial.wrap_sel(1, +1, 1).should eq(0)
-  end
-end
-
-# The fake palette had no scrolling and a hard 8-row overlay cap, so its FIFTH row could not
-# be drawn at any terminal size — while ↑/↓ still selected it, the ▎ marker vanished off the
-# bottom and ↵ ran a command that had never been on screen. The click path bounded the row by
-# `rows.size` rather than by what was painted, so a click on the overlay's own bottom border
-# ran an undrawn row. Draw, scroll and hit-test now share these two.
-describe "Gori::Tui::Tutorial palette window" do
-  # border + query + divider + rows + border, so an n-row list needs n + 4.
-  it "counts only the rows between the divider and the bottom border" do
-    Gori::Tui::Tutorial.palette_rows_visible(Gori::Tui::Rect.new(0, 0, 30, 9)).should eq(5)
-    Gori::Tui::Tutorial.palette_rows_visible(Gori::Tui::Rect.new(0, 0, 30, 6)).should eq(2)
-    Gori::Tui::Tutorial.palette_rows_visible(Gori::Tui::Rect.new(0, 0, 30, 4)).should eq(0)
-    Gori::Tui::Tutorial.palette_rows_visible(Gori::Tui::Rect.new(0, 0, 30, 1)).should eq(0)
-  end
-
+describe "Gori::Tui::Tutorial menu window" do
   it "does not scroll while the whole list fits" do
-    (0..4).each { |sel| Gori::Tui::Tutorial.palette_scroll(sel, 5, 5).should eq(0) }
-    Gori::Tui::Tutorial.palette_scroll(4, 5, 8).should eq(0)
+    (0..4).each { |sel| Gori::Tui::Tutorial.menu_scroll(sel, 5, 5).should eq(0) }
+    Gori::Tui::Tutorial.menu_scroll(4, 5, 8).should eq(0)
   end
 
   # The bug, in one line: at a 6-row overlay only 2 of 5 rows draw, and sel 4 must still be
   # one of them.
   it "keeps the selection inside the window" do
     (0..4).each do |sel|
-      top = Gori::Tui::Tutorial.palette_scroll(sel, 5, 2)
+      top = Gori::Tui::Tutorial.menu_scroll(sel, 5, 2)
       sel.should be >= top
       sel.should be < top + 2
     end
   end
 
   it "never scrolls past the end of the list" do
-    Gori::Tui::Tutorial.palette_scroll(4, 5, 2).should eq(3)
-    Gori::Tui::Tutorial.palette_scroll(9, 5, 2).should eq(3) # stale selection, list filtered down
+    Gori::Tui::Tutorial.menu_scroll(4, 5, 2).should eq(3)
+    Gori::Tui::Tutorial.menu_scroll(9, 5, 2).should eq(3) # stale selection, list filtered down
   end
 
   it "returns 0 for an empty window or an empty list" do
-    Gori::Tui::Tutorial.palette_scroll(0, 5, 0).should eq(0)
-    Gori::Tui::Tutorial.palette_scroll(0, 0, 4).should eq(0)
+    Gori::Tui::Tutorial.menu_scroll(0, 5, 0).should eq(0)
+    Gori::Tui::Tutorial.menu_scroll(0, 0, 4).should eq(0)
   end
 end
 
@@ -359,31 +319,6 @@ describe "Gori::Tui::Tutorial.prose_gaps" do
         last = Gori::Tui::Tutorial.prose_top(box) + content + gaps - 1
         last.should be < box.bottom - 1 # never the border row
       end
-    end
-  end
-end
-
-# The practice palette's "Go to …" rows act on the tab index they CARRY, not on their label:
-# `run_overlay_selection` used to `case` on the English text, so rewording a row (or drawing
-# it in another language) turned the switch into a silent no-op.
-describe "Gori::Tui::Tutorial::PALETTE_ROWS" do
-  it "carry the fake tab each navigating row switches to" do
-    rows = Gori::Tui::Tutorial::PALETTE_ROWS
-    rows.select { |(_, label, _)| label.starts_with?("Go to") }
-      .map { |(_, _, tab)| tab }.should eq([4, 2])
-    rows.reject { |(_, label, _)| label.starts_with?("Go to") }
-      .all? { |(_, _, tab)| tab.nil? }.should be_true
-  end
-
-  # …and every index one carries names a chip the bar DRAWS. The mock bar is five slots
-  # wide now (a numbered chip is two cells wider, and nine of them overflow the card), and
-  # the row that used to send the user to tab 6 would have closed the palette onto a bar
-  # with nothing highlighted at all — no crash, no chip, in the lesson whose subject is
-  # "↵ runs the row".
-  it "never names a tab the mock bar has no chip for" do
-    Gori::Tui::Tutorial::PALETTE_ROWS.each do |(_, label, tab)|
-      next unless tab
-      (0...Gori::Tui::Tutorial::TABS.size).includes?(tab).should be_true, "#{label} → #{tab}"
     end
   end
 end
