@@ -11,14 +11,11 @@ import tempfile
 import time
 
 
-# Keep the planner's estimate in spec_shard.sh in sync. Many long Windows
-# examples wait on I/O. Only the hosted pool overlaps one extra file.
-WORKERS = 5 if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" else 4
 TIMEOUT = 400
 EXAMPLE = re.compile(rb"^\s*it(?:\(|\s+[^=\s])")
 
 
-def scheduled(files):
+def schedule(files):
     # Long files near the end of a batch can leave the other workers idle.
     # Keep ties in input order and never use the snapshot to select files.
     weights = Path(__file__).with_name("spec_weights.tsv")
@@ -28,7 +25,14 @@ def scheduled(files):
             fields = row.split("\t")
             if len(fields) in (3, 4) and fields[-1].isdigit():
                 seconds[fields[0]] = int(fields[-1])
-    return sorted(files, key=lambda file: -seconds.get(file, 0))
+    ordered = sorted(files, key=lambda file: -seconds.get(file, 0))
+    # Several long files can spend most of the run waiting on I/O. Keep
+    # short batches at their usual concurrency. Match spec_shard.sh.
+    workers = 4
+    if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        long_files = sum(seconds.get(file, 0) >= 20 for file in ordered)
+        workers = 5 + min(3, long_files)
+    return ordered, workers
 
 
 def locations(file):
@@ -43,7 +47,7 @@ def locations(file):
     return args
 
 
-def run(runner, args):
+def run(runner, args, env=None):
     # One process per file. On Windows a native FAST_FAIL can abort the
     # executable while unwinding an exception. Keep all other results.
     command = [runner, "--verbose", *args]
@@ -51,7 +55,7 @@ def run(runner, args):
     # can hang after a timeout if another process inherited the write end.
     with tempfile.TemporaryFile() as log:
         try:
-            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log,
+            result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, timeout=TIMEOUT)
             if result.returncode == 0:
                 return None
@@ -63,8 +67,12 @@ def run(runner, args):
 
 def attempt(runner, cases, workers, log):
     failed = []
+    env = os.environ.copy()
+    if workers > 1 and env.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        # Avoid a full pool of GC threads in every concurrent test process.
+        env.setdefault("GC_MARKERS", "1")
     with ThreadPoolExecutor(max_workers=workers) as pool, open(log, "w", encoding="utf-8") as stream:
-        jobs = {pool.submit(run, runner, args): file for file, args in cases.items()}
+        jobs = {pool.submit(run, runner, args, env): file for file, args in cases.items()}
         for job in as_completed(jobs):
             file = jobs[job]
             output = job.result()
@@ -80,7 +88,8 @@ def main(runner, files):
     if not files:
         raise SystemExit("No spec files supplied")
     start = time.monotonic()
-    cases = {file: locations(file) for file in scheduled(files)}
+    ordered, workers = schedule(files)
+    cases = {file: locations(file) for file in ordered}
     report = os.environ.get("GORI_SPEC_JUNIT_DIR")
     if report:
         # Crystal's JUnit formatter creates the parent on startup. On
@@ -89,7 +98,8 @@ def main(runner, files):
             (Path(report) / directory).mkdir(parents=True, exist_ok=True)
         for file, args in cases.items():
             args.extend(("--junit_output", f"{report}/{file}.xml"))
-    retry = attempt(runner, cases, WORKERS, "spec-results.txt")
+    print(f"Windows spec pool: {workers} workers", flush=True)
+    retry = attempt(runner, cases, workers, "spec-results.txt")
     Path("retry.txt").write_text("".join(f"{file}\n" for file in retry), encoding="utf-8")
     # Heavy specs can time out under contention. Wait for all workers
     # to finish before retrying each failure once in isolation.

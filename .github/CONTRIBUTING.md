@@ -228,11 +228,14 @@ When comparing CI runs, check the `Restore the native CI compiler` step on
 each Windows runner. A full cache hit lets all runners use the same driver.
 
 After compilation, Windows uses Python 3 to run one process per file.
-GitHub-hosted runners overlap up to five files to cover time spent waiting
-on I/O. Local and self-hosted runs keep the four-process limit.
+GitHub-hosted runners start with five slots. Each file with a recorded
+Windows time of at least 20 seconds adds one slot, up to eight per batch.
+This lets shorter files run while longer files wait on I/O. Parallel
+test processes on those runners default to `GC_MARKERS=1` to limit
+competition for CPU time. Local and self-hosted runs keep four slots.
 The longest recorded files start first, with ties in source order.
-This changes only the execution queue. Failed files run once more, one at a
-time, after the initial queue finishes.
+Failed files run once more, one at a time, after the initial queue
+finishes. Retries inherit the original GC settings.
 
 Crystal evaluates every `describe` block before it applies the file filter.
 Use `before_all` for expensive fixtures shared by a group, such as building
@@ -265,7 +268,7 @@ compilation cost in seconds using recent full runs.
 | Isolated | 0 | 0 |
 | Regular application build | 90 | 100 |
 | Over 128 files with the 16/64 Linux GC budget | 115 | 100 |
-| TUI integration above 88 files with controllers spread across builds | 90 | 115 |
+| TUI integration above 88 files with controllers spread across builds | 80 | 115 |
 | TUI integration above 88 files with a separate controller build | 135 | 115 |
 | Reserved controller build | 170 | 155 |
 
@@ -274,8 +277,8 @@ batches count bytes twice. Each platform uses its own recorded example
 times to estimate execution. The estimate is the greater of the longest
 file time and the total divided by the CI worker count. Linux uses four
 for planning even if the local run uses fewer workers. On GitHub-hosted
-Windows runners the planner adds 0.16 seconds per file before division
-to account for work outside the JUnit timer.
+Windows runners the planner adds 0.16 seconds per file before dividing
+by the batch's slot count to account for work outside the JUnit timer.
 The on-disk file list determines which specs run.
 
 Compiling shared code several times can take longer. To diagnose an unexpected

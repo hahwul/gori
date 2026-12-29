@@ -283,7 +283,8 @@ echo 'it "retry" do' > retry.cr
 cp retry.cr fail.cr
 mkdir -p suite/nested
 cp retry.cr suite/nested/other.cr
-GORI_SPEC_JUNIT_DIR=reports scripts/windows_specs.sh runner 'sample tests.cr' retry.cr suite/nested/other.cr > retry.log
+RUNNER_ENVIRONMENT=github-hosted GORI_SPEC_JUNIT_DIR=reports scripts/windows_specs.sh runner 'sample tests.cr' retry.cr suite/nested/other.cr > retry.log
+grep -q 'Windows spec pool: 5 workers' retry.log
 diff -u <(printf '2\n3\n4\n') 'sample tests.cr.lines'
 [[ $(cat retry.txt) == retry.cr && $(wc -l < retry.cr.lines) == 2 ]]
 # One report per file, even after a retry. Keep only the final attempt.
@@ -300,31 +301,48 @@ grep -q 'No example locations in empty.cr' empty.log
 
 printf '#!/bin/sh\nexec sleep 20\n' > bin/sleeper
 chmod +x bin/sleeper
-# Timing hints affect the queue only. Use the Windows column, preserve
-# ties and keep unmeasured files even when the snapshot is out of date.
+# Timing hints affect the queue and pool size only. Preserve ties and
+# keep unmeasured files even when the snapshot is out of date.
 PYTHONPATH=scripts python3 - <<'PY'
-import importlib
 import os
 from pathlib import Path
 import windows_specs as win
 
-for runner, expected in [("github-hosted", 5), ("self-hosted", 4), ("", 4)]:
-    os.environ["RUNNER_ENVIRONMENT"] = runner
-    assert importlib.reload(win).WORKERS == expected
-
 weights = Path("scripts/spec_weights.tsv")
 files = ["new", "slow here", "same", "slow elsewhere"]
-assert win.scheduled(files) == files
+os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
+assert win.schedule(files) == (files, 5)
 weights.write_text("file\tlight\tseconds\twindows_seconds\n"
-                   "slow elsewhere\t0\t99\t1\nslow here\t1\t0\t20\n"
+                   "slow elsewhere\t0\t99\t19\nslow here\t1\t0\t20\n"
                    "removed\t1\t0\t100\nsame\t0\t1\t20\n")
-assert win.scheduled(files) == ["slow here", "same", "slow elsewhere", "new"]
+order = ["slow here", "same", "slow elsewhere", "new"]
+assert win.schedule(files) == (order, 7)
+for runner in ("self-hosted", ""):
+    os.environ["RUNNER_ENVIRONMENT"] = runner
+    assert win.schedule(files) == (order, 4)
+os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
+weights.write_text("".join(f"{file}\t0\t0\t25\n" for file in files))
+assert win.schedule(files) == (files, 8)
 weights.write_text("same\t0\t10\n")
-assert win.scheduled(files) == ["same", "new", "slow here", "slow elsewhere"]
+assert win.schedule(files) == (["same", "new", "slow here", "slow elsewhere"], 5)
 weights.unlink()
 
 win.TIMEOUT = 0.1
 assert "TIMEOUT" in win.run("sleeper", [])
+
+# Preserve explicit GC settings and leave isolated retries alone.
+def check_marker(runner, args, env):
+    assert env.get("GC_MARKERS") == args
+
+win.run = check_marker
+os.environ.pop("GC_MARKERS", None)
+assert not win.attempt("runner", {"a": "1"}, 8, "parallel")
+assert not win.attempt("runner", {"a": None}, 1, "retry")
+os.environ["GC_MARKERS"] = "2"
+assert not win.attempt("runner", {"a": "2"}, 5, "override")
+os.environ.pop("GC_MARKERS")
+os.environ["RUNNER_ENVIRONMENT"] = "self-hosted"
+assert not win.attempt("runner", {"a": None}, 4, "local")
 PY
 
 # Local reruns reuse the existing cache and execute again, CI always builds.
@@ -933,10 +951,10 @@ diff -u <(tail -2 measured-plan | cut -f2) <(RUNNER_ENVIRONMENT=github-hosted sc
 # The two full batches have equal source bytes. The first has 88 short
 # files and the second one long file. Five workers reverse their order.
 check_windows_order() {
-  local runner=$1 longest=$2 first=$3
+  local runner=$1 longest=$2 first=$3 slow=${4:-0}
   printf '%s\t1\t0\t0\n' spec/tui/y_spec.cr 'spec/tui/z light_spec.cr' > scripts/spec_weights.tsv
-  awk -F '\t' -v longest="$longest" '
-    $1 == 0 { print $2 "\t0\t0\t3" }
+  awk -F '\t' -v longest="$longest" -v slow="$slow" '
+    $1 == 0 { print $2 "\t0\t0\t" (NR <= slow ? 20 : 3) }
     $1 == 1 && !seen++ { print $2 "\t0\t0\t" longest }
   ' measured-plan >> scripts/spec_weights.tsv
   diff -u <(awk -F '\t' -v first="$first" '$1 == first { print $2 }' measured-plan) \
@@ -946,6 +964,10 @@ check_windows_order self-hosted 57 0
 check_windows_order github-hosted 57 1
 # Five workers need 52.8 seconds plus the cost of starting 88 processes.
 check_windows_order github-hosted 54 0
+# Four long files add three slots. The first batch costs 43.26 seconds.
+check_windows_order github-hosted 44 1 4
+check_windows_order github-hosted 43 0 4
+check_windows_order self-hosted 44 0 4
 printf 'spec/tui/z light_spec.cr\t1\t240\nspec/tui/y_spec.cr\t1\t0\n' > scripts/spec_weights.tsv
 diff -u measured-plan <(scripts/spec_shard.sh --batches spec)
 diff -u <(tail -2 measured-plan | cut -f2) <(scripts/spec_shard.sh 0 3)
@@ -1223,6 +1245,14 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
     [[ -s worker-$i ]]
   done
   diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
+
+  # With controllers spread out, a regular build costs more on Linux
+  # even when a TUI file takes five seconds. Windows keeps its UI premium.
+  touch spec/app_spec.cr
+  printf 'spec/tui/app-000_spec.cr\t0\t5\t5\n' >> scripts/spec_weights.tsv
+  diff -u <(echo spec/app_spec.cr) <(scripts/spec_shard.sh 0 5)
+  diff -u <(echo spec/app_spec.cr) <(scripts/spec_shard.sh --windows 3 5)
+  mv spec/app_spec.cr spare
 
   # Three builds no longer fit the byte cap. Each pair of large files
   # exceeds it, so four of them require at least four integration builds.
