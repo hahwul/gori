@@ -36,8 +36,8 @@ def schedule(files):
     # short batches at their usual concurrency. Match spec_shard.sh.
     workers = 4
     if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
-        long_files = sum(seconds.get(file, 0) >= 20 for file in ordered)
-        workers = 5 + min(3, long_files)
+        long_files = sum(seconds.get(file, 0) >= 15 for file in ordered)
+        workers = 5 + min(5, long_files)
     return ordered, workers
 
 

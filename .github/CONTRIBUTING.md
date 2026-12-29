@@ -247,7 +247,7 @@ each Windows runner. A full cache hit lets all runners use the same driver.
 
 After compilation, Windows uses Python 3 to run one process per file.
 GitHub-hosted runners start with five slots. Each file with a recorded
-Windows time of at least 20 seconds adds one slot, up to eight per batch.
+Windows time of at least 15 seconds adds one slot, up to ten per batch.
 This lets shorter files run while longer files wait on I/O. Local and
 self-hosted runs keep four slots.
 The two files listed in `SERIAL` in `scripts/windows_specs.py` run alone

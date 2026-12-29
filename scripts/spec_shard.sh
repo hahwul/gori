@@ -338,7 +338,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
             elapsed += seconds[path]
             if (seconds[path] > longest) longest = seconds[path]
             # Match the extra slots for long files in the two spec runners.
-            if (hosted_windows && seconds[path] >= 20 && workers < 8) workers++
+            if (hosted_windows && seconds[path] >= 15 && workers < 10) workers++
             if (!windows && seconds[path] >= 15 && workers < 6) workers++
             cost[last] += weight_bytes[path] / 65536
           }

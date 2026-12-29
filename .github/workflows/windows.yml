@@ -231,7 +231,8 @@ jobs:
   build:
     needs: [scope, checks, smoke, specs]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    # This job only checks the four results in a shell.
+    runs-on: ubuntu-slim
     steps:
       - name: Check Windows results
         env:
