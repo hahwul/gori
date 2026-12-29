@@ -1404,10 +1404,13 @@ module Gori::Tui
         screen.fill(Rect.new(rect.x, ry, rect.w, 1), bg)
         screen.cell(rect.x, ry, focused ? '▎' : ' ', Theme.accent, bg)
         screen.text(rect.x + 2, ry, field.label, focused ? Theme.text_bright : Theme.text, bg)
-        screen.text(rect.x + 2 + label_w + 1, ry, "›", focused ? Theme.accent : Theme.muted, bg)
         vx = rect.x + 2 + label_w + 3
+        wallpaper = @section == :display && i == DISPLAY_WALLPAPER
+        # Reclaim the gap after the label on narrow screens for the name and position.
+        vx = rect.x + 2 + Screen.draw_width(field.label) + 3 if wallpaper && rect.right - vx < 12
+        screen.text(vx - 2, ry, "›", focused ? Theme.accent : Theme.muted, bg)
         vw = {rect.right - vx, 1}.max
-        if @section == :display && i == DISPLAY_WALLPAPER
+        if wallpaper
           draw_wallpaper_value(screen, vx, ry, vw, focused, bg)
           next
         end
@@ -1418,17 +1421,20 @@ module Gori::Tui
     end
 
     private def draw_wallpaper_value(screen, x, y, width, focused, bg) : Nil
-      label = CustomWallpaper.label(wallpaper_value)
+      status = ""
       color = focused ? Theme.text_bright : Theme.text
       if choices = @wallpaper_choices
         if index = choices.index(wallpaper_value)
-          label += "  #{index + 1}/#{choices.size}"
+          status = "#{index + 1}/#{choices.size}"
         else
-          label += "  (missing)"
+          status = "(missing)"
           color = Theme.yellow
         end
       end
-      screen.text(x, y, Screen.fit(label, width), color, bg)
+      room = status.empty? ? width : width - status.size - 2
+      label = CustomWallpaper.label(wallpaper_value, room)
+      label += "  " unless label.empty? || status.empty?
+      screen.text(x, y, Screen.fit(label + status, width), color, bg)
     end
 
     # These rows edit the GLOBAL default, so a `-p` flag or a project pin leaves the proxy on
