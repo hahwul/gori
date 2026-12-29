@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exercise the Windows baseline checkout with a disposable git repo. Stand-ins
-# for the native tools let the Linux scope runner check both build paths.
+# for the native tools let a Linux runner check both build paths.
 set -euo pipefail
 script="$PWD/scripts/build-windows.sh"
 unset GORI_VCPKG_CACHE_HIT GORI_WINDOWS_SMOKE_SHARD GORI_WINDOWS_COMPILER
@@ -41,13 +41,22 @@ function Get-Process {
     }
     foreach ($size in 3KB, 4KB) {
         [pscustomobject]@{
+            ProcessName = 'gori-crystal'
             StartTime = [DateTime]::Now
             WorkingSet64 = $size
             PeakWorkingSet64 = $size + 1KB
             PrivateMemorySize64 = $size + 2KB
         }
     }
+    if ('gori' -in $Name) {
+        [pscustomobject]@{
+            ProcessName = 'gori'
+            StartTime = [DateTime]::Now
+            WorkingSet64 = 13KB
+        }
+    }
     [pscustomobject]@{
+        ProcessName = 'crystal'
         Id = 42
         StartTime = [DateTime]::Now
         PeakWorkingSet64 = 512MB
@@ -56,14 +65,55 @@ function Get-Process {
         Handle = $null
     }
 }
-& ./.github/actions/setup-windows/measure.ps1 $args[0] -c 'sleep 1'
+& ./.github/actions/setup-windows/measure.ps1 -WithTui $args[0] -c 'sleep 1'
 exit $LASTEXITCODE
 PS
   pwsh -NoProfile -File "$tmp/workers.ps1" "$BASH" 2>"$tmp/metrics" || { cat "$tmp/metrics"; exit 1; }
   diff -u <(printf 'Windows compiler: %s\n' 'peak working set 524288 KiB' \
     'sampled private bytes 6 KiB' 'sampled combined working set 7 KiB'
-    echo 'Windows tests: sampled combined working set 11 KiB') "$tmp/metrics"
+    echo 'Windows tests: sampled combined working set 11 KiB'
+    echo 'Windows smoke: sampled combined working set 31 KiB') "$tmp/metrics"
 fi
+
+# The TUI and shard must both start before either exits. A FIFO rendezvous
+# would deadlock a serial implementation, so bound each run of the stub.
+(
+  mkdir -p "$tmp/smoke"/{bin,scripts}
+  smoke="$PWD/.github/actions/setup-windows/smoke.sh"
+  cd "$tmp/smoke"
+  export PATH="$PWD/bin:$PATH" GORI_WINDOWS_SMOKE_SHARD=9 CRYSTAL_LIBRARY_PATH=libs
+  mkfifo ready
+  cat > bin/python <<'TUI'
+#!/usr/bin/env bash
+set -eu
+[[ $* == '-X utf8 .github/actions/setup-windows/tui.py' ]]
+if [[ $MODE == full ]]; then read -r message <ready; fi
+echo tui >> steps
+exit "${TUI_STATUS:-0}"
+TUI
+  cat > scripts/run_specs.sh <<'SPECS'
+#!/usr/bin/env bash
+set -eu
+[[ $* == 'windows shard 9 10' && $CRYSTAL_LIBRARY_PATH == libs ]]
+echo specs >> steps
+echo ready >ready
+exit "${SPEC_STATUS:-0}"
+SPECS
+  chmod +x bin/python scripts/run_specs.sh
+  for mode in changed none; do
+    : >steps
+    MODE=$mode timeout 10 bash "$smoke"
+    [[ $(cat steps) == tui ]]
+  done
+  for result in 0 17 29; do
+    : >steps
+    status=0
+    MODE=full TUI_STATUS=$((result == 17 ? result : 0)) SPEC_STATUS=$((result == 29 ? result : 0)) \
+      timeout 10 bash "$smoke" || status=$?
+    [[ $status == "$result" ]]
+    diff -u <(printf 'specs\ntui\n') steps
+  done
+)
 
 cd "$tmp"
 export VCPKG_ROOT="$tmp/vcpkg root"
@@ -179,11 +229,13 @@ set -eu
 [[ $CRYSTAL_LIBRARY_PATH == *'.windows-openssl;libs;C:/vcpkg/installed/x64-windows-static/lib' ]]
 [[ $1 == --codegen-gc ]]
 if [[ $3 == */spec.exe ]]; then
-  case $(grep -c '^require ' "$4") in
+  count=$(grep -c '^require ' "$4")
+  case $count in
     33) [[ $2 == 16 && $GC_FREE_SPACE_DIVISOR == 12 ]] ;;
-    129) [[ $2 == 22 && $GC_FREE_SPACE_DIVISOR == 8 ]] ;;
-    25|108)
+    25|108|129)
       if [[ $RUNNER_ENVIRONMENT == github-hosted ]]; then
+        [[ $2 == 12 && $GC_FREE_SPACE_DIVISOR == 8 ]]
+      elif [[ $count == 129 ]]; then
         [[ $2 == 22 && $GC_FREE_SPACE_DIVISOR == 8 ]]
       else
         [[ $2 == 30 && $GC_FREE_SPACE_DIVISOR == 20 ]]
@@ -214,9 +266,11 @@ for runner in github-hosted self-hosted; do
   diff -u <(printf 'check\nshards\nspecs\nrun\ncheck\nshards\nspecs\nrun\n') steps
 done
 touch ui/{109..129}_spec.cr
-: >steps
-bash "$script" --specs ui
-diff -u <(printf 'check\nshards\nspecs\nrun\n') steps
+for runner in github-hosted self-hosted; do
+  : >steps
+  RUNNER_ENVIRONMENT=$runner bash "$script" --specs ui
+  diff -u <(printf 'check\nshards\nspecs\nrun\n') steps
+done
 : >steps
 bash "$script" dummy.cr bin/dummy.exe --release
 GORI_SPEC_COMPILER=0 bash "$script" --specs shard 0 1
