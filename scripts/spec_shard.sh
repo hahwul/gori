@@ -53,7 +53,8 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       controller_cap = 28
       integration_cap = 108
       mixed_cap = 120
-      # Match the file pool in windows_specs.py.
+      # Match full CI even when reproducing a shard with fewer workers.
+      linux_workers = 4
       hosted_windows = windows && ENVIRON["RUNNER_ENVIRONMENT"] == "github-hosted"
       windows_workers = hosted_windows ? 5 : 4
       # This snapshot is only a hint. find remains the source of all paths.
@@ -62,7 +63,10 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         columns = split(row, fields, "\t")
         if (fields[2] == 1) light[fields[1]] = 1
         # Older inventories only have a single shared time estimate.
-        if (windows && columns >= 4) {
+        if (!windows) {
+          serial[fields[1]] = fields[3] + 0
+          seconds[fields[1]] = fields[3] / linux_workers
+        } else if (columns >= 4) {
           serial[fields[1]] = fields[4] + 0
           seconds[fields[1]] = fields[4] / windows_workers
         } else seconds[fields[1]] = fields[3] + 0
@@ -306,7 +310,10 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         b++
         for (i = 0; i < heavy_count; i++)
           if (slot[i] == j) add(heavy[i], ui_weight)
-        if (count[b] > cap) dense[b] = 1
+        if (count[b] > cap) {
+          dense[b] = 1
+          mixed[b] = !dedicated
+        }
       }
       pack(reserved, dedicated, ui_weight, 1)
       for (i = 1; i <= NR; i++)
@@ -318,7 +325,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     }
     # Controller integration specs import much of the UI. Split those
     # groups before scheduling so each build can go to a different runner.
-    function make_batches(   g, cap, remaining, n, k, path, full, elapsed, longest) {
+    function make_batches(   g, cap, remaining, n, k, path, full, elapsed, longest, tight_gc) {
       last = -1
       for (g = 0; g <= b; g++) {
         # Packing already applied the appropriate file and byte limits.
@@ -328,26 +335,30 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
           last++
           batch_size[last] = take(remaining, cap, 1)
           remaining -= batch_size[last]
-          full = elapsed = longest = 0
+          full = elapsed = longest = tight_gc = 0
           for (k = 0; k < batch_size[last]; k++) {
             path = files[++n]
             batch[n] = last
             if (!(path in light)) full = 1
+            # Match needs_large_batch_gc in run_specs.sh.
+            if (path ~ /^spec\/(cli_spec[.]cr$|cli\/|env_send_paths_spec[.]cr$)/) tight_gc = 1
             elapsed += seconds[path]
             if (serial[path] > longest) longest = serial[path]
             cost[last] += weight_bytes[path] / 65536
           }
           # JUnit omits process startup and teardown, even for short files.
           if (hosted_windows) elapsed += 0.16 * batch_size[last] / windows_workers
-          # A Windows worker must finish the longest file on its own.
+          # One worker must finish the longest file on its own.
           cost[last] += (elapsed > longest ? elapsed : longest)
           # Approximate compiler seconds from full runs on each platform.
-          # Dense UI and controller builds cost more even at smaller sizes.
+          # With controllers spread out, Linux UI builds now take about
+          # as long as regular builds. Large tight-GC builds take longer.
           if (full) {
             # Schedule the controller build early. Its tighter Linux GC
             # budget can make it the longest compile despite its file count.
             if (controllers[g] && count[g] == controller_target) cost[last] += (windows ? 155 : 170)
-            else if (dense[g]) cost[last] += (windows ? 115 : 135)
+            else if (dense[g] && (windows || !mixed[g])) cost[last] += (windows ? 115 : 135)
+            else if (!windows && batch_size[last] > 128 && tight_gc) cost[last] += 115
             else cost[last] += (windows ? 100 : 90)
           }
         }
