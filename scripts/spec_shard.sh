@@ -53,23 +53,14 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       controller_cap = 28
       integration_cap = 108
       mixed_cap = 120
-      # Match full CI even when reproducing a shard with fewer workers.
-      linux_workers = 4
       hosted_windows = windows && ENVIRON["RUNNER_ENVIRONMENT"] == "github-hosted"
-      windows_workers = hosted_windows ? 5 : 4
       # This snapshot is only a hint. find remains the source of all paths.
       hints = "scripts/spec_weights.tsv"
       while ((getline row < hints) > 0) {
         columns = split(row, fields, "\t")
         if (fields[2] == 1) light[fields[1]] = 1
         # Older inventories only have a single shared time estimate.
-        if (!windows) {
-          serial[fields[1]] = fields[3] + 0
-          seconds[fields[1]] = fields[3] / linux_workers
-        } else if (columns >= 4) {
-          serial[fields[1]] = fields[4] + 0
-          seconds[fields[1]] = fields[4] / windows_workers
-        } else seconds[fields[1]] = fields[3] + 0
+        seconds[fields[1]] = (windows && columns >= 4 ? fields[4] : fields[3]) + 0
       }
       close(hints)
     }
@@ -325,7 +316,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
     }
     # Controller integration specs import much of the UI. Split those
     # groups before scheduling so each build can go to a different runner.
-    function make_batches(   g, cap, remaining, n, k, path, full, elapsed, longest, tight_gc) {
+    function make_batches(   g, cap, remaining, n, k, path, full, elapsed, longest, tight_gc, workers) {
       last = -1
       for (g = 0; g <= b; g++) {
         # Packing already applied the appropriate file and byte limits.
@@ -336,6 +327,8 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
           batch_size[last] = take(remaining, cap, 1)
           remaining -= batch_size[last]
           full = elapsed = longest = tight_gc = 0
+          # Reproduce the same Linux shard even with fewer local workers.
+          workers = hosted_windows ? 5 : 4
           for (k = 0; k < batch_size[last]; k++) {
             path = files[++n]
             batch[n] = last
@@ -343,21 +336,24 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
             # Match needs_large_batch_gc in run_specs.sh.
             if (path ~ /^spec\/(cli_spec[.]cr$|cli\/|env_send_paths_spec[.]cr$)/) tight_gc = 1
             elapsed += seconds[path]
-            if (serial[path] > longest) longest = serial[path]
+            if (seconds[path] > longest) longest = seconds[path]
+            # Match the extra slots for long files in windows_specs.py.
+            if (hosted_windows && seconds[path] >= 20 && workers < 8) workers++
             cost[last] += weight_bytes[path] / 65536
           }
           # JUnit omits process startup and teardown, even for short files.
-          if (hosted_windows) elapsed += 0.16 * batch_size[last] / windows_workers
+          if (hosted_windows) elapsed += 0.16 * batch_size[last]
+          elapsed /= workers
           # One worker must finish the longest file on its own.
           cost[last] += (elapsed > longest ? elapsed : longest)
           # Approximate compiler seconds from full runs on each platform.
-          # With controllers spread out, Linux UI builds now take about
-          # as long as regular builds. Large tight-GC builds take longer.
+          # Linux builds with controllers spread across batches finish
+          # sooner than regular builds after accounting for weighted bytes.
           if (full) {
             # Schedule the controller build early. Its tighter Linux GC
             # budget can make it the longest compile despite its file count.
             if (controllers[g] && count[g] == controller_target) cost[last] += (windows ? 155 : 170)
-            else if (dense[g] && (windows || !mixed[g])) cost[last] += (windows ? 115 : 135)
+            else if (dense[g]) cost[last] += (windows ? 115 : (mixed[g] ? 80 : 135))
             else if (!windows && batch_size[last] > 128 && tight_gc) cost[last] += 115
             else cost[last] += (windows ? 100 : 90)
           }
