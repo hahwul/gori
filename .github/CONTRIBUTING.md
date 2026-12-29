@@ -190,8 +190,8 @@ without contacting an Ubuntu mirror. A lookup failure or cache miss runs
 APT to refresh the index and download the packages. A PR can use its own
 bundle within the run. Only `main` supplies keys for subsequent runs.
 
-The compiler, application, test and benchmark jobs verify the bundle before
-installing with `dpkg`. Missing or mismatched packages fall back to APT. A
+The compiler, application and test jobs verify the bundle before installing
+with `dpkg`. Missing or mismatched packages fall back to APT. A
 failed installation fails the job. To force a refresh before the weekly
 rollover, evict the matching `noble-debs-` cache on `main` or update
 `.github/actions/setup-build/packages.sh` when dependencies change.

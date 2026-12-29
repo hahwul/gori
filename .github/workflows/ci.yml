@@ -172,7 +172,6 @@ jobs:
       - name: Check build modes and native dependency setup
         run: bash spec/scripts/build_quic_deps_spec.sh
   benchmarks:
-    needs: spec-compiler
     # Type-checks every harness in `bench/` and every program in `scripts/` and `eval/`.
     # Nothing ran them before: `format` above only
     # FORMATS bench/, and the other jobs build `src` and run `spec` — so a harness could rot
@@ -183,12 +182,11 @@ jobs:
     #
     # `--no-codegen` checks each harness against the API it measures. Running
     # them would take minutes and require a loopback origin or a seeded database.
-    runs-on: ubuntu-24.04
+    # The HTTP/3 version guard needs OpenSSL 3.5 even for type checking.
+    # ubuntu-latest supplies it. This job never links native libraries.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-build/native
-        with:
-          packages-key: ${{ needs.spec-compiler.outputs.packages-key }}
       - uses: crystal-lang/install-crystal@v1
         with:
           # One version, for the same reason `format` pins one: the harnesses
