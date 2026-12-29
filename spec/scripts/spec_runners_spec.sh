@@ -319,8 +319,8 @@ files = ["new", "slow here", "same", "slow elsewhere"]
 os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
 assert win.schedule(files) == (files, 5)
 weights.write_text("file\tlight\tseconds\twindows_seconds\n"
-                   "slow elsewhere\t0\t99\t9\nslow here\t1\t0\t10\n"
-                   "removed\t1\t0\t100\nsame\t0\t1\t10\n")
+                   "slow elsewhere\t0\t99\t14\nslow here\t1\t0\t15\n"
+                   "removed\t1\t0\t100\nsame\t0\t1\t15\n")
 order = ["slow here", "same", "slow elsewhere", "new"]
 assert win.schedule(files) == (order, 7)
 for runner in ("self-hosted", ""):
@@ -330,9 +330,9 @@ os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
 weights.write_text("".join(f"{file}\t0\t0\t25\n" for file in files))
 assert win.schedule(files) == (files, 9)
 many = files + ["fifth", "sixth"]
-weights.write_text("".join(f"{file}\t0\t0\t10\n" for file in many))
+weights.write_text("".join(f"{file}\t0\t0\t15\n" for file in many))
 assert win.schedule(many) == (many, 10)
-weights.write_text("same\t0\t9\n")
+weights.write_text("same\t0\t14\n")
 assert win.schedule(files) == (["same", "new", "slow here", "slow elsewhere"], 5)
 weights.unlink()
 
