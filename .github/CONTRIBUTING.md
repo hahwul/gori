@@ -96,21 +96,32 @@ limits still builds once.
 
 | Spec paths | Maximum files per build | Maximum spec source per build |
 | --- | ---: | ---: |
-| Batches with TUI controller integration specs | 44 | 1.75 MiB |
+| Combined TUI integrations including controllers | 120 | 1.75 MiB |
+| Other batches with TUI controller integrations | 44 | 1.75 MiB |
 | TUI integration specs after reserving controllers | 108 | 1.75 MiB |
 | Isolated specs in separate TUI builds | 192 | 1.75 MiB |
 | Other `spec/tui/` batches | 88 | 1.75 MiB |
 | Other specs | 176 | 3.5 MiB |
 
-Batches with integration specs under `spec/tui/controllers/` use the smaller
-cap before shard assignment so CI can build the two halves in parallel.
-When separating isolated tests leaves multiple integration batches and up
-to 28 controllers, the planner reserves 24 files for them. It can grow
-this batch to 28 files to fit more controllers or avoid an extra
-integration build. It fills spare slots with the smallest remaining UI integration specs by
-source size and checks the byte limit before reserving the build. It tries
-the higher integration cap only if it saves a build, still fits the byte
-budget and leaves enough work for the requested runners.
+Integration specs use a short `pretty_print` for live resources such as
+the TUI execution context, overlays, engines, streams and database handles.
+The default diagnostic shows the concrete type and object ID. This keeps Crystal from generating recursive
+printers for the entire application through a single field. Values such as
+arrays and records still show their contents. See
+[`spec/support/resource_identity.cr`](../spec/support/resource_identity.cr).
+
+When the planner separates isolated TUI specs, it tries to include up to
+28 controller integrations in the other integration builds. It uses the
+120-file limit only for three or more batches, when it saves a build,
+respects the byte cap and leaves work for every requested runner.
+
+Otherwise, batches with controller integrations use the 44-file limit.
+When there are multiple integration batches and up to 28 controllers, the
+planner can reserve 24 files for them. It grows that batch to 28 files
+to fit more controllers or avoid an extra integration build. It fills spare
+slots with the smallest remaining UI integrations by source size and checks
+the byte limit. It tries the 108-file limit for the remaining batches only
+when that saves a build and meets the byte and runner limits.
 Controller specs marked as isolated in
 `scripts/spec_weights.tsv` do not trigger the extra split. A single file over
 its byte limit builds alone. Imports and generated code also affect peak
@@ -123,7 +134,7 @@ in shard 2. The runner applies the lower limit after assigning batches to CI.
 Use `scripts/spec_shard.sh --batches spec` to see the local plan without compiling.
 Inspect the third Linux shard with `scripts/spec_shard.sh --plan 2 8` or the third
 Windows CI shard with
-`RUNNER_ENVIRONMENT=github-hosted GORI_WINDOWS_SMOKE_SHARD=10 scripts/spec_shard.sh --windows --plan 2 11`.
+`RUNNER_ENVIRONMENT=github-hosted GORI_WINDOWS_SMOKE_SHARD=9 scripts/spec_shard.sh --windows --plan 2 10`.
 
 Batches over 20 files can use the compiler prepared by `just build light`
 or `just spec-compiler`. Test runs only look for an existing installation.
@@ -143,18 +154,15 @@ collections because LLVM IR shares memory with the typed program. An explicit
 | 21–23 | 8 | 8 |
 | 24–28 (reserved for controllers) | 18 | 80 |
 | 29–88 | 12 | 16 |
-| 89–108, TUI only, excluding runner and controller specs | 16 | 64 |
-| 89–108, TUI only, including runner specs but no controller specs | 18 | 96 |
+| 89–120, TUI only, including runner and controller specs | 8 | 22 |
 | Other batches of 89–128 | 22 | 64 |
 | 129 or more, including `spec/cli_spec.cr`, `spec/cli/` or `spec/env_send_paths_spec.cr` | 16 | 64 |
 | Other batches of 129 or more | 10 | 32 |
 
-The TUI runner exercises multiple views and controllers in one build.
-For `spec/tui/runner_spec.cr` and files under `spec/tui/runner/`, the
-compiler collects more often during both inference and code generation.
-A file under `spec/tui/controllers/` or outside `spec/tui/` keeps
-the batch at 22/64 in the 89–108 range. Cache misses and CI use the same
-file list to make this choice.
+The 8/22 budget for dense TUI batches applies when every file is
+under `spec/tui/`. A selection of 89–128 files that includes other
+paths or exceeds 120 files keeps the 22/64 budget. Cache misses and
+CI use the same file list to make this choice.
 
 For the controller range and batches above 88 files the prepared compiler
 also defaults to `GC_UNMAP_THRESHOLD=1` to return free pages sooner.
@@ -183,7 +191,7 @@ opt in. This works on cache hits and misses. Debug and small batches stay
 serial. When GNU time is installed the runner logs the sum of the parallel
 workers' individual peak RSS values, which can occur at different times.
 
-Windows uses ten dedicated test runners and assigns an eleventh shard to
+Windows uses nine dedicated test runners and assigns a tenth shard to
 the application runner after its smoke checks, reusing its dependencies.
 The planner budgets 165 seconds for the extra build and smoke checks. Windows
 prepares native dependencies once per runner and builds one static executable
@@ -209,7 +217,7 @@ The Windows cache key covers the architecture, setup action and Windows
 compiler inputs. Changes to the shared frontend invalidate both platforms'
 caches. Each platform ignores the other platform's setup scripts.
 When comparing CI runs, check the `Restore the native CI compiler` step on
-each Windows runner. A full cache hit lets all seven use the same driver.
+each Windows runner. A full cache hit lets all runners use the same driver.
 
 After compilation, Windows uses Python 3 to run one process per file.
 GitHub-hosted runners overlap up to five files to cover time spent waiting

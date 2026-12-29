@@ -2,6 +2,7 @@
 # units require support/unit and the source under test directly.
 require "./support/unit"
 require "../src/gori"
+require "./support/resource_identity"
 require "./support/settings"
 require "./support/store"
 require "./support/capturing_log"

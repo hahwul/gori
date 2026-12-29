@@ -52,6 +52,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       controller_target = 24
       controller_cap = 28
       integration_cap = 108
+      mixed_cap = 120
       # Match the file pool in windows_specs.py.
       hosted_windows = windows && ENVIRON["RUNNER_ENVIRONMENT"] == "github-hosted"
       windows_workers = hosted_windows ? 5 : 4
@@ -263,14 +264,24 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       groups = batches(heavy_count, cap)
       if (!groups || groups >= ui_batches) return 0
 
-      if (groups > 1) {
+      # A large suite can spread the controllers across the existing
+      # integration builds. Only combine them if a whole build goes away
+      # and both the byte cap and the requested runner count still fit.
+      best = -1
+      fewer = batches(heavy_count, mixed_cap)
+      spare = batches(other_count, max_files) + batches(light_count, isolated_cap)
+      if (fewer >= 3 && fewer < groups && spare + fewer >= total &&
+          controller_count > 0 && controller_count <= controller_cap)
+        best = best_cut(fewer)
+      if (best >= 0) {
+        groups = fewer
+      } else if (groups > 1) {
         dedicated = reserve_controllers()
         groups = batches(heavy_count, cap)
       }
       spare = batches(other_count, max_files) + (dedicated > 0) + batches(light_count, cap)
       if (spare + groups < total) return 0
 
-      best = -1
       if (dedicated) {
         fewer = batches(heavy_count, integration_cap)
         if (fewer < groups && spare + fewer >= total) {
@@ -311,7 +322,7 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
       last = -1
       for (g = 0; g <= b; g++) {
         # Packing already applied the appropriate file and byte limits.
-        cap = controllers[g] ? max_files / 4 : count[g]
+        cap = controllers[g] && !dense[g] ? max_files / 4 : count[g]
         remaining = count[g]
         while (remaining) {
           last++
@@ -353,7 +364,10 @@ find "$@" -type f -name '*_spec.cr' -print0 | xargs -0 wc -c |
         if ($0 in light) {
           isolated[$0] = 1
           light_count++
-        } else heavy[heavy_count++] = $0
+        } else {
+          if (controller($0)) controller_count++
+          heavy[heavy_count++] = $0
+        }
       } else regular[++other_count] = $0
     }
     END {
