@@ -8,6 +8,7 @@
   {% include "partials/sidebar.html" %}
   <main id="main" class="docs-main">
     <header class="document-heading section-heading">
+      {% set orbit = {"getting-started": "horizon", "guide": "binary"}[page.section] | default("saturn") %}
       {% include "partials/section-orbit.html" %}
       <p class="doc-kicker">{{ "docs.manual" | t }}</p>
       <h1>{{ page.title | e }}</h1>

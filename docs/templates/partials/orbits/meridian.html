@@ -1,0 +1,33 @@
+<defs>
+  <clipPath id="meridian-body"><circle cx="120" cy="72" r="50"/></clipPath>
+</defs>
+<g fill="var(--muted)">
+  <path d="M26 94h3v3h-3zM45 60h2v2h-2zM72 12h3v3h-3zM144 12h2v2h-2zM194 68h2v2h-2zM216 88h3v3h-3zM74 134h3v3h-3zM154 130h2v2h-2z"/>
+  <use href="#orbit-meridian-spark" x="54" y="108"/>
+</g>
+<use href="#orbit-meridian-spark" x="20" y="26"/>
+<use href="#orbit-meridian-spark" x="184" y="36"/>
+<use href="#orbit-meridian-spark" x="222" y="118"/>
+<g transform="rotate(32 120 72)" fill="none" stroke="currentColor">
+  <ellipse cx="120" cy="72" rx="97" ry="22" stroke-width="7"/>
+  <ellipse cx="120" cy="72" rx="106" ry="28" stroke-width="2"/>
+  <ellipse cx="120" cy="72" rx="85" ry="17" stroke-dasharray="2 3"/>
+</g>
+<g clip-path="url(#meridian-body)">
+  <circle cx="120" cy="72" r="50" fill="var(--heading)"/>
+  <g transform="rotate(32 120 72)">
+    <path d="M68 15Q120 56 172 15V30Q120 68 68 30ZM64 46Q120 81 176 46V65Q120 99 64 65ZM64 84Q120 116 176 84V110Q120 130 64 110Z" fill="url(#orbit-meridian-dots)"/>
+    <path d="M68 30Q120 68 172 30V37Q120 73 68 37ZM64 52Q120 87 176 52V62Q120 96 64 62ZM64 70Q120 103 176 70V76Q120 109 64 76ZM64 94Q120 123 176 94V102Q120 127 64 102Z"/>
+  </g>
+  <path d="M108 16A54 58 0 0 1 76 114L132 140H184V16Z" fill="url(#orbit-meridian-dots)"/>
+  <path d="M128 16A56 58 0 0 1 88 120L132 140H184V16Z" fill="var(--orbit-shadow)"/>
+  <path d="M128 16A56 58 0 0 1 88 120L132 140H184V16Z" fill="url(#orbit-meridian-dust)"/>
+</g>
+<g transform="rotate(32 120 72)" fill="none" stroke="currentColor">
+  <path d="M14 72a106 28 0 0 0 212 0" stroke="var(--bg)" stroke-width="6"/>
+  <path d="M14 72a106 28 0 0 0 212 0" stroke-width="2"/>
+  <path d="M23 72a97 22 0 0 0 194 0" stroke="var(--bg)" stroke-width="12"/>
+  <path d="M23 72a97 22 0 0 0 194 0" stroke-width="7"/>
+  <path d="M23 72a97 22 0 0 0 194 0" stroke="var(--heading)" stroke-width="2"/>
+  <path d="M35 72a85 17 0 0 0 170 0" stroke-dasharray="2 3"/>
+</g>
