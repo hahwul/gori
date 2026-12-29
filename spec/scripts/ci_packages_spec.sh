@@ -11,10 +11,18 @@ export PATH="$tmp/bin:$PATH"
 cat >bin/sudo <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [[ $1 == dpkg ]]; then
+  [[ $# == 4 && $2 == --install ]]
+  [[ $3 == "$RUNNER_TEMP/gori-debs/llvm-19_1%3a19_amd64.deb" ]]
+  [[ $4 == "$RUNNER_TEMP/gori-debs/time.deb" ]]
+  echo offline
+  exit "${INSTALL_STATUS:-0}"
+fi
 [[ $1 == apt-get ]]
 case " $* " in
   *' update '*) echo update ;;
   *' --download-only '*)
+    [[ $* == *--no-remove* ]]
     echo download
     for flag in "$@"; do
       if [[ $flag == Dir::Cache::archives=* ]]; then
@@ -23,17 +31,6 @@ case " $* " in
         echo time > "$dir/time.deb"
       fi
     done ;;
-  *' Dir::State::lists='*)
-    [[ $* == *--no-remove* && $* != *--no-download* ]]
-    for flag in "$@"; do
-      if [[ $flag == Dir::State::lists=* ]]; then
-        dir=${flag#*=}
-        [[ -d $dir && -z $(ls -A "$dir") ]]
-      fi
-    done
-    [[ ${@: -2:1} == "$RUNNER_TEMP/gori-debs/llvm-19_1%3a19_amd64.deb" ]]
-    [[ ${@: -1} == "$RUNNER_TEMP/gori-debs/time.deb" ]]
-    echo offline ;;
   *' install '*) [[ $* == *llvm-19* && $* == *libjemalloc2* ]]; echo install ;;
   *) exit 1 ;;
 esac
@@ -46,6 +43,9 @@ PACKAGES_KEY=$(sed -n 's/^packages-key=//p' "$GITHUB_OUTPUT")
 [[ -n $PACKAGES_KEY ]]
 bash "$script" install >steps
 [[ $(tail -1 steps) == offline ]]
+status=0
+INSTALL_STATUS=7 bash "$script" install >steps || status=$?
+[[ $status == 7 ]]
 
 # Do not trust an image mismatch, a changed file, extra packages or a miss.
 fallback() {

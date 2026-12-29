@@ -110,8 +110,8 @@ def run(runner, workers, temp, reports):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[2] not in ("2", "3"):
-            raise ValueError("expected 2 or 3 spec workers")
+        if sys.argv[2] not in ("2", "3", "4"):
+            raise ValueError("expected 2, 3 or 4 spec workers")
         with tempfile.TemporaryDirectory() as directory:
             temp = Path(directory).resolve()
             reports = temp / "results"

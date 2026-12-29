@@ -15,8 +15,8 @@ workers=1
 if [[ $OSTYPE == linux* && ( $mode == ci || $mode == local || $mode == batch ) ]]; then
   workers=${GORI_SPEC_WORKERS:-1}
   case $workers in
-    1|2|3) ;;
-    *) echo 'GORI_SPEC_WORKERS must be 1, 2 or 3' >&2; exit 2 ;;
+    1|2|3|4) ;;
+    *) echo 'GORI_SPEC_WORKERS must be 1, 2, 3 or 4' >&2; exit 2 ;;
   esac
 fi
 

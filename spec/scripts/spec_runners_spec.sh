@@ -430,7 +430,8 @@ import xml.etree.ElementTree as ET
 
 report = Path(sys.argv[sys.argv.index("--junit_output") + 1])
 cases = ["spec/limit_gate_spec.cr:5", "spec/a b_spec.cr:3", "spec/a b_spec.cr:3",
-         "spec/a b_spec.cr:6", "spec/01_spec.cr:7", "spec/02_spec.cr:9", "spec/03_spec.cr:11"]
+         "spec/a b_spec.cr:6", "spec/01_spec.cr:7", "spec/02_spec.cr:9", "spec/04_spec.cr:8",
+         "spec/03_spec.cr:11"]
 mode = os.getenv("RESULT")
 if "--dry-run" not in sys.argv:
     selected = [sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "--location"]
@@ -464,8 +465,11 @@ ET.ElementTree(root).write(report)
 sys.exit(int(mode == "fail"))
 RUN
     GORI_SPEC_TIMINGS_DIR=times scripts/run_specs.sh ci spec
-    [[ $(wc -l < times/0.tsv) == 8 && $(sort -u runs | wc -l) == 4 ]]
+    [[ $(wc -l < times/0.tsv) == 9 && $(sort -u runs | wc -l) == 4 ]]
     [[ $(grep -c $'^spec/a b_spec.cr\t3\t' times/0.tsv) == 2 ]]
+    : > runs
+    GORI_SPEC_WORKERS=4 GORI_SPEC_TIMINGS_DIR=four scripts/run_specs.sh ci spec
+    [[ $(wc -l < four/0.tsv) == 9 && $(sort -u runs | wc -l) == 5 ]]
     for result in fail missing duplicate crash; do
       status=0
       GORI_SPEC_TIMINGS_DIR="$result" RESULT="$result" scripts/run_specs.sh ci spec || status=$?
@@ -475,7 +479,7 @@ RUN
         [[ $status == 2 && ! -e "$result/0.tsv" ]]
       fi
     done
-    if GORI_SPEC_WORKERS=4 scripts/run_specs.sh ci spec; then exit 1; fi
+    if GORI_SPEC_WORKERS=5 scripts/run_specs.sh ci spec; then exit 1; fi
     : > builds
     : > runs
     GORI_SPEC_CACHE=1 scripts/run_specs.sh local spec
@@ -1172,6 +1176,21 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   scripts/spec_shard.sh --batches spec > plan
   diff -u <(find spec -name '*_spec.cr' | sort) <(cut -f2 plan | sort)
   awk '{ n[$1]++ } END { if (n[0] != 96 || n[1] != 96 || n[2] != 24 || n[3] != 88) exit 1 }' plan
+)
+
+# Linux schedules a large tight-GC build first. A single slow file costs
+# more than four shorter files that can run together on one runner.
+(
+  mkdir -p costs/{scripts,spec/cli}
+  cp scripts/spec_shard.sh costs/scripts/
+  cd costs
+  touch spec/a-{001..176}_spec.cr spec/cli/{001..176}_spec.cr spec/z-{001..176}_spec.cr
+  printf '%s\t0\t12\t0\n' spec/a-{001..004}_spec.cr > scripts/spec_weights.tsv
+  printf 'spec/z-001_spec.cr\t0\t15\t0\n' >> scripts/spec_weights.tsv
+  diff -u <(printf '%s\n' spec/cli/*) <(scripts/spec_shard.sh 0 3)
+  diff -u <(printf '%s\n' spec/z-*) <(scripts/spec_shard.sh 1 3)
+  diff -u <(printf '%s\n' spec/a-*) <(scripts/spec_shard.sh 2 3)
+  diff -u <(printf '%s\n' spec/a-*) <(scripts/spec_shard.sh --windows 0 3)
 )
 
 # Three dense builds can absorb the controllers. Keep the same batches on

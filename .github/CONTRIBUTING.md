@@ -174,9 +174,14 @@ smoke build's divisors of 8 for inference and 12 for code generation.
 Other Windows runners use 20 and 30 for the 24–28 and 89–128 ranges,
 and 8 and 22 above 128 files.
 
+The Linux compiler job uses APT to resolve and download the native packages
+once. The build and test jobs install the full set with `dpkg` when the
+runner image, package names and checksums match the compiler job. Otherwise
+they use APT. A failed installation fails the job.
+
 All compiler processes exit before the tests start. Batches run sequentially
 on each machine. Full CI uses eight Linux runners. For batches over 20 files,
-each runner executes one compiled binary in up to three processes. A dry
+each runner executes one compiled binary in up to four processes. A dry
 run lists the current examples. The runner keeps whole files together, runs
 files with tight timing checks first on their own and uses the Linux timing
 weights to balance the rest. Each worker gets its own temporary directory.
@@ -184,7 +189,7 @@ The batch fails if any worker reports a different number of examples at
 any file and line, including repeated locations.
 
 Local execution defaults to one process. On Linux with Python 3, use
-`GORI_SPEC_WORKERS=3 just test` or `GORI_SPEC_WORKERS=2 just test-shard 2` to
+`GORI_SPEC_WORKERS=4 just test` or `GORI_SPEC_WORKERS=2 just test-shard 2` to
 opt in. This works on cache hits and misses. Debug and small batches stay
 serial. When GNU time is installed the runner logs the sum of the parallel
 workers' individual peak RSS values, which can occur at different times.
@@ -252,18 +257,25 @@ enough batches for all requested runners. When a single isolated batch has
 room left, it can also take isolated files from the last full regular batch.
 The planner checks both limits and preserves earlier batch boundaries.
 
-The planner assigns whole batches to runners. Its fixed estimate for a
-shared application build is 90 seconds on Linux and 100 on Windows.
-For TUI integration batches above 88 files it uses 135 seconds on Linux
-and 115 on Windows. A reserved controller batch costs 170 seconds
-on Linux and 155 on Windows. Isolated batches skip this charge.
-The planner adds one second per 64 KiB of weighted
-source and the recorded example times. TUI and mixed batches count
-bytes twice. Linux and Windows use separate timings to assign the same batches
-to runners. For Windows the estimate is the greater of the longest file
-time and the total divided by the file worker count. On GitHub-hosted
-Windows runners the planner adds 0.16 seconds per file to the total
-before division to account for work outside the JUnit timer.
+The planner assigns whole batches to runners. It estimates the fixed
+compilation cost in seconds using recent full runs.
+
+| Batch | Linux | Windows |
+| --- | ---: | ---: |
+| Isolated | 0 | 0 |
+| Regular application build | 90 | 100 |
+| Over 128 files with the 16/64 Linux GC budget | 115 | 100 |
+| TUI integration above 88 files with controllers spread across builds | 90 | 115 |
+| TUI integration above 88 files with a separate controller build | 135 | 115 |
+| Reserved controller build | 170 | 155 |
+
+The planner adds one second per 64 KiB of weighted source. TUI and mixed
+batches count bytes twice. Each platform uses its own recorded example
+times to estimate execution. The estimate is the greater of the longest
+file time and the total divided by the CI worker count. Linux uses four
+for planning even if the local run uses fewer workers. On GitHub-hosted
+Windows runners the planner adds 0.16 seconds per file before division
+to account for work outside the JUnit timer.
 The on-disk file list determines which specs run.
 
 Compiling shared code several times can take longer. To diagnose an unexpected
