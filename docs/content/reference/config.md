@@ -585,7 +585,7 @@ Message-body and chrome prefs (command palette → **Settings: Display**). Omitt
 | `preview_body_kib` | integer | `64` | How many body bytes the History list preview reads (display only, not the capture limit) |
 | `resource_meter` | bool | `true` | CPU/memory readout for gori's own process, at the far right of the bottom bar |
 | `terminal_title` | string | `"project"` | Terminal window title: `"project"` → `Gori - <project> - <tab>`, `"tab"` → `Gori - <tab>`, `"off"` → gori never writes the title (leave it to your shell or tmux) |
-| `picker_wallpaper` | string | `"stars"` | Project picker background. Choose the default [twinkling stars](/images/picker-stars.png) (`"stars"`) or [Five Peaks in Gold](/images/picker-gold.png) (`"gold"`). For a [custom drawing](/guide/wallpapers/), use `"custom:terminal-cat"` without the extension. |
+| `picker_wallpaper` | string | `"stars"` | Choose a [built-in picker wallpaper](/guide/wallpapers/#built-in) from `"stars"`, `"gold"`, `"orbit"`, `"hanriver"`, `"neon"`, `"plum"`, `"contours"` or `"aurora"`. For a custom drawing, use `"custom:terminal-cat"` without the extension. |
 
 ### hostname_overrides
 

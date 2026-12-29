@@ -79,6 +79,17 @@ describe Gori::Settings, ".import_diff" do
 end
 
 describe Gori::Settings, "wallpaper profiles" do
+  it "accepts all built-in scenes in display profiles" do
+    previous = Gori::Settings.picker_wallpaper
+    Gori::Settings.picker_wallpaper = "stars"
+    Gori::Settings::PICKER_SCENES.each_key do |name|
+      profile = JSON.parse(%({"display":{"picker_wallpaper":"#{name}"}}))
+      Gori::Settings.import_diff(profile).changes["display"].should contain("display.picker_wallpaper  stars → #{name}")
+    end
+  ensure
+    Gori::Settings.picker_wallpaper = previous if previous
+  end
+
   it "keeps built-in diffs readable and hides custom names in both directions" do
     previous = Gori::Settings.picker_wallpaper
     Gori::Settings.picker_wallpaper = "stars"

@@ -5,6 +5,21 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe WallpaperBrowser do
+  it "draws each built-in scene inside the preview pane" do
+    choices = Gori::Settings::PICKER_WALLPAPERS
+    browser = WallpaperBrowser.new(choices, "gold")
+    Gori::Settings::PICKER_SCENES.each do |name, title|
+      browser.move(1)
+      browser.choice.should eq(name)
+      grid = MemoryBackend.new(80, 24)
+      browser.render(Screen.new(grid), Rect.new(2, 1, 76, 22), true)
+      grid.contains?(title).should be_true
+      grid.row(2).should contain(name)
+      (3...20).any? { |y| !grid.row(y)[30, 46].strip.empty? }.should be_true
+      grid.grid.each(&.[78].should(eq(' ')))
+    end
+  end
+
   it "distinguishes long filenames in both the list and the preview heading" do
     with_wallpapers do |dir|
       stem = "a" * 62
@@ -14,9 +29,10 @@ describe WallpaperBrowser do
         grid = MemoryBackend.new(width, 24)
         browser.render(Screen.new(grid), Rect.new(2, 1, width - 4, 22), true)
         grid.row(2).should contain("02.txt")
-        grid.row(2).should contain("4/4")
-        grid.row(5).should contain("01.txt")
-        grid.row(6).should contain("02.txt")
+        count = CustomWallpaper.choices.size
+        grid.row(2).should contain("#{count}/#{count}")
+        first = (3...21).find! { |y| grid.row(y).includes?("01.txt") }
+        grid.row(first + 1).should contain("02.txt")
         browser.choice.should eq("custom:#{stem}02")
       end
     end

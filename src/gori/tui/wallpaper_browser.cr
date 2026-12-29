@@ -9,7 +9,7 @@ module Gori::Tui
   class WallpaperBrowser
     @scroll = 0
     @selected : Int32
-    @preview : CustomWallpaper | String?
+    @preview : PickerWallpaper | CustomWallpaper | String?
 
     def initialize(@choices : Array(String), current : String)
       # Keep a missing selection visible until the user chooses a replacement.
@@ -23,7 +23,11 @@ module Gori::Tui
     end
 
     private def preview : Nil
-      @preview = Settings.custom_wallpaper_name(current) ? CustomWallpaper.load(current) : nil
+      @preview = if Settings.custom_wallpaper_name(current)
+                   CustomWallpaper.load(current)
+                 elsif Settings::PICKER_SCENES.has_key?(current)
+                   PickerWallpaper.new(name: current)
+                 end
     end
 
     def choice : String?
@@ -102,6 +106,9 @@ module Gori::Tui
       case art = @preview
       when String
         {art, Theme.yellow}
+      when PickerWallpaper
+        art.draw(screen, PickerWallpaper::FADE, preview: canvas)
+        {Settings::PICKER_SCENES[current], Theme.muted}
       when CustomWallpaper
         cropped = draw_lines(screen, canvas, art.lines, art.width)
         rect = art.placement(screen.width, screen.height)

@@ -2353,27 +2353,30 @@ module Gori::Tui
     end
 
     @wallpaper_key : String?
-    @custom_wallpaper : CustomWallpaper | String?
+    @wallpaper : PickerWallpaper | CustomWallpaper | String?
 
     private def refresh_wallpaper : Nil
       value = Settings.picker_wallpaper
       @wallpaper_key = value
-      @custom_wallpaper = Settings.custom_wallpaper_name(value) ? CustomWallpaper.load(value) : nil
+      @wallpaper = if Settings.custom_wallpaper_name(value)
+                     CustomWallpaper.load(value)
+                   elsif value == "gold" || Settings::PICKER_SCENES.has_key?(value)
+                     PickerWallpaper.new(name: value)
+                   end
     end
 
     private def draw_wallpaper(screen : Screen, w : Int32, h : Int32) : Nil
       refresh_wallpaper if @wallpaper_key != Settings.picker_wallpaper
-      case Settings.picker_wallpaper
-      when "gold"
-        (@gold_wallpaper ||= PickerWallpaper.new).draw(screen, @art_frame)
-      else
-        art = @custom_wallpaper
+      case art = @wallpaper
+      when PickerWallpaper
+        return art.draw(screen, @art_frame)
+      when CustomWallpaper
         below = @mode != :new && @mode != :rename
-        if art.is_a?(CustomWallpaper) && (rect = art.placement(w, h, below: below))
+        if rect = art.placement(w, h, below: below)
           return art.draw(screen, rect, @art_frame)
         end
-        draw_starfield(screen, w, h)
       end
+      draw_starfield(screen, w, h)
     end
 
     private def render : Nil
@@ -2660,7 +2663,7 @@ module Gori::Tui
       elsif notice = @update_notice
         centered(screen, h - 3, notice, Theme.yellow, w)
         persist_update_notice
-      elsif (problem = @custom_wallpaper).is_a?(String)
+      elsif (problem = @wallpaper).is_a?(String)
         centered(screen, h - 3, "#{problem} · showing stars", Theme.muted, w, width: w - 2)
       end
     end

@@ -33,7 +33,7 @@ describe CustomWallpaper do
 
   it "lists only portable regular files in order, even when a drawing is invalid" do
     with_wallpapers do |dir|
-      CustomWallpaper.choices.should eq(%w[stars gold])
+      CustomWallpaper.choices.should eq(Gori::Settings::PICKER_WALLPAPERS)
       %w[zed.txt gold.txt Bad.txt x.TXT .hidden.txt invalid.txt a-1_2.txt].each do |file|
         File.write(File.join(dir, file), file == "invalid.txt" ? "\e[2J" : file)
       end
@@ -44,7 +44,7 @@ describe CustomWallpaper do
         Process.run("mkfifo", [File.join(dir, "pipe.txt")]).success?.should be_true
         CustomWallpaper.load("custom:pipe").should be_a(String)
       {% end %}
-      CustomWallpaper.choices.should eq(%w[stars gold custom:a-1_2 custom:gold custom:invalid custom:zed])
+      CustomWallpaper.choices.should eq(Gori::Settings::PICKER_WALLPAPERS + %w[custom:a-1_2 custom:gold custom:invalid custom:zed])
       CustomWallpaper.load("custom:gold").as(CustomWallpaper).lines.should eq(["gold.txt"])
       CustomWallpaper.load("custom:invalid").should eq("Use printable ASCII only")
       CustomWallpaper.load("custom:bad").should be_a(String)

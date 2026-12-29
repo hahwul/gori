@@ -240,7 +240,7 @@ module Gori::Tui
         "what gori writes into the terminal window title — off leaves it to your shell/tmux — ←/→ cycles",
         choices: DISPLAY_TITLE_CHOICES, choice_labels: DISPLAY_TITLE_LABELS),
       Field.new("Picker wallpaper",
-        "Space to preview · ←/→ cycles stars, Five Peaks in Gold and custom ASCII .txt files",
+        "Space to preview · ←/→ cycles built-ins and custom ASCII .txt files",
         choices: Settings::PICKER_WALLPAPERS),
     ]
     # Companion: Miss Ring, the mascot in the body's bottom-right corner.

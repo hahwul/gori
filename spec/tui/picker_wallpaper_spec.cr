@@ -12,6 +12,41 @@ private def wallpaper_frame(art : PickerWallpaper, w = 160, h = 48, frame = Proj
 end
 
 describe Gori::Tui::PickerWallpaper do
+  it "scales every scene around the picker and keeps the footer clear" do
+    Gori::Settings::PICKER_SCENES.each_key do |name|
+      art = PickerWallpaper.new(ascii: false, name: name)
+      [{80, 24}, {120, 36}, {160, 48}, {193, 57}, {69, 18}].each do |w, h|
+        grid = wallpaper_frame(art, w, h)
+        box, _ = ProjectPicker.card_metrics(w, h)
+        (box.bottom + ProjectPicker::DETAIL_ROWS).times do |y|
+          grid.row(y)[box.x, box.w].strip.should be_empty
+        end
+        (h - 3...h).each { |y| grid.row(y).strip.should be_empty }
+        grid.grid.any? { |row| row.first(box.x).any? { |c| c != ' ' } }.should be_true
+        grid.grid.any? { |row| row.last(box.x).any? { |c| c != ' ' } }.should be_true
+      end
+      wallpaper_frame(art, 40, 20).grid.flatten.uniq!.should eq([' '])
+      ascii = wallpaper_frame(PickerWallpaper.new(ascii: true, name: name))
+      ascii.grid.flatten.all? { |c| ' ' <= c <= '~' }.should be_true
+      ascii.grid.flatten.uniq!.size.should be > 2
+    end
+  end
+
+  it "recolours cached scenes on a light theme and fades them in once" do
+    saved = Theme.active_name
+    Theme.apply("goridark")
+    art = PickerWallpaper.new(name: "aurora")
+    dark = wallpaper_frame(art)
+    wallpaper_frame(art, frame: 1).fg_grid.should_not eq(dark.fg_grid)
+    wallpaper_frame(art, frame: 100).fg_grid.should eq(dark.fg_grid)
+    Theme.apply("goriday")
+    light = wallpaper_frame(art)
+    light.grid.should eq(dark.grid)
+    light.fg_grid.should_not eq(dark.fg_grid)
+  ensure
+    Theme.apply(saved) if saved
+  end
+
   it "protects the hero, card, details and footer as the terminal resizes" do
     art = PickerWallpaper.new(ascii: false)
     [{80, 24}, {120, 36}, {160, 48}, {192, 56}, {69, 18}, {101, 31}, {80, 24}].each do |w, h|
