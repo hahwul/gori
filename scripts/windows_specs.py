@@ -12,6 +12,12 @@ import time
 
 
 TIMEOUT = 400
+# The 20 ms check and the drip-feed deadline have failed under load and
+# passed alone. Run these files before starting competing spec processes.
+SERIAL = {
+    "spec/decoder/serialized/dotnet_viewstate_spec.cr",
+    "spec/repeater/dripped_frame_spec.cr",
+}
 EXAMPLE = re.compile(rb"^\s*it(?:\(|\s+[^=\s])")
 
 
@@ -65,13 +71,24 @@ def run(runner, args):
         return b"".join(deque(log, maxlen=60)).decode("utf-8", errors="replace").rstrip()
 
 
+def results(runner, cases, workers):
+    parallel = {}
+    for file, args in cases.items():
+        if Path(file).as_posix() in SERIAL:
+            yield file, run(runner, args)
+        else:
+            parallel[file] = args
+    if parallel:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            jobs = {pool.submit(run, runner, args): file for file, args in parallel.items()}
+            for job in as_completed(jobs):
+                yield jobs[job], job.result()
+
+
 def attempt(runner, cases, workers, log):
     failed = []
-    with ThreadPoolExecutor(max_workers=workers) as pool, open(log, "w", encoding="utf-8") as stream:
-        jobs = {pool.submit(run, runner, args): file for file, args in cases.items()}
-        for job in as_completed(jobs):
-            file = jobs[job]
-            output = job.result()
+    with open(log, "w", encoding="utf-8") as stream:
+        for file, output in results(runner, cases, workers):
             if output is not None:
                 message = f"::group::FAIL {file}\n{output}\n::endgroup::"
                 print(message, flush=True)

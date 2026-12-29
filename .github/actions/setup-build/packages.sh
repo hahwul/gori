@@ -7,15 +7,34 @@ packages=(pkg-config xz-utils libbrotli-dev libzstd-dev libsqlite3-dev llvm-19 l
 # The hosted image already supplies CMake outside the package manager.
 command -v cmake >/dev/null || packages+=(cmake)
 
-package_key() {
-  [[ -n ${ImageVersion:-} && -d $bundle ]] || return 0
+# A new image, package recipe or UTC week forces fresh APT resolution.
+recipe=$(sha256sum "$0" | cut -d' ' -f1)
+prefix="noble-debs-${ImageVersion:-}-$(date -u +%G%V)-$recipe-"
+
+valid_key() {
+  [[ -n ${ImageVersion:-} && $1 == "$prefix"* && ${1#"$prefix"} =~ ^([a-f0-9]{64})-([a-f0-9]{64})$ ]]
+}
+
+main_key() {
+  # Only main can supply the expected checksums. A PR cache with the
+  # same name still has to match those checksums on every consumer.
+  [[ -n ${GH_TOKEN:-} && -n ${GITHUB_REPOSITORY:-} && -n ${ImageVersion:-} ]] || return 1
+  timeout 15s gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" \
+    -f ref=refs/heads/main -f key="$prefix" -f sort=created_at -f direction=desc -F per_page=1 \
+    --jq '.actions_caches[] | select(.ref == "refs/heads/main") | .key'
+}
+
+package_digest() {
+  [[ -d $bundle ]] || return 0
   (
-    cd "$bundle"
+    cd "$bundle" || exit 1
     shopt -s nullglob
     files=(*.deb)
     (( ${#files[@]} )) || exit 0
-    digest=$(sha256sum -- "${files[@]}" | sha256sum | cut -d' ' -f1)
-    printf 'noble-debs-%s-%s\n' "$ImageVersion" "$digest"
+    for file in "${files[@]}"; do
+      [[ -f $file && ! -L $file ]] || exit 0
+    done
+    sha256sum -- "${files[@]}" | sha256sum | cut -d' ' -f1
   )
 }
 
@@ -25,6 +44,13 @@ refresh() {
 
 case ${1:-} in
   prepare)
+    if key=$(main_key) && valid_key "$key"; then
+      echo 'Reusing the verified package manifest from main'
+      echo "versions=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+      echo "packages-key=$key" >> "$GITHUB_OUTPUT"
+      echo 'reused=true' >> "$GITHUB_OUTPUT"
+      exit 0
+    fi
     refresh
     archives="$RUNNER_TEMP/gori-apt"
     mkdir -p "$archives/partial" "$bundle"
@@ -34,14 +60,16 @@ case ${1:-} in
     for file in "$archives"/*.deb; do
       if [[ -f $file ]]; then cp "$file" "$bundle/"; fi
     done
-    key=$(package_key)
-    echo "packages-key=$key" >> "$GITHUB_OUTPUT"
+    versions=$(apt-cache policy llvm-19 libjemalloc2 |
+      awk '$1 == "Candidate:" { print $2 }' | sha256sum | cut -d' ' -f1)
+    echo "versions=$versions" >> "$GITHUB_OUTPUT"
+    digest=$(package_digest)
+    if [[ -n ${ImageVersion:-} && -n $digest ]]; then
+      echo "packages-key=$prefix$versions-$digest" >> "$GITHUB_OUTPUT"
+    fi
     ;;
   install)
-    # The producer authenticated the packages with APT. Check the complete
-    # file list and content against this run's output before using sudo.
-    key=$(package_key)
-    if [[ -n $key && $key == "${PACKAGES_KEY:-}" ]]; then
+    if valid_key "${PACKAGES_KEY:-}" && digest=$(package_digest) && [[ $digest == "${BASH_REMATCH[2]}" ]]; then
       echo "Using verified build packages from the compiler job"
       # APT already resolved the dependencies on this image. Install the
       # complete set together so dpkg can configure it in dependency order.

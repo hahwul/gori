@@ -83,6 +83,9 @@ compile_specs() (
           # On hosted Windows use the smoke compiler's GC settings.
           # The workflow caps the resident working set separately.
           if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+            if [[ -z ${GC_INITIAL_HEAP_SIZE:-} ]]; then
+              export GC_USE_ENTIRE_HEAP=${GC_USE_ENTIRE_HEAP:-1}
+            fi
             driver_flags=(--codegen-gc 12)
           elif (( count > 128 )); then
             driver_flags=(--codegen-gc 22)

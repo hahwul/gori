@@ -148,10 +148,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Refresh apt index
-        # install-crystal apt-installs its build deps without an update, so a stale
-        # runner-image index 404s once the mirror drops a superseded .deb.
-        run: sudo apt-get update
       - uses: crystal-lang/install-crystal@v1
         with:
           # Deliberately NOT the build matrix. `crystal tool format` is the formatter
@@ -186,23 +182,17 @@ jobs:
     #
     # `--no-codegen` checks each harness against the API it measures. Running
     # them would take minutes and require a loopback origin or a seeded database.
+    # The HTTP/3 version guard needs OpenSSL 3.5 even for type checking.
+    # ubuntu-latest supplies it. This job never links native libraries.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Refresh apt index
-        # install-crystal apt-installs its build deps without an update, so a stale
-        # runner-image index 404s once the mirror drops a superseded .deb.
-        run: sudo apt-get update
       - uses: crystal-lang/install-crystal@v1
         with:
           # One version, for the same reason `format` pins one: the harnesses
           # compile against the same `src` that `build-crystal` already builds, so
           # an extra version here would re-test the compiler rather than this repo.
           crystal: ${{ env.CI_CRYSTAL_VERSION }}
-      - name: Install native link dependencies
-        run: |
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake xz-utils libbrotli-dev libzstd-dev libsqlite3-dev
       - name: Install dependencies
         # `--production`: see the note on the same step in `build-crystal`.
         run: shards install --production
@@ -238,10 +228,6 @@ jobs:
           # Compare the checked-out merge with its actual first parent.
           # The event can name an older base outside this shallow checkout.
           fetch-depth: 2
-      - name: Refresh apt index
-        # install-crystal apt-installs its build deps without an update, so a stale
-        # runner-image index 404s once the mirror drops a superseded .deb.
-        run: sudo apt-get update
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: ${{ env.CI_CRYSTAL_VERSION }}
@@ -300,27 +286,30 @@ jobs:
   # Build and test jobs share the same compiler. Prepare it in parallel with
   # the native libraries. No project sources or test binaries enter this cache.
   spec-compiler:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     outputs:
       key: ${{ steps.toolchain.outputs.key }}
-      packages-key: ${{ steps.toolchain.outputs.packages-key }}
+      packages-key: ${{ steps.packages.outputs.packages-key }}
     steps:
       - uses: actions/checkout@v6
+      - id: packages
+        name: Resolve native build packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/actions/setup-build/packages.sh prepare
       - id: toolchain
-        # Resolve and download once. The app and test runners use the
-        # same Ubuntu image and verify these packages before installation.
-        shell: bash
-        run: |
-          bash .github/actions/setup-build/packages.sh prepare
-          versions=$(LC_ALL=C apt-cache policy llvm-19 libjemalloc2 |
-            awk '$1 == "Candidate:" { print $2 }' | sha256sum | cut -d' ' -f1)
-          echo "key=spec-compiler-noble-$CI_CRYSTAL_VERSION-$versions-${{ hashFiles('scripts/spec_compiler/**', '!scripts/spec_compiler/windows.*') }}" >> "$GITHUB_OUTPUT"
+        env:
+          VERSIONS: ${{ steps.packages.outputs.versions }}
+        run: echo "key=spec-compiler-noble-$CI_CRYSTAL_VERSION-$VERSIONS-${{ hashFiles('scripts/spec_compiler/**', '!scripts/spec_compiler/windows.*') }}" >> "$GITHUB_OUTPUT"
       - name: Share build packages
-        if: steps.toolchain.outputs.packages-key != ''
+        if: steps.packages.outputs.packages-key != '' && steps.packages.outputs.reused != 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/gori-debs
-          key: ${{ steps.toolchain.outputs.packages-key }}
+          key: ${{ steps.packages.outputs.packages-key }}
           lookup-only: true
       - uses: actions/cache@v4
         id: compiler
@@ -330,9 +319,9 @@ jobs:
           lookup-only: true
       - name: Install compiler dependencies
         if: steps.compiler.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get -y --no-install-recommends -o Dir::Cache::archives="$RUNNER_TEMP/gori-apt" \
-            install llvm-19 libjemalloc2
+        uses: ./.github/actions/setup-build/native
+        with:
+          packages-key: ${{ steps.packages.outputs.packages-key }}
       - uses: crystal-lang/install-crystal@v1
         if: steps.compiler.outputs.cache-hit != 'true'
         with:

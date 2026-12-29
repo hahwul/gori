@@ -333,6 +333,28 @@ weights.write_text("same\t0\t10\n")
 assert win.schedule(files) == (["same", "new", "slow here", "slow elsewhere"], 5)
 weights.unlink()
 
+# Both tight deadlines run before the ordinary queue, including when the
+# file order is interleaved. Preserve failures from either phase for retry.
+first = "./spec/decoder/serialized/dotnet_viewstate_spec.cr"
+second = "spec/repeater/dripped_frame_spec.cr"
+cases = {f: [f] for f in ("long", first, "other", second)}
+calls = []
+def record(runner, args):
+    file, = args
+    if file not in (first, second):
+        assert calls[:2] == [first, second]
+    calls.append(file)
+    return "missed" if file in (first, "long") else None
+
+from unittest.mock import patch
+with patch.object(win, "run", record):
+    failures = win.attempt("fixture", cases, 4, "serial-results")
+    assert failures == [first, "long"]
+    assert sorted(calls) == sorted(cases)
+    calls.clear()
+    assert list(win.results("fixture", {second: [second]}, 1)) == [(second, None)]
+    assert calls == [second]
+
 win.TIMEOUT = 0.1
 assert "TIMEOUT" in win.run("sleeper", [])
 PY
@@ -1271,12 +1293,16 @@ diff -u separate <(scripts/spec_shard.sh --batches spec)
   done
   diff -u <(find spec -name '*_spec.cr' | sort) <(cat worker-* | sort)
 
-  # With controllers spread out, a regular build costs more on Linux
-  # even when a TUI file takes five seconds. Windows keeps its UI premium.
+  # Dense UI builds outrank the regular build. With four runners,
+  # both platforms give the isolated tail to the regular build.
   touch spec/app_spec.cr
   printf 'spec/tui/app-000_spec.cr\t0\t5\t5\n' >> scripts/spec_weights.tsv
-  diff -u <(echo spec/app_spec.cr) <(scripts/spec_shard.sh 0 5)
-  diff -u <(echo spec/app_spec.cr) <(scripts/spec_shard.sh --windows 3 5)
+  for mode in linux windows; do
+    flags=()
+    if [[ $mode == windows ]]; then flags=(--windows); fi
+    diff -u <(echo spec/app_spec.cr) <(scripts/spec_shard.sh "${flags[@]}" 3 5)
+    diff -u <(printf '%s\n' spec/app_spec.cr spec/tui/light-*) <(scripts/spec_shard.sh "${flags[@]}" 3 4)
+  done
   mv spec/app_spec.cr spare
 
   # Three builds no longer fit the byte cap. Each pair of large files
