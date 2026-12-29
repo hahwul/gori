@@ -236,28 +236,19 @@ jobs:
       - name: No changed file may gain ameba findings
         run: scripts/ameba_gate.sh 'HEAD^1'
   test-scope:
-    # Pull requests use the existing source-to-spec mirror for a fast feedback path.
-    # Changes to the selector, shard machinery, dependency set or a shared source file
-    # promote themselves to the full suite. Pushes, merge groups and manual runs always
-    # select the full suite below.
+    # Only PRs can select a subset. Pushes, merge groups and manual
+    # runs can start the full suite as soon as both caches are ready.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
     steps:
       - uses: actions/checkout@v6
-        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
       - id: scope
         name: Select test scope
-        env:
-          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "mode=full" >> "$GITHUB_OUTPUT"
-            echo "CI test scope: full ($EVENT_NAME)"
-            exit 0
-          fi
           mode=$(scripts/ci_test_scope.sh 'HEAD^1')
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "CI test scope: $mode"
@@ -355,7 +346,13 @@ jobs:
 
   tests:
     needs: [test-scope, spec-compiler, spec-libraries]
-    if: ${{ needs.test-scope.outputs.mode == 'full' }}
+    # A skipped scope is expected outside PRs. Both prerequisites must
+    # still succeed, including on a run that does not need the selector.
+    if: >-
+      ${{ !cancelled() && needs.spec-compiler.result == 'success' &&
+          needs.spec-libraries.result == 'success' &&
+          (github.event_name != 'pull_request' ||
+           (needs.test-scope.result == 'success' && needs.test-scope.outputs.mode == 'full')) }}
     # Keep batches sequential. Only run files concurrently once the
     # single compiler on this runner has exited.
     strategy:
