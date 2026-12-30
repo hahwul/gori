@@ -85,14 +85,20 @@ module Gori
           members = json.try(&.as_h?) || return false
           said, besides = members.partition { |name, value| failure?(name.downcase, value) || refusal_code?(name.downcase, value) }
           return false if said.empty? || said.any? { |_, value| records?(value) }
-          plain = said.any? { |name, _| WORKED.includes?(name.downcase) }
+          plain = said.any? { |name, _| name.downcase.in?("success", "ok") }
           besides.all? { |name, value| envelope?(name, value) || (plain && KINDS.includes?(name.downcase)) }
         end
 
         # A list of what went wrong elsewhere, which an administrator reads: `{"errors":[{"id":1,"stack":"…"}]}`.
+        # Each has its own time there, and what is wrong with this request has none.
         private def records?(value : JSON::Any) : Bool
           list = value.as_a? || return false
-          list.any? { |item| item.as_h?.try(&.any? { |name, held| !(envelope?(name, held) || DETAILS.includes?(name.downcase.delete("-_"))) }) || false }
+          list.any? do |item|
+            item.as_h?.try(&.any? do |name, held|
+              key = name.downcase.delete("-_")
+              WHEN.includes?(key) || !(envelope?(name, held) || DETAILS.includes?(key))
+            end) || false
+          end
         end
 
         # RFC 9457 has a `type` that is a URL.
@@ -119,7 +125,9 @@ module Gori
                        "detail", "details", "description", "reason", "title", "instance", "hint", "help", "info",
                        "path", "url", "uri", "method", "timestamp", "time", "date", "datetime", "ts", "servertime",
                        "trace", "traceid", "requestid", "reqid", "correlationid", "documentationurl", "docs", "moreinfo", "version", "apiversion"}
-        # Besides `{"success":false}`, what kind of failure it is. Without that, an invoice or a log line has one.
+        WHEN = Set{"timestamp", "time", "date", "datetime", "ts"}
+        # Besides `{"success":false}`, what kind of failure it is. Without that, an invoice, a licence
+        # (`{"valid":false}`) or a log line has one.
         KINDS = Set{"type", "level", "severity", "category", "kind"}
         # And what one error of a list says besides (JSON:API, GraphQL, Spring, validators).
         DETAILS = Set{"type", "level", "severity", "category", "kind", "context", "expected", "received", "keys", "objectname",

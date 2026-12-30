@@ -89,12 +89,14 @@ module Gori
         # reflected pair moves the body by a single token in BOTH legs, which the
         # TRUE-leg-matches-baseline guard rejects before the legs are ever compared to each other.
         # `echo` matches the decoded payload with any of the digits, as a page may print it. `broken`
-        # is the false leg of a true one that compares nothing, and `line` puts a line with a comment in front
-        # once: what replaces `/*…*/` with a space and trims it reads the number in the other as well. Not
-        # behind the value, where a server that trims it would leave the rest of the query in the comment.
+        # is the false leg of a true one that compares nothing, and `line` puts the comment of that one behind
+        # `--` once: what replaces `/*…*/` with a space and trims it reads the number in the other as well. The
+        # empty comment on the next line keeps the line end from a server that trims the value, which would
+        # leave the rest of the query behind the `--`. Not in front of the number, which `FROM stats_2024` and
+        # a check of how the value begins (`parseInt(v) < 100`) want first.
         record Breakout, label : String, prefix : String, suffix : String, echo : Regex, broken : String = "", line : Bool = false do
           def truthy(round : Int32) : InsertionPoints::Change
-            return InsertionPoints::Change.new(prefix: "--%20#{2 * round + 1}%0A") if line && round.odd?
+            return InsertionPoints::Change.new(suffix: "--%20#{2 * round + 1}%0A%2F%2A%2A%2F") if line && round.odd?
             change(2 * round + 1, 2 * round + (broken.empty? ? 1 : 2))
           end
 
@@ -127,6 +129,8 @@ module Gori
         private CLOSE  = "(?:\\)|%29|&#0?41;|&#x29;)"
         private SLASH  = %q((?:\\?/|%2F|&#0?47;|&#x2F;))
         private STAR   = %q((?:\*|%2A|&#0?42;|&#x2A;))
+        private LINE   = %q((?:\r\n|\s|(?:\\r)?\\n|\\u000a|\\x0a|(?:%0D)?%0A|&#(?:10|x0?A);|<br ?/?>\s?))
+        private EMPTY  = "(?:#{SLASH}#{STAR}#{STAR}#{SLASH})"
 
         # Single-quote STRING context: `' AND '1'='1` / `' AND '1'='2`. Asked of every parameter,
         # because quoted-string parameters (search, name/username lookups, filters) are the blind-
@@ -184,7 +188,7 @@ module Gori
           Utf8.tolerant(/(?:,|%2C|&#0?44;)#{OPEN}CASE#{GAP}WHEN#{GAP}[135]#{EQUAL}[1-6]#{GAP}THEN#{GAP}1#{GAP}ELSE#{GAP}#{OPEN}SELECT#{GAP}1#{GAP}UNION#{GAP}SELECT#{GAP}2#{CLOSE}#{GAP}END#{CLOSE}/i))
 
         # Either leg, and what a minifier leaves of the false one.
-        COMMENT_ECHO = Utf8.tolerant(/--#{GAP}[135](?:\s|\\n|\\u000a|%0A|&#(?:10|xA);)|0#{SLASH}#{STAR}[135]#{STAR}#{SLASH}|#{SLASH}#{STAR}[135](?:#{SLASH}[246]#{STAR}#{STAR}#{SLASH}|#{STAR}#{SLASH}#{STAR}#{SLASH}[246])|#{STAR}#{SLASH}[246]/i)
+        COMMENT_ECHO = Utf8.tolerant(/--#{GAP}[135](?:#{LINE}#{EMPTY}?|#{EMPTY})|0#{SLASH}#{STAR}[135]#{STAR}#{SLASH}|#{SLASH}#{STAR}[135](?:#{SLASH}[246]#{STAR}#{STAR}#{SLASH}|#{STAR}#{SLASH}#{STAR}#{SLASH}[246])|#{STAR}#{SLASH}[246]/i)
 
         # Any place outside quotes that no predicate fits (`LIMIT 5`, `ORDER BY name DESC`, a list of
         # columns): `/*1/2**/` is nothing to a SQL parser, and `/*1*/*/2` parses nowhere. Both begin

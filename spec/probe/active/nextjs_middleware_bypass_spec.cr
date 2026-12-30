@@ -62,11 +62,13 @@ describe R do
 
     # A counter for each path, which is 0 for one that nobody asked for.
     it "a page that a number tells from the one for unknown paths" do
-      o = ProbeSimOrigin.new(->(req : String) {
-        skipped = (subrequest(req) || "").split(':').count("middleware") >= 5
-        skipped ? {"200 OK", "", %({"views":#{known_path?(req) ? 912 : 0}})} : {"307 Temporary Redirect", TO_LOGIN, ""}
-      })
-      run(o).size.should eq(1)
+      ["", "\uFEFF", ")]}',\n"].each do |prefix|
+        o = ProbeSimOrigin.new(->(req : String) {
+          skipped = (subrequest(req) || "").split(':').count("middleware") >= 5
+          skipped ? {"200 OK", "", %(#{prefix}{"views":#{known_path?(req) ? 912 : 0}})} : {"307 Temporary Redirect", TO_LOGIN, ""}
+        })
+        run(o).size.should eq(1), prefix.inspect
+      end
     end
 
     it "a sign-in redirect the probe header skips while a random value does not" do

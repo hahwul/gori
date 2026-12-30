@@ -83,7 +83,7 @@ module Gori
         # requests, behind the rounds of each context.
         EARLY = 0
         # Another record to a query, and another route in a path, where a service may read the number alone.
-        EARLY_TEXT = "%2F%21%s"
+        EARLY_TEXT = "%2F%s"
         CAPTURED   = 1 + CONTEXTS.size * 2 * ROUNDS
         LEGS       = CAPTURED + CONTROLS
         # The quotes and the early text, the first delimiters, the rounds of one of them, and the captured
@@ -174,10 +174,18 @@ module Gori
           1 + 2 * ROUNDS * context + 2 * round + (inert == round.even? ? 1 : 0)
         end
 
-        # Whether the inert text of a target went first, and was answered.
-        private def early?(plan : Plan, results : Array(Repeater::Result), target : Int32) : Bool
-          result = results[at(plan, target, EARLY)]? || return false
+        # Whether the application answered leg `leg`.
+        private def answered?(plan : Plan, results : Array(Repeater::Result), target : Int32, leg : Int32) : Bool
+          result = results[at(plan, target, leg)]? || return false
           Evidence.complete?(result) && !PairedRule::TRANSIENT_STATUSES.includes?(probe_status(result))
+        end
+
+        # Whether the text that went first says that nothing is to be found here: the page is the same, or
+        # neither that text nor the first delimiter got an answer, as behind a limiter.
+        private def hopeless?(plan : Plan, results : Array(Repeater::Result), target : Int32, leg : Int32) : Bool
+          return !moved?(plan, results, target, EARLY) if answered?(plan, results, target, EARLY)
+          first = leg(0, 0)
+          leg > first && !Evidence.unsent?(results[at(plan, target, EARLY)]) && !answered?(plan, results, target, first)
         end
 
         # How many parameters have their quotes asked. The path has none.
@@ -196,7 +204,7 @@ module Gori
           target, leg = (at - quotes(plan)).divmod(LEGS)
           # The quotes are at the place of their parameter behind the captured page.
           return !same?(results, 1 + target) if leg == EARLY
-          return true if early?(plan, results, target) && !moved?(plan, results, target, EARLY)
+          return true if hopeless?(plan, results, target, leg)
           found = context(plan, results, target)
           return found.nil? || !holds?(plan, results, target, found, ROUNDS) if leg >= CAPTURED
           settled?(plan, results, target, leg, found)
@@ -332,8 +340,8 @@ module Gori
 
         # What was appended, as a page prints it: one character, encoded in any way or replaced, the
         # canary, and the digit behind another such character. A search page names the term it found
-        # nothing for, and else both values would be told apart by that alone.
-        private ECHO   = Utf8.tolerant(/(?:#{CHARACTER}|x)?gq[0-9a-f]{8}(?:(?:#{CHARACTER})[123](?![0-9]))?/i)
+        # nothing for, and else both values would be told apart by that alone. PHP writes `\/` in JSON.
+        private ECHO   = Utf8.tolerant(/(?:\\?(?:#{CHARACTER})|x)?gq[0-9a-f]{8}(?:(?:#{CHARACTER})[123](?![0-9]))?/i)
         private CANARY = Utf8.tolerant(/gq[0-9a-f]{8}/i)
 
         CHARACTER = "%(?:25)*+[0-9A-F]{2}|&(?:amp;)?#?[0-9A-Za-z]{1,8};|\\\\u[0-9A-F]{4}|\\\\x[0-9A-F]{2}|[^0-9A-Za-z\\s]"

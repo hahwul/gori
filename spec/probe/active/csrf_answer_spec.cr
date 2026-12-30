@@ -20,7 +20,9 @@ describe Gori::Probe::Active::CsrfAnswer do
   it "takes what has a member of such a name besides others for served" do
     [%({"requests":912,"errors":3}), %({"id":7,"status":"failed","total":12}), %({"name":"cert","valid":false}),
      %({"page":"/x","status":404,"hits":3}), %({"users":["alice"]}), "<h1>errors: 3</h1>",
-     %({"errors":[{"host":"db-1","seen":12},{"host":"db-2","seen":3}]}), %({"type":"invoice","status":"failed"})].each do |body|
+     %({"errors":[{"host":"db-1","seen":12},{"host":"db-2","seen":3}]}), %({"type":"invoice","status":"failed"}),
+     %({"errors":[{"id":1,"level":"error","message":"DB timeout","timestamp":"2026-12-30T10:00:00Z"}]}),
+     %({"valid":false,"type":"enterprise","message":"expired 2026-01-01"})].each do |body|
       failed?(body).should be_false, body
     end
   end

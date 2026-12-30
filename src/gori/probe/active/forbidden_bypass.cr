@@ -197,15 +197,37 @@ module Gori
           page_without(unknown, paths).same?(page_without(probe, paths)) && place(unknown, paths) == place(probe, paths)
         end
 
-        # Where a redirect leads, without the path that was asked for. Of its query only what is a word
-        # (`?page=login`), since it holds that path in any spelling (`ReturnUrl=%2fadmin`, Base64) and a `state`.
+        # Where a redirect leads, with a mark for the path that was asked for: `/admin/` for `/admin` is another
+        # place than `/`, and the same as `/other/` for `/other`. Of the query only what names a page counts
+        # (`?page=login`): the rest holds that path in any spelling (`ReturnUrl=%2fadmin`, Base64, its last
+        # word) or is another one each time (`state=`).
         private def place(result : Repeater::Result, paths : Enumerable(String)) : String?
           location = Proxy::Codec::Http1.parse_response_head(result.head).headers.get?("Location").try(&.scrub) || return nil
-          named = paths.flat_map { |path| [path, path.lchop('/')] }.flat_map { |path| [path, URI.encode_www_form(path)] }
-          named.uniq!.sort_by! { |path| -path.bytesize }.each do |path|
-            location = location.gsub(/#{Regex.escape(path)}/i, "") if path.size > 2
+          target, _, route = location.partition('#')
+          target, _, query = target.partition('?')
+          route = route.starts_with?(/[\/!]/) ? route.partition('?')[0] : ""
+          place = "#{target}?#{query.split('&').select { |pair| NAMES_PAGE.matches?(pair) }.join('&')}##{route}"
+          named = paths.flat_map { |path| [path, URI.decode(path)] }.flat_map do |path|
+            last = path.rstrip('/').rpartition('/')[2]
+            [path, path.lchop('/'), last, URI.encode_path_segment(last)]
           end
-          location.gsub(/(?<==)(?![a-z_\-]{0,15}(?:[&#]|\z))[^&#]*+/, "*").gsub(/[\w\-]{16,}+/, "*").sub(/#(?![\/!]).*/m, "")
+          named.map!(&.scrub).uniq!.reject!(&.empty?).sort_by! { |path| -path.bytesize }.each { |path| place = marked(place, path) }
+          place.gsub(/[\w\-]{8,}+/) { |run| made_up?(run) ? "*" : run }
+        end
+
+        NAMES_PAGE = /\A(?:page|view|route|action|act|do|module|mod|controller|option|task|op|cmd|p|q|r)=[a-z][a-z_\-.\/]{0,63}\z/i
+
+        # As whole words, in any case, behind an encoded slash too. A pattern has a longest length.
+        private def marked(place : String, path : String) : String
+          return place.gsub(path, MARK) if path.bytesize > 1024
+          place.gsub(/(?:(?<![\w\-])|(?<=%2F))#{Regex.escape(path)}(?![\w\-])/i, MARK)
+        end
+
+        MARK = "\u0001"
+
+        # An id rather than a word of the path.
+        private def made_up?(run : String) : Bool
+          run.matches?(/\d/) || (run.size >= 16 && run.matches?(/[A-Z]/))
         end
 
         # Single-response fallback (module facade / a one-shot caller): the control leg is what

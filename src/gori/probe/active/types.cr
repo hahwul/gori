@@ -464,7 +464,7 @@ module Gori
         protected def reworded?(other : Repeater::Result, result : Repeater::Result, again : Repeater::Result,
                                 paths : Enumerable(String)) : Bool?
           answers = {other, result, again}
-          return nil unless answers.all? { |answer| decoded_text(answer).lstrip.starts_with?(/[{\[]/) }
+          return nil unless answers.all? { |answer| json?(answer) }
           paths = spelled(paths)
           other, result, again = answers.map do |answer|
             text = paths.reduce(decoded_text(answer)) { |rest, path| Differential.without_path(rest, path) }
@@ -472,6 +472,12 @@ module Gori
           end
           return nil unless result.same_words?(again, CsrfAnswer::LONG)
           other.same_words?(result, CsrfAnswer::LONG).try { |same| !same }
+        end
+
+        # With a byte order mark, or the prefix that keeps another origin from running it, as well.
+        private def json?(answer : Repeater::Result) : Bool
+          text = decoded_text(answer).lchop('\uFEFF').sub(Passive::JsonObjects.guard, "").lstrip
+          text.starts_with?('{') || text.starts_with?('[')
         end
 
         # `result`'s page, of what the block makes of its decoded body. A rule reads one answer again at

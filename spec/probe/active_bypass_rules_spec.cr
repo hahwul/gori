@@ -1392,6 +1392,32 @@ describe "Gori::Probe::Active (bypass rules, answers that serve nothing)" do
     end
   end
 
+  # What a redirect says about the path that was asked for is no other place, in any spelling.
+  it "forbidden_bypass: tells a redirect of one path from one that every path gets" do
+    with_store do |store|
+      hits = ->(target : String, location : String -> String) {
+        flow = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: target, status: 403, body: "denied")
+        origin = ProbeSimOrigin.new(->(req : String) {
+          to = location.call(req.split(' ', 3)[1])
+          req.includes?("X-Forwarded-For: 127.0.0.1") ? {"302 Found", "Location: #{to}\r\n", ""} : {"403 Forbidden", "", "denied"}
+        })
+        probe_run_only("forbidden_bypass", flow, origin).size
+      }
+      {->(path : String) { "/login?next=#{path.rpartition('/')[2]}" }, ->(path : String) { "/login?next=#{path.lchop('/').gsub('/', '-')}" },
+       ->(_path : String) { "/login?state=#{Array.new(10) { ('a'..'z').sample }.join}" }, ->(_path : String) { "/blocked?#{Random::Secure.hex(5)}" },
+       ->(path : String) { "https://www.acme.test#{path.downcase}/" }, ->(path : String) { "/#/login?r=#{path}" },
+       ->(path : String) { "/login/#{URI.encode_path_segment(path)}" }, ->(_path : String) { "/blocked/#{Random::Secure.hex(5)}0" },
+      }.each_with_index do |location, i|
+        ["/app/Admin", "/a", "/caf\xE9", "/#{"x" * 40_000}"].each { |target| hits.call(target, location).should eq(0), "#{i} #{target[0, 20].scrub}" }
+      end
+      # The application's own page behind the gate, where every other path leads to the root or to a sign-in.
+      ["/admin", "/caf\xE9", "/#{"x" * 40_000}"].each do |target|
+        hits.call(target, ->(path : String) { path.includes?("gori-nx") ? "/" : "#{path}/" }).should eq(1), target[0, 20].scrub
+      end
+      hits.call("/console", ->(path : String) { path.includes?("gori-nx") ? "/authentication-required" : "/administration-overview" }).should eq(1)
+    end
+  end
+
   it "path_normalization_bypass: a capture that was sent to sign in is not the one of a user" do
     with_store do |store|
       key = ->(status : Int32) {

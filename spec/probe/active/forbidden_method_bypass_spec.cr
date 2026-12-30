@@ -281,6 +281,15 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
         })
         run.call(both).should eq(hits)
       end
+      # A form that a captcha and a banner make another one each time is still that form.
+      sent = 0
+      varied = ProbeSimOrigin.new(->(req : String) {
+        words = %w[amber birch cedar delta ember fjord grove heron iris jade][(sent += 1) % 10]
+        next_page = sign_in.sub("<button>", %(<img src="/captcha/#{words}.png"><p>#{words} is on sale</p><button>))
+        known = req.starts_with?("POST /admin/users/3 ")
+        known ? {"200 OK", "Content-Type: text/html\r\n", next_page} : req.includes?("gori-nx") ? {"404 Not Found", "", "none"} : {"403 Forbidden", "", "denied"}
+      })
+      run.call(varied).should eq(0)
     end
   end
 end

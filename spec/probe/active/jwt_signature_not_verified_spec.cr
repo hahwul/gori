@@ -479,6 +479,7 @@ describe A::JwtSignatureNotVerified do
   it "finds the token in a token header and behind a stored `Bearer ` prefix" do
     with_store do |store|
       { {"X-Access-Token: #{PROBE_JWT}", "header x-access-token"}, {"X-Auth-Token: Bearer #{PROBE_JWT}", "header x-auth-token"},
+       {"Access-Token: #{PROBE_JWT}", "header access-token"},
        {"Cookie: a=1; tok=\"Bearer #{PROBE_JWT}\"", "cookie tok"}, {"Cookie: tok=Bearer%20#{PROBE_JWT}", "cookie tok"} }.each do |(line, where)|
         flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account", req_headers: "#{line}\r\n")
         origin = ProbeSimOrigin.new(->(req : String) {

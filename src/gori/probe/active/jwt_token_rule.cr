@@ -66,7 +66,7 @@ module Gori
         # A header that is there to carry a token, sent once.
         private def header_slot(req : Proxy::Codec::RawRequest) : Slot?
           req.headers.each do |header|
-            name = Passive::JwtWeaknesses.token_header(header.name) || next
+            name = Passive::JwtWeaknesses.carrier(header.name) || next
             next unless req.headers.get_all(name).size == 1 && header.value.valid_encoding?
             token = header.value.strip.sub(/\ABearer\s+/i, "")
             return Slot.new(token, name) if JWS.matches?(token)
