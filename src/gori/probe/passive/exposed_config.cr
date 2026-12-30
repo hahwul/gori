@@ -63,7 +63,7 @@ module Gori
             # prefix is the anchor — a bare `user:password` line would match nothing here. Every line
             # up to it is a record too (`daemon:*:18375:…` in a shadow file, `{SHA}…:Bob Smith`) or a
             # comment, so a README or a compose file that quotes one is out.
-            {/\A\x{FEFF}?(?:(?:(?:#|(?![\s\-|:])[^\n:]*+:(?!\s))[^\n]*+|[ \t\r]*+)\n){0,400}?[\w.\-@][\w.\-@ ]{0,63}:\$(?:apr1|2[aby]|5|6)\$[^\s:]{8,}/,
+            {/\A\x{FEFF}?(?:(?:(?:#|(?![\s\-|:])[^\n:]*+:(?!\s))[^\n]*+|[ \t\r]*+)\n){0,400}?[\w.\-@][\w.\-@ ]{0,63}:(?:\$(?:apr1|2[aby]|[1567]|g?y)\$[^\s:]{8,}|\{S?SHA\}[A-Za-z0-9+\/]{27,}={0,2}[ \t]*\r?$)/m,
              ".htpasswd credentials", Store::Severity::High},
             # wp-config.php served as source instead of executed: the DB password define().
             # `wp-config-sample.php` ships with `password_here`.
@@ -138,7 +138,7 @@ module Gori
         # empty `APP_KEY=` matched on the next line. Empty, `null`, an empty quoted string and a
         # trailing comment are what a stock `.env.example` ships (Laravel's has all but the last).
         # `^` under `/m` for the reason `.htpasswd` has it (27.1µs to 4.3µs over 18 KB).
-        class_getter dotenv : Regex { Utf8.tolerant(/^(?:export[ \t]+)?(?:DB_PASSWORD|DB_USERNAME|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD|POSTGRES_PASSWORD|MYSQL_PASSWORD|MYSQL_ROOT_PASSWORD|MONGO_URI|MONGODB_URI|NEXTAUTH_SECRET|AUTH_SECRET|SESSION_SECRET|DJANGO_SECRET_KEY|EMAIL_HOST_PASSWORD|SMTP_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY)[ \t]*=[ \t]*(?!(?:null|""|'')[ \t]*(?:[\r\n#]|\z))(?!["']?(?:#{SLOT}))[^\s#]/m) }
+        class_getter dotenv : Regex { Utf8.tolerant(/^(?:export[ \t]+)?(?:DB_PASSWORD|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD|POSTGRES_PASSWORD|MYSQL_PASSWORD|MYSQL_ROOT_PASSWORD|MONGO_URI|MONGODB_URI|NEXTAUTH_SECRET|AUTH_SECRET|SESSION_SECRET|DJANGO_SECRET_KEY|EMAIL_HOST_PASSWORD|SMTP_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY)[ \t]*=[ \t]*(?!(?:null|""|'')[ \t]*(?:[\r\n#]|\z))(?!["']?(?:#{SLOT}))[^\s#]/m) }
 
         # A value that is a slot for one: a shell or template expression, or a placeholder.
         # `my-secret-pw` and `<b0gus` are passwords people do set.
@@ -251,15 +251,19 @@ module Gori
 
         # `.env` is checked only for a NON-document response. An HTML page that lists
         # `DB_PASSWORD=…` is documentation (a README render, a deployment guide, a paste site);
-        # the file served raw is text/plain, octet-stream, or type-less. Excluding HTML here is
-        # what makes the loose `KEY=value` shape safe to match at all.
+        # the file served raw is text/plain, octet-stream, or type-less. One that a script includes and
+        # sends as a page (`download.php?file=../.env`) has no tag in front, which `check` asks first, and
+        # must be nothing but assignments.
         private def check_dotenv(ctx : Context, acc : Array(Detection), text : String) : Nil
-          return if ctx.html? || ctx.js?
-          return unless ExposedConfig.dotenv_open.matches?(text)
-          return unless ExposedConfig.dotenv.matches?(text) || ExposedConfig.dotenv_shape?(text)
+          return if ctx.js? || !ExposedConfig.dotenv_open.matches?(text)
+          return if ctx.html? && !ExposedConfig.dotenv_lines?(text)
+          # The example that a repository ships has `secret` and `root` for values.
+          known = !ExposedConfig.example_path.matches?(Utf8.subject(ctx.req.target)) && ExposedConfig.dotenv.matches?(text)
+          return unless known || ExposedConfig.dotenv_shape?(text)
           acc << det(ctx, ".env file", Store::Severity::High)
         end
 
+        class_getter example_path : Regex { /[.\-_](?:example|sample|dist|template|tpl|default)(?:\.\w{1,4})?(?:\?|\z)/i }
         class_getter raw_php : Regex { Utf8.tolerant(/<\?php\b/) }
         # In a JSON file API too, whose writer may escape the bracket (Go's and .NET's do), and in short.
         class_getter php_open : Regex { Utf8.tolerant(/(?:<|\\u003[Cc])\?(?:php\b|\s|\\[nr])/) }

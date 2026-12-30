@@ -180,6 +180,29 @@ describe Gori::Probe::Passive::PasswordHashExposed do
     end
   end
 
+  it "reads the row any page hands its scripts, and not the text a tutorial prints" do
+    with_store do |store|
+      found = ->(body : String) { pw_json(store, body, ct: "text/html").select(&.code.==("password_hash_exposed")).map(&.evidence) }
+      row = %({"user":{"id":1,"password":"#{PWHASH_BCRYPT}"}})
+      found.call(%(<div id="app" data-page="#{row.gsub("\"", "&quot;")}"></div>)).should eq([%(bcrypt in "password")])
+      found.call("<script>window.__STATE__ = #{row}</script>").should eq([%(bcrypt in "password")])
+      {"<pre>#{row.gsub("\"", "&quot;")}</pre>", "<pre>#{row}</pre><script>a()</script>", "<script>const example = '#{PWHASH_BCRYPT}'</script>",
+       "<script>var a = #{row.sub("password", "example")}</script>"}.each { |body| found.call(body).should be_empty, body }
+    end
+  end
+
+  it "reads a digest that stands with its salt" do
+    with_store do |store|
+      found = ->(body : String) { pw_json(store, body).select(&.code.==("password_hash_exposed")).map(&.evidence) }
+      long, salt = "a96e78c3403049d3" * 8, "0132f96aa87e5a4bb15d4dcc513d4654"
+      found.call(%({"id":1,"username":"kim","password":"#{long}.#{salt}"})).should eq([%(digest with its salt in "password")])
+      found.call(%({"email":"kim@acme.test","salt":"#{salt}","hash":"#{long * 8}"})).should eq([%(digest with its salt in "hash")])
+      found.call(%({"file":"a.zip","salt":"#{salt}","hash":"#{long}"})).should be_empty
+      found.call(%({"id":1,"user_pw":"#{salt}"})).should eq([%(MD5-length digest in "user_pw")])
+      found.call(%({"id":1,"etag":"#{long}.#{salt}"})).should be_empty
+    end
+  end
+
   it "reads a digest under each spelling of a password's key" do
     with_store do |store|
       %w[password PASSWORD user_passwd pwd Pwd user_pass password_md5].each do |key|

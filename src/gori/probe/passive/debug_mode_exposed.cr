@@ -120,8 +120,9 @@ module Gori
             {[] of Regex,
              /<script\b[^<>]{0,200}\bsrc=["']?[^"'<>\s]{0,200}\/@vite\/client\b/,
              "Vite development server", Store::Severity::Medium},
-            {[] of Regex,
-             /"buildId":"development"/,
+            # The App Router escapes its data into a script, and calls it `b` since Next.js 15.
+            {[/development/] of Regex,
+             /"buildId":"development"|\\"b(?:uildId)?\\":\\"development\\"|\/_next\/static\/development\//,
              "Next.js development server", Store::Severity::Medium},
           ] of {Array(Regex), Regex, String, Store::Severity}).map do |(prefilters, pattern, label, severity)|
             {prefilters.map { |p| Utf8.tolerant(p) }, Utf8.tolerant(pattern), label, severity}
@@ -146,6 +147,15 @@ module Gori
             {[] of Regex,
              /<div id="yii-debug-toolbar"/,
              "Yii debug toolbar", Store::Severity::Medium},
+            {[/debugbar_loader/] of Regex,
+             /<script\b[^<>]{0,200}\bid="debugbar_loader"/,
+             "CodeIgniter debug toolbar", Store::Severity::Medium},
+            {[/__debug_kit/] of Regex,
+             /<script\b[^<>]{0,200}\bid="__debug_kit(?:_script)?"/,
+             "CakePHP DebugKit", Store::Severity::Medium},
+            {[] of Regex,
+             /<div id="flDebug"/,
+             "Flask debug toolbar", Store::Severity::Medium},
           ] of {Array(Regex), Regex, String, Store::Severity}).map do |(prefilters, pattern, label, severity)|
             {prefilters.map { |p| Utf8.tolerant(p) }, Utf8.tolerant(pattern), label, severity}
           end
@@ -154,7 +164,7 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response
 
-          check_symfony_header(ctx, acc)
+          check_headers(ctx, acc)
 
           # Body markers only make sense in a rendered document; an API/JSON body or a script
           # bundle never carries a debug UI, and gating to HTML keeps the scan off large bundles.
@@ -180,10 +190,17 @@ module Gori
         # it is a header check independent of status/content-type. The `-Link` variant even hands
         # over the absolute profiler URL. Presence means the profiler toolbar is reachable in this
         # environment — an internal-state disclosure surface (routes, queries, sessions, config).
-        private def check_symfony_header(ctx : Context, acc : Array(Detection)) : Nil
+        #
+        # Laravel's Clockwork and Yii's debugger name the record of a request in the same way.
+        private def check_headers(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
-          return unless resp.headers.get?("X-Debug-Token") || resp.headers.get?("X-Debug-Token-Link")
-          acc << det(ctx, "Symfony profiler (X-Debug-Token header)", Store::Severity::Medium)
+          if resp.headers.get?("X-Debug-Token") || resp.headers.get?("X-Debug-Token-Link")
+            acc << det(ctx, "Symfony profiler (X-Debug-Token header)", Store::Severity::Medium)
+          end
+          acc << det(ctx, "Clockwork (X-Clockwork-Id header)", Store::Severity::Medium) if resp.headers.get?("X-Clockwork-Id")
+          if resp.headers.get?("X-Debug-Tag") && resp.headers.get?("X-Debug-Link")
+            acc << det(ctx, "Yii debugger (X-Debug-Tag header)", Store::Severity::Medium)
+          end
         end
 
         # ASP.NET detailed error page. The "Server Error in '/' Application" banner ALSO appears on the

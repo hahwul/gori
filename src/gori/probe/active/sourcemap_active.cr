@@ -114,7 +114,7 @@ module Gori
           # One script speaks for its directory, so a public library leaves the turn to the
           # application's own.
           slash = path.rindex('/') || return nil
-          return nil if slash == path.size - 1 || Passive::SourceMap.public_library?(path)
+          return nil if slash == path.size - 1 || Passive::SourceMap.public_library?(path) || Passive::SourceMap.package_host?(base.host, path)
           {base, "#{info.id}|#{base.scheme}://#{base.host}:#{base.port}|#{path[0..slash]}"}
         end
 
