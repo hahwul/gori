@@ -536,4 +536,12 @@ describe Gori::Probe::Passive::JsonObjects do
       read.call(%({"username":"testuser","password":"testpass1"})).size.should eq(1)
     end
   end
+
+  it "takes a password made of the user's name for one" do
+    with_store do |store|
+      read = ->(user : String, password : String) { secrets_in(store, %({"username":"#{user}","password":"#{password}"}), method: "GET", target: "/api/x", req_body: nil).size }
+      { {"james.passmore", "james.passmore1"}, {"user.kim", "user.kim2024"}, {"john.login", "john.2024"}, {"a.name", "a.name2024"} }.each { |(user, password)| {user, read.call(user, password)}.should eq({user, 1}) }
+      { {"form.user1", "form.password1"}, {"#user-1", "#pass-1"} }.each { |(user, password)| {user, read.call(user, password)}.should eq({user, 0}) }
+    end
+  end
 end

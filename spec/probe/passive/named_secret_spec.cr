@@ -183,4 +183,18 @@ describe Gori::Probe::Passive::NamedSecret do
       named(store, %({"accessKeySecret":"#{key}"}), ct: "application/json").map(&.[1]).should eq(["accessKeySecret"])
     end
   end
+
+  it "keeps the secrets that a wider list of what is none once let go" do
+    with_store do |store|
+      key = PROBE_KEY_TAIL
+      {"REFRESH_SECRET", "refreshSecret", "verify_secret_key", "PAYMENT_SESSION_SECRET"}.each { |name| {name, named(store, %(c={#{name}:"#{key}"}))}.should_not eq({name, [] of String}) }
+      {"refreshAppSecret", "paymentSessionSecret"}.each { |name| {name, named(store, %(c={#{name}:"#{key}"}))}.should eq({name, [] of String}) }
+      # An empty slot for a session's token, beside keys that last.
+      [%({accessKeySecret:"#{key}",stsToken:""}), %({secretAccessKey:"#{key}",sessionToken:null}), %({secretAccessKey:"#{key}",sessionToken:undefined})]
+        .each { |code| {code, named(store, "c=#{code}")}.should_not eq({code, [] of String}) }
+      digest = ->(seed : String) { Digest::SHA256.hexdigest(seed)[0, 32] }
+      [%({"jwt-secret":"#{digest.call("a")}","vault":"#{digest.call("b")}"}), %({"api-secret":"#{digest.call("a")}","build":"#{digest.call("b")}"}),
+       %({"store-secret":"#{digest.call("a")}","revision":"#{digest.call("b")}"})].each { |code| {code, named(store, "c=#{code}")}.should_not eq({code, [] of String}) }
+    end
+  end
 end

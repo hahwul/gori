@@ -499,11 +499,15 @@ module Gori
             return false if record.user.empty?
             return true if record.bare_user.size == record.user.size
             rest = value.gsub(field_word, "")
-            record.bare_user != rest && !(selector.matches?(rest) && record.bare_user.delete("0-9_\\-") == rest.delete("0-9_\\-"))
+            return false if record.bare_user == rest
+            # `user.kim2024` of `user.kim` is a password.
+            return true if value.starts_with?(record.user) || !password_word.matches?(value) || !selector.matches?(rest)
+            record.bare_user.delete("0-9_\\-") != rest.delete("0-9_\\-")
           end
 
           # `txtUserName` and `txtPassword1`, `input[name=user]` and `input[name=pass1]`.
           class_getter selector : Regex { /\A(?:txt|input)|[\[.#]/ }
+          class_getter password_word : Regex { /pass|pwd|pw\d?\z/i }
         end
       end
     end
