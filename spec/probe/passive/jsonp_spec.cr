@@ -136,4 +136,54 @@ describe Gori::Probe::Passive::Jsonp do
       codes.should_not contain("jsonp_credentialed")
     end
   end
+
+  it "finds the parameter by the function it names, whatever it is called" do
+    with_store do |store|
+      evidence = ->(target : String, body : String) { jsonp(store, body, target: target).select(&.code.==("jsonp_credentialed")).map(&.evidence) }
+      evidence.call("/sync?c=7&j=setId", %(setId({"userid":"u-81"});)).should eq(["j parameter, Cookie sent"])
+      evidence.call("/q?json.wrf=load", %(load({"id":7}))).should eq(["json.wrf parameter, Cookie sent"])
+      evidence.call("/q?id=7", %(load({"id":7}))).should be_empty
+      # A file that starts with a call of its own.
+      evidence.call("/q?v=2", %(define({"id":7}))).should be_empty
+    end
+  end
+
+  it "reads a JSON string, a bare guard and a comment behind the call" do
+    with_store do |store|
+      {
+        %q(handleMe('{"id":42}');), %q(handleMe("{\"id\":42}")), %q(handleMe && handleMe({"id":42});), %q(handleMe({"id":42});/* 12ms */),
+        %q(window.handleMe&&window.handleMe({"id":42})),
+      }.each { |body| {body, probe_codes_of(jsonp(store, body)).includes?("jsonp_credentialed")}.should eq({body, true}) }
+      [%q(handleMe('hello');), %q(other && handleMe({"id":42});)]
+        .each { |body| {body, probe_codes_of(jsonp(store, body)).includes?("jsonp_credentialed")}.should eq({body, false}) }
+    end
+  end
+
+  it "passes over an answer about nothing but itself, and one the browser keeps from other sites" do
+    with_store do |store|
+      told = ->(body : String) { probe_codes_of(jsonp(store, body)).includes?("jsonp_credentialed") }
+      {
+        %({"created":true}), %({"httpStatus":200,"response":{"segments":[]}}), %({"api":"x","ret":["FAIL::expired"],"v":"1.0","data":{}}),
+        %({"status":"100","message":"none","count":""}), %([[],{}]),
+      }.each { |json| {json, told.call("handleMe(#{json})")}.should eq({json, false}) }
+      [%({"result":{"name":"a"}}), %({"status":200,"n":3}), %({"message":[{"text":"hi"}]}), %(["a"]),
+       %({"code":0,"result":"kim@acme.test"}), %({"message":"Your code is 483920"}), %({"status":"ok","code":"4/0AdQt8qhVb1"}),
+       %({"user":{"status":"paid","version":3}}), %({"result":[[7421,"kim"]]}), %({"data":{"message":"hi"}}), %({"ok":true,"result":18250.75}),
+       %({"result":"010-1234-5678"}), %({"code":483920}), %({"result":["ADMIN","EDITOR"]}), %({"result":"Kim Lee"})]
+        .each { |json| {json, told.call("handleMe(#{json})")}.should eq({json, true}) }
+      kept = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nCross-Origin-Resource-Policy: same-site\r\n\r\n",
+        content_type: "application/javascript", body: %(handleMe({"id":42})), target: "/api/me?callback=handleMe", req_headers: "Cookie: sid=s3cr3t\r\n")
+      probe_codes_of(kept).should_not contain("jsonp_credentialed")
+    end
+  end
+
+  it "tells a callback from a file that is asked for by the name of its function" do
+    with_store do |store|
+      found = ->(target : String, body : String) { probe_codes_of(jsonp(store, body, target: target)).includes?("jsonp_credentialed") }
+      found.call("/nls/messages.js?module=define", %(define({"ok":"OK"}))).should be_false
+      found.call("/i18n.js?ns=i18n", %(i18n({"hello":"Hello"}))).should be_false
+      found.call("/me?j=load", %(load({"id":42}))).should be_true
+      found.call("/me?x=_load1", %(_load1({"id":42}))).should be_true
+    end
+  end
 end

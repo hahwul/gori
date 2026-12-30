@@ -104,4 +104,10 @@ describe Gori::Probe::Passive::RefererCredentials do
         extra_headers: "Referer: https://other.test/\r\n").should be_empty
     end
   end
+
+  it "reads a Referer with the marks a browser leaves in a query" do
+    with_store do |store|
+      referer_detections(store, "https://source.test/?f=a|b&g={1}^`&access_token=fixture").size.should eq(1)
+    end
+  end
 end

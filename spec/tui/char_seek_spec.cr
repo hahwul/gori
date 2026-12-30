@@ -31,3 +31,13 @@ describe Gori::Tui::CharSeek do
     expect_raises(IndexError) { CharSeek.byte_offset(many[0], many[0].size + 1) }
   end
 end
+
+describe Gori::Tui::CharSeek do
+  it "extends a partial table across consecutive requests and revisits earlier offsets" do
+    line = "한글🙂x" * 8192 + "\xe2\x82"
+    [2049, 2050, 3072, 1024, 16_383, line.size, 0, 3100].each do |i|
+      CharSeek.byte_offset(line, i).should eq(line[0, i].bytesize)
+    end
+    expect_raises(IndexError) { CharSeek.byte_offset(line, -1) }
+  end
+end

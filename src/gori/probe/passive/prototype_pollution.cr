@@ -66,7 +66,7 @@ module Gori
         # `__proto__` does not (core-js's `o?e.__proto__=r:n(e,r)`), and regenerator's
         # `e.__proto__=h,s(e,t,"GeneratorFunction")`. Or the object itself, which a function links and gives
         # back (RSVP's `return n.__proto__=e,n}`).
-        class_getter paired_link : Regex { Utf8.tolerant(/\A([\w$]++)\s*\.__proto__\s*=\s*([\w$]++)\s*(?:[;,]\s*\1\.prototype\s*=\s*\2\.prototype\b|(?::|;?\s*else\b)\s*[\w$.]++\(\s*\1\s*,\s*\2\s*\)|,\s*[^;{}]{0,60}["'`]GeneratorFunction["'`])|\A([\w$]++)\s*\.__proto__\s*=\s*[\w$]++\s*,\s*\3\s*(?:[;}]|\z)/) }
+        class_getter paired_link : Regex { Utf8.tolerant(/\A([\w$]++)\s*\.__proto__\s*=\s*([\w$]++)\s*(?:[;,]\s*\1\.prototype\s*=\s*(?:\2\.prototype\b|Object\.create\(\s*\2\b)|(?::|;?\s*else\b)\s*[\w$.]++\(\s*\1\s*,\s*\2\s*\)|,\s*[^;{}]{0,60}["'`]GeneratorFunction["'`])|\A([\w$]++)\s*\.__proto__\s*=\s*[\w$]++\s*,\s*\3\s*(?:[;}]|\z)/) }
         PAIR_WINDOW = 160
 
         # A prototype put back where it was read (`a=t.__proto__,t.__proto__=e,…,t.__proto__=a`, how the
@@ -124,7 +124,21 @@ module Gori
           link.pre_match.scan(helper_head).any? { |m| m[1] == child && m[2] == parent }
         end
 
-        LODASH = "lodash deep merge/set"
+        LODASH            = "lodash deep merge/set"
+        CONSTRUCTOR_WRITE = "constructor.prototype[] write"
+
+        # A method that is added to the elements of the page: `document.createElement("a").constructor.prototype[n]=…`.
+        class_getter element_made : Regex { Utf8.tolerant(/\bcreate(?:Element|DocumentFragment)\([^()]{0,30}\)\.\z/) }
+        ELEMENT_WINDOW = 60
+
+        def self.only_elements?(re : Regex, code : String) : Bool
+          code.scan(re) do |m|
+            at = m.byte_begin(0)
+            from = {at - ELEMENT_WINDOW, 0}.max
+            return false unless element_made.matches?(Utf8.text(code.to_slice[from, at - from]))
+          end
+          true
+        end
 
         # An assignment to `_`. Group 1 when the value is something of the script's own, which a
         # minifier called that (`_=new Map`, `_={}`, `_=0`, `_=e=>`).
@@ -134,6 +148,16 @@ module Gori
         # the script's own. Its default is no assignment either.
         class_getter underscore_param : Regex { Utf8.tolerant(/[(,]\s*_\s*(?:=(?!=)[^,;(){}]{0,80})?(?:,[^;(){}]{0,200})?\)\s*(?:=>\s*)?\{|(?<![\w$.])_\s*=>\s*\{/) }
         class_getter underscore_default : Regex { Utf8.tolerant(/[(,]\s*_\s*=(?!=)[^,;(){}]{0,80}(?:,[^;(){}]{0,200})?\)\s*(?:=>|\{)/) }
+
+        # What a minifier called `_` and has a `set` may be a hook (`_=jQuery.attrHooks[k],…"set"in _`), a cookie jar
+        # (`_.remove(name,options)`, where lodash takes a function, and then `_.set(name,options,v)`) or a store
+        # (`_.set({open:true})`).
+        class_getter other_set : Regex { Utf8.tolerant(/["'`]set["'`]\s*in\s+_(?![\w$])|(?<![\w$.#])_\s*\.\s*(?:remove\s*\(\s*([\w$.]++)\s*(?:\)|(,\s*[\w$.]++)\s*\)[\s\S]{0,400}?(?<![\w$.#])_\s*\.\s*set\s*\(\s*\1\2(?![\w$.]))|set\s*\(\s*(?:([\w$.]++\s*,\s*[\w$.]++)\s*,[\s\S]{0,200}?(?<![\w$.#])_\s*\.\s*remove\s*\(\s*\3\s*\)|\{\s*+(?!\})(?:[^{}]|\{[^{}]{0,200}+\}){1,600}+\}\s*(?:,[^(),]{0,80})?\)))/) }
+        class_getter lodash_call : Regex { Utf8.tolerant(/(?<![\w$.#])_\s*\.\s*(?:merge|mergeWith|defaultsDeep|defaults|cloneDeep|clone|is[A-Z]\w{2,20}|map|filter|each|forEach|find|reduce|extend|assign|debounce|throttle|pick|omit|uniq|unset|get|has|keys|values|includes|sortBy|groupBy|chain|noop)\s*\(/) }
+
+        def self.lodash?(code : String) : Bool
+          !other_set.matches?(code) || lodash_call.matches?(code)
+        end
 
         # Is the `_` of every lodash call in `code` the script's own? The assignment that counts is the
         # last one in scope before the call, or else the first behind it (`function` and `var` are
@@ -235,7 +259,7 @@ module Gori
             # name spelled out (`o.__proto__.ready = 1`) is nobody else's to choose.
             {/\.__proto__\s*\[(?!\s*["'`])(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){1,80}\]\s*=(?!=)(?!\s*(?:async\b\s*)?(?:function\b|\([^()]{0,200}\)\s*=>|[\w$]+\s*=>))/, "write through __proto__", nil},
             {/\[\s*["'`]__proto__["'`]\s*\]\s*\[(?!\s*["'`])(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){1,80}\]\s*=(?!=)(?!\s*(?:async\b\s*)?(?:function\b|\([^()]{0,200}\)\s*=>|[\w$]+\s*=>))/, "write through __proto__", key_end},
-            {/\bconstructor\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "constructor.prototype[] write", /prototype\s*\[/},
+            {/\bconstructor\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, CONSTRUCTOR_WRITE, /prototype\s*\[/},
             {/\bObject\s*\.\s*prototype\s*\[(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "Object.prototype[] write", nil},
             # Not the copy jQuery UI's date picker makes of its own texts.
             {/\$\s*\.\s*extend\s*\(\s*true\b(?!\s*,\s*\{\s*\}\s*,\s*this\.regional(?:\.[\w$]{1,40}|\[[^\[\]]{0,40}\])?\s*\))/, "$.extend(true) deep merge", nil},
@@ -272,13 +296,22 @@ module Gori
               next if seen.includes?(label) || !ctx.sieve.may?(re)
               next if gate.try(&.matches?(code)) == false || !re.matches?(code)
               next unless JsScan.live_match?(re, code, ctx.client_code[i])
-              next if label == PROTO_ASSIGNMENT && PrototypePollution.only_links?(code)
-              next if label == KEY_ASSIGNMENT && PrototypePollution.only_links?(code, PrototypePollution.key_assignment)
-              next if label == LODASH && PrototypePollution.own_underscore?(re, code, ctx.client_code[i])
+              next if harmless?(label, re, code, ctx.client_code[i])
               seen << label
               acc << Detection.new("prototype_pollution", Category::CLIENT, ctx.host, ctx.url,
                 "Prototype-pollution sink in client script", Store::Severity::Low, label, ctx.fid)
             end
+          end
+        end
+
+        # Does what the pattern of `label` found do something else in this script?
+        private def harmless?(label : String, re : Regex, code : String, live : String) : Bool
+          case label
+          when PROTO_ASSIGNMENT  then PrototypePollution.only_links?(code)
+          when KEY_ASSIGNMENT    then PrototypePollution.only_links?(code, PrototypePollution.key_assignment)
+          when LODASH            then PrototypePollution.own_underscore?(re, code, live) || !PrototypePollution.lodash?(code)
+          when CONSTRUCTOR_WRITE then PrototypePollution.only_elements?(re, code)
+          else                        false
           end
         end
 

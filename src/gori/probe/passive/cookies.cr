@@ -40,10 +40,10 @@ module Gori
         EDGE_NAMES = {"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss", "bm_lso",
                       "ak_bmsc", "_abck", "sbsd", "sbsd_o", "aka_a2", "gclb", "gaesa", "pxcts", "tipmix",
                       "x-ms-routing-name", "awselb", "awselbcors", "aws-waf-token", "cookiesession1",
-                      "barra_counter_session"}.map(&.to_slice)
+                      "barra_counter_session", "kp_uidz", "scouter", "wmonid", "whatap"}.map(&.to_slice)
         EDGE_PREFIXES = {"__cf", "awsalb", "arraffinity", "applicationgatewayaffinity", "bigipserver",
                          "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px", "akacd_", "akaalb_", "akavpau_", "akaas_",
-                         "bni_", "f5avr"}.map(&.to_slice)
+                         "bni_", "f5avr", "_fs_ch_st_", "_fs_ch_cp_"}.map(&.to_slice)
 
         def self.edge?(name : String) : Bool
           edge?(name.to_slice)

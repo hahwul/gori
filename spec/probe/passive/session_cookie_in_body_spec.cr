@@ -91,4 +91,31 @@ describe Gori::Probe::Passive::SessionCookieInBody do
       end
     end
   end
+
+  it "reads the page that comes with the cookie, but not a login's JSON nor a link that carries it" do
+    with_store do |store|
+      first = ->(body : String, flags : String, ct : String) do
+        echoed(store, "theme=dark", body, ct: ct, resp_headers: "Set-Cookie: PHPSESSID=#{SID}; Path=/#{flags}\r\n")
+      end
+      first.call("<script>var sid='#{SID}'</script>", "; HttpOnly", "text/html").should eq(["PHPSESSID"])
+      first.call("sid='#{SID}'", "; Secure; httponly", "application/javascript").should eq(["PHPSESSID"])
+      first.call("<script>var sid='#{SID}'</script>", "", "text/html").should be_empty
+      first.call(%({"sid":"#{SID}"}), "; HttpOnly", "application/json").should be_empty
+      first.call("<a href='/cart;jsessionid=#{SID}'>", "; HttpOnly", "text/html").should be_empty
+      echoed(store, "PHPSESSID=#{SID}", SID, resp_headers: "Set-Cookie: PHPSESSID=#{SID}; HttpOnly\r\n").should eq(["PHPSESSID"])
+    end
+  end
+
+  it "leaves the first id where a server hands it on in a form or an encoded link" do
+    with_store do |store|
+      first = ->(name : String, body : String) do
+        echoed(store, "theme=dark", body, ct: "text/html", resp_headers: "Set-Cookie: #{name}=#{SID}; HttpOnly\r\n")
+      end
+      first.call("PHPSESSID", %(<form><input type="hidden" name="PHPSESSID" value="#{SID}"></form>)).should be_empty
+      first.call("JSESSIONID", "<a href='/login?returnUrl=%2Fcart%3Bjsessionid%3D#{SID}'>").should be_empty
+      [%(<input type="hidden" value="#{SID}" name="PHPSESSID">), %(<input type="hidden" name="_token" value="#{SID}">), %(<meta name="token" content="#{SID}">),
+       %(<script>u="/a?x=1\\u0026PHPSESSID=#{SID}"</script>)].each { |body| {body, first.call("PHPSESSID", body)}.should eq({body, [] of String}) }
+      first.call("PHPSESSID", %(<input type="hidden" name="q"><p>#{SID}</p>)).should eq(["PHPSESSID"])
+    end
+  end
 end

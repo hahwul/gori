@@ -221,4 +221,65 @@ describe Gori::Probe::Passive::PasswordHashExposed do
       pw_json(store, "[#{body}]", ct: "text/html; charset=UTF-8").map(&.code).should contain("password_hash_exposed")
     end
   end
+
+  it "reads JSON under another label, in an event, a callback and a string, however it is escaped" do
+    with_store do |store|
+      row = %({"id":7,"password":"#{PWHASH_BCRYPT}"})
+      found = ->(body : String, ct : String, status : Int32) { probe_codes_of(pw_json(store, body, ct: ct, status: status)).includes?("password_hash_exposed") }
+      found.call(row, "text/plain", 200).should be_true
+      found.call("event: user\ndata: #{row}\n\n", "text/event-stream", 200).should be_true
+      found.call("/**/cb1(#{row});", "application/javascript", 200).should be_true
+      found.call({"data" => row}.to_json, "application/json", 200).should be_true
+      found.call({"data" => row.gsub("/", "\\/")}.to_json, "application/json", 200).should be_true
+      found.call(row.gsub("$", "\\u0024").gsub("/", "\\u002f"), "application/json", 200).should be_true
+      found.call({"data" => %({"password":"5f4dcc3b5aa765d61d8327deb882cf99"})}.to_json, "application/json", 200).should be_true
+      # The row that an error stumbled on.
+      [400, 409, 500].each { |status| found.call(row, "application/json", status).should be_true }
+      found.call("<td>#{PWHASH_BCRYPT}</td>", "text/html", 200).should be_false
+      found.call("const row=#{row}", "application/javascript", 200).should be_false
+    end
+  end
+
+  it "reads the JSON in a string and not the article in one" do
+    with_store do |store|
+      hash = "$2b$10$" + "N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+      found = ->(json : String, type : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: json).any?(&.code.==("password_hash_exposed"))
+      }
+      found.call({"row" => {"password" => hash}.to_json}.to_json, "application/json").should be_true
+      found.call({"content" => %(<code>{"password": "#{hash}"}</code>)}.to_json, "application/json").should be_false
+      found.call({"body" => %(Send:\n{"password":"5f4dcc3b5aa765d61d8327deb882cf99"})}.to_json, "application/json").should be_false
+      found.call("data: #{{"delta" => %(const hash = "#{hash}";)}.to_json}\n\n", "text/event-stream").should be_false
+      found.call({"openapi" => "3.0.0", "paths" => {"example" => hash}}.to_json, "application/json").should be_false
+      found.call({"content" => %(#{"word " * 2_000}<pre>{\n "password": "#{hash}"\n}</pre>)}.to_json, "application/json").should be_false
+      found.call(%({"id":5,"body":"C\\u002B\\u002B sample: \\u0022#{hash}\\u0022 is bcrypt"}), "application/json").should be_false
+      # The article is passed over, and the row behind it is found.
+      found.call({"content" => %(say "#{hash}")}.to_json.rchop('}') + %(,"password":"#{hash}"}), "application/json").should be_true
+    end
+  end
+
+  it "reads the rows of an answer whose names a description of an API has too" do
+    with_store do |store|
+      hash = "$2b$10$" + "N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+      found = ->(json : String, type : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: json).any?(&.code.==("password_hash_exposed"))
+      }
+      row = %("password":"#{hash}")
+      [%({"components":[{"effects":{#{row}}}]}), %({"$schema":"https://api.acme.test/UserOutputBody.json","id":5,#{row}}), %({"paths":["/a"],"user":{#{row}}}),
+       %({"app":{"openapi":"3.0"},"user":{#{row}}})].each { |json| {json, found.call(json, "application/json")}.should eq({json, true}) }
+      [%({"info":{"title":"x","contact":{"name":"a"}},"openapi":"3.0.0","x":{#{row}}}), %({"components":{"schemas":{"User":{#{row}}}}}),
+       %({"definitions":{"User":{"type":"object","example":{#{row}}}}})].each { |json| {json, found.call(json, "application/json")}.should eq({json, false}) }
+      [%({"id":7,"spec":{"openapi":"3.0.3","info":{"title":"Pay"},"paths":{"/token":{"x":{#{row}}}}}}), %({"info":{"title":"x"},"servers":[{"url":"/"}],"paths":{"/a":{#{row}}},"openapi":"3.0.3"}),
+       %({"basePath":"/v1","definitions":{"Tok":{"properties":{"x":{"example":{#{row}}}}}},"swagger":"2.0"}), %({"definitions":{"Tok":{"example":{#{row}},"type":"object"}}})]
+        .each { |json| {json, found.call(json, "application/json")}.should eq({json, false}) }
+      # The fields of another name do not use up what is looked at.
+      many = Array.new(80) { |i| %({"meeting_password":"5f4dcc3b5aa765d61d8327deb8821#{i + 100}"}) }.join(',')
+      found.call(%({"meetings":[#{many}],"owner":{"password":"5f4dcc3b5aa765d61d8327deb882cf99"}}), "application/json").should be_true
+      # PHP sends JSON as a page, with whatever comes after it.
+      list = %([{"ID":"1",#{row}}])
+      {"#{list}0", "#{list}<!-- 0.02s -->", "#{list}<br /><b>Warning</b>: x", %({"tpl":"<body>",#{row}}), list.rchop("}]")}
+        .each { |json| {json, found.call(json, "text/html")}.should eq({json, true}) }
+      found.call(%([]<!DOCTYPE html><html><body>{#{row}}</body></html>), "text/html").should be_false
+    end
+  end
 end

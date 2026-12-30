@@ -94,10 +94,7 @@ module Gori
           body = ctx.request_body_text
           return if body.nil? || body.empty?
           ct = ctx.req.headers.get?("Content-Type").try(&.downcase) || ""
-          # multipart/form-data is deliberately not parsed: locating a part's VALUE means walking
-          # the boundary structure, and a name-only match would report an empty login form as a
-          # transmitted password. A multipart login page is still caught by the response side.
-          return if Gori::MediaType.multipart?(ct)
+          body = pairs(ctx.multipart_fields) if Gori::MediaType.multipart?(ct)
           check_saml(ctx, body, acc) if ctx.req.method == "POST" && MediaType.essence(ct) == "application/x-www-form-urlencoded"
           name = if json_body?(ct, body)
                    json_password(body)
@@ -128,6 +125,10 @@ module Gori
 
         private def unlabelled?(ct : String) : Bool
           ct.empty? || MediaType.essence(ct).in?("text/plain", "application/x-www-form-urlencoded")
+        end
+
+        private def pairs(fields : Array({String, String})) : String
+          fields.join('&') { |(name, value)| "#{URI.encode_www_form(name)}=#{URI.encode_www_form(value)}" }
         end
 
         private def check_saml(ctx : Context, body : String, acc : Array(Detection)) : Nil
@@ -195,10 +196,28 @@ module Gori
             end
             return safe_name(name) if suffixed || password_name?(name)
           end
+          inline_password(body)
+        end
+
+        # The argument of a GraphQL field that is written into the query: `login(password:\"…\")`.
+        class_getter inline_argument : Regex { Utf8.tolerant(/[(,\s](\w{0,40}(?:assword|asswd|wd|assphrase))\s*+:\s*+\\"((?:[^"\\]|\\\\.){1,256})\\"/) }
+
+        # Any other text may quote a call.
+        class_getter graphql_query : Regex { Utf8.tolerant(/"query"\s*+:\s*+"(?:\s|\\[nrt])*+(?:\{|(?:query|mutation|subscription)\b)/) }
+
+        private def inline_password(body : String) : String?
+          return unless CleartextCredentials.graphql_query.matches?(body)
+          body.scan(CleartextCredentials.inline_argument) do |m|
+            return safe_name(m[1]) if password_name?(m[1]) && !no_secret?(m[2])
+          end
           nil
         end
 
+        # A method that WordPress and other blogs take with the user's name and password behind it.
+        class_getter blog_method : Regex { Utf8.tolerant(/<methodName>\s*+((?:wp|metaWeblog|blogger|mt)\.\w{1,40})\s*+<\/methodName>[\s\S]*?<value>[\s\S]*?<value>/) }
+
         private def xml_password(body : String) : String?
+          CleartextCredentials.blog_method.match(body).try { |m| return safe_name(m[1]) unless m[1].starts_with?("mt.supported") }
           return unless CleartextCredentials.password_tag_gate.matches?(body)
           body.scan(CleartextCredentials.xml_credential) do |m|
             next if m[2].blank? || no_secret?(m[2].strip)

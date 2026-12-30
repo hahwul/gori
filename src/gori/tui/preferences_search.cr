@@ -11,6 +11,9 @@ module Gori::Tui
     record Hit, group : Int32, focus : Int32, label : String, path : String,
       terms : String = "", aliases : String = "", description : String = "", change : {String, String}? = nil
 
+    # The settings list is fixed for the lifetime of a search. Fold
+    # descriptions once, only when a term needs description matching.
+    private getter folded_descriptions : Array(String) { @all.map(&.description.downcase) }
     getter? reviewing : Bool
     getter query = TextField.new
     getter matches : Array(Hit)
@@ -35,20 +38,41 @@ module Gori::Tui
       @query.handle_edit_key(ev)
       return if before == @query.value
       @words = @query.value.downcase.split
-      direct, others = @all.partition { |hit| @words.all? { |word| hit.terms.includes?(word) } }
       # Prefer names and choices, then descriptions, then broad section aliases.
-      descriptions, others = others.partition do |hit|
-        description = hit.description.downcase
-        @words.all? { |word| hit.terms.includes?(word) || description.includes?(word) }
+      direct = [] of Hit
+      descriptions = [] of Hit
+      others = [] of Int32
+      @all.each_with_index do |hit, i|
+        case match_kind(hit, i)
+        when :direct      then direct << hit
+        when :description then descriptions << hit
+        else                   others << i unless hit.aliases.empty?
+        end
       end
       direct.concat(descriptions)
-      paths = direct.map(&.path).to_set
-      others.each do |hit|
-        next if hit.aliases.empty? || paths.includes?(hit.path)
-        direct << hit if @words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
+      unless others.empty?
+        paths = Set(String).new
+        direct.each { |hit| paths << hit.path }
+        others.each do |i|
+          hit = @all[i]
+          next if paths.includes?(hit.path)
+          direct << hit if @words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
+        end
       end
       @matches = direct
       @scroll = @selected = 0
+    end
+
+    # A description can supply any missing word but never raises the hit
+    # above a name match. Test each term only once for these two tiers.
+    private def match_kind(hit : Hit, i : Int32) : Symbol
+      kind = :direct
+      @words.each do |word|
+        next if hit.terms.includes?(word)
+        return :other unless folded_descriptions[i].includes?(word)
+        kind = :description
+      end
+      kind
     end
 
     # Pending changes still need a second line for the old and new values.

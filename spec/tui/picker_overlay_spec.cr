@@ -350,3 +350,20 @@ describe Gori::Tui::FilterPickerOverlay do
     h.rendered?("preedithere").should be_false
   end
 end
+
+describe Gori::Tui::PickerOverlay do
+  it "clears picker selection bands when moving between rows" do
+    every_picker.each do |picker|
+      next if picker.entry_count < 2
+      a, b = MemoryBackend.new(80, 24), MemoryBackend.new(80, 24)
+      screen = Screen.new(a)
+      picker.render(screen, PROD_BODY)
+      picker.move(1)
+      picker.render(screen, PROD_BODY)
+      picker.render(Screen.new(b), PROD_BODY)
+      a.cluster_grid.should eq(b.cluster_grid)
+      a.bg_grid.should eq(b.bg_grid)
+      a.fg_grid.should eq(b.fg_grid)
+    end
+  end
+end

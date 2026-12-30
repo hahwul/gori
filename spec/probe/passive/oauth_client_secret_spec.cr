@@ -129,4 +129,27 @@ describe Gori::Probe::Passive::OAuthClientSecret do
       token_request(store, "grant_type=authorization_code&code=a&code_verifier=x", req_headers: BROWSER + basic).should be_empty
     end
   end
+
+  it "reads the JSON of an attribute and of a string with escaped quotes" do
+    with_store do |store|
+      found = [{Gori::Store::Severity::Medium, "client_secret in a page"}]
+      json = %({&quot;clientSecret&quot;:&quot;#{PROBE_KEY_TAIL}&quot;,&quot;region&quot;:&quot;eu&quot;})
+      served(store, %(<div id="app" data-config="#{json}"></div>), ct: "text/html").should eq(found)
+      served(store, %(<button data-clipboard-text="#{json}">Copy</button>), ct: "text/html").should be_empty
+      served(store, %(<div data-text="Send #{json}"></div>), ct: "text/html").should be_empty
+      escaped = %({"clientSecret":"#{PROBE_KEY_TAIL}"}).gsub('"', "\\u0022")
+      served(store, "<script>var a=JSON.parse('#{escaped}')</script>", ct: "text/html").should eq(found)
+    end
+  end
+
+  it "reads JSON that a page is labelled for, and a page behind stray output" do
+    with_store do |store|
+      json = %({"clientId":"web","clientSecret":"#{PROBE_KEY_TAIL}"})
+      signed_in = "Cookie: session=k3j9x7q2m5v8b1n4\r\n"
+      [json, "[]<!DOCTYPE html><html><script>var o=#{json}</script></html>"].each do |body|
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", content_type: "text/html", body: body, req_headers: signed_in)
+          .select(&.code.==("oauth_client_secret")).map(&.severity.label).should eq(["low"])
+      end
+    end
+  end
 end

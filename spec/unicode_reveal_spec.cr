@@ -2,6 +2,35 @@ require "./support/unit"
 require "../src/gori/unicode_reveal"
 
 describe Gori::UnicodeReveal do
+  it "keeps complete labels when a two-character cluster expands beyond a short buffer" do
+    ["a\u034f", "字\u034f", "曲\u{e01ef}", "\u2005\u034f", "\u2006\u{e01ef}", "\u0308\ufe00"].each do |text|
+      text.each_grapheme.count { true }.should eq(1)
+      visible, width = Gori::UnicodeReveal.measure_glyph(text, 2)
+      visible.should eq(Gori::UnicodeReveal.visible(text))
+      width.should eq(Termisu::UnicodeWidth.grapheme_width(text))
+    end
+    Gori::UnicodeReveal.measure_glyph("\u2005\u034f", 2).first.should eq("⟨FOUR-PER-EM SPACE⟩⟨CGJ⟩")
+  end
+
+  it "preserves source widths for a single selector after an emoji base" do
+    ["©", "☀", "⛅", "✈", "🌙", "🇳"].each do |base|
+      ["\ufe0e", "\ufe0f"].each do |selector|
+        text = base + selector
+        visible, width = Gori::UnicodeReveal.measure_glyph(text, text.size)
+        visible.should eq(Gori::UnicodeReveal.visible(text))
+        width.should eq(Termisu::UnicodeWidth.grapheme_width(text))
+      end
+    end
+  end
+
+  it "keeps labels on isolated and repeated selectors and respects keycaps" do
+    ["\ufe0f", "A\ufe0e", "#\ufe0f", "1\ufe0f\u20e3", "☀\ufe0e\ufe0f", "⭐\u0300\ufe0e", "☁\ufe0d"].each do |text|
+      visible, width = Gori::UnicodeReveal.measure_glyph(text, text.size)
+      visible.should eq(Gori::UnicodeReveal.visible(text))
+      width.should eq(Termisu::UnicodeWidth.grapheme_width(text))
+    end
+  end
+
   it "keeps printable cells unlabelled between the C0 and DEL controls" do
     (0x20...0x7f).each { |cp| Gori::UnicodeReveal.label(cp).should be_nil }
     Gori::UnicodeReveal.label(0x1f).should eq("US")
@@ -92,6 +121,104 @@ describe Gori::UnicodeReveal do
       started = Time.instant
       Gori::UnicodeReveal.visible(input).should eq(shown)
       (Time.instant - started).total_seconds.should be < 2.0
+    end
+  end
+end
+
+describe Gori::UnicodeReveal do
+  it "uses the same label for every ASCII control embedded in a run and on its own" do
+    (0..127).each do |n|
+      label = Gori::UnicodeReveal.label(n)
+      text = "before#{n.chr}after"
+      Gori::UnicodeReveal.visible(text).should eq(label ? "before⟨#{label}⟩after" : nil)
+    end
+    Gori::UnicodeReveal.visible("x\r\ny").should eq("x⟨CR⟩⟨LF⟩y")
+  end
+
+  it "measures a character with the same fallback as a standalone label" do
+    ['A', '한', '👩', '\u0301', '\u200b', '\u034f', '\u007f', '\u0085', '\u3000', '\u{e0061}'].each do |ch|
+      name, width = Gori::UnicodeReveal.label_and_width(ch)
+      name.should eq(Gori::UnicodeReveal.label(ch.ord))
+      width.should eq(Termisu::UnicodeWidth.codepoint_width(ch.ord))
+    end
+  end
+
+  it "distinguishes attached marks from named formatters and standalone marks" do
+    Gori::UnicodeReveal.visible("o\u0308").should be_nil
+    Gori::UnicodeReveal.visible("\u0308").should eq("⟨U+0308⟩")
+    Gori::UnicodeReveal.visible("o\u0308\u034f").should eq("o\u0308⟨CGJ⟩")
+    Gori::UnicodeReveal.visible("o\u0308\ufe0f").should eq("o\u0308⟨VS16⟩")
+    Gori::UnicodeReveal.visible("👩🏽‍💻").should be_nil
+  end
+
+  it "returns the source width separately from any replacement for a segmented glyph" do
+    ["e\u0301", "🇰🇷", "👩‍💻", "1️⃣", "o\u034f", "e" + "\u0301" * 64, "\r\n"].each do |g|
+      visible, width = Gori::UnicodeReveal.measure_glyph(g, g.size)
+      visible.should eq(Gori::UnicodeReveal.visible(g))
+      width.should eq(Termisu::UnicodeWidth.grapheme_width(g))
+    end
+  end
+
+  it "names each variation selector consistently across both Unicode ranges" do
+    256.times do |i|
+      cp = i < 16 ? 0xfe00 + i : 0xe0100 + i - 16
+      Gori::UnicodeReveal.label(cp).should eq("VS#{i + 1}")
+      Gori::UnicodeReveal.visible(cp.chr.to_s).should eq("⟨VS#{i + 1}⟩")
+    end
+  end
+
+  it "keeps a selector on an emoji but not after its modifier or another selector" do
+    Gori::UnicodeReveal.visible("☀️☕︎❤️🇰🇷").should be_nil
+    Gori::UnicodeReveal.visible("👍🏽\ufe0f").should eq("👍🏽⟨VS16⟩")
+    Gori::UnicodeReveal.visible("❤\ufe0e\ufe0f").should eq("❤\ufe0e⟨VS16⟩")
+  end
+
+  it "requires the entire keycap and both emoji bases for contextual controls" do
+    Gori::UnicodeReveal.visible("1️⃣*️⃣#️⃣").should be_nil
+    Gori::UnicodeReveal.visible("1\ufe0f").should eq("1⟨VS16⟩")
+    Gori::UnicodeReveal.visible("a\u200d").should eq("a⟨ZWJ⟩")
+    Gori::UnicodeReveal.visible("👩‍🎓").should be_nil
+  end
+
+  it "keeps standalone supplementary zero-width marks distinct from attached marks" do
+    Gori::UnicodeReveal.visible("🏽").should eq("⟨U+1F3FD⟩")
+    Gori::UnicodeReveal.visible("👍🏽").should be_nil
+    Gori::UnicodeReveal.visible("a\u{e0062}").should eq("a⟨TAG b⟩")
+    Gori::UnicodeReveal.visible("한\u{e0100}").should eq("한⟨VS17⟩")
+  end
+
+  it "agrees on widths and labels when marks cross the display limit" do
+    [62, 63, 64, 96, 4096].each do |count|
+      glyph = "a" + "\u0301" * count + "\u034f"
+      text, width = Gori::UnicodeReveal.measure_glyph(glyph, glyph.size)
+      text.should eq("a" + "\u0301" * {count, 63}.min + (count > 63 ? "⟨…⟩" : "") + "⟨CGJ⟩")
+      width.should eq(Termisu::UnicodeWidth.grapheme_width(glyph))
+      text.should eq(Gori::UnicodeReveal.visible(glyph))
+    end
+  end
+
+  it "leaves long multilingual captions unchanged when all characters are visible" do
+    title = "오늘의 음악  東京の春  Cafe\u0301  🇰🇷  ☀️  👨‍🎓  " * 64
+    Gori::UnicodeReveal.visible(title).should be_nil
+  end
+
+  it "writes single labels beside ordinary letters without merging adjacent marks" do
+    input = "\u200b봄 café A\u0301\u034f\t北\u3000"
+    Gori::UnicodeReveal.visible(input).should eq("⟨ZWSP⟩봄 café A\u0301⟨CGJ⟩⟨TAB⟩北⟨IDEOGRAPHIC SPACE⟩")
+  end
+
+  it "copies the entire caption up to a late badge and classifies the suffix" do
+    prefix = "🌈  봄  東京  café  🇰🇷  " * 90
+    text = prefix + "\u200b" + "♫\r\n👩‍🎓"
+    Gori::UnicodeReveal.visible(text).should eq(prefix + "⟨ZWSP⟩♫⟨CR⟩⟨LF⟩👩‍🎓")
+  end
+
+  it "rebuilds malformed prefixes and suffixes with the original grapheme decoder" do
+    ["\xff한\u200b", "e\x80\u200f", "\u0600\xff\u200b", "\u200b\xf0音", "👩\x80\u200b\xff"].each do |text|
+      expected = String.build do |io|
+        text.each_grapheme { |glyph| Gori::UnicodeReveal.append_glyph(io, glyph.to_s) }
+      end
+      Gori::UnicodeReveal.visible(text).should eq(expected)
     end
   end
 end

@@ -245,6 +245,7 @@ module Gori
             verdict = if @memo.has_key?(key)
                         @memo[key]
                       else
+                        ctx.once! if budget <= 0 # the next flow with it tries the rest
                         next if budget <= 0
                         budget -= 1
                         remember(key, verify(c.token))

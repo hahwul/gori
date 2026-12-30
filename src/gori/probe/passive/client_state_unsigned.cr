@@ -63,7 +63,7 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           found = [] of {String, String}
-          each_line(ctx) { |line| each_crumb(line) { |name, value| found << {text(name), text(value)} if state?(value) } }
+          each_line(ctx) { |line| each_crumb(line) { |name, value| found << {text(name), text(value)} if ClientStateUnsigned.state?(value) } }
           return if found.empty?
           found.uniq!
           found.reject! { |(name, _)| someone_elses?(name) }
@@ -100,7 +100,7 @@ module Gori
         end
 
         # Does the value open like JSON? Python and Tomcat put quotes around one.
-        private def state?(value : Bytes) : Bool
+        def self.state?(value : Bytes) : Bool
           return false if value.size < 12 || value.size > MAX_VALUE
           value += 1 if value[0] == '"'.ord
           OPENINGS.any? { |opening| value.size >= opening.size && value[0, opening.size] == opening }

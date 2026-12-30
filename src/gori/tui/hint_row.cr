@@ -71,20 +71,47 @@ module Gori::Tui
     end
 
     private def trim_optional_actions : Nil
-      while @items.size > NAVIGATION_LIMIT
-        priority = @items.max_of(&.priority)
-        break if priority <= Priority::Primary
-        index = @items.rindex! { |item| item.priority == priority }
-        @width -= @items.delete_at(index).width + 2
-        @order = nil
+      excess = @items.size - NAVIGATION_LIMIT
+      return unless excess > 0
+
+      if excess == 1
+        # A single overflow needs at most two backwards searches.
+        index = @items.rindex(&.priority.extra?) || @items.rindex(&.priority.secondary?)
+        if index
+          @width -= @items.delete_at(index).width + 2
+          @order = nil
+        end
+        return
       end
+
+      # Keep the earliest actions in each group. Discard extras before
+      # secondary actions, even when they are interleaved in the row.
+      extras = secondary = 0
+      @items.each do |item|
+        extras += 1 if item.priority.extra?
+        secondary += 1 if item.priority.secondary?
+      end
+      return if extras + secondary == 0
+      secondary -= {excess - extras, 0}.max
+      extras -= excess
+      @items.reject! do |item|
+        remove = case item.priority
+                 when .extra?     then (extras -= 1) < 0
+                 when .secondary? then (secondary -= 1) < 0
+                 else                  false
+                 end
+        @width -= item.width + 2 if remove
+        remove
+      end
+      @order = nil
     end
 
     # A decision row must show all exit choices together or just the warning.
     def initialize(@registry : Verb::Registry? = nil, @ascii : Bool = ConsoleGlyphs.ascii?,
                    *, @warning : String? = nil, @menu : Menu? = nil, @typing : Bool = false)
       @menu = nil if @typing
-      @width = @warning.try { |text| Screen.draw_width(text) + 2 } || 0
+      @warning_width = @warning.try { |text| Screen.draw_width(text) + 2 } || 0
+      @width = @warning_width
     end
 
     # Counts, editing instructions and errors have no key, even if they contain a colon.
@@ -316,7 +343,17 @@ module Gori::Tui
 
     # Plain projection for status consumers that don't paint a row.
     def plain : String
-      String.build do |io|
+      return "" if @items.empty?
+      # Count UTF-8 bytes here. Display widths include a separate warning
+      # and can undercount multibyte labels even when they are short.
+      bytes = (@items.size - 1) * 2
+      @items.each do |item|
+        bytes += item.key.bytesize
+        if action = item.action
+          bytes += action.bytesize + 1
+        end
+      end
+      String.build(bytes) do |io|
         @items.each_with_index do |item, i|
           io << "  " unless i.zero?
           io << item.key
@@ -344,22 +381,27 @@ module Gori::Tui
           next
         end
         cursor = screen.text(x + offset, y, key, Theme.focus_gold, bg, Attribute::Bold)
-        cursor = screen.text(cursor, y, ":", Theme.muted, bg)
-        screen.text(cursor, y, action, Theme.text, bg)
+        next if cursor >= screen.width
+        screen.cell(cursor, y, ':', Theme.muted, bg)
+        screen.text(cursor + 1, y, action, Theme.text, bg)
       end
     end
 
     # Offset from the row's actual starting cell. Spaces between pairs,
     # instructions and omitted actions never take a click.
     def click_at(offset : Int32, fitted : Fitted) : Symbol?
+      return unless 0 <= offset < fitted.width
       each_visible(fitted) do |item, _, start, width|
-        return item.click if start <= offset < start + width
+        return if offset < start
+        return item.click if offset < start + width
       end
       nil
     end
 
     private def each_visible(fitted : Fitted, &) : Nil
-      start = fitted.warning.try { |warning| Screen.draw_width(warning) + 2 } || 0
+      start = fitted.warning.try do |warning|
+        warning == @warning ? @warning_width : Screen.draw_width(warning) + 2
+      end || 0
       @items.each_with_index do |item, i|
         form = fitted.forms[i]
         next if form.hidden?
@@ -386,12 +428,13 @@ module Gori::Tui
       end
       forms = Array(Form).new(@items.size, Form::Hidden)
       if warning = @warning
-        if room < required_width
+        required = required_width
+        if room < required
           message = Screen.fit(warning, room)
           return Fitted.new(forms, 2, Screen.draw_width(message), message)
         end
-        cost = Screen.draw_width(warning) + 2
-        if room >= required_width + cost
+        cost = @warning_width
+        if room >= required + cost
           pairs = fit_pairs(forms, room - cost)
           return Fitted.new(forms, pairs.gap, pairs.width + cost, warning)
         end
@@ -401,7 +444,8 @@ module Gori::Tui
 
     private def fit_pairs(forms, room) : Fitted
       order = @order ||= Array.new(@items.size) { |i| i }.sort! do |a, b|
-        {@items[a].priority, a} <=> {@items[b].priority, b}
+        # Stable sort preserves the original order for equal priorities.
+        @items[a].priority <=> @items[b].priority
       end
       gap = 2
       used = 0

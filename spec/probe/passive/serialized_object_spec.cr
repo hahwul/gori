@@ -241,4 +241,33 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
       found.call("application/octet-stream", String.new(Bytes[0xac, 0xed, 0])).should be_empty
     end
   end
+
+  it "reads every format in the JSON and the multipart form of a request" do
+    with_store do |store|
+      php = %(O:4:"User":1:{s:2:"id";i:7;})
+      found = ->(type : String, body : String) do
+        detail = probe_capture_flow(store, HTML_HEAD, body: "<html></html>", method: "POST", req_headers: "Content-Type: #{type}\r\n", req_body: body)
+        probe_check(Gori::Probe::Passive::SerializedObject.new, detail).map { |d| {d.severity.label, d.evidence} }
+      end
+      { {php, "PHP serialized object"}, {Base64.strict_encode(php), "PHP serialized object"}, {"AAEAAAD/////AQAAAAAAAAAMAgAAAA==", ".NET BinaryFormatter object"},
+       {"gASVJgAAAAAAAAB9lCiMAmlklEsHjARyb2xllIwFYWRtaW6UdS4=", "Python pickle"}, {"rO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcA==", "Java serialized object"} }.each do |(value, format)|
+        found.call("application/json", {"data" => value}.to_json).should eq([{"medium", "#{format} in JSON member 'data'"}])
+      end
+      found.call("multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"data\"\r\n\r\n#{php}\r\n--x--\r\n")
+        .should eq([{"medium", "PHP serialized object in parameter 'data'"}])
+      [%({"data":"Tzo"}), %({"note":"a:1 is not one"}), %({"data":"gASM"})].each { |body| {body, found.call("application/json", body)}.should eq({body, [] of {String, String}}) }
+    end
+  end
+
+  it "finds an object in JSON that is cut off, and one behind many other members" do
+    with_store do |store|
+      found = ->(json : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", body: "{}",
+          method: "POST", req_headers: "Content-Type: application/json\r\n", req_body: json).select(&.code.==("serialized_object")).map(&.evidence)
+      }
+      name = ["Java serialized object in JSON member 'state'"]
+      found.call(%({"state":"rO0ABXNy#{"A" * 90_000}"})).should eq(name)
+      found.call("{" + (1..80).map { |i| %("m#{i}":"BAh") }.join(',') + %(,"state":"rO0ABXNyAAAA"})).should eq(name)
+    end
+  end
 end

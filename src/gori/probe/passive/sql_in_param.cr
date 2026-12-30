@@ -42,8 +42,7 @@ module Gori
       # followed by prose, a neutral-name `SELECT name FROM users` (the shape of "Select one
       # from below"), statement kinds outside the five keywords, a leading SQL comment, a keyword
       # escaped past its first letter (`%53%45LECT`, JSON `SELECT`), more than 64 values
-      # that open with a keyword before the statement, a form past its 1024th field, and
-      # multipart bodies.
+      # that open with a keyword before the statement, and a form past its 1024th field.
       class SqlInParam < Rule
         def info : RuleInfo
           RuleInfo.new("sql_in_param", "SQL statement in request parameter",
@@ -70,8 +69,10 @@ module Gori
 
         # Byte tests on the header, not `MediaType.essence`: this runs on every request with a
         # body, and the essence is a fresh string each time.
-        FORM_CT = "x-www-form-urlencoded".to_slice
-        JSON_CT = "json".to_slice
+        FORM_CT      = "x-www-form-urlencoded".to_slice
+        JSON_CT      = "json".to_slice
+        TEXT_CT      = "text/plain".to_slice
+        MULTIPART_CT = "multipart/form-data".to_slice
 
         # Values that open with a keyword, read per request; the budget an ordinary field never
         # spends. MAX_FIELDS bounds the form walk itself, MAX_GATE_HITS the JSON byte scan.
@@ -100,8 +101,8 @@ module Gori
         end
 
         # Every {name, value, where} whose value opens with a keyword: the query first, then a
-        # form or JSON body. Only a form or JSON body has parameters, and only its first BODY_CAP
-        # bytes are ever read. The raw bytes answer the keyword question unless the body is
+        # form or JSON body. No other body has parameters, and only the first BODY_CAP bytes of one
+        # that is not multipart are ever read. The raw bytes answer the keyword question unless the body is
         # content-encoded, where the keyword only exists after decoding.
         private def each_candidate(ctx : Context, & : String, String, String ->) : Nil
           target = ctx.req.target
@@ -109,10 +110,17 @@ module Gori
             form_candidates(target.byte_slice(qi + 1)) { |name, value| yield name, value, "query" }
           end
           body = ctx.detail.request_body
-          return if body.nil? || body.empty?
-          return unless ct = ctx.req.headers.get?("Content-Type")
+          return if body.nil? || body.empty? || !(ct = ctx.req.headers.get?("Content-Type"))
+          body_candidates(ctx, body, ct) { |name, value, where| yield name, value, where }
+        end
+
+        private def body_candidates(ctx : Context, body : Bytes, ct : String, & : String, String, String ->) : Nil
+          if MULTIPART_CT.size <= ct.bytesize && AsciiBytes.contains_ci?(ct.to_slice, MULTIPART_CT)
+            return ctx.multipart_fields.each { |(name, value)| yield name, value, "form" if opens_statement?(value) }
+          end
           form = AsciiBytes.contains_ci?(ct.to_slice, FORM_CT)
-          return unless form || AsciiBytes.contains_ci?(ct.to_slice, JSON_CT)
+          # `fetch` sends a string as `text/plain`.
+          return unless form || AsciiBytes.contains_ci?(ct.to_slice, JSON_CT) || (body[0] === '{' && AsciiBytes.contains_ci?(ct.to_slice, TEXT_CT))
           return unless text = candidate_text(ctx, body, form)
           if form
             form_candidates(text) { |name, value| yield name, value, "form" }

@@ -32,10 +32,11 @@ module Gori
         MAX_NAMES  =   8
 
         # The names of those that `text`, the body of `ctx`, gives away: only the `members` of JSON, or any.
-        def self.names(ctx : Context, text : String, *, members : Bool = false) : Array(String)
+        def self.names(ctx : Context, text : String, *, members : Bool = false,
+                       html : Bool = ctx.html? && !ctx.json_answer?) : Array(String)
           found = [] of String
           return found unless served?(ctx) && literal.matches?(text) && !describes?(ctx, text)
-          code = Code.new(text.to_slice, ctx.html?)
+          code = Code.new(text.to_slice, html)
           read = 0
           text.scan(literal) do |m|
             break if (read += 1) > MAX_VALUES || found.size == MAX_NAMES
@@ -158,8 +159,8 @@ module Gori
         # caller with no identity.
         private def self.served?(ctx : Context) : Bool
           return false unless (resp = ctx.response) && (200..299).includes?(resp.status)
-          return true if ctx.html? || ctx.js?
-          Gori::MediaType.json_document?(ctx.content_type) && ctx.req.method == "GET" && ctx.anonymous?
+          return ctx.req.method == "GET" && ctx.anonymous? if ctx.json_answer? && !ctx.html?
+          ctx.html? || ctx.js?
         end
 
         # One with a format is reported by that.

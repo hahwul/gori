@@ -114,10 +114,11 @@ describe Gori::Probe::Passive::Cookies do
       }
       %w[AWSALB AWSALBCORS AWSELB __cf_bm _cfuvid ARRAffinity BIGipServerpool_web incap_ses_123_456 datadome
         GCLB GAESA pxcts _pxhd ApplicationGatewayAffinityCORS TS01a2b3c4 TS5bc5f3e3027
+        KP_UIDz SCOUTER WMONID WHATAP _fs_ch_st_AbCd1234
         _ga _ga_1A2B _fbp OptanonConsent theme NEXT_LOCALE i18n_redirected].each do |name|
         severity.call(name).should eq(Gori::Store::Severity::Low), name
       end
-      %w[sid JSESSIONID auth_token _gat3 cf_token myawsalb TSESSION TSabcdef TS01A2B3C4 TS_token].each do |name|
+      %w[sid JSESSIONID auth_token my_WMONID _gat3 cf_token myawsalb TSESSION TSabcdef TS01A2B3C4 TS_token].each do |name|
         severity.call(name).should eq(Gori::Store::Severity::Medium), name
       end
     end

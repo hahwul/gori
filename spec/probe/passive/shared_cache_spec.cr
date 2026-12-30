@@ -4,14 +4,15 @@ require "../../spec_helper"
 
 private def capture_flow(store, *, host = "api.acme.test", origin : String? = nil,
                          resp_headers : String = "", status = 200,
-                         content_type : String? = "text/html", method = "GET") : Gori::Store::FlowDetail
+                         content_type : String? = "text/html", method = "GET",
+                         created_at = 1_000_i64) : Gori::Store::FlowDetail
   head = String.build do |io|
     io << method << " /me HTTP/1.1\r\nHost: " << host << "\r\n"
     io << "Origin: " << origin << "\r\n" if origin
     io << "\r\n"
   end
   req = Gori::Store::CapturedRequest.new(
-    created_at: 1_000_i64, scheme: "https", host: host, port: 443,
+    created_at: created_at, scheme: "https", host: host, port: 443,
     method: method, target: "/me", http_version: "HTTP/1.1", head: head.to_slice, body: nil,
     source: Gori::FlowSource::Kind::Proxy)
   id = store.insert_flow(req)
@@ -288,6 +289,53 @@ describe Gori::Probe::Passive::SharedCache do
     with_store do |store|
       headers = "Cache-Control: public, max-age=600\r\nAccess-Control-Allow-Origin: https://api.acme.test\r\n"
       dets(store, "cors_no_vary_origin", origin: "https://api.acme.test", resp_headers: headers).should be_empty
+    end
+  end
+
+  # Some caches keep the `Date` of the stored answer, some write their own.
+  it "passes over a cookie that was made after the copy left the cache" do
+    with_store do |store|
+      now = Time.utc(2026, 12, 30, 1, 0, 0)
+      found = ->(date : Time, expires : Time, age : Int32) do
+        headers = "Cache-Control: public, max-age=86400\r\nDate: #{HTTP.format_time(date)}\r\nAge: #{age}\r\n" \
+                  "Set-Cookie: session_id=k7Qx2Rv9; Path=/; Expires=#{HTTP.format_time(expires)}\r\n"
+        dets(store, "cacheable_set_cookie", resp_headers: headers, created_at: now.to_unix * 1_000_000).size
+      end
+      age = 437
+      stored = now - age.seconds
+      found.call(now, now + 30.minutes, age).should eq(0)
+      found.call(stored, now + 30.minutes, age).should eq(0)
+      found.call(now, stored + 30.minutes, age).should eq(1)
+      found.call(stored, stored + 30.minutes, age).should eq(1)
+      found.call(now, now + 30.minutes, 420).should eq(1)          # fits both
+      found.call(now - 1.hour, now + 30.minutes, age).should eq(1) # no telling the clocks apart
+      found.call(now, now + 30.minutes, 5).should eq(1)
+    end
+  end
+
+  it "goes by what the CDN alone is told" do
+    with_store do |store|
+      cookie = "Set-Cookie: session_id=k7Qx2Rv9; Path=/\r\n"
+      found = ->(headers : String) { dets(store, "cacheable_set_cookie", resp_headers: headers + cookie).size }
+      {"CDN-Cache-Control", "Cloudflare-CDN-Cache-Control", "Surrogate-Control"}.each do |name|
+        found.call("Cache-Control: private\r\n#{name}: max-age=600\r\n").should eq(1), name
+        found.call("Cache-Control: public, max-age=600\r\n#{name}: no-store\r\n").should eq(0), name
+      end
+      found.call("CDN-Cache-Control: max-age=600\r\nCloudflare-CDN-Cache-Control: no-store\r\n").should eq(1) # another CDN may
+      # Akamai's and Varnish's own words, and ones that do not say whether it is kept.
+      {"max-age=600+300", "max-age=600;varnish", %(max-age=600, content="ESI/1.0")}.each do |told|
+        found.call("Cache-Control: private\r\nSurrogate-Control: #{told}\r\n").should eq(1), told
+      end
+      ["must-revalidate", "stale-while-revalidate=60", %(content="ESI/1.0")].each do |told|
+        found.call("Cache-Control: public, max-age=600\r\nSurrogate-Control: #{told}\r\n").should eq(1), told
+      end
+      {"public, max-age=0, must-revalidate", "no-cache"}.each do |told|
+        found.call("Cache-Control: private\r\nCDN-Cache-Control: #{told}\r\n").should eq(0), told
+      end
+      found.call("Cache-Control: private\r\nCDN-Cache-Control: max-age=600\r\nCF-Cache-Status: DYNAMIC\r\n").should eq(0)
+      # The browser's own copy is a matter of `Cache-Control`.
+      cors = "Cache-Control: max-age=600\r\nCDN-Cache-Control: no-store\r\nAccess-Control-Allow-Origin: https://app.other.test\r\n"
+      dets(store, "cors_no_vary_origin", origin: "https://app.other.test", resp_headers: cors).size.should eq(1)
     end
   end
 end

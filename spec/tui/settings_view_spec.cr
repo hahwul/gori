@@ -1193,3 +1193,17 @@ describe "SettingsOverlay theme selection" do
     previews.size.should eq(1)
   end
 end
+
+describe SettingsView do
+  it "initializes each section with the same clean values as an explicit reload" do
+    SettingsView::SECTIONS.each_key do |sym|
+      reloaded = SettingsView.new
+      reloaded.reload(sym)
+      direct = SettingsView.new(sym)
+      direct.section.should eq(sym)
+      direct.@focused.should eq(reloaded.@focused)
+      direct.@values.should eq(reloaded.@values)
+      direct.dirty?.should be_false
+    end
+  end
+end

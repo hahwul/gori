@@ -5,6 +5,23 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe WallpaperBrowser do
+  it "clips the list and the centred preview at their own right edges" do
+    with_wallpapers do |dir|
+      name = "wall-" + "b" * 40
+      rows = Array.new(31) { |i| i.to_s.rjust(2, '0') * 50 }
+      File.write(File.join(dir, "#{name}.txt"), rows.join('\n'))
+      browser = WallpaperBrowser.new(CustomWallpaper.choices, "custom:#{name}")
+      grid = MemoryBackend.new(80, 24)
+      browser.render(Screen.new(grid), Rect.new(0, 0, 80, 24), false)
+      # A 25-column list and a 49-column preview. The 19 visible rows
+      # start six rows down and the odd horizontal crop starts on byte 26.
+      grid.cluster_row(2 + Gori::Settings::PICKER_WALLPAPERS.size).should contain(name[0, 9] + "…" + name[-9..] + ".txt")
+      grid.cluster_row(2).should contain("06" * 24 + "…")
+      grid.cluster_row(20).should contain("24" * 24 + "…")
+      grid.grid[2][78].should eq(' ')
+    end
+  end
+
   it "draws each built-in scene inside the preview pane" do
     choices = Gori::Settings::PICKER_WALLPAPERS
     browser = WallpaperBrowser.new(choices, "gold")
@@ -71,6 +88,42 @@ describe WallpaperBrowser do
       grid = MemoryBackend.new(160, 48)
       browser.render(Screen.new(grid), Rect.new(40, 4, 80, 24), false)
       grid.contains?("109×8 · Below · cropped preview").should be_true
+    end
+  end
+
+  it "refreshes a renamed list entry at the same offset and clears the previous selection" do
+    names = ["gold", "stars", "custom:summer"]
+    browser = WallpaperBrowser.new(names, "gold")
+    box = Rect.new(2, 1, 86, 21)
+    grid = MemoryBackend.new(92, 26)
+    view = Screen.new(grid)
+    browser.render(view, box, false)
+    grid.contains?("summer.txt").should be_true
+    names[2] = "custom:winter"
+    browser.move(1)
+    browser.render(view, box, false)
+    grid.contains?("summer.txt").should be_false
+    grid.contains?("winter.txt").should be_true
+    grid.bg_at(5, 3).should eq(Theme.panel)
+    grid.bg_at(5, 4).should eq(Theme.accent_bg)
+  end
+
+  it "refits the standalone footer when the preview becomes unavailable" do
+    with_wallpapers do
+      browser = WallpaperBrowser.new(["gold", "custom:gone"], "gold")
+      box = Rect.new(1, 1, 82, 21)
+      grid = MemoryBackend.new(90, 26)
+      view = Screen.new(grid)
+      browser.render(view, box, true)
+      grid.row(box.bottom - 2).should contain("Choose")
+      browser.move(1)
+      browser.render(view, box, true)
+      grid.row(box.bottom - 2).should_not contain("Choose")
+      browser.hints.note("Extra")
+      browser.move(-1)
+      browser.render(view, box, true)
+      grid.row(box.bottom - 2).should contain("Choose")
+      grid.row(box.bottom - 2).should_not contain("Extra")
     end
   end
 end

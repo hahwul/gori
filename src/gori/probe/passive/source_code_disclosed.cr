@@ -95,6 +95,7 @@ module Gori
 
         # The request carried a source opener, so the response may be echoing it.
         def self.echoed?(ctx : Context) : Bool
+          ctx.once! # so may the Referer
           sent = "#{ctx.request_head_text}\n#{ctx.request_body_text}".downcase
           REQUEST_OPENERS.any? { |o| sent.includes?(o) }
         end

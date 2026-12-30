@@ -16,6 +16,12 @@ module Gori
         # per class; the analyzer skips a rule when its `info.id` is in the project disabled set.
         abstract def info : RuleInfo
 
+        # Does it read what `Repeats` leaves out when it tells whether an exchange was scanned before: a header
+        # of `Repeats::VOLATILE`? Then it is run for a repeated one too, so it must not read a body.
+        def each_time? : Bool
+          false
+        end
+
         # Target-chosen text bound for stored evidence: controls and bidi overrides dropped,
         # every comma dropped because `Store.merge_evidence` splits on ", ", and capped. Non-ASCII
         # letters are kept, since a disclosed name can legitimately carry them.

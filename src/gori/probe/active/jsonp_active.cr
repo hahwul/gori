@@ -23,8 +23,10 @@ module Gori
       #
       # Findings fold into `jsonp_credentialed`. Asked only where the cookies are what signs the request in.
       class JsonpActive < Rule
-        # Those that `Passive::Jsonp` knows and frameworks have as their default.
+        # Those that frameworks have as their default.
         NAMES = {"callback", "jsonp", "cb", "jsoncallback"}
+        # A request that has one of these and got JSON was asked already.
+        CALLBACKS = Set{"callback", "cb", "jsonp", "jsonpcallback", "jsoncallback", "jsonp_callback", "json_callback", "_callback"}
 
         def info : RuleInfo
           RuleInfo.new("jsonp_active", "JSONP data exposure (active)",
@@ -125,7 +127,7 @@ module Gori
           return nil unless Evidence.complete?(result) && (200..299).includes?(probe_status(result))
           headers = Proxy::Codec::Http1.parse_response_head(result.head).headers
           type = headers.get?("Content-Type")
-          return nil unless Gori::MediaType.javascript?(type) || Passive::Jsonp.runs_as_script?(type, headers)
+          return nil unless Passive::Jsonp.runs_as_script?(type, headers)
           text = decoded_text(result)
           plan.params.each do |param|
             data = Passive::Jsonp.called(text, param.canary) || next
@@ -147,7 +149,7 @@ module Gori
           req = Proxy::Codec::Http1.parse_request_head(detail.request_head)
           return nil if req.malformed? || !CrossSite.cookie_signs_in?(req)
           path, query = split_target(Active.origin_form(req.target))
-          return nil if query.split('&').any? { |pair| Passive::Jsonp::CALLBACK_PARAMS.includes?(pair.partition('=')[0].downcase) }
+          return nil if query.split('&').any? { |pair| CALLBACKS.includes?(pair.partition('=')[0].downcase) }
           {path, query} if data?(detail)
         end
 

@@ -12,7 +12,8 @@ module Gori
       # (RFC 9700 §4.2). The finding stores only the receiver's origin and a type label.
       class RefererCredentials < Rule
         private MAX_REFERER_BYTES = 8 * 1024
-        class_getter uri_characters : Regex { %r{\A(?:[A-Za-z0-9._~!$&'()*+,;=:@/?\[\]-]|%[0-9A-Fa-f]{2})+\z} }
+        # And those that a browser leaves as they are in a query.
+        class_getter uri_characters : Regex { %r{\A(?:[A-Za-z0-9._~!$&'()*+,;=:@/?\[\]|{}^`-]|%[0-9A-Fa-f]{2})+\z} }
         class_getter ipv6_authority : Regex { %r{\A\[[0-9A-Fa-f:.]+\](?::[0-9]+)?(?:[/?]|\z)} }
         class_getter joined_value : Regex { Utf8.tolerant(%r{,(?:[a-z][a-z0-9+.-]*:)?//}i) }
         class_getter registered_name : Regex { /\A[A-Za-z0-9._~-]+\z/ }
@@ -23,6 +24,10 @@ module Gori
           RuleInfo.new("secret_in_referer", "Cross-origin Referer credential exposure",
             "Flags credentials in a Referer query sent to a different HTTP origin.",
             Category::INFOLEAK)
+        end
+
+        def each_time? : Bool
+          true
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil

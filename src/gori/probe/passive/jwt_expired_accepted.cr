@@ -66,7 +66,7 @@ module Gori
         class_getter telling : Regex { /\A(?:[^\s@]+@[^\s@]+|(?=[^\d]*\d)(?=[^A-Za-z]*[A-Za-z])\S{8,})\z/ }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless ctx.jwt_in_head? && ctx.dated? && (found = expired(ctx)) && (text = answer(ctx, found[1]))
+          return unless ctx.jwt_in_head? && answers?(ctx) && ctx.dated? && (found = expired(ctx)) && (text = answer(ctx, found[1]))
           location, token, claims, exp = found
           path = Utf8.subject(ctx.req.target.partition('?')[0])
           return if JwtExpiredAccepted.refresh.matches?(path) || other_credential?(ctx, token)
@@ -76,10 +76,16 @@ module Gori
             "#{evidence_text(location)}: expired #{age(ctx.answered_at.to_unix - exp)} before", ctx.fid)
         end
 
+        # A page or data, given. Asked before the time is, so that a script is not read again each time it
+        # comes (`Repeats`).
+        private def answers?(ctx : Context) : Bool
+          return false unless (resp = ctx.response) && (200..299).includes?(resp.status)
+          ctx.html? || Gori::MediaType.json_document?(ctx.content_type)
+        end
+
         # The body of an answer that says yes, came from the server and brings no new token.
         private def answer(ctx : Context, token : String) : String?
-          return unless (resp = ctx.response) && (200..299).includes?(resp.status) && !CacheStatus.classify(resp.headers).hit?
-          return unless ctx.html? || Gori::MediaType.json_document?(ctx.content_type)
+          return unless (resp = ctx.response) && !CacheStatus.classify(resp.headers).hit?
           text = ctx.body_text || return
           # A page that asks for the password again may greet by name.
           return if ctx.html? && SignIn.password_field.matches?(text)

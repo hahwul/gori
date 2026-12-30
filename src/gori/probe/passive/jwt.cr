@@ -86,8 +86,10 @@ module Gori
         SENSITIVE_CLAIMS = ["role", "roles", "admin", "is_admin", "isadmin", "superuser", "realm_access", "resource_access",
                             "groups", "permissions", "privileges", "authorities",
                             "email", "email_address", "emailaddress", "phone", "phone_number", "mobile", "mobilephone",
-                            "ssn", "birthdate", "address", "gender"]
-        MAX_CLAIM_NAMES = 6 # cap the evidence list; the sample flow has the rest
+                            "ssn", "birthdate", "address", "gender",
+                            "issuperuser", "isstaff", "userrole", "userroles", "useremail", "cognitogroups", "hasura"]
+        MAX_CLAIMS_READ = 200
+        MAX_CLAIM_NAMES =   6 # cap the evidence list; the sample flow has the rest
 
         # JOSE header parameters that tell the verifier WHERE the signing key comes from, in a
         # fixed order so the evidence string is stable across flows and merges into one issue
@@ -96,13 +98,19 @@ module Gori
         KEY_INJECTION_PARAMS = ["jku", "x5u", "jwk"]
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless ctx.jwt_in_head?
           seen = Set(String).new
-          each_token(ctx) do |location, token|
-            next if seen.includes?(token)
-            seen << token
-            inspect_token(ctx, acc, location, token)
-            break if seen.size >= MAX_TOKENS
+          if ctx.jwt_in_head?
+            each_token(ctx) do |location, token|
+              next if seen.includes?(token)
+              seen << token
+              inspect_token(ctx, acc, location, token)
+              break if seen.size >= MAX_TOKENS
+            end
+          end
+          each_unsigned(ctx) do |location, token|
+            next if seen.includes?(token) || header_object(token).try(&.["alg"]?).try(&.as_s?).try(&.upcase) != "NONE"
+            check_alg(ctx, acc, location, "none", token)
+            break
           end
         end
 
@@ -144,6 +152,34 @@ module Gori
           end
         end
 
+        # A token whose third part is empty, with a character in front that is none of a token's: a run of
+        # `eyJeyJ…` is then read once.
+        class_getter unsigned : Regex { Utf8.tolerant(/(?<![A-Za-z0-9_\-])(?<![?&]request=)eyJ[A-Za-z0-9_\-]++\.eyJ[A-Za-z0-9_\-]++\.(?![A-Za-z0-9_\-])/) }
+
+        # Without a signature it is worth a word wherever it goes: under a header no list has, in the URL, in the
+        # JSON of a login. A page or a script shows the one of a guide.
+        private def each_unsigned(ctx : Context, & : String, String ->) : Nil
+          if ctx.jwt_in_head?
+            {ctx.req.headers, ctx.response.try(&.headers)}.each do |headers|
+              headers.try &.each do |h|
+                next unless h.value.includes?(ANCHOR)
+                Utf8.subject(h.value).scan(JwtWeaknesses.unsigned) { |m| yield evidence_text(h.name), m[0] }
+              end
+            end
+            ctx.query_pairs.each do |(name, value)|
+              # OpenID Connect lets a client ask for a login with a request object that nobody signed.
+              next if !value.includes?(ANCHOR) || name == "request"
+              value.scan(JwtWeaknesses.unsigned) { |m| yield "URL", m[0] }
+            end
+          end
+          return unless ctx.response && Gori::MediaType.json_document?(ctx.content_type) && ctx.sieve.may?(JwtWeaknesses.unsigned)
+          return if (text = ctx.body_text).nil? || JsonObjects.described.matches?(text)
+          text.scan(JwtWeaknesses.unsigned_member) { |m| yield "response body", m[1] }
+        end
+
+        # The whole of a member: in the text of an article it is an example.
+        class_getter unsigned_member : Regex { Utf8.tolerant(/(?<!"request":)(?<!"request": )"(?:Bearer )?(eyJ[A-Za-z0-9_\-]++\.eyJ[A-Za-z0-9_\-]++\.)"/) }
+
         protected def self.each_cookie_pair(value : String, & : String, String ->) : Nil
           value.split(';').each do |part|
             name, sep, val = part.partition('=')
@@ -182,16 +218,16 @@ module Gori
           return if token.count('.') == 4 && Gori::Jwt::Jwe.jwe?(token)
           alg = header["alg"]?.try(&.as_s?)
           return if alg.nil?
-          check_alg(ctx, acc, location, alg)
+          check_alg(ctx, acc, location, alg, token)
           check_claims(ctx, acc, location, token)
           check_header_params(ctx, acc, location, header)
         end
 
-        private def check_alg(ctx : Context, acc : Array(Detection), location : String, alg : String) : Nil
+        private def check_alg(ctx : Context, acc : Array(Detection), location : String, alg : String, token : String) : Nil
           up = alg.upcase
           if up == "NONE"
             acc << det(ctx, "jwt_alg_none", Category::HEADERS,
-              "JWT with alg:none (unsigned token in use)", Store::Severity::High,
+              "JWT with alg:none (unsigned token in use)", names_nobody?(token) ? Store::Severity::Low : Store::Severity::High,
               "#{location}: alg=none")
           elsif !KNOWN_ALGS.includes?(up) && !JWE_ALGS.includes?(up)
             acc << det(ctx, "jwt_weak_alg", Category::HEADERS,
@@ -200,10 +236,22 @@ module Gori
           end
         end
 
+        # The token of a visitor who has not signed in, by its own word: writing another gains nothing that this
+        # one does not say. Any other name of a person or a right in it is one to change.
+        private def names_nobody?(token : String) : Bool
+          return false unless claims = payload_object(token)
+          return false unless {"anon", "anonymous"}.any? { |name| claims[name]?.try(&.raw) == true } || claims["sub"]?.try(&.raw) == ""
+          claims.all? { |name, value| JwtWeaknesses.about_token.matches?(Utf8.subject(name)) && value.as_h?.nil? && value.as_a?.nil? }
+        end
+
+        # Of the token and of the page it was made for. Any other claim may be a right, whatever it says now:
+        # `"premium":false` is the one to change.
+        class_getter about_token : Regex { /\A(?:anon(?:ymous)?|sub|iss|aud|exp|iat|nbf|nbt|jti|typ|kid|nonce|svc|bld|ffh|build|ts?|v|ver|version|lang|locale|country|campaign|magic|created_at|expires_in)\z/i }
+
         private def check_claims(ctx : Context, acc : Array(Detection), location : String, token : String) : Nil
           return unless claims = payload_object(token)
           # Keycloak's own login state, which its cookie bounds. Adobe's tokens say how long they live.
-          unless claims.has_key?("exp") || location.ends_with?(" KC_RESTART") || (claims.has_key?("created_at") && claims.has_key?("expires_in"))
+          unless expires?(claims) || location.ends_with?(" KC_RESTART") || (claims.has_key?("created_at") && claims.has_key?("expires_in"))
             acc << det(ctx, "jwt_no_expiry", Category::HEADERS,
               "JWT without an exp claim (never expires)", Store::Severity::Low, location)
           end
@@ -211,6 +259,12 @@ module Gori
           return if names.empty?
           acc << det(ctx, "jwt_sensitive_claims", Category::INFOLEAK,
             "Sensitive claims in a JWT payload", Store::Severity::Info, names.join(", "))
+        end
+
+        # An `exp` of 0 or `null` is how some libraries say never. Netlify's token of a site is no user's.
+        private def expires?(claims : Hash(String, JSON::Any)) : Bool
+          return true if claims["iss"]?.try(&.raw) == "netlify" && claims.has_key?("site_id")
+          claims.has_key?("exp") && !claims["exp"].raw.in?(nil, 0)
         end
 
         # `jku` and `x5u` point the verifier at a URL CARRIED IN THE TOKEN to fetch the signing
@@ -247,11 +301,15 @@ module Gori
         # Top-level claim names that are in SENSITIVE_CLAIMS, in SENSITIVE_CLAIMS order (so the
         # evidence string is stable across flows and merges cleanly into one issue group).
         private def sensitive_names(claims : Hash(String, JSON::Any)) : Array(String)
-          keys = claims.keys.map { |key| (key.starts_with?("http") ? key.rpartition('/')[2] : key).downcase }
+          keys = claims.keys
+          # And those of the person it is about, a level down.
+          {"user", "profile", "account"}.each { |name| claims[name]?.try(&.as_h?).try { |inner| keys.concat(inner.keys) } }
+          keys = keys.first(MAX_CLAIMS_READ).map { |key| key.includes?("hasura.io") ? "hasura" : (key.starts_with?("http") ? key.rpartition('/')[2] : key).downcase }
+          plain = keys.map(&.delete("_\\-:"))
           out = [] of String
           SENSITIVE_CLAIMS.each do |name|
-            next unless keys.includes?(name)
-            out << name
+            next unless at = keys.index(name) || plain.index(name.delete('_'))
+            out << keys[at] unless out.includes?(keys[at])
             break if out.size >= MAX_CLAIM_NAMES
           end
           out

@@ -75,6 +75,10 @@ describe "Passive body-scan prefilters" do
      "<p data-v-1a2b3c4d>" => "tech_vue", "window.__VUE__=1" => "tech_vue", "Vue.createApp({})" => "tech_vue",
     }.each { |marker, code| body_codes(marker).map(&.[0]).should contain(code), marker }
     body_codes("<script src=/xreact-dom.js>").map(&.[0]).should_not contain("tech_react")
+    # A script that looks for a framework is not made with it.
+    looks = %(document.querySelector("[ng-version]")||document.querySelector("[data-reactroot]")||document.querySelector("[ng-app]"))
+    (body_codes(looks).map(&.[0]) & ["tech_react", "tech_angular"]).should be_empty
+    body_codes(%(Y(["ng-version","22.3.2"]))).map(&.[0]).should contain("tech_angular")
   end
 
   it "still reports each unclaimed-service page" do

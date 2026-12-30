@@ -484,3 +484,13 @@ describe Gori::Tui::Wrap::SearchScan do
     Wrap::SearchScan.new("x" * 4096, "x").@byte_offsets.should be_nil
   end
 end
+
+describe Gori::Tui::Wrap do
+  it "bounds ASCII word wrapping while retaining the last visible row's end" do
+    line = "long word and spaces " * 5000
+    full = Wrap.layout(line, 15, words: true)
+    head = Wrap.layout(line, 15, words: true, limit: 6)
+    head.rows.should eq(7)
+    6.times { |i| head.end_of(i).should eq(full.end_of(i)) }
+  end
+end

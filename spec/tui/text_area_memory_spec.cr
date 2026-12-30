@@ -278,3 +278,31 @@ describe Gori::Tui::TextArea do
     area.text.should eq("abcdef")
   end
 end
+
+describe Gori::Tui::TextArea do
+  it "checks multibyte breaks before replace without changing malformed text" do
+    prefix = "a" * 63
+    area = TextArea.new(prefix + "😀\n한글")
+    area.searchable?.should be_true
+    broken = prefix + "\xf0\x9f\n\x98\x80"
+    area.set_text(broken)
+    area.searchable?.should be_false
+    area.match_count("a").should eq(-1)
+    area.text.should eq(broken)
+  end
+end
+
+describe "Sparse editor line endings" do
+  it "skips unchanged lines but counts every CR immediately before an LF" do
+    prefix = "기록\n" * 4096
+    text = prefix + "\r\r\nX\rY\r\n\xff\r"
+    normalized = prefix + "\nX\rY\n\xff\r"
+    TextArea.normalize_lf(text).should eq(normalized)
+    TextArea.new(text).wire_text.should eq(text)
+    (-1..4).each do |delta|
+      TextArea.normalized_lf_fits?(text, normalized.bytesize + delta).should eq(delta >= 0)
+    end
+    TextArea.normalize_lf(prefix) { raise "unnecessary cache lookup" }.same?(prefix).should be_true
+    TextArea.normalize_lf(text) { normalized }.same?(normalized).should be_true
+  end
+end

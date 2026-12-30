@@ -585,4 +585,157 @@ describe Gori::Probe::Passive::PostMessage do
         .should_not contain("postmessage_no_origin")
     end
   end
+
+  it "rates a handler that takes a fixed signal alone Low" do
+    with_store do |store|
+      rate = ->(code : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n", content_type: "application/javascript",
+          target: "/app.js", body: code).select(&.code.==("postmessage_no_origin")).map(&.severity.label)
+      }
+      listen = %q(window.addEventListener("message",%s);)
+      {
+        %q(function(e){if(e.data==="close")modal.hide()}), %q(e=>{"ready"==e.data.type&&start()}),
+        %q(function(e){switch(e.data){case"close":hide();break;case"open":show()}}),
+        %q(e=>{e.data&&"object"==typeof e.data&&"READY"===e.data.type&&go()}),
+      }.each { |handler| {handler, rate.call(listen % handler)}.should eq({handler, ["low"]}) }
+      {
+        %q(function(e){if(e.data.type==="go")location.href=e.data.url}), %q(e=>{e.data.type==="set"&&store.apply(e)}),
+        %q(function(e){var d=e.data;if(d.type==="close")hide()}), %q(e=>{e.data[k]===1&&run()}),
+      }.each { |handler| {handler, rate.call(listen % handler)}.should eq({handler, ["medium"]}) }
+      # One finding for a script that has both, the stronger.
+      rate.call(listen % %q(e=>{e.data==="a"&&b()}) + listen % %q(e=>{run(e.data)})).should eq(["medium"])
+    end
+  end
+
+  it "knows a check whose function is elsewhere by where the call sits" do
+    with_store do |store|
+      listen = %q(window.addEventListener("message",e=>{%s});)
+      {
+        "if(!e.data||!J(hosts,e))return;run(e.data)", "ours(e)&&run(e.data)", "const ok=ours(e);if(!ok)return;run(e.data)",
+        "ours(e)?run(e.data):drop()", "if(A&&ours(cfg,e)){run(e.data)}", "if(ours(e)===!1)return;run(e.data)",
+        "if(!this.allowed(e,this.hosts()))return;run(e.data)", "if(!ours({hosts:{a:1}},e))return;run(e.data)", %q(if(!ours(e,"a;b{"))return;run(e.data)),
+        "if(!ours(e,[#{(1..40).join(',') { |i| %("https://a#{i}.acme.test") }}]))return;run(e.data)",
+        "const f=frameOf(e);if(!f)return;f.show(e.data)", "e.data&&a(e)&&run(e.data)", "if(getOrigin(e)!==HOST)return;run(e.data)",
+        "if((0,o.senderOf)(e)!==frame.contentWindow)return;run(e.data)", "if(trusts(e)===undefined)return;run(e.data)",
+        "if(domainOf(e)!==location.hostname)return;run(e.data)", "o.isTrusted?.(e)&&run(e.data)",
+        %q(typeof o.isTrusted==="function"&&o.isTrusted(e)&&run(e.data)),
+      }.each { |body| {body, js(store, listen % body).includes?("postmessage_no_origin")}.should eq({body, false}) }
+      {
+        "log(e)||run(e.data)".sub("log", "console.log"), "track(e);run(e.data)", "const m=parse(e);if(ready)run(m,e.data)", "if(isObject(e))run(e.data)",
+        %q(if("resize"===_.get(e,"data.type"))run(e.data)), %q(e&&hasOwn.call(e,"data")&&run(e.data)), "if(!isJson(e))return;run(e.data)", "bus.emit(e)&&run(e.data)", "if(e.data&&typeOf(e)===NAV)run(e.data)",
+        "const h=on[e.data.type];if(h&&h(e))return;run(e.data)", "if(!e.data)return;const m=parse(e);if(!m)return;go(m.url)",
+        "if(!e.data)return;const u=url(e);if(u)location.href=u", "if(!e.data)return;const m=parse(e);if(!m)return;const{type:n}=m;on[n]()",
+        "if(o.cb&&!1===o.cb(e))return;run(e.data)", "if(!o.cb||o.cb(e))run(e.data)", "if(o.cb?.(e))return;run(e.data)",
+        %q(if("function"==typeof o.cb&&!1===o.cb.call(this,e))return;run(e.data)),
+        %q(if(e.data&&this.iframe.getType(e)==="nav")run(e.data)), %q(if(e.data&&"nav"===this.source.typeOf(e))run(e.data)),
+      }.each { |body| {body, js(store, listen % body).includes?("postmessage_no_origin")}.should eq({body, true}) }
+    end
+  end
+
+  it "passes over a service worker, an empty handler and a message of the script's own" do
+    with_store do |store|
+      {
+        %q(self.addEventListener("message",e=>{e.waitUntil(warm(e.data.urls))});), %q(window.addEventListener("message",function(){});),
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{e.data===n&&t(e)});),
+      }.each { |code| {code, js(store, code)}.should eq({code, ["missing_hsts"]}) }
+      {
+        %q(var n="run";window.addEventListener("message",e=>{e.data===n&&t(e)});),
+        # Another message as well, and a name of another function.
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{e.data===n?t():run(e.data)});),
+        %q(function a(){var n="id"+Math.random();return n}function b(n,t){window.addEventListener("message",e=>{e.data===n&&t(e)})}),
+        %q(window.addEventListener("message",e=>{queue.waitUntil(run(e.data))});),
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{if(e.data===n)return t();run(e)});),
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{e.data===n?t():run(e)});),
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{if(e.data!==n)return run(e);t()});),
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{e.data!==n||t(),run(e)});),
+        # The helper has a condition of its own, and the message is read here.
+        %q(function kind(t){return isOld(t)?JSON.parse(t.data).type:t.data.type}window.addEventListener("message",e=>{const k=kind(e);if("nav"===k)go(e.data.url)});),
+      }.each { |code| {code, js(store, code).includes?("postmessage_no_origin")}.should eq({code, true}) }
+    end
+  end
+
+  it "takes the window asked for next to a weak origin check for the check" do
+    with_store do |store|
+      listen = %q(window.addEventListener("message",e=>{if(%s)run(e.data)});)
+      js(store, listen % "e.origin.startsWith('https://a.com')&&e.source===frame.contentWindow").should_not contain("postmessage_weak_origin")
+      js(store, listen % "e.origin.startsWith('https://a.com')||e.source===frame.contentWindow").should contain("postmessage_weak_origin")
+      js(store, listen % "e.origin.startsWith('https://a.com')").should contain("postmessage_weak_origin")
+      ["window.parent", "globalThis.parent", "(window.opener||window.parent)", "w"].each do |window|
+        {window, js(store, listen % "e.origin.startsWith('https://a.com')&&e.source===#{window}").includes?("postmessage_weak_origin")}.should eq({window, true})
+      end
+    end
+  end
+
+  it "passes over a post of what the script spells out or of the page's size" do
+    with_store do |store|
+      post = ->(what : String) { js(store, "parent.postMessage(#{what},\"*\");").includes?("postmessage_wildcard") }
+      [%q({type:"a",data:{event:"register"}}), %q(open?"opened":"closed"), %q({h:document.body.scrollHeight}), %q({a:[1,"b"]})]
+        .each { |what| {what, post.call(what)}.should eq({what, false}) }
+      [%q({type:"a",data:{token:t}}), %q(open?user:"closed"), %q({h:user.name}), %q({a:[1,b]}), %q(user.loggedIn?"in":"out"),
+       %q(signedIn?"in":"out"), %q(hasAccount?1:0), %q(n?"in":"out")]
+        .each { |what| {what, post.call(what)}.should eq({what, true}) }
+    end
+  end
+
+  it "takes the domain of the page and not of a frame it made" do
+    with_store do |store|
+      js(store, "B.frame.document.domain=B.window.document.domain;").should_not contain("document_domain_set")
+      [%q(document.domain="acme.test";), "window.document.domain=d;", "f.document.domain=d;", "window.document.domain=top.document.domain;"]
+        .each { |code| {code, js(store, code).includes?("document_domain_set")}.should eq({code, true}) }
+    end
+  end
+
+  it "rates a signal by what the handler does for it" do
+    with_store do |store|
+      severity = ->(handler : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n", content_type: "application/javascript",
+          body: "window.addEventListener(\"message\",#{handler});").find(&.code.==("postmessage_no_origin")).try(&.severity)
+      end
+      low, medium = Gori::Store::Severity::Low, Gori::Store::Severity::Medium
+      [%q(e=>{e.data==="close"&&modal.hide()}), %q(function(){reload()}), %q(e=>{if(e.data==="ping")parent.postMessage("pong","*")})]
+        .each { |handler| {handler, severity.call(handler)}.should eq({handler, low}) }
+      [%q(e=>{if(e.data==="token")parent.postMessage({token:t},"*")}), %q(e=>{e.data==="logout"&&fetch("/logout",{method:"POST"})}),
+       %q(function({data:t}){api[t.name]()}), %q(function(...t){run(t[0].data)}), %q(e=>{e.data==="logout"&&axios.post("/logout")}),
+       %q(function(e){e.data&&cb.apply(this,arguments)})]
+        .each { |handler| {handler, severity.call(handler)}.should eq({handler, medium}) }
+    end
+  end
+
+  it "takes a call id for a consent framework's only where one is named" do
+    with_store do |store|
+      bridge = %q(window.addEventListener("message",e=>{const{callId:t,method:n,args:r}=e.data;api[n](...r)});)
+      far = "function z(){#{"q(1);" * 400}}"
+      js(store, "#{bridge}#{far}window.__tcfapi&&go();").should contain("postmessage_no_origin")
+      js(store, "#{bridge}window.__tcfapi&&go();").should_not contain("postmessage_no_origin")
+      js(store, %q(parent.postMessage({callId:n,token:t},"*");) + "#{far}window.__gpp&&go();").should contain("postmessage_wildcard")
+      js(store, %q(parent.postMessage({W:{command:"ping",callId:n}},"*");) + "#{far}window.__gpp&&go();").should_not contain("postmessage_wildcard")
+      # Another bridge has a command and an id as well.
+      js(store, %q(frame.postMessage({command:"login",callId:n,token:t},"*");) + "#{far}window.__gpp&&go();").should contain("postmessage_wildcard")
+      js(store, %q(window.addEventListener("message",e=>{const{callId:t,command:n,args:r}=e.data;api[n](...r)});) + "#{far}window.__gpp&&go();").should contain("postmessage_no_origin")
+    end
+  end
+
+  it "follows the event to the parameter it is given for" do
+    with_store do |store|
+      listen = %q(window.addEventListener("message",e=>{handle({debug:!1},e)});)
+      js(store, "function handle(o,t){run(t.data)}#{listen}").should contain("postmessage_no_origin")
+      js(store, "function handle(o,t){if(t.origin!==HOST)return;run(t.data)}#{listen}").should_not contain("postmessage_no_origin")
+      # Given the message as well, it is the sender's whatever becomes of the event.
+      both = %q(window.addEventListener("message",e=>handle(e.data,e));)
+      js(store, "function handle(d,t){go(d,t)}#{both}").should contain("postmessage_no_origin")
+      js(store, "function handle(d,t){location.href=d.url}#{both}").should contain("postmessage_no_origin")
+      js(store, "function handle(d,t){if(t.origin!==HOST)return;go(d,t)}#{both}").should_not contain("postmessage_no_origin")
+    end
+  end
+
+  it "reports a secret that a server wrote into the answer to a signal" do
+    with_store do |store|
+      page = ->(what : String) do
+        probe_analyze_html(store, %(<script>window.addEventListener("message",e=>{if(e.data==="ask")opener.postMessage(#{what},"*")});</script>))
+          .find(&.code.==("postmessage_no_origin")).try(&.severity)
+      end
+      page.call(%({token:"k3j9x7q2m5v8b1n4c6z0"})).should eq(Gori::Store::Severity::Medium)
+      page.call(%("pong")).should eq(Gori::Store::Severity::Low)
+    end
+  end
 end

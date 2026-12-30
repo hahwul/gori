@@ -249,4 +249,13 @@ describe Gori::Probe::Passive::SqlInParam do
       end
     end
   end
+
+  it "reads a multipart form, and JSON that `fetch` sent as text" do
+    with_store do |store|
+      part = "--x\r\nContent-Disposition: form-data; name=\"sql\"\r\n\r\nSELECT id, email FROM users WHERE id = 5\r\n--x--\r\n"
+      sql_hits(store, method: "POST", ct: "multipart/form-data; boundary=x", body: part).should eq(["sql (form): SELECT"])
+      sql_hits(store, method: "POST", ct: "text/plain;charset=UTF-8", body: %({"sql":"SELECT id, email FROM users WHERE id = 5"})).size.should eq(1)
+      sql_hits(store, method: "POST", ct: "text/plain", body: "sql: SELECT id, email FROM users WHERE id = 5").should be_empty
+    end
+  end
 end

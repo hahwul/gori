@@ -1201,4 +1201,44 @@ describe Gori::Probe::Passive::DomXss do
       end
     end
   end
+
+  it "tells the event of a message from another object with data" do
+    with_store do |store|
+      {
+        # A socket and a worker have one peer, and the options of a request are given their data.
+        %q(ws.addEventListener("message",e=>{x.innerHTML=e.data});), %q(var w=new Worker("a.js");w.onmessage=function(e){x.innerHTML=e.data};),
+        %q(this.c=new BroadcastChannel("a");this.go();this.c.onmessage=(e)=>{x.innerHTML=e.data};),
+        %q(function send(e){e.data=e.data||{};x.innerHTML=e.data}), %q(fn=function(){var e=this;x.innerHTML=e.data}),
+      }.each { |code| {code, dom(store, body: html_script(code)).size}.should eq({code, 0}) }
+      {
+        %q(window.onmessage=function(e){x.innerHTML=e.data};), %q(frame.contentWindow.addEventListener("message",e=>{x.innerHTML=e.data});),
+        %q(ws.onmessage=function(e){log(e)};window.addEventListener("message",function(e){x.innerHTML=e.data});),
+        # Any other name may be the window's.
+        %q(var n="undefined"!=typeof window?window:this;n.addEventListener("message",e=>{x.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{p=e.ports[0];p.onmessage=e=>{x.innerHTML=e.data}});),
+        %q($(window).on("message",function(e){e.data=e.originalEvent.data;x.innerHTML=e.data});),
+        %q(window.onmessage=e=>{e.data=JSON.parse(e.data);x.innerHTML=e.data};),
+      }.each { |code| {code, dom(store, body: html_script(code)).size}.should eq({code, 1}) }
+    end
+  end
+
+  it "knows more ways to run or write markup" do
+    with_store do |store|
+      {
+        %q(Function(location.hash.slice(1))()), %q($.globalEval(location.hash.slice(1))), %q(s.bypassSecurityTrustHtml(location.hash.slice(1))),
+        %q($("#a").replaceWith("<b>"+decodeURIComponent(location.hash)+"</b>")), %q(h("div",{innerHTML:decodeURIComponent(location.hash)})),
+      }.each { |code| {code, dom(store, body: html_script(code)).size}.should eq({code, 1}) }
+      [%q(Function("return this")()), %q(isFunction(location.hash)), %q($("#a").replaceWith(node)), %q(h("div",{innerHTML:"<b>x</b>"}))]
+        .each { |code| {code, dom(store, body: html_script(code)).size}.should eq({code, 0}) }
+    end
+  end
+
+  it "reads the message of a handler that assigns to it" do
+    with_store do |store|
+      ["function h(e){e.data=decode(e.data);box.innerHTML=e.data}window.addEventListener(\"message\",h);",
+       "onmessage=function(e){e.data=decode(e.data);box.innerHTML=e.data};"].each do |code|
+        {code, probe_codes_of(dom(store, body: html_script(code))).includes?("dom_xss")}.should eq({code, true})
+      end
+    end
+  end
 end

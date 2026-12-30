@@ -53,6 +53,20 @@ describe Gori::Probe::Active::JsonpActive do
     run(&call.call("X-Content-Type-Options: nosniff\r\n")).[0].should be_empty
   end
 
+  it "leaves an answer that the browser keeps from other sites" do
+    {"same-origin" => 0, "same-site" => 0, "cross-origin" => 1}.each do |policy, found|
+      head = "#{JS}Cross-Origin-Resource-Policy: #{policy}\r\n"
+      run { |req, query| signed_in?(req) ? {"200 OK", head, "#{query["callback"]}(#{DATA})"} : LOGIN }[0].size.should eq(found)
+    end
+  end
+
+  it "reads the ways in which servers write the call" do
+    [->(name : String) { "typeof #{name} === 'function' && #{name}(#{DATA});" }, ->(name : String) { "window.#{name} && window.#{name}(#{DATA})" },
+     ->(name : String) { "#{name}(#{DATA.to_json})" }, ->(name : String) { "#{name}(#{DATA});/* 12ms */" }].each do |call|
+      run { |req, query| signed_in?(req) ? {"200 OK", JS, call.call(query["callback"])} : LOGIN }[0].size.should eq(1)
+    end
+  end
+
   it "leaves public data that changes by itself" do
     views = 0
     {-> { %({"id":7,"email":"kim@shop.test","balance":#{views += 1}}) }, -> { %([{"n":1},{"n":2},{"n":3}]).tr("123", %w[231 312 123][(views += 1) % 3]) }}.each do |data|

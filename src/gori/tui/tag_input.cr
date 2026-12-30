@@ -30,12 +30,22 @@ module Gori
       # The tags still worth suggesting: none already on the field, and with a buffer, the ones
       # it is a prefix of before the ones that merely contain it.
       def suggestions : Array({String, Int32})
-        taken = @tags.map(&.downcase).to_set
-        open = @known.reject { |(t, _)| taken.includes?(t.downcase) }
         q = @buffer.strip.lchop('#').downcase
-        return open if q.empty?
-        prefixed, rest = open.partition { |(t, _)| t.downcase.starts_with?(q) }
-        prefixed + rest.select { |(t, _)| t.downcase.includes?(q) }
+        return @known.dup if q.empty? && @tags.empty?
+        taken = Set(String).new
+        @tags.each { |tag| taken << tag.downcase }
+        prefixed = [] of {String, Int32}
+        rest = [] of {String, Int32}
+        @known.each do |entry|
+          name = entry[0].downcase
+          next if taken.includes?(name)
+          if name.starts_with?(q)
+            prefixed << entry
+          elsif name.includes?(q)
+            rest << entry
+          end
+        end
+        prefixed.concat(rest)
       end
 
       def visible_count : Int32

@@ -303,3 +303,54 @@ describe "Chrome.split_tabs memo" do
     vis3.map(&.first).should contain(:project)
   end
 end
+
+describe "Chrome tab layout" do
+  it "places each missing tab after every saved predecessor even when preferences are reversed" do
+    catalog = Chrome::TABS
+    random = Random.new(384)
+    80.times do
+      prefs = catalog.select { random.rand(2) == 1 }.shuffle!(random).map { |sym, _| {sym.to_s, true} }
+      prefs << {"unknown", true}
+      prefs << {prefs.first[0], false}
+      saved = prefs.dup
+      result = Chrome.reconcile(prefs, false)
+      prefs.should eq(saved)
+      order = result.map(&.first)
+      order.size.should eq(catalog.size)
+      order.uniq.size.should eq(order.size)
+      order.select { |sym| prefs.any? { |id, _| id == sym.to_s } }.map(&.to_s).should eq(prefs[0...-2].map(&.first))
+      catalog.each_with_index do |(sym, _), i|
+        if prefs.any? { |id, _| id == sym.to_s }
+          result[order.index(sym).not_nil!][2].should be_true
+        else
+          previous = catalog.first(i).map { |s, _| order.index(s).not_nil! }
+          order.index(sym).should eq((previous.max? || -1) + 1)
+        end
+      end
+    end
+  end
+
+  it "returns independent default arrays and keeps the two partitions stable" do
+    prefs = [] of {String, Bool}
+    a = Chrome.reconcile(prefs)
+    before = a.dup
+    bar = Chrome.bar_partition(a)
+    bar.should eq(a.select(&.[2]) + a.reject(&.[2]))
+    bar.clear
+    a.should eq(before)
+    a.clear
+    Chrome.reconcile(prefs).should eq(before)
+  end
+
+  it "keeps forced tabs after the numbered strip and out of the hidden list" do
+    prefs = Chrome::TABS.map_with_index { |(s, _), i| {s.to_s, i == 2} }
+    Chrome::TABS.each do |sym, label|
+      visible, hidden, n = Chrome.split_tabs(prefs, sym)
+      n.should eq(1)
+      visible.first.should eq(Chrome::TABS[2])
+      visible.last.should eq({sym, label})
+      hidden.should eq(Chrome::TABS.reject { |s, _| s == sym || s == Chrome::TABS[2][0] })
+      Chrome.visible_slots(prefs, sym).should eq({visible, n})
+    end
+  end
+end
