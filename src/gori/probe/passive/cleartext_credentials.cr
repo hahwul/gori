@@ -58,7 +58,7 @@ module Gori
 
         # `<Password>hunter2</Password>`, and WS-Security's `<wsse:Password Type="…#PasswordText">`;
         # a `#PasswordDigest` is a hash with a nonce in it.
-        class_getter xml_credential : Regex { Utf8.tolerant(/<(?:[\w.\-]{1,64}:)?([\w.\-]{0,64}(?:pass(?:word|wd|phrase)|pwd)\d?)(?:\s(?![^<>]*PasswordDigest)[^<>]*)?>([^<]{1,256})<\//i) }
+        class_getter xml_credential : Regex { Utf8.tolerant(/<(?:[\w.\-]{1,64}:)?([\w.\-]{0,64}(?:pass(?:word|wd|phrase)|pwd)\d?)(?:\s(?![^<>]*PasswordDigest)[^<>]*)?>(?:<!\[CDATA\[)?((?:[^<\]]|\](?!\]>)){1,256})(?:\]\]>)?<\//i) }
 
         # Who is signing in, in the JSON body that holds a bare `pw`.
         class_getter json_key : Regex { Utf8.tolerant(/"([A-Za-z0-9_.-]{1,40})"\s*:/) }
@@ -113,14 +113,21 @@ module Gori
         end
 
         # JSON by its label, or by its first byte when the label says nothing: `fetch` sends a string
-        # body as `text/plain`, and some clients name no type at all.
+        # body as `text/plain`, XMLHttpRequest code labels it a form, and some clients name no type at all.
+        # A form's own `{` is `%7B`.
         private def json_body?(ct : String, body : String) : Bool
           return true if Gori::MediaType.json_document?(ct)
-          (ct.empty? || MediaType.essence(ct) == "text/plain") && body.lstrip.starts_with?('{')
+          unlabelled?(ct) && CleartextCredentials.json_start.matches?(body)
         end
 
         private def xml_body?(ct : String, body : String) : Bool
-          (ct.empty? || ct.includes?("xml")) && body.lstrip.starts_with?('<')
+          (unlabelled?(ct) || ct.includes?("xml")) && body.lstrip.starts_with?('<')
+        end
+
+        class_getter json_start : Regex { Utf8.tolerant(/\A\s*+(?:\{|\[\s*+\{)/) }
+
+        private def unlabelled?(ct : String) : Bool
+          ct.empty? || MediaType.essence(ct).in?("text/plain", "application/x-www-form-urlencoded")
         end
 
         private def check_saml(ctx : Context, body : String, acc : Array(Detection)) : Nil
@@ -162,10 +169,10 @@ module Gori
             eq = pair.index('=')
             next if eq.nil? || eq == 0
             name = decode(pair[0...eq])
-            next unless password_name?(name)
+            next unless password_name?(name) || pw_suffix?(name)
             value = decode(pair[(eq + 1)..])
             next if value.empty? || no_secret?(value) || button?(name, value)
-            if bare_pw?(name)
+            if bare_pw?(name) || !password_name?(name)
               login = form_login?(body) if login.nil?
               next unless login
             end
@@ -182,11 +189,12 @@ module Gori
             next if no_secret?(m[2])
             name = m[1]
             next if button?(name, m[2])
-            if bare_pw?(name)
+            suffixed = !password_name?(name) && pw_suffix?(name)
+            if bare_pw?(name) || suffixed
               login = json_login?(body) if login.nil?
               next unless login
             end
-            return safe_name(name) if password_name?(name)
+            return safe_name(name) if suffixed || password_name?(name)
           end
           nil
         end
@@ -207,6 +215,14 @@ module Gori
         # `pw` alone is as often a width; beside a login name it is the password (`id=…&pw=…`).
         private def bare_pw?(name : String) : Bool
           name.compare("pw", case_insensitive: true) == 0
+        end
+
+        # `empPw`, `cust_pw`: a word of its own at the end, which once the case and the punctuation are gone
+        # nothing tells from a name that only ends so. Beside a login name, for the same reason.
+        class_getter pw_word : Regex { /(?:[a-z]P[wW]|[_\-.\[]pw)\]?\z/ }
+
+        private def pw_suffix?(name : String) : Bool
+          CleartextCredentials.pw_word.matches?(name) || name.ends_with?("_PW")
         end
 
         private def form_login?(body : String) : Bool

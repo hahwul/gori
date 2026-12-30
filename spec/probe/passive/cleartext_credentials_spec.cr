@@ -303,11 +303,35 @@ describe Gori::Probe::Passive::CleartextCredentials do
     end
   end
 
+  it "goes by the first byte of a JSON or XML body that is labelled a form" do
+    with_store do |store|
+      found = ->(body : String) { dets(store, req_body: body).map(&.evidence) }
+      found.call(%({"username":"kim","password":"hunter2!A"})).should eq(["password"])
+      found.call(%([{"variables":{"password":"hunter2!A"}}])).should eq(["password"])
+      found.call("<login><password>hunter2!A</password></login>").should eq(["password"])
+      found.call("[user]=kim&[password]=hunter2!A").should eq(["[password]"])
+      found.call(%({"username":"kim"})).should be_empty
+    end
+  end
+
+  it "reads a name that ends in a `pw` of its own, beside who signs in" do
+    with_store do |store|
+      found = ->(body : String) { dets(store, req_body: body).map(&.evidence) }
+      found.call("empNo=1024&empPw=hunter2%21").should eq(["empPw"])
+      found.call("cust_id=1024&cust_pw=hunter2%21").should eq(["cust_pw"])
+      found.call("CUST_ID=1024&CUST_PW=hunter2%21").should eq(["CUST_PW"])
+      dets(store, req_content_type: "application/json", req_body: %({"empNo":"1024","empPw":"hunter2!"})).map(&.evidence).should eq(["empPw"])
+      ["maxPw=1280&maxPh=720", "max_pw=1280", "id=7&viewpw=1280x"].each { |body| {body, found.call(body)}.should eq({body, [] of String?}) }
+    end
+  end
+
   it "reads a password in an XML body, and not its digest or its settings" do
     with_store do |store|
       name = ->(body : String) { dets(store, req_content_type: "text/xml; charset=utf-8", req_body: body).map(&.evidence) }
       name.call(%(<?xml version="1.0"?><Login><User>kim</User><Password>hunter2</Password></Login>)).should eq(["Password"])
       name.call(%(<s:Envelope><wsse:Password Type="http://docs.oasis-open.org/x#PasswordText">hunter2</wsse:Password></s:Envelope>)).should eq(["Password"])
+      name.call("<r><userid><![CDATA[kim]]></userid><password><![CDATA[hunter2!A]]></password></r>").should eq(["password"])
+      name.call("<r><password><![CDATA[]]></password></r>").should be_empty
       [%(<wsse:Password Type="http://docs.oasis-open.org/x#PasswordDigest">9f8e7d==</wsse:Password>), "<Password></Password>", "<Password/>",
        "<PasswordPolicy>strong</PasswordPolicy>", "<showPassword>false</showPassword>", "<bypass>yes please</bypass>"].each do |body|
         {body, name.call("<a>#{body}</a>")}.should eq({body, [] of String?})

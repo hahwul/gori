@@ -89,7 +89,8 @@ module Gori
                           "uid", "userid"}
         # What stands beside a `pw`, which is otherwise a page's width: `id=…&pw=…` is how a Korean
         # login form spells itself.
-        LOGIN_IDS = Set{"id", "loginid", "memid", "memberid", "mbid"}
+        LOGIN_IDS = Set{"id", "loginid", "memid", "memberid", "mbid", "usrid", "empno", "empid", "custid", "custno", "mngrid", "mgrid",
+                        "adminid", "admid", "staffid", "stdid", "stdno", "sabun", "mbrid", "acctid"}
 
         private def analytics_sid?(query : Query, value : String) : Bool
           return true if value.size == 10 && value.each_char.all?(&.ascii_number?) &&
