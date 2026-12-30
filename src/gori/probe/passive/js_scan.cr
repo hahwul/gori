@@ -249,7 +249,7 @@ module Gori
           blocks = [] of String
           return blocks unless html
           comments = Comments.new(text.to_slice)
-          text.scan(JsScan.script_block) do |m|
+          closed_part(text).scan(JsScan.script_block) do |m|
             next if comments.hide?(m.byte_begin(0), m.byte_end(0))
             inline_code(m).try { |body| blocks << body }
           end
@@ -325,6 +325,28 @@ module Gori
           m[2]
         end
 
+        # The page up to its last `</script>`. Behind that no block ends, and `script_block` would read to the
+        # end of the page from every `<script>` there.
+        private def self.closed_part(text : String) : String
+          bytes = text.to_slice
+          stop = last_close(bytes) || return ""
+          AsciiBytes.index_ci(bytes[stop..], SCRIPT_OPEN) ? text.byte_slice(0, stop) : text
+        end
+
+        private def self.last_close(bytes : Bytes) : Int32?
+          i = bytes.size
+          while i = bytes.rindex('<'.ord.to_u8, i - 1)
+            if AsciiBytes.starts_with_ci?(bytes[i..], SCRIPT_CLOSE)
+              stop = skip_space(bytes, i + SCRIPT_CLOSE.size, bytes.size)
+              return stop + 1 if bytes[stop]? === '>'
+            end
+            break if i == 0
+          end
+        end
+
+        SCRIPT_OPEN  = "<script".to_slice
+        SCRIPT_CLOSE = "</script".to_slice
+
         # `scripts`, one fragment at a time with the BYTE offset it starts at in `text` (0 for a
         # JS response, which is one fragment). The passive JS reference scan (#1243) records
         # where in the response a literal sat, which `scripts`' bare strings cannot say; the two
@@ -334,7 +356,7 @@ module Gori
           if js
             yield text, 0
           elsif html
-            text.scan(JsScan.script_block) do |m|
+            closed_part(text).scan(JsScan.script_block) do |m|
               inline_code(m).try { |body| yield body, m.byte_begin(2) }
             end
           end
