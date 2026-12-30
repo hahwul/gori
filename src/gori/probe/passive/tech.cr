@@ -6,6 +6,7 @@ require "../../ascii_bytes"
 require "../../proxy/h2/grpc"
 require "../../sse"
 require "../../media_type"
+require "../active/look_alike"
 
 module Gori
   module Probe

@@ -16,10 +16,8 @@ module Gori
         class_getter ipv6_authority : Regex { %r{\A\[[0-9A-Fa-f:.]+\](?::[0-9]+)?(?:[/?]|\z)} }
         class_getter joined_value : Regex { Utf8.tolerant(%r{,(?:[a-z][a-z0-9+.-]*:)?//}i) }
         class_getter registered_name : Regex { /\A[A-Za-z0-9._~-]+\z/ }
-        private CREDENTIAL_NAMES = Set{"accesstoken", "refreshtoken", "idtoken", "authtoken", "sessiontoken",
-                                       "privatetoken", "clientsecret", "apikey", "secretkey", "accesskey",
-                                       "password", "passwd", "pwd", "jwt", "xapikey", "xaccesstoken",
-                                       "xauthtoken", "secretaccesskey"} | SecretInUrl::LINK_TOKENS
+        # Not the bare words, which name something else as often.
+        private CREDENTIAL_NAMES = (SecretInUrl::HIGH_PARAMS | SecretInUrl::LINK_TOKENS) - {"token", "secret", "pass", "authorization", "bearer"}
 
         def info : RuleInfo
           RuleInfo.new("secret_in_referer", "Cross-origin Referer credential exposure",
@@ -85,21 +83,28 @@ module Gori
           host.downcase if host.ascii_only? && RefererCredentials.registered_name.matches?(host)
         end
 
-        # A key issued for every visitor to read, or the JWT an OAuth provider signs its own `state` as.
+        # A key issued for every visitor to read, or the JWT an OAuth provider signs its own `state` as, or a
+        # client its `request`.
         private def public_value?(name : String, value : String) : Bool
-          SecretInUrl.public_value?(value) || SecretInUrl.public_google_key.matches?(value) ||
-            SecretInUrl.supabase_anon?(value) || (name == "state" && SecretInUrl.jwt_value.matches?(value))
+          SecretInUrl.public_value?(value) || SecretInUrl.public_google_key.matches?(value) || SecretInUrl.gigya_key.matches?(value) ||
+            SecretInUrl.supabase_anon?(value) || (name.in?("state", "request") && SecretInUrl.jwt_value.matches?(value))
+        end
+
+        private def credential_name?(name : String) : Bool
+          name = name.downcase.delete("-_")
+          CREDENTIAL_NAMES.includes?(name) ||
+            (SecretInUrl.password_name?(name) && !SecretInUrl.password_action.matches?(name) && !name.matches?(/\Ap(?:ass\d?|w)\z/))
         end
 
         private def credential_label(query : String) : String?
           # URI::Params treats semicolons as delimiters, although they are part of a form value.
           URI::Params.parse(query.gsub(';', "%3B")) do |name, value|
-            next if value.blank? || Secrets::PLACEHOLDER_VALUES.includes?(value.downcase)
+            next if SecretInUrl.no_value?(value.strip)
             # An apparent coalesced URL is ambiguous in this value. Commas elsewhere in
             # the query can belong to legitimate lists and do not affect a separate pair.
             next if RefererCredentials.joined_value.matches?(value)
             next if public_value?(name, value)
-            return "Named credential parameter in Referer" if CREDENTIAL_NAMES.includes?(name.downcase.delete("-_"))
+            return "Named credential parameter in Referer" if credential_name?(name)
             return Secrets.jwt[1] if Secrets.jwt[0].matches?(value)
             if match = Secrets.patterns.find { |pattern, _| Secrets.leaked?(pattern, nil, value) }
               return match[1]
