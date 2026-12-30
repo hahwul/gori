@@ -237,6 +237,22 @@ describe A::BackendRequestInjection do
       end
     end
 
+    it "a page that names it, with the one request, also where JSON has a backslash in front" do
+      {"/", "\\/", "%2F", "&#x2F;"}.each do |slash|
+        origin = app { |r| {"200 OK", JSON_CT, %({"filter":"#{r.id.delete("'\"").gsub("/", slash)}","items":["lamp","desk"]})} }
+        run(origin).should be_empty
+        origin.wire.size.should eq(3), slash
+      end
+    end
+
+    # The captured request, the quotes, and one of each kind that a limiter turned down.
+    it "a parameter that a limiter stands in front of from then on" do
+      sent = 0
+      origin = app { |_| (sent += 1) > 2 ? {"429 Too Many Requests", "", "slow down"} : user("7") }
+      run(origin).should be_empty
+      origin.wire.size.should eq(4)
+    end
+
     it "a filter that lets one of the characters through" do
       # Marks are refused and `&` is not, and nothing reads the value.
       run(app { |r| r.id.matches?(/\A[\w&=#?.\/]*\z/) ? user("7") : {"403 Forbidden", "", "blocked"} }).should be_empty
@@ -315,7 +331,7 @@ describe A::BackendRequestInjection do
       plan = rule.plan(flow(store, "/a/7?x=%41+b&flag&y=%ff")).not_nil!
       plan.params.map(&.name).should eq(["x", "y", "7"])
       # The quotes of both, then 22 requests for each target.
-      String.new(plan.followups[2]).should match(/\AGET \/a\/7\?x=%41\+b%2F%21gq\w+%3D1&flag&y=%ff HTTP/)
+      String.new(plan.followups[2]).should match(/\AGET \/a\/7\?x=%41\+b%2Fgq\w+%3D1&flag&y=%ff HTTP/)
       String.new(plan.followups[3]).should match(/\AGET \/a\/7\?x=%41\+b%26gq\w+%3D1&flag&y=%ff HTTP/)
       String.new(plan.followups[2 + 2 * 22 + 7]).should match(/\AGET \/a\/7%23gq\w+%3D1\?x=%41\+b&flag&y=%ff HTTP/)
     end

@@ -281,6 +281,22 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
         })
         run.call(both).should eq(hits)
       end
+      # A form that a captcha and a banner make another one each time is still that form, also where a script
+      # puts it together or the page prints the method.
+      bare = %(<h1>Sign in</h1><form @submit="e => go(e)"><input id="user"><input type="password" id="pass"><button>Go</button></form>)
+      arrow = %(<h1>Sign in</h1><form><input @input="e => f(e)" name="user"><input type="password" name="pass"><button>Go</button></form>)
+      echo = sign_in.sub("<button>", %(<input type="hidden" name="_method" value="GET"><button>))
+      { {sign_in, sign_in}, {bare, bare}, {arrow, arrow}, {sign_in, echo} }.each do |plain, override|
+        sent = 0
+        varied = ProbeSimOrigin.new(->(req : String) {
+          word = %w[amber birch cedar delta ember fjord grove heron iris jade][(sent += 1) % 10]
+          form = req.includes?("X-HTTP-Method-Override") ? override : plain
+          form = form.sub("<button>", %(<img src="/captcha/#{word}.png"><p>#{word} is on sale</p><button>))
+          known = req.starts_with?("POST /admin/users/3 ")
+          known ? {"200 OK", "Content-Type: text/html\r\n", form} : req.includes?("gori-nx") ? {"404 Not Found", "", "none"} : {"403 Forbidden", "", "denied"}
+        })
+        run.call(varied).should eq(0), override
+      end
     end
   end
 end

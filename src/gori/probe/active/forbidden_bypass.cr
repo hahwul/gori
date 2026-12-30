@@ -230,18 +230,34 @@ module Gori
           # Both paths go from both pages: a shell that loads `/admin/app.js` names the gated one
           # whatever was asked for.
           paths = {plan.followups[UNKNOWN_PATH - 1], plan.request}.map { |request| path_of(request).scrub }
-          page_without(unknown, paths).same?(page_without(probe, paths)) && place(unknown, paths) == place(probe, paths)
+          page_without(unknown, paths).same?(page_without(probe, paths)) && place(unknown) == place(probe)
         end
 
-        # Where a redirect leads, without the path that was asked for. Of its query only what is a word
-        # (`?page=login`), since it holds that path in any spelling (`ReturnUrl=%2fadmin`, Base64) and a `state`.
-        private def place(result : Repeater::Result, paths : Enumerable(String)) : String?
+        # Where a redirect leads, without what tells the unknown path from the gated one: `/admin-gori-nx/` is
+        # `/admin/` then, and another place than `/`. Of the query only what names a page counts (`?page=login`):
+        # the rest is a return path in any spelling (`ReturnUrl=%2fadmin`, Base64) or another value each time
+        # (`state=`).
+        private def place(result : Repeater::Result) : String?
           location = Proxy::Codec::Http1.parse_response_head(result.head).headers.get?("Location").try(&.scrub) || return nil
-          named = paths.flat_map { |path| [path, path.lchop('/')] }.flat_map { |path| [path, URI.encode_www_form(path)] }
-          named.uniq!.sort_by! { |path| -path.bytesize }.each do |path|
-            location = location.gsub(/#{Regex.escape(path)}/i, "") if path.size > 2
-          end
-          location.gsub(/(?<==)(?![a-z_\-]{0,15}(?:[&#]|\z))[^&#]*+/, "*").gsub(/[\w\-]{16,}+/, "*").sub(/#(?![\/!]).*/m, "")
+          target, _, route = location.gsub(ADDED, "").gsub(/(?<!:)\/{2,}+/, "/").partition('#')
+          target, _, query = target.partition('?')
+          route = route.starts_with?(/[\/!]/) ? route.partition('?')[0] : ""
+          named = query.split('&').select { |pair| NAMES_PAGE.matches?(pair) }
+          "#{target.rstrip('/')}?#{named.join('&')}##{route.rstrip('/')}".gsub(/[\w\-]{8,}+/) { |run| made_up?(run) ? "*" : run }
+        end
+
+        # What `PathNormalizationBypass.unknown_path` adds, as a site may write it: `admin+gori+nx`, `AdminGoriNx`.
+        ADDED = begin
+          gap = "(?:[\\-_+. ]|%20)"
+          /#{gap}gori#{gap}?nx|gori#{gap}?nx#{gap}?/i
+        end
+
+        NAMES_PAGE = /\A(?:page|view|route|action|act|do|module|mod|controller|option|task|op|cmd|q)=[a-z][a-z_\-.\/]{0,63}\z/i
+
+        # An id rather than words, which may have a number behind them (`error-404`, `dashboard-v2`).
+        private def made_up?(run : String) : Bool
+          return run.size >= 16 && run.matches?(/[A-Z]|\A[a-z]+\z/) unless run.matches?(/\d/)
+          run.size > 40 || run.matches?(/\A[\da-f\-]+\z/i) || !run.matches?(/\A[a-z]+(?:[\-_][a-z]+)*[\-_]?v?\d{1,4}\z/i)
         end
 
         # Single-response fallback (module facade / a one-shot caller): the control leg is what

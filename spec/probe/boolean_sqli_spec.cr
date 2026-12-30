@@ -578,6 +578,10 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       # What trims a value takes the end of its last line, and the rest of the query stands behind it.
       trimmed = origin.call(->(v : String) { !v.starts_with?("0/*") && comment("#{v.strip} and 1=1\n") == "7 and 1=1\n" })
       probe_run_only("sqli_boolean_based", detail, trimmed).size.should eq(1)
+      # What stands directly in front of the number (`FROM stats_2024`), or checks how the value begins,
+      # wants nothing between.
+      joined = origin.call(->(v : String) { v.matches?(/\A[1-9]/) && comment("stats_#{v.strip} limit 5") == "stats_7 limit 5" })
+      probe_run_only("sqli_boolean_based", detail, joined).size.should eq(1)
       # `LIMIT 7`: two numbers side by side are no more of a query than a broken comment.
       query = origin.call(->(v : String) { !v.starts_with?("0/*") && comment(v) == "7" })
       probe_run_only("sqli_boolean_based", detail, query).size.should eq(1)

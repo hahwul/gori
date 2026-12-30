@@ -476,9 +476,26 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  # `Access-Token` may name the device. The session of the user is in the cookie, in the query or in a header known for it.
+  it "takes a less common token header last" do
+    with_store do |store|
+      device = PROBE_JWT.sub(PROBE_JWT.split('.')[1], Base64.urlsafe_encode(%({"device":1}), padding: false))
+      { {"/account", "Cookie: tok=#{PROBE_JWT}\r\n", "cookie tok"}, {"/account", "X-Access-Token: #{PROBE_JWT}\r\n", "header x-access-token"},
+       {"/account?token=#{PROBE_JWT}", "", "query token"} }.each do |(target, line, where)|
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: "application/json",
+          req_headers: "Access-Token: #{device}\r\n#{line}")
+        origin = ProbeSimOrigin.new(->(req : String) {
+          req.includes?(PROBE_JWT.split('.')[1]) ? {"200 OK", "", ACCOUNT} : {"401 Unauthorized", "", "no"}
+        })
+        probe_run_only(ID, flow, origin).first.evidence.not_nil!.should start_with("#{where}: ")
+      end
+    end
+  end
+
   it "finds the token in a token header and behind a stored `Bearer ` prefix" do
     with_store do |store|
       { {"X-Access-Token: #{PROBE_JWT}", "header x-access-token"}, {"X-Auth-Token: Bearer #{PROBE_JWT}", "header x-auth-token"},
+       {"Access-Token: #{PROBE_JWT}", "header access-token"},
        {"Cookie: a=1; tok=\"Bearer #{PROBE_JWT}\"", "cookie tok"}, {"Cookie: tok=Bearer%20#{PROBE_JWT}", "cookie tok"} }.each do |(line, where)|
         flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account", req_headers: "#{line}\r\n")
         origin = ProbeSimOrigin.new(->(req : String) {

@@ -212,16 +212,27 @@ module Gori
 
         # A `POST` to a gated page is answered with the sign-in form on some sites. To a `gET`, a page with a
         # password on it is one of the application's (a new user, a mail server), and so it is to a `POST` that
-        # stands for a `GET` where no other method gets the same.
+        # stands for a `GET` where no other method gets the same form. That is told by its fields, since a
+        # token, a captcha or a banner makes every sign-in page another one.
         private def signs_in?(plan : Plan, results : Array(Repeater::Result), leg : Int32) : Bool
           return false if plan.params[leg].name == "case" || !password?(results[leg])
           return true unless plan.params[leg].name == "override"
-          path = {path_of(plan.request)}
-          form = page_without(results[leg], path)
+          fields = fields(results[leg])
           plan.params.each_with_index.any? do |param, i|
-            !param.name.in?("case", "override") && password?(results[i]?) && page_without(results[i], path).same_shape?(form)
+            !param.name.in?("case", "override") && password?(results[i]?) && fields(results[i]) == fields
           end
         end
+
+        # The names of what is filled in on a page. One that a script puts together has none, and two of
+        # those are taken for the same.
+        private def fields(result : Repeater::Result) : Set(String)
+          names = decoded_text(result).scan(FIELD).compact_map(&.[0].match(NAME).try(&.[1]))
+          names.reject("_method").to_set
+        end
+
+        # With an attribute that has a `>` in its value (`@input="e => f(e)"`).
+        FIELD = Utf8.tolerant(/<(?:input|select|textarea)\s(?:[^<>"']|"[^"]{0,400}"|'[^']{0,400}')*+/i)
+        NAME  = Utf8.tolerant(/(?<![\w\-])name\s?=\s?["']?([^\s"'<>]{1,100})/i)
 
         private def password?(result : Repeater::Result?) : Bool
           !result.nil? && SignIn.password_field.matches?(decoded_text(result))

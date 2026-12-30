@@ -85,14 +85,26 @@ module Gori
           members = json.try(&.as_h?) || return false
           said, besides = members.partition { |name, value| failure?(name.downcase, value) || refusal_code?(name.downcase, value) }
           return false if said.empty? || said.any? { |_, value| records?(value) }
-          plain = said.any? { |name, _| WORKED.includes?(name.downcase) }
+          plain = said.any? { |name, _| name.downcase.in?("success", "ok") }
           besides.all? { |name, value| envelope?(name, value) || (plain && KINDS.includes?(name.downcase)) }
         end
 
         # A list of what went wrong elsewhere, which an administrator reads: `{"errors":[{"id":1,"stack":"…"}]}`.
+        # The entries of a log have a time each, and another one or a level. What is wrong with this request
+        # may have a time as well.
         private def records?(value : JSON::Any) : Bool
-          list = value.as_a? || return false
-          list.any? { |item| item.as_h?.try(&.any? { |name, held| !(envelope?(name, held) || DETAILS.includes?(name.downcase.delete("-_"))) }) || false }
+          entries = value.as_a?.try(&.compact_map(&.as_h?)) || return false
+          return true if entries.any?(&.any? { |name, held| !DETAILS.includes?(name.downcase.delete("-_")) && !envelope?(name, held) })
+          timed = entries.compact_map { |entry| said_in(entry, WHEN).try { |time| {time, !said_in(entry, LEVEL).nil?} } }
+          timed.any?(&.[1]) || timed.uniq(&.[0]).size > 1
+        end
+
+        # What the first member of `names` says that is not empty.
+        private def said_in(entry : Hash(String, JSON::Any), names : Set(String)) : String?
+          entry.each do |name, held|
+            said = held.to_json
+            return said if names.includes?(name.downcase) && !BLANK.includes?(said)
+          end
         end
 
         # RFC 9457 has a `type` that is a URL.
@@ -119,7 +131,10 @@ module Gori
                        "detail", "details", "description", "reason", "title", "instance", "hint", "help", "info",
                        "path", "url", "uri", "method", "timestamp", "time", "date", "datetime", "ts", "servertime",
                        "trace", "traceid", "requestid", "reqid", "correlationid", "documentationurl", "docs", "moreinfo", "version", "apiversion"}
-        # Besides `{"success":false}`, what kind of failure it is. Without that, an invoice or a log line has one.
+        WHEN  = Set{"timestamp", "time", "date", "datetime", "ts"}
+        LEVEL = Set{"level", "severity"}
+        # Besides `{"success":false}`, what kind of failure it is. Without that, an invoice, a licence
+        # (`{"valid":false}`) or a log line has one.
         KINDS = Set{"type", "level", "severity", "category", "kind"}
         # And what one error of a list says besides (JSON:API, GraphQL, Spring, validators).
         DETAILS = Set{"type", "level", "severity", "category", "kind", "context", "expected", "received", "keys", "objectname",

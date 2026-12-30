@@ -69,7 +69,7 @@ module Gori
           TOKEN_HEADERS.find { |known| known.compare(name, case_insensitive: true) == 0 }
         end
 
-        # Less common ones. Only read here: the active rules send a request for each header they know.
+        # Less common ones.
         MORE_TOKEN_HEADERS = {"auth-token", "access-token", "authtoken", "accesstoken", "authentication"}
 
         # The name of the header, `Authorization` aside, that a token was seen in.
