@@ -36,7 +36,7 @@ module Gori
         # Whose account it is there: `googleId`, `providerId`, `sub`.
         class_getter user_id : Regex { /\A(?:(?:#{PROVIDERS})(?:user|account)?(?:id|sub|uid)|(?:social|sns|oauth|provider|external|federated|identity|firebase)(?:user|account)?(?:id|uid|key)|sub|openid|unionid)\z/ }
         class_getter own : Regex { /\A(?:#{PROVIDERS}|social|sns|oauth|openid|unionid)/i }
-        class_getter told : Regex { /\A(?:uid|id|userid)\z|\Ais(?:social|sns|oauth)|\A(?:#{PROVIDERS}|social|sns|oauth|user|account|profile|full|first|last|middle|given|family|display|real)?(?:nick)?name\z|picture|photo|avatar|image/ }
+        class_getter told : Regex { /\A(?:uid|id|userid)\z|\Ais(?:social|sns|oauth)|\A(?:#{PROVIDERS}|user|account|profile|full|first|last|middle|given|family|display|real)?(?:nick)?name\z|picture|photo|avatar|image/ }
         class_getter mail : Regex { /\A[^\s@"'<>*]{1,64}@[A-Za-z0-9.\-]{1,190}\.[A-Za-z]{2,24}\z/ }
 
         # Anything that could be the proof. A device's own token and a captcha's prove nothing of a user.

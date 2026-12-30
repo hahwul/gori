@@ -58,7 +58,7 @@ describe Gori::Probe::Passive::SocialLoginUnverified do
       # Where to go on, and no login yet.
       logins(store, "/api/auth/google/start", %({"email":"bob@mail.test"})).should be_empty
       logins(store, "/oauth2/login", %({"email":"bob@mail.test"})).should be_empty
-      [%("providerName":"google"), %("deviceName":"iPhone"), %("appName":"Acme")].each do |more|
+      [%("providerName":"google"), %("deviceName":"iPhone"), %("snsName":"google"), %("appName":"Acme")].each do |more|
         logins(store, "/api/auth/google/start", %({"email":"bob@mail.test",#{more}})).should be_empty, more
       end
       {"/api/events/google-day/register", "/api/queue/join", "/api/social/share", "/api/speech/token"}.each do |path|

@@ -112,8 +112,8 @@ describe Gori::Probe::Passive::PersonalDataAnonymous do
       people(store, "/api/users?access_token=9f8a7c6d5e", body).should be_empty
       people(store, "/share/9f8a7c6d5e4b3a291807/people", body).should be_empty
       people(store, "/member/list.do;jsessionid=8F2C1D9A", body).should be_empty
-      {"pnr=X7KQ2M", "apiKey=9f8a7c6d", "viewKey=9f8a7c6d", "auth=9f8a7c6d", "code=9f8a7c6d", "hash=9f8a7c6d"}.each { |query| people(store, "/api/people?#{query}", body).should be_empty, query }
-      {"keyword=seoul-city", "sortKey=birthday", "author=somebody", "preferences=long-list", "hashtag=mountains", "postalCode=SW1A1AA"}.each { |query| people(store, "/api/people?#{query}", body).size.should eq(1), query }
+      {"pnr=X7KQ2M", "apiKey=9f8a7c6d", "viewKey=9f8a7c6d", "auth=9f8a7c6d", "code=9f8a7c6d", "hash=9f8a7c6d", "authorization=9f8a7c6d", "PHPSESSID=9f8a7c6d", "userSig=9f8a7c6d", "signed=9f8a7c6d"}.each { |query| people(store, "/api/people?#{query}", body).should be_empty, query }
+      {"keyword=seoul-city", "sortKey=birthday", "author=somebody", "design=compact-list", "preferences=long-list", "hashtag=mountains", "postalCode=SW1A1AA"}.each { |query| people(store, "/api/people?#{query}", body).size.should eq(1), query }
     end
   end
 

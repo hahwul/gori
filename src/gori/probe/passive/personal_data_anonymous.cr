@@ -69,8 +69,9 @@ module Gori
         class_getter state : Regex { Utf8.tolerant(/<script\b[^<>]{0,512}?\btype\s{0,4}=\s{0,4}["']?application\/json\b[^<>]{0,512}>|<script\b[^<>]{0,512}>\s{0,64}window\.(?:__\w{1,40}__|\w{0,24}state)\s{0,4}=\s{0,4}(?=[{\[])/i) }
         class_getter state_end : Regex { Utf8.tolerant(/<\/script/i) }
 
-        # A request that says who may read it, in its address.
-        class_getter key_name : Regex { /token|(?<!sort|order|search|filter|group|sort_|order_|search_|filter_|group_)key(?!word)|(?<![a-z])sig(?:n|ned)?\z|signature|auth(?!or)|session|(?<![a-z])sid\z|secret|passw|hash(?!tag)|invite|share|ticket|(?<!country|postal|zip|area|language|currency|country_|postal_|zip_|area_|language_|currency_)code|pnr|confirm|(?<!p)reference|booking|last_?name|surname|mail|phone/i }
+        # A request that says who may read it, in its address: not `keyword`, `sort_key`, `author`, `design`,
+        # `hashtag`, `postal_code` or `preferences`.
+        class_getter key_name : Regex { /token|(?<!sort|order|search|filter|group|sort_|order_|search_|filter_|group_)key(?!word)|sig\z|(?<!de)sign\z|(?<!as)signed\z|signature|auth(?!or(?!i[sz]))|session|sid\z|secret|passw|hash(?!tag)|invite|share|ticket|(?<!country|postal|zip|area|language|currency|country_|postal_|zip_|area_|language_|currency_)code|pnr|confirm|(?<!p)reference|booking|last_?name|surname|mail|phone/i }
         class_getter random : Regex { /\/(?=[A-Za-z_\-]{0,63}\d)(?=[\d_\-]{0,63}[A-Za-z])(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[A-Za-z0-9_]{16,})(?=[\/.?]|\z)/i }
         # Made-up people that anybody may read, and pages that show a component with some.
         class_getter demo : Regex { /(?:\A|[\/.\-])(?:jsonplaceholder|fakerapi|reqres|dummyjson|randomuser|mockapi|fakestoreapi|mocky|beeceptor|demos?|docs?|examples?|samples?|storybook|playground|mocks?|fixtures?|tutorials?|openapi|swagger|api-?docs|schemas?)(?:[\/.\-]|\z)/i }
