@@ -69,6 +69,14 @@ describe Gori::Probe::Passive::Auth do
       ["X-API-Key", "Ocp-Apim-Subscription-Key"].each do |name|
         found.call("#{name}: #{value}").should eq([{Gori::Store::Severity::Medium, "request #{name} (value redacted)"}])
       end
+      # With the scheme it would have in `Authorization`, and in the headers of products that listen on http.
+      {"X-Auth-Token: Bearer", "X-Authorization: Bearer", "auth-token:", "X-Consul-Token:", "X-Emby-Token:"}.each do |line|
+        found.call("#{line} #{value}").should eq([{Gori::Store::Severity::High, "request #{line.partition(':')[0]} (value redacted)"}]), line
+      end
+      found.call("X-Redmine-API-Key: #{value}").map(&.[0]).should eq([Gori::Store::Severity::Medium])
+      found.call(%(Authorization: MediaBrowser Client="Web", Device="Chrome", Token="#{value}")).map(&.[1])
+        .should eq(["request Authorization: MediaBrowser (token redacted)"])
+      found.call(%(Authorization: MediaBrowser Client="Web", Device="Chrome")).should be_empty
       found.call("Authorization: ApiKey #{value}").should eq([{Gori::Store::Severity::High, "request Authorization: ApiKey (token redacted)"}])
       found.call("Authorization: #{value}").should eq([{Gori::Store::Severity::High, "request Authorization: a token with no scheme (token redacted)"}])
       # One finding says it, whichever header comes first, and the user's token outranks the key.

@@ -61,26 +61,33 @@ module Gori
 
         # Headers beyond `Authorization` that carry a user's token (High), next to the ones of
         # `JwtWeaknesses`, and those that carry an application's key (Medium). Lower case.
-        TOKEN_HEADERS = {"x-vault-token", "private-token", "x-subject-token"}
-        KEY_HEADERS   = {"x-api-key", "api-key", "apikey", "ocp-apim-subscription-key"}
+        TOKEN_HEADERS = {"x-vault-token", "private-token", "x-subject-token", "x-consul-token", "x-emby-token",
+                         "x-mediabrowser-token", "x-plex-token"}
+        KEY_HEADERS = {"x-api-key", "api-key", "apikey", "ocp-apim-subscription-key", "x-redmine-api-key",
+                       "x-nuget-apikey", "x-jfrog-art-api", "x-functions-key"}
 
         # Long enough that it is no number, flag or word.
         class_getter opaque : Regex { /\A[A-Za-z0-9._~+\/=:-]{16,}\z/ }
+
+        # `X-Auth-Token: Bearer …`, as if it stood in `Authorization`.
+        class_getter scheme : Regex { /\A(?:bearer|token|jwt)\s+/i }
+        # Jellyfin's and Emby's: `MediaBrowser Client="Web", Device="…", Token="…"`.
+        class_getter token_field : Regex { /\A(?:MediaBrowser|Emby)\s.*\bToken="[^"]{16,}"/i }
 
         private def token_header(ctx : Context) : {String, Store::Severity}?
           best = nil.as({String, Store::Severity}?)
           ctx.req.headers.each do |h|
             next unless sev = header_tier(h.name)
             next if best && best[1] >= sev
-            value = h.value.strip
-            next unless Auth.opaque.matches?(Utf8.subject(value)) && !public_value?(value)
+            value = Utf8.subject(h.value.strip).sub(Auth.scheme, "")
+            next unless Auth.opaque.matches?(value) && !public_value?(value)
             best = {h.name, sev}
           end
           best
         end
 
         private def header_tier(name : String) : Store::Severity?
-          return Store::Severity::High if JwtWeaknesses.token_header(name) || named?(TOKEN_HEADERS, name)
+          return Store::Severity::High if JwtWeaknesses.carrier(name) || named?(TOKEN_HEADERS, name)
           Store::Severity::Medium if named?(KEY_HEADERS, name)
         end
 
@@ -99,6 +106,7 @@ module Gori
             return "a JWT with no scheme" if scheme.starts_with?("eyJ") && scheme.count('.') == 2
             return Auth.opaque.matches?(Utf8.subject(scheme)) ? "a token with no scheme" : nil
           end
+          return scheme if Auth.token_field.matches?(Utf8.subject(value.strip))
           {"Bearer", "Token", "JWT", "ApiKey", "Api-Key"}.find { |s| scheme.compare(s, case_insensitive: true) == 0 } unless unset?(token)
         end
 

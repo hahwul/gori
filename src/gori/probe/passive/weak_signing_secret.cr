@@ -14,7 +14,7 @@ module Gori
       # signature check, not a guess, so the precision work is all in WHICH tokens are tested.
       #
       # Sources, and only these: a response `Set-Cookie` value, a request `Cookie` value, and a
-      # request JWT in `Authorization` or one of `JwtWeaknesses::TOKEN_HEADERS`. Never a body: the jwt.io sample token (signed with
+      # request JWT in `Authorization` or a header `JwtWeaknesses.carrier` knows. Never a body: the jwt.io sample token (signed with
       # `your-256-bit-secret`) sits on documentation pages and proves nothing about the host.
       #
       # A request-borne token proves nothing when the server rejected it, or when the operator
@@ -86,6 +86,17 @@ module Gori
           "a-string-secret-at-least-256-bits-long",
           "DO NOT USE THIS VALUE, INSTEAD CREATE A COMPLEX SECRET AND KEEP IT SAFE OUTSIDE OF THE SOURCE CODE.",
           "abcdefghijklmnopqrstuvwxyz",
+          # What a scaffold or an assistant writes where the key should go, and Strapi's `.env.example`.
+          "your-secret-key-change-in-production", "your-secret-key-change-this-in-production", "your-secret-key-here",
+          "your_secret_key_here", "your-super-secret-key", "your-super-secret-key-change-in-production",
+          "your-super-secret-key-change-this-in-production", "your-super-secret-jwt-key",
+          "your-super-secret-jwt-key-change-in-production", "your-super-secret-jwt-key-change-this-in-production",
+          "super-secret-key", "super_secret_key", "super-secret-jwt-key", "your-jwt-secret-key", "your_jwt_secret_here",
+          "your-jwt-secret-here", "your_secret", "your-secret", "YOUR_SECRET_KEY", "YOUR_JWT_SECRET", "your-jwt-secret-change-in-production",
+          "fallback-secret", "fallback_secret", "fallback-secret-key", "dev-secret", "dev_secret", "dev-secret-key",
+          "dev-secret-change-in-production", "dev-secret-change-me", "jwt-secret-key", "jwt_secret_key", "JWT_SECRET_KEY",
+          "my_jwt_secret", "my-jwt-secret", "mysecretkey", "mysupersecretkey", "my-super-secret-key", "thisismysecretkey",
+          "thisisasecret", "verysecret", "very-secret", "secret123", "jwtPrivateKey", "test-secret", "insecure", "tobemodified",
         ]).uniq
 
         # Java libraries take the configured string for Base64 and sign with what it decodes to. The
@@ -160,7 +171,7 @@ module Gori
               each_pair(h.value) do |name, val|
                 found = add(found, Candidate.new("Cookie #{evidence_text(name, 40)}", val, true, name))
               end
-            elsif h.value.includes?("eyJ") && (name = JwtWeaknesses.token_header(h.name))
+            elsif h.value.includes?("eyJ") && (name = JwtWeaknesses.carrier(h.name))
               tok = bearer(h.value.strip)
               found = add(found, Candidate.new(name, tok, true)) if jwt_shaped?(tok)
             end

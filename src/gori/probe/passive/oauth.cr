@@ -68,10 +68,11 @@ module Gori
         end
 
         # The authorization request's parameters, or nil when this is not one (no `client_id`)
-        # or is a PAR/JAR request whose real parameters live elsewhere.
+        # or is a PAR/JAR request whose real parameters live elsewhere. A token request may repeat
+        # `response_type`, but only it names a `grant_type`.
         private def authorization_params(ctx : Context) : URI::Params?
           return unless params = raw_params(ctx)
-          return unless value(params, "client_id")
+          return if value(params, "client_id").nil? || value(params, "grant_type")
           params unless value(params, "request_uri") || value(params, "request")
         end
 

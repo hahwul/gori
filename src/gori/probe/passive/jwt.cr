@@ -68,13 +68,24 @@ module Gori
           TOKEN_HEADERS.find { |known| known.compare(name, case_insensitive: true) == 0 }
         end
 
+        # Less common ones. Only read here: the active rules send a request for each header they know.
+        MORE_TOKEN_HEADERS = {"x-authorization", "auth-token", "access-token", "authtoken", "accesstoken", "x-user-token",
+                              "x-api-token", "x-auth", "authentication"}
+
+        # The name of the header, `Authorization` aside, that a token was seen in.
+        def self.carrier(name : String) : String?
+          token_header(name) || MORE_TOKEN_HEADERS.find { |known| known.compare(name, case_insensitive: true) == 0 }
+        end
+
         # Payload claim names worth surfacing when they ride inside a client-held token:
         # authorization decisions the client can read (and, if verification is weak, edit), and
         # personal data that shouldn't sit in browser storage / proxy logs. Ordered so the
         # evidence string is deterministic. Matched case-insensitively against top-level keys.
-        SENSITIVE_CLAIMS = ["role", "roles", "admin", "is_admin", "isadmin", "superuser",
+        # .NET names a claim by a URL (`http://schemas.microsoft.com/ws/2008/06/identity/claims/role`), whose
+        # last part counts, and Keycloak keeps its roles under two names of its own.
+        SENSITIVE_CLAIMS = ["role", "roles", "admin", "is_admin", "isadmin", "superuser", "realm_access", "resource_access",
                             "groups", "permissions", "privileges", "authorities",
-                            "email", "email_address", "phone", "phone_number", "mobile",
+                            "email", "email_address", "emailaddress", "phone", "phone_number", "mobile", "mobilephone",
                             "ssn", "birthdate", "address", "gender"]
         MAX_CLAIM_NAMES = 6 # cap the evidence list; the sample flow has the rest
 
@@ -115,7 +126,7 @@ module Gori
               scan(value.strip) { |tok| yield "Authorization", tok }
             elsif h.name.compare("Cookie", case_insensitive: true) == 0
               each_cookie_pair(h.value) { |name, val| scan(val) { |tok| yield "Cookie #{name}", tok } }
-            elsif name = JwtWeaknesses.token_header(h.name)
+            elsif name = JwtWeaknesses.carrier(h.name)
               scan(h.value.strip) { |tok| yield name, tok }
             end
           end
@@ -186,8 +197,8 @@ module Gori
 
         private def check_claims(ctx : Context, acc : Array(Detection), location : String, token : String) : Nil
           return unless claims = payload_object(token)
-          # Keycloak's own login state, which its cookie bounds.
-          unless claims.has_key?("exp") || location.ends_with?(" KC_RESTART")
+          # Keycloak's own login state, which its cookie bounds. Adobe's tokens say how long they live.
+          unless claims.has_key?("exp") || location.ends_with?(" KC_RESTART") || (claims.has_key?("created_at") && claims.has_key?("expires_in"))
             acc << det(ctx, "jwt_no_expiry", Category::HEADERS,
               "JWT without an exp claim (never expires)", Store::Severity::Low, location)
           end
@@ -214,7 +225,7 @@ module Gori
         # it (SQL/path lookup), which nothing in the token can reveal.
         private def check_header_params(ctx : Context, acc : Array(Detection), location : String,
                                         header : Hash(String, JSON::Any)) : Nil
-          keys = header.keys.map(&.downcase)
+          keys = header.compact_map { |name, value| name.downcase if key_source?(name.downcase, value) }
           found = KEY_INJECTION_PARAMS.select { |name| keys.includes?(name) }
           return if found.empty?
           acc << det(ctx, "jwt_key_injection_header", Category::HEADERS,
@@ -222,10 +233,16 @@ module Gori
             "#{location}: header has #{found.join("/")}")
         end
 
+        # A name with no address in it (`"x5u":"ims_na1-key-at-1.cer"` of Adobe) fetches nothing.
+        private def key_source?(name : String, value : JSON::Any) : Bool
+          return true unless name.in?("jku", "x5u") && (url = value.as_s?)
+          url.includes?("://") || url.starts_with?('/')
+        end
+
         # Top-level claim names that are in SENSITIVE_CLAIMS, in SENSITIVE_CLAIMS order (so the
         # evidence string is stable across flows and merges cleanly into one issue group).
         private def sensitive_names(claims : Hash(String, JSON::Any)) : Array(String)
-          keys = claims.keys.map(&.downcase)
+          keys = claims.keys.map { |key| (key.starts_with?("http") ? key.rpartition('/')[2] : key).downcase }
           out = [] of String
           SENSITIVE_CLAIMS.each do |name|
             next unless keys.includes?(name)
