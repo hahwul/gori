@@ -142,4 +142,23 @@ describe Gori::Probe::Passive::AiEndpoints do
       end
     end
   end
+
+  it "reads a Gemini request, and a history under a name of its own" do
+    with_store do |store|
+      [%({"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"systemInstruction":{"parts":[{"text":"You are the support agent of Acme."}],"role":"user"}}),
+       %({"message":"hi","chatHistory":[{"role":"system","content":"You are the support agent of Acme."},{"role":"user","content":"hello"}]}),
+      ].each { |body| chat(store, body).size.should eq(1), body }
+    end
+  end
+
+  it "counts a verb that is a noun elsewhere only where a tool's name opens on it" do
+    with_store do |store|
+      {"change_password", "close_issue", "book_appointment", "enable_user", "github_assign_role"}.each do |name|
+        tools(store, listed(%({"name":"#{name}"})))[0][0].should eq(Gori::Store::Severity::Medium), name
+      end
+      {"browse_book", "change_history", "schedule", "summarize_comment"}.each do |name|
+        tools(store, listed(%({"name":"#{name}"})))[0][0].should eq(Gori::Store::Severity::Low), name
+      end
+    end
+  end
 end

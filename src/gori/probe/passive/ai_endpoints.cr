@@ -26,7 +26,11 @@ module Gori
 
         VENDOR_HOSTS = {"openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "googleapis.com", "openrouter.ai", "groq.com", "mistral.ai",
                         "deepseek.com", "x.ai", "cohere.com", "cohere.ai", "perplexity.ai", "together.xyz", "together.ai",
-                        "fireworks.ai", "huggingface.co", "openai.azure.com", "cognitiveservices.azure.com", "services.ai.azure.com"}
+                        "fireworks.ai", "huggingface.co", "openai.azure.com", "cognitiveservices.azure.com", "services.ai.azure.com",
+                        "cerebras.ai", "moonshot.ai", "moonshot.cn", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "siliconflow.cn",
+                        "siliconflow.com", "z.ai", "bigmodel.cn", "integrate.api.nvidia.com", "sambanova.ai", "deepinfra.com", "novita.ai",
+                        "hyperbolic.xyz", "minimax.io", "api.poe.com", "replicate.com", "githubcopilot.com", "ai-gateway.vercel.sh",
+                        "gateway.ai.cloudflare.com"}
         # A model server on the operator's own machine.
         LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
@@ -35,7 +39,7 @@ module Gori
         class_getter system_role : Regex do
           Utf8.tolerant(/"role"\s*:\s*"(?:system|developer)"\s*,[^{}]{0,200}?"(?:content|parts|text)"\s*:|"(?:content|text)"\s*:\s*(?:"(?:[^"\\]|\\.)*+"|\[[^\[\]]{0,2000}\])\s*,(?:[^{}]{0,200}?,)?\s*"role"\s*:\s*"(?:system|developer)"|\}\s*\]\s*,(?:[^{}\[\]]{0,200}?,)?\s*"role"\s*:\s*"(?:system|developer)"/)
         end
-        class_getter messages : Regex { Utf8.tolerant(/"(?:messages|input|history|conversation)"\s*:\s*\[\s*\{/) }
+        class_getter messages : Regex { Utf8.tolerant(/"(?:input|contents|\w{0,40}?(?:[Mm]essages|[Hh]istory|[Cc]onversation))"\s*:\s*\[\s*\{/) }
         # What the user says, in an endpoint that takes one message at a time. A `systemPrompt` without it
         # is the settings of an assistant its owner saves, or a notice to everyone.
         USER_TURN = Set{"message", "prompt", "query", "question", "input", "text", "content", "usermessage", "userprompt", "userinput"}
@@ -48,7 +52,11 @@ module Gori
         ACTING = Set{"exec", "execute", "run", "shell", "bash", "command", "cmd", "eval", "sql", "write", "delete", "remove", "drop",
                      "update", "create", "insert", "upsert", "send", "post", "put", "patch", "upload", "deploy", "kill", "restart",
                      "transfer", "pay", "refund", "approve", "grant", "revoke", "reset", "edit", "modify", "set", "add", "publish",
-                     "invite", "merge", "cancel", "purchase", "order", "terminate"}
+                     "invite", "merge", "cancel", "purchase", "order", "terminate", "enable", "disable", "assign", "rename", "restore",
+                     "install", "trigger"}
+        # Verbs only where a name opens on one: `close_issue`, not `browse_book`.
+        OPENING = Set{"change", "close", "reply", "comment", "move", "archive", "start", "stop", "schedule", "book", "register",
+                      "submit", "push", "import"}
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && (200..299).includes?(resp.status)
@@ -155,6 +163,7 @@ module Gori
           end
           # `update_user_info` updates.
           return true if ACTING.includes?(words[0]?) && !NOUNS.includes?(words[0]?)
+          return true if words.size > 1 && OPENING.includes?(words[0]) && words.none? { |w| READING.includes?(w) }
           words.any? { |w| STRONG.includes?(w) } || (words.any? { |w| ACTING.includes?(w) } && words.none? { |w| READING.includes?(w) })
         end
       end

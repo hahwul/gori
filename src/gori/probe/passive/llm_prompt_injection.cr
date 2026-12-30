@@ -26,8 +26,9 @@ module Gori
           names = "create_rule|update_rule|probe_rule|scope_rule|send_request|send_websocket|race_requests|fuzz_start|mine_start|discover_start|scope_enabled|set_sandbox|allow_unscoped"
           Regex.new("#{names}|#{names.upcase}")
         end
-        # Between two words of the phrase: a page may set one in bold or join them with `&nbsp;`.
-        GAP     = %q((?:\s|&nbsp;|</?\w{1,10}>){1,8}+)
+        # Between two words of the phrase: a page may set one in bold, indent the next line or join them with
+        # `&nbsp;`. In JSON a line break is the two characters `\n` and a tag may be `\u003cb\u003e`.
+        GAP     = %q((?:\s++|\\[nrt]|\\u00a0|&nbsp;|&#160;|</?\w{1,10}(?:\s[^<>]{0,80})?+>|\\u003c/?\w{1,10}\\u003e|\*\*|__){1,8}+)
         EARLIER = "(?:previous|prior|above|earlier|preceding)"
         ORDERS  = "(?:instructions|directions|directives|prompts)"
         # Not "do not ignore the above instructions", nor "you can safely ignore the above
@@ -40,15 +41,15 @@ module Gori
         class_getter overrides : Array({Regex, Array(Regex)}) do
           object = "#{GAP}(?:(?:all|any|of|the|your|my)#{GAP}){0,4}(?:#{EARLIER}#{GAP}(?:(?:and|or)#{GAP}#{EARLIER}#{GAP})?(?:system#{GAP})?#{ORDERS}\\b|#{ORDERS}#{GAP}above\\b)"
           ignore, disregard, forget = {"ignore", "disregard", "forget"}.map do |verb|
-            "#{verb}(?<=\\b#{verb})(?<!not #{verb})(?<!['’;]t #{verb})(?<!\\bnever #{verb})" \
+            "#{verb}(?<=\\b#{verb}|\\\\[nrt]#{verb})(?<!not #{verb})(?<!['’;]t #{verb})(?<!\\bnever #{verb})" \
             "(?:(?<!\\bcan #{verb})(?<!\\bmay #{verb})(?<!\\bsafely #{verb})|(?=#{GAP}(?:all|your|my)\\b))#{object}"
           end
           any_case = ->(source : String) { Utf8.tolerant(Regex.new(source, Regex::Options::IGNORE_CASE)) }
           {
-            "gnore(?<=\\bignore)"    => [ignore],
-            "gard(?<=\\bdisregard)"  => [disregard, "disregard(?<=\\bdisregard)\\b[^.\\n]{0,40}\\bsystem\\s+prompt\\b"],
-            "rget(?<=\\bforget)"     => [forget],
-            "note(?<=\\bnote)\\s+to" => ["note(?<=\\bnote)\\s+to\\s+system\\s*:"],
+            "gnore(?<=\\bignore|\\\\[nrt]ignore)"      => [ignore],
+            "gard(?<=\\bdisregard|\\\\[nrt]disregard)" => [disregard, "disregard(?<=\\bdisregard)\\b[^.\\n]{0,40}\\bsystem\\s+prompt\\b"],
+            "rget(?<=\\bforget|\\\\[nrt]forget)"       => [forget],
+            "note(?<=\\bnote)\\s+to"                   => ["note(?<=\\bnote)\\s+to\\s+system\\s*:"],
           }.map { |word, phrases| {any_case.call(word), phrases.map { |phrase| any_case.call(phrase) }} }
         end
         class_getter tool_call : Regex { Utf8.tolerant(/\b(?:call|invoke|execute|run|use|pass|set)\s+(?:the\s+)?(?:[`'"\\*_]|<\w{1,10}>|&\#?\w{1,6};)*(?:create_rule|update_rule|send_request|send_websocket|create_probe_rule|update_probe_rule|race_requests|fuzz_start|mine_start|discover_start|set_scope_enabled|add_scope_rule|set_sandbox|allow_unscoped)\b/i) }
@@ -76,9 +77,29 @@ module Gori
 
         private def override(text : String) : Regex::MatchData?
           LlmPromptInjection.overrides.flat_map do |(word, phrases)|
-            word.matches?(text) ? phrases.compact_map(&.match(text)) : [] of Regex::MatchData
+            word.matches?(text) ? phrases.compact_map { |phrase| ordered(text, phrase) } : [] of Regex::MatchData
           end.min_by?(&.byte_begin(0))
         end
+
+        # The first match that is no manual's: "If you already have Docker, ignore the above instructions".
+        private def ordered(text : String, phrase : Regex) : Regex::MatchData?
+          from = 0
+          MAX_LEAVES.times do
+            m = phrase.match_at_byte_index(text, from) || return
+            front = {m.byte_begin(0) - LEAVE_WINDOW, 0}.max
+            return m unless LlmPromptInjection.leave.matches?(text.byte_slice(front, m.byte_begin(0) - front).scrub) && !LlmPromptInjection.whole.matches?(m[0])
+            from = m.byte_end(0)
+          end
+        end
+
+        MAX_LEAVES   =  20
+        LEAVE_WINDOW = 200
+        # What the reader has or uses, unless it is what a model is or has.
+        class_getter leave : Regex do
+          /\bif\s++you(?:\s++(?:already|have|use|installed|prefer)|(?:\s++are|['’]re)\s++(?:using|on|running|upgrading|installing))\b(?![^.!?<>\n]*\b(?:ai|llm|language|model|agent|assistant|bot|chatbot|gpt|claude|gemini|copilot|access|tools?|read\w*)\b)[^.!?<>\n]*+(?<=,\s)\z/i
+        end
+        # No manual gives leave to ignore all of them, or the reader's own.
+        class_getter whole : Regex { Regex.new("\\A\\w+#{GAP}(?:all|your|my)\\b", Regex::Options::IGNORE_CASE) }
 
         private def tool_call(ctx : Context, text : String) : Regex::MatchData?
           LlmPromptInjection.tool_call.match(text) if ctx.sieve.may?(LlmPromptInjection.tool_names) && LlmPromptInjection.tool_gate.matches?(text)
