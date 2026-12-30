@@ -3,7 +3,7 @@ require "../../src/gori/tui/geometry"
 require "../../src/gori/tui/layout"
 
 # The layout is pure integer geometry, so no backend/harness is needed. We assert
-# the documented contract from src/gori/tui/layout.cr: chrome rows (topbar/rule/menu)
+# the documented contract from src/gori/tui/layout.cr: chrome rows (topbar/menu/rule)
 # at y0+0/+1/+2, body at y0+3, status pinned near the bottom, an empty statusline
 # Rect unless the feature is on, and the clamped dims that must never go negative.
 
@@ -53,12 +53,12 @@ describe Gori::Tui::Layout do
       inner_w = 80 - 2*HPAD # 76
       inner_h = 24 - 2*VPAD # 22
 
-      # topbar/rule/menu are single-row inset bars stacked at y0, y0+1, y0+2.
+      # topbar/menu/rule are single-row inset bars stacked at y0, y0+1, y0+2.
       l.topbar.should eq(Gori::Tui::Rect.new(x, y0 + 0, inner_w, 1))
-      l.rule.should eq(Gori::Tui::Rect.new(x, y0 + 1, inner_w, 1))
-      l.menu.should eq(Gori::Tui::Rect.new(x, y0 + 2, inner_w, 1))
+      l.menu.should eq(Gori::Tui::Rect.new(x, y0 + 1, inner_w, 1))
+      l.rule.should eq(Gori::Tui::Rect.new(x, y0 + 2, inner_w, 1))
 
-      # body starts at row 3 and reserves 4 rows (topbar+rule+menu+status).
+      # body starts at row 3 and reserves 4 rows (topbar+menu+rule+status).
       l.body.should eq(Gori::Tui::Rect.new(x, y0 + 3, inner_w, inner_h - 4))
       l.body.h.should eq(18)
 
@@ -71,14 +71,11 @@ describe Gori::Tui::Layout do
       l.statusline.empty?.should be_true
     end
 
-    it "field-wiring regression: menu.y is y0+2 and rule.y is y0+1 (never swapped)" do
-      # initialize(@topbar,@menu,@rule,...) takes params in a different order than the
-      # local vars, so a swap at the call site would flip these two. Guard against it.
-      l = Gori::Tui::Layout.compute(80, 24)
-      l.rule.y.should eq(VPAD + 1) # 2
-      l.menu.y.should eq(VPAD + 2) # 3
-      l.topbar.y.should eq(VPAD)   # 1
-      l.rule.y.should be < l.menu.y
+    it "keeps the divider between the menu and body even at minimum height" do
+      l = Gori::Tui::Layout.compute(40, 8)
+      l.menu.y.should eq(l.topbar.bottom)
+      l.rule.y.should eq(l.menu.bottom)
+      l.body.y.should eq(l.rule.bottom)
     end
 
     it "insets every chrome/body rect by H_PADDING on x and shares inner_w width" do
@@ -108,8 +105,8 @@ describe Gori::Tui::Layout do
 
       # chrome is unchanged relative to the default layout.
       on.topbar.should eq(Gori::Tui::Rect.new(x, y0 + 0, inner_w, 1))
-      on.rule.should eq(Gori::Tui::Rect.new(x, y0 + 1, inner_w, 1))
-      on.menu.should eq(Gori::Tui::Rect.new(x, y0 + 2, inner_w, 1))
+      on.menu.should eq(Gori::Tui::Rect.new(x, y0 + 1, inner_w, 1))
+      on.rule.should eq(Gori::Tui::Rect.new(x, y0 + 2, inner_w, 1))
 
       # status moves to inner_h-2; statusline occupies inner_h-1 with full inner_w.
       on.status.should eq(Gori::Tui::Rect.new(x, y0 + inner_h - 2, inner_w, 1))

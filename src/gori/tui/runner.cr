@@ -3578,11 +3578,10 @@ module Gori::Tui
         listeners: listener_chip_count, listener_errors: @session.listener_errors.size,
         authorize: authorize_chip_label, dom: dom_chip_label, session: session_slot_chip,
         agents: agent_chip, asks: answerable_questions.size)
-      Chrome.render_rule(screen, layout.rule)
       # One reconcile per frame: the menu strip, the off-bar count AND the slot numbers all
       # derive from the same tab reconcile — split_tabs computes them in a single pass.
       vis_tabs, _, slots = effective_bar
-      Chrome.render_menu(screen, layout.menu, active_tab: @active_tab,
+      Chrome.render_menu(screen, layout.menu, active_tab: @active_tab, divider: layout.rule,
         focused: @focus == :menu && !@menu_more,
         tabs: vis_tabs, intercept_count: @session.interceptor.pending_count,
         more_focused: @focus == :menu && @menu_more,

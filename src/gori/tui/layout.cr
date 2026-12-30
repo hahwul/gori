@@ -6,16 +6,16 @@ module Gori::Tui
   #   (empty margin top)
   #   ┌────────────────────────────────┐  (inset by padding)
   #   │  topbar                        │  row 0
-  #   │  ────────────────────────────  │  row 1: header hairline rule
-  #   │  menu (tab segments)           │  row 2
+  #   │  menu (tab segments)           │  row 1
+  #   │  ───━━━━━━───────────────────  │  row 2: tab divider
   #   │  body                          │  row 3+
   #   │                                │
   #   │  status                        │  bottom row
   #   (empty margin bottom)
   struct Layout
     getter topbar : Rect # row 0: logo + project + right-aligned indicators (inset)
-    getter rule : Rect   # row 1: header hairline under the logo row
-    getter menu : Rect   # row 2: horizontal tab menu (inset)
+    getter menu : Rect   # row 1: horizontal tab menu (inset)
+    getter rule : Rect   # row 2: divider under the tab menu
     getter body : Rect   # inset content area (row 3+)
     getter status : Rect # bottom row (when no statusline): contextual key hints (inset)
     # Optional row below `status`, present only when the statusline feature is enabled
@@ -44,8 +44,8 @@ module Gori::Tui
 
       reserved = statusline ? 5 : 4
       topbar = Rect.new(x, y0 + 0, inner_w, 1)
-      rule = Rect.new(x, y0 + 1, inner_w, 1)
-      menu = Rect.new(x, y0 + 2, inner_w, 1)
+      menu = Rect.new(x, y0 + 1, inner_w, 1)
+      rule = Rect.new(x, y0 + 2, inner_w, 1)
       status = Rect.new(x, y0 + inner_h - (statusline ? 2 : 1), inner_w, 1)
       stat_line = statusline ? Rect.new(x, y0 + inner_h - 1, inner_w, 1) : Rect.new(x, y0, 0, 0)
       body = Rect.new(x, y0 + 3, inner_w, {inner_h - reserved, 0}.max)

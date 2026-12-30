@@ -171,10 +171,9 @@ module Gori::Tui
 
     WORDMARK = "𝓰𝓸𝓻𝓲"
 
-    # How far the unfocused active sub-tab's receded gold sits between the canvas (0.0)
-    # and the bright focus_gold pill (1.0). 0.7 keeps it a definite gold — a step below
-    # the focus pill — in every palette (blended against the strip's surface: the theme's bg, or the card's panel).
-    SUBTAB_DIM_GOLD = 0.7
+    # Within panels (sidebars and cards) keep the stronger selection band.
+    PANEL_DIM_GOLD  =  0.7
+    SUBTAB_DIM_GOLD = 0.22
 
     # Draw WORDMARK left-aligned at (x, y), or horizontally centred when `center_w`
     # is set. Returns the x just past the drawn wordmark. Defaults to the theme's
@@ -701,25 +700,24 @@ module Gori::Tui
       nil
     end
 
-    # A horizontal tab menu (row 2) styled as a segmented control. The active tab
-    # is a solid FOCUS_GOLD pill when the menu holds focus (mirroring the Repeater/
-    # Notes sub-tab strip, so "gold = focus is here" reads the same one level up);
-    # at rest it settles to a dim SELECTION_DIM band. Inactive tabs are muted. The
-    # held-intercept count rides inline as a `(N)` badge.
+    # Underline the active segment using its actual windowed, padded hit box.
+    # Focus adds a solid fill, even when the tab bar is drawn without a divider.
     def self.render_menu(screen : Screen, rect : Rect, *, active_tab : Symbol, focused : Bool,
                          tabs : Array({Symbol, String}) = TABS,
                          intercept_count : Int32 = 0,
                          more_focused : Bool = false, numbered : Bool = false,
-                         slots : Int32? = nil) : Nil
+                         slots : Int32? = nil, divider : Rect? = nil) : Nil
       return if rect.empty?
+      screen.hline(divider.x, divider.y, divider.w) if divider
 
       segs, start, more, _ = menu_layout(rect, active_tab, tabs, intercept_count, numbered, slots)
       screen.cell(rect.x, rect.y, '‹', Theme.muted, Theme.bg) if start > 0 # earlier tabs hidden
       number_ink = menu_number_ink
       segs.each do |(sym, label, seg)|
         if sym == active_tab
-          bg = focused ? Theme.focus_gold : Theme.selection_dim
-          fg = focused ? Theme.ink_on(Theme.focus_gold) : Theme.text
+          bg = focused ? Theme.focus_gold : Theme.bg
+          fg = focused ? Theme.ink_on(Theme.focus_gold) : Theme.text_bright
+          screen.hline(seg.x, divider.y, seg.w, '━', fg: Theme.focus_gold) if divider
           screen.fill(seg, bg)
           screen.text(seg.x + 1, seg.y, label, fg, bg, Attribute::Bold)
         else
@@ -953,12 +951,8 @@ module Gori::Tui
       start
     end
 
-    # A windowed horizontal sub-tab strip (Repeater / Notes / Fuzzer / …). The active chip
-    # fills a gold pill (mirroring the main tab bar): a bright FOCUS_GOLD pill with auto-
-    # contrast ink when the strip holds focus, else a calmer receded gold (FOCUS_GOLD blended
-    # 70% over the canvas) with TEXT_BRIGHT ink — a definite gold both ways, a step below the
-    # focus pill, so the active session reads clearly while the strip is unfocused (the common
-    # case, editing the body) rather than fading into a faint grey band. Inactive chips are
+    # A windowed horizontal sub-tab strip. The active chip uses gold text on
+    # a light tint until focus moves to the strip. Inactive chips are
     # unfilled with a leading "N:" index dimmed (MUTED), a plain TEXT label, and a trailing
     # " #tag" run tinted (SYN_HEADER) so the eye lands on the label. `‹` / `›` flag overflow.
     # `hidden` (Repeater's tag filter) drops those absolute chip indices from the strip —
@@ -972,18 +966,16 @@ module Gori::Tui
     # every click hit-test — is untouched. That it changes the chip's SHAPE rather than only
     # its colour is what makes a mark catchable at the edge of vision on a wide strip.
     #
-    # `bg` is the surface the strip sits on: the canvas for a tab body, `Theme.panel` inside a
-    # card (the Preferences modal). Every cell the strip paints that is not a pill takes it —
-    # inactive labels, the `‹` / `›` markers, and the base the receded gold is blended over. A
-    # hardcoded canvas colour there drew a black band hugging each label inside the lifted
-    # card, flush to the text with no padding.
+    # Pass `bg` for the strip inside a card to keep its panel colours.
+    # A strip on the main canvas uses the lighter horizontal selection.
     MARK = '▌'
 
     def self.render_tab_strip(screen : Screen, rect : Rect, labels : Array(String),
                               active : Int32, focused : Bool, prev_start : Int32 = 0,
                               hidden : Set(Int32)? = nil, *,
-                              marked : Set(Int32)? = nil, bg : Color = Theme.bg) : Int32
+                              marked : Set(Int32)? = nil, bg : Color? = nil) : Int32
       return prev_start if rect.empty? || labels.empty?
+      surface = bg || Theme.bg
       active = active.clamp(0, labels.size - 1)
       segs, start, last, vis_last = strip_layout(rect, labels, active, prev_start, hidden)
       segs.each do |(i, label, seg)|
@@ -997,11 +989,11 @@ module Gori::Tui
         if i == active
           paint_active_chip(screen, seg, label, ink_end, focused, mark, bg)
         else
-          paint_inactive_chip(screen, seg, label, ink_end, mark, bg)
+          paint_inactive_chip(screen, seg, label, ink_end, mark, surface)
         end
       end
-      screen.cell(rect.x, rect.y, '‹', Theme.muted, bg) if start > 0
-      screen.cell(rect.right - 1, rect.y, '›', Theme.muted, bg) if last < vis_last
+      screen.cell(rect.x, rect.y, '‹', Theme.muted, surface) if start > 0
+      screen.cell(rect.right - 1, rect.y, '›', Theme.muted, surface) if last < vis_last
       start
     end
 
@@ -1025,20 +1017,20 @@ module Gori::Tui
       end
     end
 
-    # The active chip: a filled pill — bright FOCUS_GOLD with auto-contrast ink while the strip
-    # holds focus, else a calmer receded gold (FOCUS_GOLD 70% over the canvas) with TEXT_BRIGHT
-    # ink: still unmistakably a gold chip, a step below the focus pill, never the near-invisible
-    # ACCENT_BG grey band. ACTIVE wins the band; a mark rides it in the pill's own ink — the
-    # `Theme.accent` the inactive arm uses would be a second colour sitting in a filled gold
-    # pill, reading as a gap in it.
+    # Use the chip's ink for its mark too, so a mark never cuts a hole in the fill.
     private def self.paint_active_chip(screen : Screen, seg : Rect, label : String, ink_end : Int32,
-                                       focused : Bool, mark : Bool, base : Color) : Nil
+                                       focused : Bool, mark : Bool, panel : Color?) : Nil
       if focused
         bg = Theme.focus_gold
         ink = Theme.ink_on(bg)
-      else
-        bg = Theme.blend(Theme.focus_gold, base, SUBTAB_DIM_GOLD)
+      elsif panel
+        bg = Theme.blend(Theme.focus_gold, panel, PANEL_DIM_GOLD)
         ink = Theme.text_bright
+      else
+        bg = Theme.blend(Theme.focus_gold, Theme.bg, SUBTAB_DIM_GOLD)
+        ink = Theme.focus_gold
+        # On light or low-contrast themes the tint can wash out the gold label.
+        ink = Theme.blend(Theme.text_bright, ink, 0.3) if (Theme.luma(ink) - Theme.luma(bg)).abs < 0.5
       end
       screen.fill(seg, bg)
       screen.cell(seg.x, seg.y, MARK, ink, bg) if mark
@@ -1268,12 +1260,6 @@ module Gori::Tui
       space = name.index(' ') || return nil
       return nil if space == 0 || name.index(' ', space + 1) || !name.index('/', space + 1)
       space + 1 if name[0, space].each_char.all? { |c| c.ascii_uppercase? || c == '-' }
-    end
-
-    # The header hairline (row 1) under the logo row, above the tab menu.
-    def self.render_rule(screen : Screen, rect : Rect) : Nil
-      return if rect.empty?
-      screen.hline(rect.x, rect.y, rect.w, fg: Theme.border, bg: Theme.bg)
     end
 
     # Renders a right-aligned run of colored chips with dim `·` separators.

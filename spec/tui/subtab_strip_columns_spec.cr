@@ -119,7 +119,7 @@ describe "Chrome sub-tab strip — chip geometry in display columns" do
     backend.row(0)[0].should eq('‹')
     backend.row(0)[rect.right - 1].should eq('›')
     pill = Chrome.strip_segments(rect, labels, 3, start).find! { |(i, _)| i == 3 }[1]
-    dim = Theme.blend(Theme.focus_gold, Theme.panel, Chrome::SUBTAB_DIM_GOLD)
+    dim = Theme.blend(Theme.focus_gold, Theme.panel, Chrome::PANEL_DIM_GOLD)
     rect.w.times do |x|
       backend.bg_at(x, 0).should eq(pill.contains?(x, 0) ? dim : Theme.panel)
     end

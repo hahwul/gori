@@ -32,7 +32,7 @@ private module Samples
     Gori::Settings.theme = NAME
     raise "Missing sample palette" unless Theme.apply(NAME)
     roles = markers.to_h { |name, hex| {Color.from_hex(hex), name} }
-    roles[Theme.blend(Theme.focus_gold, Theme.panel, Chrome::SUBTAB_DIM_GOLD)] = "tab_dim"
+    roles[Theme.blend(Theme.focus_gold, Theme.panel, Chrome::PANEL_DIM_GOLD)] = "tab_dim"
     roles[Theme.blend(Theme.muted, Theme.panel, 0.65)] = "panel_rail"
     roles[Chrome.menu_number_ink] = "menu_number"
     roles[Theme.ink_on(Theme.focus_gold)] = "focus_ink"
@@ -118,9 +118,8 @@ private module Samples
     layout = Layout.compute(*size)
     Chrome.render_top_bar(screen, layout.topbar, project: "demo", listen: "localhost:8070",
       scope: "scope:off", probe: "probe:passive", asks: 1)
-    Chrome.render_rule(screen, layout.rule)
     Chrome.render_menu(screen, layout.menu, active_tab: :history, focused: false,
-      numbered: true, tabs: Chrome.visible_tabs([] of {String, Bool}))
+      divider: layout.rule, numbered: true, tabs: Chrome.visible_tabs([] of {String, Bool}))
 
     view = HistoryView.new
     view.set_registry(registry)

@@ -6,6 +6,46 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe Gori::Tui::Chrome do
+  it "underlines only the visible active hit box when focus moves to 0:Tabs" do
+    backend = MemoryBackend.new(80, 2)
+    menu = Rect.new(2, 0, 76, 1)
+    rule = Rect.new(2, 1, 76, 1)
+    screen = Screen.new(backend)
+    # Repaint over the previous underline, then scroll to the last tab.
+    Chrome.render_menu(screen, menu, active_tab: :project, focused: true, divider: rule)
+    Chrome.render_menu(screen, menu, active_tab: :help, focused: false, numbered: true,
+      more_focused: true, divider: rule)
+    geo = Chrome.menu_geometry(menu, :help, numbered: true)
+    active = geo.segments.find! { |(sym, _)| sym == :help }[1]
+    backend.row(menu.y).should contain("‹")
+    backend.bg_at(geo.more.not_nil!.x, menu.y).should eq(Theme.focus_gold)
+    (rule.x...rule.right).each do |x|
+      selected = active.contains?(x, menu.y)
+      backend.grid[rule.y][x].should eq(selected ? '━' : '─')
+      backend.fg_at(x, rule.y).should eq(selected ? Theme.focus_gold : Theme.border)
+    end
+  end
+
+  it "keeps panel selections distinct from the horizontal strip on both themes" do
+    previous = Theme.active_name
+    begin
+      {"goridark", "goriday"}.each do |name|
+        Theme.apply(name)
+        backend = MemoryBackend.new(24, 2)
+        screen = Screen.new(backend)
+        Chrome.render_tab_strip(screen, Rect.new(0, 0, 24, 1), ["1:Sample"], 0, false)
+        Chrome.render_sidebar_row(screen, Rect.new(0, 1, 24, 1), "1:Sample", true, false, false)
+        tint = backend.bg_at(2, 0)
+        tint.should eq(Theme.blend(Theme.focus_gold, Theme.bg, Chrome::SUBTAB_DIM_GOLD))
+        (Theme.luma(backend.fg_at(2, 0)) - Theme.luma(tint)).abs.should be > 0.5
+        backend.bg_at(2, 1).should eq(Theme.blend(Theme.focus_gold, Theme.panel, 0.7))
+        backend.fg_at(2, 1).should eq(Theme.text_bright)
+      end
+    ensure
+      Theme.apply(previous)
+    end
+  end
+
   it "keeps a long active menu label visible and clickable beside the Tabs button" do
     tabs = [{:one, "First"}, {:two, "한글" * 24}, {:three, "Third"}]
     (36..100).each do |width|
