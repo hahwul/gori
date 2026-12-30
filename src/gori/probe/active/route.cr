@@ -1,4 +1,5 @@
 require "digest/crc32"
+require "uri"
 require "../../sitemap"
 require "../../store"
 require "../../media_type"
@@ -30,6 +31,49 @@ module Gori
             Sitemap.template_class(seg) || seg
           end
         end
+
+        # The directories of `path` in front of the first one that says which record and not what kind of
+        # thing: an id, a date, a shard (`/media/3f/a1/`), and for a picture or a file any that mixes letters
+        # with digits or has a title for a name (`/p/Xk29aQ/thumb.jpg`, `/products/red-desk-lamp/1.jpg`).
+        def self.trunk(path : String, media : Bool = false) : Array(String)
+          dirs = path.split('/', remove_empty: true)[0...-1]
+          names = dirs.map { |dir| URI.decode(dir).downcase }
+          cut = names.each_index.find { |i| names[i].valid_encoding? && names_record?(names, i, media) }
+          dirs.first(cut || dirs.size)
+        end
+
+        private def self.names_record?(names : Array(String), i : Int32, media : Bool) : Bool
+          name = names[i]
+          return false if WORDS.includes?(name)
+          return true if Sitemap.template_class(name)
+          # `/ab/cd/`. Alone, two letters are a language, a country or an abbreviation.
+          return name.size == 1 || !name.each_char.all?(&.ascii_letter?) || shard?(names[i + 1]?) if shard?(name)
+          # At the top stands what kind of file it is: `/images2/`, `/bootstrap5/`.
+          media && (i == 0 ? record?(name) && !NUMBERED.matches?(name) : record?(name) || name.count('-') >= 2)
+        end
+
+        private def self.shard?(name : String?) : Bool
+          !name.nil? && name.valid_encoding? && SHARD.matches?(name) && !WORDS.includes?(name)
+        end
+
+        # A name with both letters and digits, but for a version (`v2`, `es2020`, `x86`).
+        def self.record?(name : String) : Bool
+          name.bytesize >= 5 && name.valid_encoding? && RECORD.matches?(name)
+        end
+
+        # The last segment of a path, for a key: `report17` and `report18` are one thing, `export2024` another, and
+        # a name that is generated (`Xk29aQpw77`) could be any.
+        def self.leaf(name : String) : String
+          return fold(name) unless name.bytesize >= 8 && record?(name)
+          name == name.downcase && NUMBERED.matches?(name) ? name.gsub(/\d+/, "{n}") : "*"
+        end
+
+        # A one-letter or short hex segment that spreads files over directories, or a number.
+        private SHARD  = /\A(?:[0-9a-z]|[0-9a-f]{2,4}|(?=[a-f]*\d)[0-9a-f]{5,11}|\d+)\z/i
+        private RECORD = /\A(?!v\d|es\d|x\d\d)(?=.*\d)(?=.*[a-z])/i
+        # A word with a number or a version behind it, or one in it (`oauth2callback`).
+        private NUMBERED = /\A[a-z]{2,}(?:[-_][a-z]+){0,4}(?:[-_.]?\d{1,4}(?:\.\d{1,4}){0,3}|\d[a-z]{3,})\z/i
+        private WORDS    = Set{"css", "js", "2fa", "2d", "3d", "b2b", "b2c", "c2c", "404", "500", "cafe", "face", "feed"}
 
         # The path in the key of a rule that tests what the handler does with a parameter. Two paths
         # share it when they differ only in ids AND were answered by the same kind of page: a number
