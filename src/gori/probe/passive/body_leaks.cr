@@ -339,7 +339,7 @@ module Gori
         class_getter insecure_form : Regex { Utf8.tolerant(/<form\b[^>]*(?<![-\w])action\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
 
         # A button may send the form elsewhere than the form says.
-        class_getter insecure_formaction : Regex { Utf8.tolerant(/<(?:button|input)\b[^<>]{0,1000}?(?<![-\w])formaction\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
+        class_getter insecure_formaction : Regex { Utf8.tolerant(/<(?:button|input)\b(?:[^<>"'f]++|"[^"]{0,2000}+"|'[^']{0,2000}+'|f(?!ormaction)|(?<=[-\w])f)*+formaction\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
 
         # A javascript: URL in an executable attribute — a client-side script sink. The negative
         # lookahead drops the ubiquitous no-op forms (javascript:void(0), javascript:;), a bare
@@ -520,8 +520,8 @@ module Gori
         MARKS = {"22" => '"', "27" => '\'', "24" => '$', "2b" => '+', "2d" => '-', "2f" => '/', "3a" => ':', "3d" => '='}
           .to_h { |hex, mark| {hex.to_u8(16), mark.ord.to_u8} }
 
-        # `text` with each `\u00XX` of a mark undone.
-        def self.unescaped(text : String, *, own_quotes : Bool = true) : String
+        # `text` with each `\u00XX` of a mark undone. A quote stays an escaped one with `inner`.
+        def self.unescaped(text : String, *, own_quotes : Bool = true, inner : Bool = false) : String
           text = text.gsub(QUOTES) unless own_quotes
           bytes = text.to_slice
           String.build(bytes.size) do |io|
@@ -530,6 +530,7 @@ module Gori
               seek = at + 1
               next unless bytes[at + 1, 3] == U00 && (mark = MARKS[hex_pair(bytes, at + 4)]?)
               io.write(bytes[from, at - from])
+              io << '\\' if inner && mark == '"'.ord
               io.write_byte(mark)
               from = seek = at + 6
             end
@@ -655,8 +656,11 @@ module Gori
         private def path_data?(before : String, bytes : Bytes, stop : Int32) : Bool
           behind = Utf8.text(bytes[stop, {PATH_NUMBER_WINDOW, bytes.size - stop}.min])
           (BodyLeaks.fraction_before.matches?(before) && BodyLeaks.fraction_behind.matches?(behind)) ||
-            (BodyLeaks.arc_before.matches?(before) && BodyLeaks.arc_behind.matches?(behind))
+            (BodyLeaks.arc_before.matches?(before) && BodyLeaks.arc_behind.matches?(behind) && BodyLeaks.path_before.matches?(before))
         end
+
+        # What an arc stands behind: the path from its start, or nothing but its commands and numbers.
+        class_getter path_before : Regex { Utf8.tolerant(/(?:["'`(]\s*+[Mm]\s?-?\.?\d[MmLlHhVvCcSsQqTtAaZz\d\s.,\-]*+|(?=[\d\s.,\-]*+[MmLlHhVvCcSsQqTtAaZz])[MmLlHhVvCcSsQqTtAaZz\d\s.,\-]{60,}+)\z/) }
 
         PATH_NUMBER_WINDOW = 24
 

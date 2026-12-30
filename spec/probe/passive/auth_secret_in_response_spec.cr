@@ -512,7 +512,7 @@ describe Gori::Probe::Passive::JsonObjects do
           req_headers: "Content-Type: application/json\r\n", req_body: %({"email":"a@b.test"})).any?(&.code.==("auth_secret_in_response"))
       }
       found.call("ERR_TOKEN_4003").should be_false
-      found.call("k3j9x7q2m5v8b1n4c6z0").should be_true
+      ["k3j9x7q2m5v8b1n4c6z0", "RST_938271", "PWD_20394", "AB_CDEF_1234"].each { |token| {token, found.call(token)}.should eq({token, true}) }
     end
   end
 end

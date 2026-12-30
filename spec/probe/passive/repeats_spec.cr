@@ -144,4 +144,11 @@ describe Gori::Probe::Passive::Repeats do
     Passive.analyze(signed).map(&.code).should contain("azure_sas_overbroad")
     kept?(signed).should be_false
   end
+
+  it "tells a tracker's cookie apart that holds what the URL holds" do
+    id = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    of = ->(cookie : String) { key(flow(1_i64, target: "/app.js?session_id=#{id}", req: {"Cookie" => "sid=k7Qx2Rv9TzLm4Wp8; _ga=#{cookie}"})) }
+    of.call("GA1.1.5.7").should eq(of.call("GA1.1.5.9"))
+    of.call(id).should_not eq(of.call("GA1.1.5.7"))
+  end
 end

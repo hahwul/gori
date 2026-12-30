@@ -247,6 +247,9 @@ describe Gori::Probe::Passive::JwtWeaknesses do
       found.call(%({"openapi":"3.0.0","paths":{"/a":{"example":"#{tok}"}}})).should be_false
       # A client asks for a login with a request object that nobody has to sign.
       jwt(store, target: "/authorize?client_id=a&request=#{tok}").any?(&.code.==("jwt_alg_none")).should be_false
+      probe_analyze(store, resp_head: "HTTP/1.1 302 Found\r\nLocation: https://op.test/authorize?client_id=a&request=#{tok}\r\n\r\n", status: 302)
+        .any?(&.code.==("jwt_alg_none")).should be_false
+      found.call(%({"client_id":"rp","request":"#{tok}"})).should be_false
     end
   end
 
@@ -254,6 +257,18 @@ describe Gori::Probe::Passive::JwtWeaknesses do
     with_store do |store|
       token = [%({"alg":"none"}).to_slice, "{\"anon\":true,\"\xff\xfe\":1}".to_slice].join('.') { |part| Base64.urlsafe_encode(part, padding: false) } + "."
       probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", req_headers: "Cookie: t=#{token}\r\n", body: "x").map(&.code).should contain("jwt_alg_none")
+    end
+  end
+
+  it "takes the token of a visitor for one that grants something once it names a right" do
+    with_store do |store|
+      severity = ->(claims : String) do
+        token = [%({"alg":"none"}), claims].join('.') { |part| Base64.urlsafe_encode(part, padding: false) } + "."
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", req_headers: "Authorization: Bearer #{token}\r\n", body: "x").find(&.code.==("jwt_alg_none")).try(&.severity)
+      end
+      severity.call(%({"anon":true,"iss":"web","exp":4000000000})).should eq(Gori::Store::Severity::Low)
+      [%({"sub":"","premium":false}), %({"anonymous":true,"entitlements":[]}), %({"anon":true,"data":[{"role":"guest"}]}), %({"anon":true,"features":"a"})]
+        .each { |claims| {claims, severity.call(claims)}.should eq({claims, Gori::Store::Severity::High}) }
     end
   end
 end

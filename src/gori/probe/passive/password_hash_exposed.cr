@@ -101,7 +101,7 @@ module Gori
           return if (resp = ctx.response).nil? || resp.status.in?(300..399)
           if ctx.json_answer? || Gori::MediaType.essence(ctx.content_type) == "text/event-stream"
             return unless text = ctx.body_text
-            text = BodyLeaks.unescaped(text) if ctx.sieve.may?(PasswordHashExposed.escaped_mark) && PasswordHashExposed.escaped_mark.matches?(text)
+            text = BodyLeaks.unescaped(text, inner: true) if ctx.sieve.may?(PasswordHashExposed.escaped_mark) && PasswordHashExposed.escaped_mark.matches?(text)
             check_formats(ctx, acc, text, page: false) || check_digests(ctx, acc, text)
           elsif text = next_data(ctx)
             check_formats(ctx, acc, text, page: true)
@@ -143,6 +143,7 @@ module Gori
 
         # Reports the first hash in a format of its own; true when there was one.
         private def check_formats(ctx : Context, acc : Array(Detection), text : String, *, page : Bool) : Bool
+          asked = 0
           PasswordHashExposed.candidates.each do |candidate|
             text.scan(candidate) do |m|
               raw = m[0]
@@ -154,7 +155,7 @@ module Gori
               next if sent_by_request?(ctx, raw, value)
               key = key_before(text, opening_quote(text, m.byte_begin(0)))
               next if page && !PasswordHashExposed.password_key.matches?(key)
-              next unless page || told?(text, m.byte_begin(0))
+              next unless page || ((asked += 1) <= MAX_ASKED && told?(text, m.byte_begin(0)))
               emit(ctx, acc, family, key)
               return true
             end
@@ -173,10 +174,12 @@ module Gori
           while quote && quote > floor && bytes[quote - 1] == '\\'.ord
             quote = bytes[floor, quote - floor].rindex('"'.ord.to_u8).try(&.+(floor))
           end
-          quote.nil? || quote <= floor || PasswordHashExposed.json_inside.matches?(Utf8.text(bytes[quote + 1, {INSIDE_WINDOW, bytes.size - quote - 1}.min]))
+          return false if quote.nil? || (quote > 0 && bytes[quote - 1] == '\\'.ord)
+          PasswordHashExposed.json_inside.matches?(Utf8.text(bytes[quote + 1, {INSIDE_WINDOW, bytes.size - quote - 1}.min]))
         end
 
         ARTICLE       = 8192
+        MAX_ASKED     =   64 # hashes of one body that nothing was said of
         INSIDE_WINDOW =   64
         class_getter json_inside : Regex { Utf8.tolerant(/\A(?:\s|\\[nrt])*+(?:\{(?:\s|\\[nrt])*+\\|\[(?:\s|\\[nrt])*+[{\\\[])/) }
 
@@ -188,8 +191,10 @@ module Gori
         private def check_digests(ctx : Context, acc : Array(Detection), text : String) : Nil
           check_salted_pair(ctx, acc, text)
           return unless PasswordHashExposed.digest_gates.any?(&.matches?(text))
+          asked = 0
           text.scan(PasswordHashExposed.keyed_digest) do |m|
-            next if Secrets.masked.matches?(m[1]) || sent_by_request?(ctx, m[1], m[1]) || !told?(text, m.byte_begin(1))
+            next if Secrets.masked.matches?(m[1]) || sent_by_request?(ctx, m[1], m[1])
+            next unless (asked += 1) <= MAX_ASKED && told?(text, m.byte_begin(1))
             key = key_before(text, m.byte_begin(1))
             next if !PasswordHashExposed.password_key.matches?(key) || manifest?(text, m)
             return emit(ctx, acc, DIGESTS[m[1].size]? || "digest with its salt", key)

@@ -166,18 +166,22 @@ module Gori
           return false if resp.status.in?(300..399) && resp.headers.has?("Location")
           return true if exposes_header?(resp)
           return false if ctx.detail.response_body.try(&.empty?) != false || pixel?(ctx)
+          # Whoever asked now, any site can send from the origin `null`.
+          return true if resp.headers.get?("Access-Control-Allow-Origin").try(&.strip) == "null"
           !(acknowledged?(ctx) && ctx.request_origin.try { |origin| sibling_origin?(origin, ctx) || (page_asked?(origin, ctx) && reported?(ctx)) })
         end
 
         # A form or a beacon could have sent the request from any page. Another write is one that only the answer to
         # its preflight allowed, and an empty list or a `0` that a user reads may hold more tomorrow: of these
-        # nothing is said when nobody is signed in.
+        # nothing is said when nobody is signed in. The `ok` for a GET tells as little to anyone without a login.
         private def reported?(ctx : Context) : Bool
           return true if ctx.req.method == "POST" && Cors.form_type.matches?(Utf8.subject(ctx.req.headers.get?("Content-Type") || ""))
-          !ctx.session_sent? && AUTHORIZED.none? { |name| ctx.req.headers.has?(name) }
+          return true if ctx.anonymous?
+          ctx.req.method == "GET" && !ctx.session_sent? && !ctx.credentialed? && !ctx.body_text.try { |text| Cors.may_grow.matches?(text) }
         end
 
-        AUTHORIZED = {"Authorization", "X-Auth-Token", "X-Access-Token"}
+        class_getter may_grow : Regex { Utf8.tolerant(/\A\s*+(?:\[|"?(?:true|false|\d)|\{\s*+"(?:result|message|msg)")/) }
+
         class_getter form_type : Regex { /\A\s*(?:\z|text\/plain|application\/x-www-form-urlencoded|multipart\/form-data)/i }
 
         # Every script may read these, or they say how the answer was made and nothing of what is in it. A

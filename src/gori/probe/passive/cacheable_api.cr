@@ -232,13 +232,19 @@ module Gori
           return false if CacheableApi.caller_header?(ctx, "Authorization")
           path = ctx.req.target.partition('?')[0]
           return true if public_path?(path) || CacheableApi.key_set?(ctx.body_text)
-          said = {ctx.cache_control, ctx.shared_cache_control}
+          said = {ctx.cache_control, document_control(ctx)}
           return true if said.any? { |parts| named_by_content?(parts, path) }
           return false unless STATIC_JSON.any? { |ext| path.ends_with?(ext) }
           return true if path.starts_with?("/_next/data/") && said.any? { |parts| CacheControl.int(parts, "s-maxage").try(&.>(0)) }
           return false unless modified = resp.headers.get?("Last-Modified")
           resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" || resp.headers.get?("Server").try(&.strip) == "AmazonS3" ||
             nginx_file_tag?(resp.headers.get?("ETag"), modified)
+        end
+
+        # What the CDN is told to keep of an answer that the server itself calls private is no document.
+        private def document_control(ctx : Context) : Array(String)
+          own = ctx.cache_control
+          CacheControl.directive?(own, "private") || CacheControl.directive?(own, "no-store") ? own : ctx.shared_cache_control
         end
 
         private def named_by_content?(parts : Array(String), path : String) : Bool

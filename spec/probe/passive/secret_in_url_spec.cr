@@ -372,6 +372,7 @@ describe Gori::Probe::Passive::SecretInUrl do
       found.call("PUT", "/docs/a.pdf?sv=2024-05-04&sr=b&sp=cw&sig=k3j9x7q2m5v8b1n4").should be_true
       found.call("POST", "/invoke?sp=%2Frun&sv=1.0&sig=k3j9x7q2m5v8b1n4").should be_true
       found.call("GET", "/pagead/adview?ai=x&sig=k3j9x7q2m5v8b1n4").should be_false
+      found.call("GET", "/a.png?Expires=1&Key-Pair-Id=K1&Signature=k3j9x7q2m5v8b1n4").should be_true
     end
   end
 

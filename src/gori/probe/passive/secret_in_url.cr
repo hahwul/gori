@@ -360,7 +360,7 @@ module Gori
           return session_sent_by(ctx, value, severity) if name.in?("sid", "session", "sessionid")
           return severity unless severity.high?
           if name.in?("token", "authorization")
-            return other_sites_script?(ctx) || query.public_file?(ctx) || (name == "token" && resized_image?(ctx, query)) ? Store::Severity::Low : severity
+            return other_sites_script?(ctx) || query.public_file?(ctx) || (name == "token" && resized_image?(ctx, query, value)) ? Store::Severity::Low : severity
           end
           return severity unless name.in?("apikey", "xapikey", "accesskey")
           return severity if ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && CacheableApi.session_sent?(ctx)
@@ -369,17 +369,25 @@ module Gori
 
         # A picture that a service fetched and made smaller, for which the page signed the address:
         # `/image?src=https%3A%2F%2F…%2Fa.png&width=640&token=<hex>`. One that is for its reader alone says so.
-        class_getter for_one : Regex { /\b(?:private|no-store)\b/i }
+        class_getter for_one : Regex { /\b(?:private|no-store|no-cache)\b/i }
         class_getter address : Regex { /\A(?:https?(?::|%3[Aa])|\/|%2[Ff])/ }
 
-        private def resized_image?(ctx : Context, query : Query) : Bool
-          return false unless {"src", "url"}.any? { |name| query.values[name]?.try { |value| SecretInUrl.address.matches?(value) } }
+        SIZES = {"w", "h", "width", "height", "q", "quality", "size", "dpr", "fit", "resize", "format"}
+
+        private def resized_image?(ctx : Context, query : Query, value : String) : Bool
+          return false if ctx.cookie_holds?(value) || ctx.req.headers.get_all("Authorization").any?(&.includes?(value))
+          return false unless {"src", "url"}.any? { |name| query.values[name]?.try { |source| SecretInUrl.address.matches?(source) } }
           return true if ctx.ct_low.try(&.starts_with?("image/")) && beacon?(ctx)
           return false unless ctx.row.status.try { |status| 200 <= status < 400 } && (resp = ctx.response)
           # A redirect to the picture says nothing of its type.
           return false unless ctx.ct_low.try(&.starts_with?("image/")) ||
                               (ctx.row.status.try(&.>=(300)) && ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase) == "image")
-          resp.headers.get_all("Cache-Control").none? { |line| SecretInUrl.for_one.matches?(Utf8.subject(line)) }
+          for_everyone?(ctx, query, resp)
+        end
+
+        private def for_everyone?(ctx : Context, query : Query, resp : Proxy::Codec::RawResponse) : Bool
+          return false unless SIZES.any? { |name| query.named?(name) } || CacheControl.directive?(ctx.cache_control, "public")
+          {"Cache-Control", "Pragma"}.none? { |name| resp.headers.get_all(name).any? { |line| SecretInUrl.for_one.matches?(Utf8.subject(line)) } }
         end
 
         # The severity of a key by what the page asked the browser for with it.
@@ -411,7 +419,7 @@ module Gori
         end
 
         # The ping that keeps a single sign-on alive carries the login itself. A tracker has a `sid` too.
-        class_getter login_cookie : Regex { /\A\s*(?:[^=]*(?:sso|login|auth|jsession|phpsess|asp\.net)[^=]*|sessionid)=/i }
+        class_getter login_cookie : Regex { /\A\s*(?:[^=]*(?:sso|login|auth|jsession|phpsess|asp\.net|moodlesession)[^=]*|sessionid|session|(?:\w+_)?_?session|(?:user|app)_?session(?:_?id)?|connect\.sid|iplanetdirectorypro|(?-i:S?SID))=/i }
 
         private def login_holds?(ctx : Context, value : String) : Bool
           ctx.req.headers.get_all("Cookie").any?(&.split(';').any? { |pair| pair.includes?(value) && SecretInUrl.login_cookie.matches?(Utf8.subject(pair)) })
@@ -584,8 +592,12 @@ module Gori
         # Azure signs what its bearer may do, by a version (`sv=…&sp=cw&se=…&sig=…`); a file that is put or deleted
         # is answered with nothing as well.
         private def grants?(ctx : Context, query : Query) : Bool
-          query.named?("sv") || !ctx.req.method.in?("GET", "POST")
+          return true if !ctx.req.method.in?("GET", "POST") || SIGNERS.any? { |name| query.named?(name) }
+          ctx.req.method == "POST" && Gori::MediaType.json_document?(ctx.req.headers.get?("Content-Type"))
         end
+
+        # Beside a signature of Azure's, CloudFront's, S3's and Google's.
+        SIGNERS = {"sv", "keypairid", "awsaccesskeyid", "googleaccessid"}
 
         # A field that names what a page DOES about a password holds no password.
         class_getter password_action : Regex { /forgot|lost|reset|show|hide|remember|recover|change|update|require|expire|\A(?:is(?!su)|has(?!h)|must|needs?|force|allow|enable)/ }

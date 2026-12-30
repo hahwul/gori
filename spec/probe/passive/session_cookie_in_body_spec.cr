@@ -113,7 +113,9 @@ describe Gori::Probe::Passive::SessionCookieInBody do
       end
       first.call("PHPSESSID", %(<form><input type="hidden" name="PHPSESSID" value="#{SID}"></form>)).should be_empty
       first.call("JSESSIONID", "<a href='/login?returnUrl=%2Fcart%3Bjsessionid%3D#{SID}'>").should be_empty
-      first.call("PHPSESSID", %(<input type="hidden" name="uid" value="#{SID}">)).should eq(["PHPSESSID"])
+      [%(<input type="hidden" value="#{SID}" name="PHPSESSID">), %(<input type="hidden" name="_token" value="#{SID}">), %(<meta name="token" content="#{SID}">),
+       %(<script>u="/a?x=1\\u0026PHPSESSID=#{SID}"</script>)].each { |body| {body, first.call("PHPSESSID", body)}.should eq({body, [] of String}) }
+      first.call("PHPSESSID", %(<input type="hidden" name="q"><p>#{SID}</p>)).should eq(["PHPSESSID"])
     end
   end
 end

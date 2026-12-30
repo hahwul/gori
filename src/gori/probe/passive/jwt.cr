@@ -154,7 +154,7 @@ module Gori
 
         # A token whose third part is empty, with a character in front that is none of a token's: a run of
         # `eyJeyJ…` is then read once.
-        class_getter unsigned : Regex { Utf8.tolerant(/(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]++\.eyJ[A-Za-z0-9_\-]++\.(?![A-Za-z0-9_\-])/) }
+        class_getter unsigned : Regex { Utf8.tolerant(/(?<![A-Za-z0-9_\-])(?<![?&]request=)eyJ[A-Za-z0-9_\-]++\.eyJ[A-Za-z0-9_\-]++\.(?![A-Za-z0-9_\-])/) }
 
         # Without a signature it is worth a word wherever it goes: under a header no list has, in the URL, in the
         # JSON of a login. A page or a script shows the one of a guide.
@@ -178,7 +178,7 @@ module Gori
         end
 
         # The whole of a member: in the text of an article it is an example.
-        class_getter unsigned_member : Regex { Utf8.tolerant(/"(?:Bearer )?(eyJ[A-Za-z0-9_\-]++\.eyJ[A-Za-z0-9_\-]++\.)"/) }
+        class_getter unsigned_member : Regex { Utf8.tolerant(/(?<!"request":)(?<!"request": )"(?:Bearer )?(eyJ[A-Za-z0-9_\-]++\.eyJ[A-Za-z0-9_\-]++\.)"/) }
 
         protected def self.each_cookie_pair(value : String, & : String, String ->) : Nil
           value.split(';').each do |part|
@@ -241,11 +241,12 @@ module Gori
         private def names_nobody?(token : String) : Bool
           return false unless claims = payload_object(token)
           return false unless {"anon", "anonymous"}.any? { |name| claims[name]?.try(&.raw) == true } || claims["sub"]?.try(&.raw) == ""
-          claims.none? { |name, value| name != "sub" && (JwtWeaknesses.person.matches?(Utf8.subject(name)) || !value.as_h?.nil?) }
+          claims.all? { |name, value| JwtWeaknesses.about_token.matches?(Utf8.subject(name)) && value.as_h?.nil? && value.as_a?.nil? }
         end
 
-        # Whatever it says now: `"is_admin":false` is the one to change.
-        class_getter person : Regex { Utf8.tolerant(/(?<!j)id\z|sub|user|mail|name|role|admin|group|perm|scope|account|sess|login|member|auth|priv|tenant|org|plan|tier|level|company|customer|staff|access|owner|\A(?:is|can|has)(?-i:[_A-Z])/i) }
+        # Of the token and of the page it was made for. Any other claim may be a right, whatever it says now:
+        # `"premium":false` is the one to change.
+        class_getter about_token : Regex { /\A(?:anon(?:ymous)?|sub|iss|aud|exp|iat|nbf|nbt|jti|typ|kid|nonce|svc|bld|ffh|build|ts?|v|ver|version|lang|locale|country|campaign|magic|created_at|expires_in)\z/i }
 
         private def check_claims(ctx : Context, acc : Array(Detection), location : String, token : String) : Nil
           return unless claims = payload_object(token)

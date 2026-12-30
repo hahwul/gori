@@ -203,4 +203,20 @@ describe Gori::Probe::Passive::Cors do
       severity.call(partner, %({"id":7}), "GET", page, "", 300).should eq(medium)
     end
   end
+
+  it "counts a login under any name, and the origin null from anywhere" do
+    with_store do |store|
+      severity = ->(origin : String, allowed : String, method : String, headers : String, body : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: #{allowed}\r\nAccess-Control-Allow-Credentials: true\r\n\r\n",
+          content_type: "application/json", body: body, method: method, req_headers: "Origin: #{origin}\r\n#{headers}").find(&.code.starts_with?("cors_")).try(&.severity)
+      end
+      partner, asked = "https://partner.test", "Referer: https://partner.test/\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\n"
+      login = "Cookie: uid=8812; u_tk=99aa88bb77cc66dd\r\n"
+      severity.call(partner, partner, "GET", asked + login, "[]").should_not be_nil
+      severity.call(partner, partner, "DELETE", asked + login, %({"success":true})).should_not be_nil
+      severity.call(partner, partner, "GET", asked + login, "ok").should be_nil # of a beacon
+      severity.call(partner, partner, "GET", asked, "[]").should be_nil
+      severity.call("https://app.acme.test", "null", "GET", "Sec-Fetch-Site: same-site\r\nCookie: session=k3j9x7q2m5v8b1n4\r\n", "[]").should eq(Gori::Store::Severity::High)
+    end
+  end
 end

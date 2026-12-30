@@ -370,13 +370,34 @@ module Gori
           !html? || !page_behind?(text)
         end
 
-        # A page behind what a script printed in front of it (`[]<!DOCTYPE html>…`).
+        # A page behind what a script printed in front of it (`[]<!DOCTYPE html>…`). What stands in the JSON itself
+        # is a mail or a template of it, and `0` or a warning may follow it.
         private def page_behind?(text : String) : Bool
-          return true if Context.page_opening.matches?(Utf8.text(text.to_slice[0, {PAGE_WINDOW, text.bytesize}.min]))
-          text.bytesize < BODY_CAP && !text.rstrip.ends_with?('}') && !text.rstrip.ends_with?(']')
+          bytes = text.to_slice
+          from = Context.json_end(bytes) || 0
+          Context.page_opening.matches?(Utf8.text(bytes[from, {PAGE_WINDOW, bytes.size - from}.min])) && (from > 0 || bytes.size < BODY_CAP)
         end
 
         PAGE_WINDOW = 4096
+
+        # Where the object or the list that `bytes` opens with ends.
+        def self.json_end(bytes : Bytes) : Int32?
+          depth = 0
+          quoted = escaped = false
+          bytes.each_with_index do |c, i|
+            if quoted
+              quoted = escaped || c != '"'.ord
+              escaped = !escaped && c == '\\'.ord
+            else
+              case c
+              when '"'.ord          then quoted = true
+              when '{'.ord, '['.ord then depth += 1
+              when '}'.ord, ']'.ord then return i + 1 if (depth -= 1) <= 0
+              end
+            end
+          end
+        end
+
         class_getter page_opening : Regex { Utf8.tolerant(/<(?:!doctype|html|head|body)\b/i) }
 
         class_getter json_opening : Regex { Utf8.tolerant(/\A\x{FEFF}?\s*+(?:\{\s*+["}]|\[\s*+(?:\{\s*+"|[\["\]]))/) }

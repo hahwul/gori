@@ -966,6 +966,7 @@ describe "Gori::Probe::Passive (new patterns)" do
         found.call("Cache-Control: no-store\r\nCDN-Cache-Control: max-age=0\r\n").should be_nil
         # What is left is the browser's copy.
         found.call("Cache-Control: max-age=600\r\nCDN-Cache-Control: no-store\r\n").should eq(Gori::Store::Severity::Low)
+        found.call("Cache-Control: private\r\nCDN-Cache-Control: public, max-age=31536000, immutable\r\n").should eq(Gori::Store::Severity::Medium)
       end
     end
 

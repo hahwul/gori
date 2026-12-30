@@ -53,8 +53,8 @@ module Gori
           hasher = {row.scheme, row.host, row.port, row.target, row.status, row.state, row.source, row.content_type}.hash(hasher)
           hasher = {detail.http_version, detail.h2_conn_id.nil?, detail.response_body_truncated?, row.rewritten?,
                     row.intercept_edited?, row.intercept_edited_response?, row.sent_by_gori?, ctx.planted.nil?}.hash(hasher)
-          hasher = names(ctx.req.headers, hasher)
-          hasher = names(resp.headers, hasher)
+          hasher = names(ctx.req.headers, hasher, row.target)
+          hasher = names(resp.headers, hasher, row.target)
           hasher = disabled.hash(hasher)
           Key.new(hasher.result, body.hash, body.size)
         end
@@ -104,11 +104,11 @@ module Gori
           io.read_string(size) unless size == UInt16::MAX
         end
 
-        private def self.names(headers : Proxy::Codec::HeaderList, hasher : Crystal::Hasher) : Crystal::Hasher
+        private def self.names(headers : Proxy::Codec::HeaderList, hasher : Crystal::Hasher, target : String) : Crystal::Hasher
           headers.each do |h|
             name = h.name.downcase
             if name == "cookie"
-              hasher = cookies(h.value.to_slice, hasher)
+              hasher = cookies(h.value.to_slice, hasher, target.to_slice)
             elsif !volatile?(name) || object.matches?(Utf8.subject(h.value))
               hasher = h.value.hash(name.hash(hasher))
             elsif name == "referer" && asked?(headers)
@@ -119,16 +119,18 @@ module Gori
         end
 
         # How a token or a serialized object opens, wherever it stands.
-        class_getter object : Regex { Utf8.tolerant(/eyJ|rO0|Tzo|YTo|BAh|gA[JNSW]|AAEAAAD|\/wE|%2FwE|aced0005|(?:[Oa]|%4F|%61)(?::|%3A)\d/i) }
+        class_getter object : Regex { Utf8.tolerant(/eyJ|\.eJ|rO0|Tzo|YTo|BAh|gA[JNSW]|AAEAAAD|\/wE|%2FwE|aced0005|(?:[Oa]|%4F|%61)(?::|%3A)\d/i) }
 
         # All but those of analytics scripts and of the edge, which change from page to page and which no rule
-        # counts, unless one holds an object.
-        private def self.cookies(line : Bytes, hasher : Crystal::Hasher) : Crystal::Hasher
+        # counts, unless one holds an object or what the URL holds too.
+        private def self.cookies(line : Bytes, hasher : Crystal::Hasher, target : Bytes) : Crystal::Hasher
           while line.size > 0
             crumb = line[0, line.index(';'.ord.to_u8) || line.size]
             line = line[{crumb.size + 1, line.size}.min..]
-            name = AsciiBytes.trim(crumb[0, crumb.index('='.ord.to_u8) || crumb.size])
-            hasher = crumb.hash(hasher) if !CacheableApi.tracking?(name) || object.matches?(Utf8.text(crumb))
+            eq = crumb.index('='.ord.to_u8) || crumb.size
+            value = crumb[{eq + 1, crumb.size}.min..]
+            hasher = crumb.hash(hasher) if !CacheableApi.tracking?(AsciiBytes.trim(crumb[0, eq])) || object.matches?(Utf8.text(crumb)) ||
+                                           (value.size >= 8 && AsciiBytes.index(target, value))
           end
           hasher
         end

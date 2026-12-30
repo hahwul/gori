@@ -251,8 +251,29 @@ describe Gori::Probe::Passive::PasswordHashExposed do
       found.call({"body" => %(Send:\n{"password":"5f4dcc3b5aa765d61d8327deb882cf99"})}.to_json, "application/json").should be_false
       found.call("data: #{{"delta" => %(const hash = "#{hash}";)}.to_json}\n\n", "text/event-stream").should be_false
       found.call({"openapi" => "3.0.0", "paths" => {"example" => hash}}.to_json, "application/json").should be_false
+      found.call({"content" => %(#{"word " * 2_000}<pre>{\n "password": "#{hash}"\n}</pre>)}.to_json, "application/json").should be_false
+      found.call(%({"id":5,"body":"C\\u002B\\u002B sample: \\u0022#{hash}\\u0022 is bcrypt"}), "application/json").should be_false
       # The article is passed over, and the row behind it is found.
       found.call({"content" => %(say "#{hash}")}.to_json.rchop('}') + %(,"password":"#{hash}"}), "application/json").should be_true
+    end
+  end
+
+  it "reads the rows of an answer whose names a description of an API has too" do
+    with_store do |store|
+      hash = "$2b$10$" + "N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+      found = ->(json : String, type : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: json).any?(&.code.==("password_hash_exposed"))
+      }
+      row = %("password":"#{hash}")
+      [%({"components":[{"effects":{#{row}}}]}), %({"$schema":"https://api.acme.test/UserOutputBody.json","id":5,#{row}}), %({"paths":["/a"],"user":{#{row}}}),
+       %({"app":{"openapi":"3.0"},"user":{#{row}}})].each { |json| {json, found.call(json, "application/json")}.should eq({json, true}) }
+      [%({"info":{"title":"x","contact":{"name":"a"}},"openapi":"3.0.0","x":{#{row}}}), %({"components":{"schemas":{"User":{#{row}}}}}),
+       %({"definitions":{"User":{"type":"object","example":{#{row}}}}})].each { |json| {json, found.call(json, "application/json")}.should eq({json, false}) }
+      # PHP sends JSON as a page, with whatever comes after it.
+      list = %([{"ID":"1",#{row}}])
+      {"#{list}0", "#{list}<!-- 0.02s -->", "#{list}<br /><b>Warning</b>: x", %({"tpl":"<body>",#{row}}), list.rchop("}]")}
+        .each { |json| {json, found.call(json, "text/html")}.should eq({json, true}) }
+      found.call(%([]<!DOCTYPE html><html><body>{#{row}}</body></html>), "text/html").should be_false
     end
   end
 end
