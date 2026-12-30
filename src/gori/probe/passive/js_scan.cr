@@ -772,17 +772,16 @@ module Gori
             # allocation (74.00ms vs 143.64µs over 2448 hits in a 256 KiB body — pure CPU inside
             # the match call; `match_at_byte_index` is just as slow, so it is not char↔byte
             # conversion). `scan` yields the same MatchData, so begin/end are unchanged.
-            navigates = NAV_SINKS.includes?(sink_label)
+            free = !NAV_SINKS.includes?(sink_label)
             code.scan(sink_re) do |m|
               from, to = m.byte_begin(0), m.byte_end(0)
-              next if navigates && !navigates?(code.to_slice, from, sink_label, m[0])
+              next unless free || navigates?(code.to_slice, from, sink_label, m[0])
               # The statement is walked only where a source stands near enough to be in it.
               next unless source_within?(live.index, from - WINDOW, from, to, to + WINDOW)
               return pairs if (walked += 1) > MAX_WALKED
               next unless source_beside?(code, live.index, from, to)
               return pairs if (judged += 1) > MAX_JUDGED
-              next unless takes_effect?(code, twin, sink_label, m)
-              next unless src = live.find { |index| source_reaching(code, twin, index, from, to, sink_label) }
+              next unless src = source_taken(code, twin, live, from, to, sink_label, m)
               pairs << {src, sink_label} if found.add?(src)
               break if found.count { |label| !label.ends_with?(ENCODED) } == live.index.size
             end
@@ -808,6 +807,12 @@ module Gori
 
         DECLARATIONS = {"const", "let", "var"}.map(&.to_slice)
         WINDOW_NAMES = {"window", "$window", "document", "self", "top", "parent", "globalThis", "opener", "contentWindow"}.map(&.to_slice)
+
+        # The source that the sink `m` matched at [from, to) takes, when it does anything with it.
+        private def self.source_taken(code : String, twin : Twin?, live : LiveSources, from : Int32, to : Int32,
+                                      sink : String, m : Regex::MatchData) : String?
+          live.find { |index| source_reaching(code, twin, index, from, to, sink) } if takes_effect?(code, twin, sink, m)
+        end
 
         # Is the `location` at `from` the browser's? A variable of that name is not, nor is a
         # property of some other object (`this.location = H.fromUrl(location.href)`, a router).
@@ -933,7 +938,7 @@ module Gori
           all = nil
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
           JsScan.request_sinks.each do |(sink_re, sink_label, arg)|
-            next if absent?(sieve, sink_re) || no_sink?(code, arg)
+            next if no_sink?(code, sink_re, arg, sieve)
             found = hits = 0
             # End of the last URL span read: a call nested in it was already read (keeps the walk
             # linear). Only the URL span: a call in a config's `success:` callback is its own request.
@@ -967,8 +972,8 @@ module Gori
         JQUERY      = "jQuery".to_slice
 
         # The second argument is that of `.open(`, which is a request only next to XMLHttpRequest.
-        private def self.no_sink?(code : String, arg : Int32) : Bool
-          arg == 1 && !JsScan.xhr.matches?(code)
+        private def self.no_sink?(code : String, sink : Regex, arg : Int32, sieve : TextSieve::Sieve?) : Bool
+          absent?(sieve, sink) || (arg == 1 && !JsScan.xhr.matches?(code))
         end
 
         # Is the `.load(` at `at` not jQuery's?

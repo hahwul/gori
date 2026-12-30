@@ -42,12 +42,14 @@ module Gori
           lo, stop = statement_bounds(bytes, from, to)
           hi = value_end(bytes, to, stop, EVERY_ARGUMENT.includes?(sink))
           use = sink_use(sink)
-          return nil if use.navigation? && twin && JsScan.own_host.matches?(twin.text_at(to, OWN_HOST_WINDOW))
           return nil if sink == TIMER && function?(bytes, sources, to, hi)
-          chosen = use.navigation? && twin ? JsScan.fixed_base.match(twin.text_at(to, OWN_HOST_WINDOW)).try { |m| to + m.byte_end(0) } : nil
+          opens = url_opening(twin, use, to)
+          return nil if JsScan.own_host.matches?(opens)
+          chosen = JsScan.fixed_base.match(opens).try { |m| to + m.byte_end(0) }
           before = calls_in(bytes, lo, from)
           fixed = constant?(bytes, to, hi)
-          given = [{to, hi}, handed_in(bytes, lo, from, hi, stop)].compact.map { |(a, z)| {a, z, calls_in(bytes, a, z)} }
+          given = [{to, hi, calls_in(bytes, to, hi), chosen || hi}]
+          handed_in(bytes, lo, from, hi, stop).try { |(a, z)| given << {a, z, calls_in(bytes, a, z), z} }
           encoded = nil
           sources.each do |(spans, label)|
             each_span_in(spans, lo, from) do |b, e|
@@ -56,9 +58,9 @@ module Gori
               return label if reach.yes?
               encoded ||= label if reach.encoded?
             end
-            given.each do |(a, z, calls)|
+            given.each do |(a, z, calls, limit)|
               each_span_in(spans, a, z) do |b, e|
-                next if chosen && a == to && b >= chosen
+                next if b >= limit
                 reach = reach(bytes, twin, calls, use, label, a, b, e, z)
                 return label if reach.yes?
                 encoded ||= label if reach.encoded?
@@ -66,6 +68,11 @@ module Gori
             end
           end
           encoded.try { |label| "#{label}#{ENCODED}" }
+        end
+
+        # What the URL of a navigation starts with, "" for any other sink.
+        private def self.url_opening(twin : Twin?, use : Use, to : Int32) : String
+          use.navigation? && twin ? twin.text_at(to, OWN_HOST_WINDOW) : ""
         end
 
         private def self.sink_use(sink : String) : Use
@@ -128,13 +135,11 @@ module Gori
         # Has the chain of calls behind the source at [b, e) taken every tag out of it: `.replace(/</g,"&lt;")`, or
         # `.replace(/[^\w-]/g,"")`? In a tag that is still open in front of it the quotes have to go too.
         private def self.unmarked?(bytes : Bytes, twin : Twin, calls : Array(Call), lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
-          kept = {'<', '"', '\''}.to_a
-          in_tag = nil
+          marks = Marks.new(twin, lo, b)
           k = e
           loop do
-            k = default_end(bytes, skip_space(bytes, k, hi), hi)
+            k = link_at(bytes, k, hi)
             return false unless k < hi
-            k += 1 if bytes[k] == '?'.ord && k + 1 < hi && bytes[k + 1] == '.'.ord
             case bytes[k]
             when ')'.ord then k += 1
             when '['.ord then k = close_of(bytes, k, hi)
@@ -144,14 +149,37 @@ module Gori
               open = skip_space(bytes, stop, hi)
               next k = stop unless open < hi && bytes[open] == '('.ord
               k = close_of(bytes, open, hi)
-              next unless bytes[start, stop - start].in?(SEARCHES[0], SEARCHES[1])
-              in_tag = JsScan.tag_open.matches?(twin.text_at({b - TAG_WINDOW, lo}.max, b - {b - TAG_WINDOW, lo}.max)) if in_tag.nil?
-              what = twin.text_at(open + 1, PATTERN_WINDOW)
-              kept.reject! { |char| taken_out?(what, char) }
-              next if kept.includes?('<') || (in_tag && !kept.empty?)
+              next unless bytes[start, stop - start].in?(SEARCHES[0], SEARCHES[1]) && marks.gone?(open + 1)
               return calls.none? { |call| call.kind.decoder? && call.holds?(b) && call.close >= k }
             else return false
             end
+          end
+        end
+
+        # Where the next `.name`, `[…]` or `)` behind `k` stands.
+        private def self.link_at(bytes : Bytes, k : Int32, hi : Int32) : Int32
+          k = default_end(bytes, skip_space(bytes, k, hi), hi)
+          k + 1 < hi && bytes[k] == '?'.ord && bytes[k + 1] == '.'.ord ? k + 1 : k
+        end
+
+        # What can open a tag or end a value in one, less what a chain of replacements takes out of the source at `b`.
+        private class Marks
+          @in_tag : Bool?
+
+          def initialize(@twin : Twin, @lo : Int32, @b : Int32)
+            @kept = ['<', '"', '\'']
+          end
+
+          # Is all of it gone that matters, once the replacement whose arguments start at `at` is made too?
+          def gone?(at : Int32) : Bool
+            in_tag = @in_tag
+            if in_tag.nil?
+              from = {@b - TAG_WINDOW, @lo}.max
+              in_tag = @in_tag = JsScan.tag_open.matches?(@twin.text_at(from, @b - from))
+            end
+            what = @twin.text_at(at, PATTERN_WINDOW)
+            @kept.reject! { |char| JsScan.taken_out?(what, char) }
+            in_tag ? @kept.empty? : !@kept.includes?('<')
           end
         end
 
@@ -161,7 +189,7 @@ module Gori
 
         # Does a `.replace(` with these arguments leave no `char`: `/[&<>]/g`, `/</g`, `"<"` of `.replaceAll(`, or
         # `/[^\w-]/g`, which leaves nothing but what it names?
-        private def self.taken_out?(what : String, char : Char) : Bool
+        def self.taken_out?(what : String, char : Char) : Bool
           return true if JsScan.all_but.matches?(what)
           m = JsScan.each_of.match(what) || return false
           (m[1]? || m[2]? || m[3]).includes?(char)

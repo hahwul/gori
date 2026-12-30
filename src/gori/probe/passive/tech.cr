@@ -254,14 +254,18 @@ module Gori
           return if text.nil? || text.empty?
           Tech.framework_markers.each do |(markers, code, label, has_version)|
             next unless re = markers.find { |marker| ctx.sieve.may?(marker) && marker.matches?(text) }
-            # The first hit may be a version-less alternative (WordPress prints its
-            # `/wp-content/` stylesheets before the generator meta), so look past it for one.
-            ver = nil
-            text.scan(re) { |m| (ver = m.captures.compact.first?) && break } if has_version
+            ver = has_version ? version_in(text, re) : nil
             next if ver.nil? && code == "tech_wordpress" && !own_wordpress?(ctx, text)
             title = ver ? "#{label} #{ver}" : label
             acc << tech(ctx, code, title, ver)
           end
+        end
+
+        # The first hit may be a version-less alternative (WordPress prints its
+        # `/wp-content/` stylesheets before the generator meta), so look past it for one.
+        private def version_in(text : String, marker : Regex) : String?
+          text.scan(marker) { |m| m.captures.compact.first?.try { |version| return version } }
+          nil
         end
 
         # A Connect stream by either side's content type, or a unary call by the request's

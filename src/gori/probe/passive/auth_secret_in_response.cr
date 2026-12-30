@@ -88,8 +88,8 @@ module Gori
         # `OTP sent successfully: 482913`, `인증번호 [482913]`, `您的验证码为482913`, `Su código de verificación es 482913`.
         # Only a colon or a bracket, or the word for `is`, leads to the code: `OTP sent to 15550100` is a telephone.
         class_getter told_abroad : Regex do
-          sent = %q{\bOTP (?:code )?(?:was |has been )?sent(?: successfully)?[.!]? ?[:(\[] ?(?:OTP ?[:=] ?)?(\d{4,8})(?![\d\-*])}
-          name = %q{(?:인증 ?번호|验证码|驗證碼|認証コード|c(?:ó|o)digo de verifica(?:ci|ç)(?:ó|o|ã|a)[no])}
+          sent = %q(\bOTP (?:code )?(?:was |has been )?sent(?: successfully)?[.!]? ?[:\x28\[] ?(?:OTP ?[:=] ?)?(\d{4,8})(?![\d\-*]))
+          name = %q((?:인증 ?번호|验证码|驗證碼|認証コード|c(?:ó|o)digo de verifica(?:ci|ç)(?:ó|o|ã|a)[no]))
           Utf8.tolerant(/#{sent}|#{name} ?(?:는|은|为|為|是|は|es|é)? ?[:：\[(【「]? ?(\d{4,8})(?![\d\-*]| ?(?:초|분|秒|分|seg|min))/)
         end
         # What a sentence says before a number it turns down, or before an error's.
@@ -110,28 +110,37 @@ module Gori
                   :seed => "TOTP seed", :password => "plaintext password", :issued => "plaintext password"}
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless (resp = ctx.response) && (200..299).includes?(resp.status)
-          return unless text = ctx.body_text
-          return unless Gori::MediaType.json_document?(ctx.content_type) || unlabelled_json?(ctx, text)
+          return unless text = answer(ctx)
           exchange = Exchange.new(ctx, text)
           return unless exchange.renews_password? || AuthSecretInResponse.gates.any?(&.matches?(text))
           return if JsonObjects.described.matches?(text)
           seen = Set(String).new
           JsonObjects.each(text) do |members|
             record = Record.new(members)
-            members.each do |member|
-              kind = KINDS[AuthSecretInResponse.bare(member.key)]? || next
-              label = LABELS[kind]? || (AuthSecretInResponse.bare(member.key) == "token" ? "password reset token" : "password reset link")
-              next if seen.includes?(label) || !leaked?(kind, member, record, exchange)
-              seen << label
-              # A bare `token` may name the flow, whose code was mailed.
-              severity = kind == :step && label.ends_with?("token") ? Store::Severity::Medium : Store::Severity::High
-              acc << Detection.new("auth_secret_in_response", Category::INFOLEAK, ctx.host, ctx.url,
-                "Authentication secret returned in a response", severity,
-                "#{label} in \"#{evidence_text(member.key)}\"", ctx.fid)
-            end
+            members.each { |member| judge(ctx, acc, member, record, exchange, seen) }
             seen.size < 4 && !exchange.spent?
           end
+        end
+
+        # The body of a JSON answer that says yes.
+        private def answer(ctx : Context) : String?
+          return unless (resp = ctx.response) && (200..299).includes?(resp.status)
+          return unless text = ctx.body_text
+          text if Gori::MediaType.json_document?(ctx.content_type) || unlabelled_json?(ctx, text)
+        end
+
+        # Reports `member` when it hands out a secret of a kind that is not among those `seen`.
+        private def judge(ctx : Context, acc : Array(Detection), member : JsonObjects::Member, record : Record,
+                          exchange : Exchange, seen : Set(String)) : Nil
+          kind = KINDS[AuthSecretInResponse.bare(member.key)]? || return
+          label = LABELS[kind]? || (AuthSecretInResponse.bare(member.key) == "token" ? "password reset token" : "password reset link")
+          return if seen.includes?(label) || !leaked?(kind, member, record, exchange)
+          seen << label
+          # A bare `token` may name the flow, whose code was mailed.
+          severity = kind == :step && label.ends_with?("token") ? Store::Severity::Medium : Store::Severity::High
+          acc << Detection.new("auth_secret_in_response", Category::INFOLEAK, ctx.host, ctx.url,
+            "Authentication secret returned in a response", severity,
+            "#{label} in \"#{evidence_text(member.key)}\"", ctx.fid)
         end
 
         # PHP sends `echo json_encode(…)` as a page unless told otherwise. In the answer to a request that asks for
@@ -147,14 +156,30 @@ module Gori
           case kind
           when :code         then one_time_code?(member, record, exchange)
           when :message      then told_code?(value, exchange)
-          when :token        then AuthSecretInResponse.token_value.matches?(value) && handed_out?(value, exchange)
-          when :link         then !!link_token_of(value, exchange).try { |token| handed_out?(token, exchange) }
-          when :step         then exchange.renews_password? && leaked?(AuthSecretInResponse.bare(member.key) == "token" ? :token : :link, member, record, exchange)
+          when :token        then reset_token?(value, exchange)
+          when :link         then reset_link?(value, exchange)
+          when :step         then exchange.renews_password? && next_step?(member, exchange)
           when :proof_number then exchange.sends_code? && one_time_code?(member, record, exchange)
-          when :seed         then AuthSecretInResponse.seed_value.matches?(value) && !exchange.enrolment?(record)
+          when :seed         then seed?(value, record, exchange)
           when :password     then password?(value, record, exchange)
           else                    exchange.asked_openly? && password?(value, record, exchange)
           end
+        end
+
+        private def seed?(value : String, record : Record, exchange : Exchange) : Bool
+          AuthSecretInResponse.seed_value.matches?(value) && !exchange.enrolment?(record)
+        end
+
+        private def next_step?(member : JsonObjects::Member, exchange : Exchange) : Bool
+          AuthSecretInResponse.bare(member.key) == "token" ? reset_token?(member.value, exchange) : reset_link?(member.value, exchange)
+        end
+
+        private def reset_token?(value : String, exchange : Exchange) : Bool
+          AuthSecretInResponse.token_value.matches?(value) && handed_out?(value, exchange)
+        end
+
+        private def reset_link?(value : String, exchange : Exchange) : Bool
+          !!link_token_of(value, exchange).try { |token| handed_out?(token, exchange) }
         end
 
         def self.bare(key : String) : String

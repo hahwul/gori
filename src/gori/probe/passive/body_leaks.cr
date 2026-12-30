@@ -638,10 +638,9 @@ module Gori
           # Read again without scripts and code that is only shown, once there is a hit: a loader's
           # `frame.src="javascript:…"` is no attribute.
           markup = nil.as(String?)
-          if BodyLeaks.js_uri_gate.matches?(text) && BodyLeaks.inline_js_uri.matches?(text) &&
-             BodyLeaks.inline_js_uri.matches?(markup = Passive.markup(text))
-            acc << Detection.new("inline_js_uri", Category::CLIENT, ctx.host, ctx.url,
-              "javascript: URL in an HTML attribute", Store::Severity::Low, nil, ctx.fid)
+          if BodyLeaks.js_uri_gate.matches?(text) && BodyLeaks.inline_js_uri.matches?(text)
+            markup = Passive.markup(text)
+            flag_inline_js_uri(ctx, acc) if BodyLeaks.inline_js_uri.matches?(markup)
           end
           if BodyLeaks.blank_gate.matches?(text) && opens_other_site?(ctx, text) && opens_other_site?(ctx, markup || Passive.markup(text))
             flag_reverse_tabnabbing(ctx, acc)
@@ -704,6 +703,11 @@ module Gori
         private def flag_reverse_tabnabbing(ctx : Context, acc : Array(Detection)) : Nil
           acc << Detection.new("reverse_tabnabbing", Category::HEADERS, ctx.host, ctx.url,
             "target=\"_blank\" link without rel=noopener", Store::Severity::Info, nil, ctx.fid)
+        end
+
+        private def flag_inline_js_uri(ctx : Context, acc : Array(Detection)) : Nil
+          acc << Detection.new("inline_js_uri", Category::CLIENT, ctx.host, ctx.url,
+            "javascript: URL in an HTML attribute", Store::Severity::Low, nil, ctx.fid)
         end
 
         # The address of a link, without its scheme when it has a host of its own.

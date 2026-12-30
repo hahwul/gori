@@ -257,40 +257,52 @@ module Gori
         def self.each_handler(code : String, stripped : String, budget : Budget, sieve : TextSieve::Sieve? = nil, & : Handler ->) : Nil
           bytes = code.to_slice
           live = live_bytes(code, stripped)
-          judged = lookups = 0
+          windows = Windows.new(bytes, live)
           methods = {} of String => {Int32, String}?
+          judged = 0
           listeners.each do |(re, gate)|
             next if JsScan.absent?(sieve, re) || gate.try(&.matches?(code)) == false
             code.scan(re) do |m|
-              next if live[m.byte_begin(0)] == ' '.ord
-              receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
-              unless JsScan.window?(receiver)
-                next if receiver.nil? || receiver.empty? || (lookups += 1) > MAX_LOOKUPS
-                next unless JsScan.window_named?(live, m.byte_begin(0), receiver)
-              end
+              next unless windows.listens?(m.byte_begin(0))
               return if (judged += 1) > MAX_HANDLERS || !budget.handler?
-              yield in_place(bytes, live, m, receiver, methods)
+              yield in_place(bytes, live, m, windows.receiver, methods)
             end
           end
           return if JsScan.absent?(sieve, named_listener)
           judged = 0
           code.scan(named_listener) do |m|
             at = m.byte_begin(0)
-            next if live[at] == ' '.ord
-            receiver = JsScan.receiver_before(bytes, at)
-            unless JsScan.window?(receiver)
-              next if receiver.nil? || receiver.empty? || (lookups += 1) > MAX_LOOKUPS
-              next unless JsScan.window_named?(live, at, receiver)
-            end
+            next unless windows.listens?(at)
             return if (judged += 1) > MAX_NAMED || !budget.handler?
-            if m[1]?
-              methods[m[2]] = method(live, m[2]) unless methods.has_key?(m[2])
-              found = methods[m[2]]
-            else
-              found = definition(live, at, m[2])
-            end
+            next unless found = named_at(live, at, m, methods)
             # A method may leave the check to another of its object.
-            yield by_name(bytes, live, at, found, receiver, true, !m[1]?.nil?) if found
+            yield by_name(bytes, live, at, found, windows.receiver, true, !m[1]?.nil?)
+          end
+        end
+
+        # The method or the function that the call `m` at `at` names, each method looked up once.
+        private def self.named_at(live : Bytes, at : Int32, m : Regex::MatchData, methods : Hash(String, {Int32, String}?)) : {Int32, String}?
+          return definition(live, at, m[2]) unless m[1]?
+          methods[m[2]] = method(live, m[2]) unless methods.has_key?(m[2])
+          methods[m[2]]
+        end
+
+        # Tells the listener calls of one script that stand on a window from the others.
+        private class Windows
+          # What the call asked about last is made on.
+          getter receiver : String?
+          @lookups = 0
+
+          def initialize(@bytes : Bytes, @live : Bytes)
+          end
+
+          # Is the call at `at` code, and made on a window?
+          def listens?(at : Int32) : Bool
+            return false if @live[at] == ' '.ord
+            name = @receiver = JsScan.receiver_before(@bytes, at)
+            return true if JsScan.window?(name)
+            return false if name.nil? || name.empty? || (@lookups += 1) > MAX_LOOKUPS
+            JsScan.window_named?(@live, at, name)
           end
         end
 

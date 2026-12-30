@@ -103,13 +103,17 @@ module Gori
           front = Utf8.text(bytes[near, stop - near])
           return true if guarded_link.matches?(front) || shim?(bytes, near, at, stop)
           return true if flagged_link.matches?(front) && by_hand.matches?(Utf8.text(bytes[stop, {FALLBACK_WINDOW, bytes.size - stop}.min]))
-          name = at
-          while name > near && (bytes[name - 1].unsafe_chr.ascii_alphanumeric? || bytes[name - 1].in?('_'.ord, '$'.ord))
-            name -= 1
-          end
+          name = name_start(bytes, at, near)
           return true if paired_link.matches?(Utf8.text(bytes[name, {PAIR_WINDOW, bytes.size - name}.min]))
           from = {at - HELPER_WINDOW, 0}.max
           inherits?(Utf8.text(bytes[from, stop - from]))
+        end
+
+        private def self.name_start(bytes : Bytes, at : Int32, floor : Int32) : Int32
+          while at > floor && (bytes[at - 1].unsafe_chr.ascii_alphanumeric? || bytes[at - 1].in?('_'.ord, '$'.ord))
+            at -= 1
+          end
+          at
         end
 
         private def self.inherits?(window : String) : Bool

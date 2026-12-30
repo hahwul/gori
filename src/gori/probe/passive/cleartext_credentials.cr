@@ -165,7 +165,6 @@ module Gori
         private def form_password(body : String) : String?
           login = nil.as(Bool?)
           body.split('&').each do |pair|
-            next if pair.empty?
             eq = pair.index('=')
             next if eq.nil? || eq == 0
             name = decode(pair[0...eq])

@@ -121,10 +121,14 @@ module Gori
           name, value = query.norms[idx], query.pairs[idx][1]
           return if placeholder?(value) || SecretInUrl.public_value?(value) || maps_checksum?(query, name, value)
           return if other_word?(query, name, value) || names_another_thing?(query, idx) || site_key?(query, name, value)
-          return if LONG_PARAMS.includes?(name) && value.size < LONG_VALUE
-          return if name == "token" && SecretInUrl.ticker.matches?(value)
+          return if short_word?(name, value)
           return Store::Severity::Low if one_file?(query, name, value)
           name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
+        end
+
+        # Too short for what a longer one of this name would be.
+        private def short_word?(name : String, value : String) : Bool
+          (LONG_PARAMS.includes?(name) && value.size < LONG_VALUE) || (name == "token" && SecretInUrl.ticker.matches?(value))
         end
 
         # Stripe's secret of one payment or setup, which Stripe.js sends to finish it.
@@ -321,6 +325,11 @@ module Gori
           return other_sites_script?(ctx) ? Store::Severity::Low : severity if name.in?("token", "authorization")
           return severity unless name.in?("apikey", "xapikey", "accesskey")
           return severity if ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && CacheableApi.session_sent?(ctx)
+          for_destination(ctx, name, severity)
+        end
+
+        # The severity of a key by what the page asked the browser for with it.
+        private def for_destination(ctx : Context, name : String, severity : Store::Severity) : Store::Severity
           case ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase)
           when "script"                                    then Store::Severity::Low
           when "image"                                     then beacon?(ctx) ? Store::Severity::Low : embedded(ctx, name, severity)
@@ -477,14 +486,19 @@ module Gori
           TIERS.each do |(tier, names)|
             query.norms.each_with_index do |nm, idx|
               next unless names.includes?(nm) || (tier.high? && password_param?(nm))
-              next if ctx && (adobe_target?(ctx, query, nm) || bot_check?(ctx, nm))
-              next unless sev = severity(query, idx, tier)
-              sev = sent_by_page(ctx, nm, query.pairs[idx][1], sev) if ctx
+              next unless sev = ctx ? severity_sent(ctx, query, idx, tier) : severity(query, idx, tier)
               best = {query.pairs[idx][0], sev} if best.nil? || sev > best[1]
             end
             break if best && best[1] >= tier
           end
           best
+        end
+
+        # `severity` for a parameter of the request's own query.
+        private def severity_sent(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
+          name = query.norms[idx]
+          return if adobe_target?(ctx, query, name) || bot_check?(ctx, name)
+          severity(query, idx, tier).try { |sev| sent_by_page(ctx, name, query.pairs[idx][1], sev) }
         end
 
         # A field that names what a page DOES about a password holds no password.

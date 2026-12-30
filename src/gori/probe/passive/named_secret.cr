@@ -34,8 +34,7 @@ module Gori
         # The names of those that `text`, the body of `ctx`, gives away.
         def self.names(ctx : Context, text : String) : Array(String)
           found = [] of String
-          return found unless served?(ctx) && literal.matches?(text)
-          return found if !ctx.html? && !ctx.js? && JsonObjects.described.matches?(text)
+          return found unless served?(ctx) && literal.matches?(text) && !describes?(ctx, text)
           code = Code.new(text.to_slice, ctx.html?)
           read = 0
           text.scan(literal) do |m|
@@ -45,6 +44,11 @@ module Gori
             found << name unless found.includes?(name)
           end
           found
+        end
+
+        # Is `text` a schema, whose secrets are descriptions of some?
+        private def self.describes?(ctx : Context, text : String) : Bool
+          !ctx.html? && !ctx.js? && JsonObjects.described.matches?(text)
         end
 
         # A session token stands beside keys that were handed out for an upload.

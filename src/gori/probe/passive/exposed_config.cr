@@ -231,13 +231,16 @@ module Gori
           markup = markup?(text)
           ExposedConfig.signatures.each do |(pattern, label, severity)|
             next if markup && !label.in?(PHPINFO, WP_CONFIG)
-            next unless ctx.sieve.may?(pattern) && pattern.matches?(text)
-            next if label == WP_CONFIG && !(markup ? ExposedConfig.raw_php : ExposedConfig.php_open).matches?(text)
-            acc << det(ctx, label, severity)
+            acc << det(ctx, label, severity) if ctx.sieve.may?(pattern) && signed?(text, pattern, label, markup)
           end
           return if markup
           check_dotenv(ctx, acc, text)
           check_files(ctx, acc, text, resp)
+        end
+
+        private def signed?(text : String, pattern : Regex, label : String, markup : Bool) : Bool
+          return false unless pattern.matches?(text)
+          label != WP_CONFIG || (markup ? ExposedConfig.raw_php : ExposedConfig.php_open).matches?(text)
         end
 
         private def check_files(ctx : Context, acc : Array(Detection), text : String, resp : Proxy::Codec::RawResponse) : Nil

@@ -172,8 +172,8 @@ describe Gori::Probe::Passive::JwtWeaknesses do
   # Keycloak keeps the login in progress in a session cookie whose token carries no `exp`.
   it "names a claim .NET calls by a URL, and takes `expires_in` for an expiry" do
     with_store do |store|
-      net = token(%({"alg":"HS256"}), %({"http://schemas.microsoft.com/ws/2008/06/identity/claims/role":"Admin",
-        "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress":"a@b.test","exp":9999999999}))
+      net = token(%({"alg":"HS256"}), %({"http://schemas.microsoft.com/ws/2008/06/identity/claims/role":"Admin",) +
+                                      %("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress":"a@b.test","exp":9999999999}))
       jwt(store, req_headers: "Authorization: Bearer #{net}\r\n").map(&.evidence).should eq(["role, emailaddress"])
       keycloak = token(%({"alg":"RS256"}), %({"realm_access":{"roles":["admin"]},"exp":9999999999}))
       jwt(store, req_headers: "Authorization: Bearer #{keycloak}\r\n").map(&.evidence).should eq(["realm_access"])

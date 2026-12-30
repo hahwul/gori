@@ -74,7 +74,7 @@ module Gori
           while i < size - 6
             word = (bytes + i).as(UInt64*).value
             {% for shift in [0, 8, 16, 24] %}
-              bit = bit_of((word >> {{shift}}).to_u32!)
+              bit = bit_of((word >> {{ shift }}).to_u32!)
               marks[bit >> 3] |= 1_u8 << (bit & 7)
             {% end %}
             i += 4

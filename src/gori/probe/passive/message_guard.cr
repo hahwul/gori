@@ -261,6 +261,15 @@ module Gori
 
         # The side of `COND?A:B` that runs for a known sender.
         private def by_ternary(from : Int32, stop : Int32, at : Int32) : {Int32, Int32}?
+          mark, colon = ternary_marks(from, stop)
+          return unless mark && colon && at < mark
+          terms, operator = terms(from, mark)
+          return {mark + 1, colon} if says?(terms, operator, at, known: true)
+          {colon + 1, stop} if says?(terms, operator, at, known: false)
+        end
+
+        # The first `?` of the expression at [from, stop), and the `:` that belongs to it.
+        private def ternary_marks(from : Int32, stop : Int32) : {Int32?, Int32?}
           mark = colon = nil
           nested = 0
           each_flat(from, stop) do |i, char|
@@ -271,10 +280,7 @@ module Gori
               nested == 0 ? (colon = i) : (nested -= 1)
             end
           end
-          return unless mark && colon && at < mark
-          terms, operator = terms(from, mark)
-          return {mark + 1, colon} if says?(terms, operator, at, known: true)
-          {colon + 1, stop} if says?(terms, operator, at, known: false)
+          {mark, colon}
         end
 
         private def leaves?(body : Int32, stop : Int32) : Bool
@@ -428,9 +434,7 @@ module Gori
 
         # The closing `/` of the pattern that opens at `i`, or `i` for a division.
         private def regex_end(i : Int32, to : Int32) : Int32
-          before = skip_space_back(i)
-          return i unless before == @from || word_before?(before, "return") || @code[before - 1].unsafe_chr.in?('(', '!', '&', '|', '=', ',')
-          return i if @unended > MAX_UNENDED
+          return i if @unended > MAX_UNENDED || !operand_at?(i)
           k = i + 1
           in_class = false
           while k < to && (in_class || @code[k] != '/'.ord)
@@ -446,6 +450,12 @@ module Gori
           # The next `/` reads the same bytes again.
           @unended += k - i
           i
+        end
+
+        # Does a value start at `i`, where a `/` opens a pattern and does not divide?
+        private def operand_at?(i : Int32) : Bool
+          before = skip_space_back(i)
+          before == @from || word_before?(before, "return") || @code[before - 1].unsafe_chr.in?('(', '!', '&', '|', '=', ',')
         end
 
         # Bytes of a handler read for patterns that do not end.
