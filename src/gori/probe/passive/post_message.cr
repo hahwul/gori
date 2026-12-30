@@ -165,7 +165,7 @@ module Gori
           # A name of the script's own, `c.READY`, and no `env.API_TOKEN`. What the message is may be called that.
           constant = /(?:[\w$]++\.)++(?=[A-Z])[A-Z0-9_]{3,}\b(?![.\[(])/
           kind = /["']?(?:type|event|action|kind|name|cmd|command|method|topic|(?:message|event)(?:Type|Name))["']?\s*:\s*#{constant}/
-          value = /(?:#{value}|(?:[\w$]++\.)++(?=[A-Z])(?![A-Z0-9_]*(?:TOKEN|SECRET|KEY|JWT|SESSION|AUTH|PASS|USER|MAIL|CSRF|CODE|COOKIE|CREDENTIAL))[A-Z0-9_]{3,}\b(?![.\[(])|`[^`$\\]*+\$\{#{size}\}[^`$\\]*+`)/
+          value = /(?:#{value}|(?!(?:window|self|globalThis)\b)(?:[\w$]++\.)++(?=[A-Z])(?![A-Z0-9_]*(?:TOKEN|SECRET|KEY|JWT|SESSION|AUTH|PASS|USER|MAIL|[CX]SRF|CODE|COOKIE|CREDENTIAL|BEARER|NONCE|SIGNATURE|ACCOUNT|CUSTOMER))(?!(?:[A-Z0-9]*+_)*+(?:OTP|PIN|PWD|SID|UID|PHONE)(?![A-Z0-9]))[A-Z0-9_]{3,}\b(?![.\[(])|`[^`$\\]*+\$\{#{size}\}[^`$\\]*+`)/
           key = /(?:[\w$]++|"[^"\\\n]*+"|'[^'\\\n]*+')\s*:\s*/
           # `height:h`, `width:e[0].contentRect.width+20`, `height`.
           side = /(?:(?:height|width)\s*(?=[,}])|["']?(?:height|width)["']?\s*:\s*(?:Math\.\w++\(\s*)?[\w$]++(?:\.[\w$]++|\[\d++\])*+(?:\s*[+\-]\s*\d++)?\s*\)?(?=\s*[,}]))/
@@ -570,7 +570,8 @@ module Gori
         # Group 1 is what it says.
         class_getter answered : Regex { Utf8.tolerant(/\.\s*postMessage\s*(?:\?\.\s*)?\(((?:[^()]|\([^()]*+\))*?),\s*(?:[\w$]+\s*\??\.\s*origin|\{\s*targetOrigin\s*:\s*[\w$]+\s*\??\.\s*origin\s*\})\s*(?:,[^()]{0,100})?\)/) }
         # A handler that is one statement, `{if("ping"===e.data)` or `"ping"===e.data&&` in front of it.
-        class_getter only_answers : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:if\s*+\((?:[^(){};]|\([^(){};]*+\))*+\)\s*+(?:return\b\s*+;|\{\s*+return\b\s*+;?\s*+\})\s*+)*+(?:if\s*+\((?:[^(){};]|\([^(){};]*+\))*+\)\s*+\{?|(?:[^(){};=&]*+(?:===?[^(){};=&]*+)?&&)++)?\s*+(?:return\b\s*+)?\(?\s*+[\w$.?]*+\s*+\)?\s*+;?[\s}]*+\z/) }
+        # What sends others away in front of it does nothing by itself: `if(!save(e.data))return;` would.
+        class_getter only_answers : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:if\s*+\((?:[=!]==?+|[<>]=|[^(){};=]|(?:(?<![\w$)\]])|(?<=\.includes|\.indexOf|\.startsWith|\.has))\((?:[=!]==?+|[<>]=|[^(){};=])*+\))*+\)\s*+(?:return\b\s*+;|\{\s*+return\b\s*+;?\s*+\})\s*+)*+(?:if\s*+\((?:[^(){};]|\([^(){};]*+\))*+\)\s*+\{?|(?:[^(){};=&]*+(?:===?[^(){};=&]*+)?&&)++)?\s*+(?:return\b\s*+)?\(?\s*+[\w$.?]*+\s*+\)?\s*+;?[\s}]*+\z/) }
 
         def self.checks_origin?(body : String) : Bool
           body = without_addresses(body)
@@ -725,18 +726,20 @@ module Gori
           rest != event.body && does_nothing.matches?(rest) ? Taken::Nothing : Taken::Signal
         end
 
-        # A name of the message that could not be followed, or one that the rest of a long handler may read.
+        # A name of the message that could not be followed, or the rest of a long handler.
         private def self.out_of_sight?(handler : Handler, param : String) : Bool
-          (param.starts_with?('{') && !handler.event.known) || (handler.cut? && handler.event.renamed)
+          (param.starts_with?('{') && !handler.event.known) || handler.cut?
         end
 
         # `body` without what asks for a signal, only sets the size of a frame or writes to the log.
         private def self.without_signals(body : String, param : String) : String
-          body = body.gsub(logged, "").gsub(caught, "catch").gsub(sized) { |text, m| m[1] == param ? "0()" : text }
+          body = body.gsub(logged) { |text| told.matches?(text) ? "" : text }.gsub(caught, "catch").gsub(sized) { |text, m| m[1] == param ? "0()" : text }
           2.times { body = body.gsub(signal_read) { |text, m| m[1] == param ? " " : text } }
           body
         end
 
+        # `console.log("got",JSON.stringify(e.data))`, and not `console.log(run(e.data))`.
+        class_getter told : Regex { Utf8.tolerant(/\A[^(]*+\((?:[^()]|(?:(?<![\w$)\]])|(?<=stringify|String|Number|\.parse|\.keys|\.slice|\.join|\.now|Date|ISOString|\.toString|\.substring))\((?:[^()]|\([^()]*+\))*+\))*+\)\z/) }
         class_getter caught : Regex { /\bcatch\s*\(\s*[\w$]+\s*\)/ }
         class_getter does_nothing : Regex { /\A(?:[\s\d{};,!&|?:]|\((?=[^()]*\))|\)|\b(?:if|else|return|var|let|const|void|debug)\b)*+\z/ }
 
@@ -771,7 +774,7 @@ module Gori
         RANDOM_WINDOW = 2_000
 
         def self.own_message?(code : String, handler : Handler) : Bool
-          return false if handler.param.nil?
+          return false if handler.param.nil? || handler.cut?
           event = handler.event
           return false unless (m = own_comparison(event)) && only_for_own?(event, m)
           bytes = code.to_slice
@@ -800,17 +803,48 @@ module Gori
           end
           return true unless last
           behind = Utf8.text(bytes[at...last])
-          m[0].includes?("!=") ? turned_away.matches?(behind) : own_branch.matches?(behind)
+          return own_branch.matches?(behind) unless m[0].includes?("!=")
+          turned_away.matches?(behind) && !ends_block?(behind)
+        end
+
+        # `if(a){if(e.data.id!==n)return;…}else …` turns nothing away behind its block.
+        private def self.ends_block?(text : String) : Bool
+          depth = 0
+          text.each_byte do |byte|
+            case byte
+            when '{'.ord then depth += 1
+            when '}'.ord then depth -= 1
+            end
+            return true if depth < 0
+          end
+          false
         end
 
         # Is something done in front of the comparison for a signal of the sender's, or behind it for one that
         # is not the script's own: `e.data.to==="*"||e.data.to===n`?
         private def self.another_way_in?(m : Regex::MatchData, param : String) : Bool
           front = m.pre_match
-          return true if front.matches?(m[0].includes?("!=") ? /&&[\s(]*\z/ : /\|\|[\s(]*\z/)
+          return true if m[0].includes?("!=") ? and_first?(front, param) : or_first?(front)
           rest = without_signals(front, param)
           names?(rest, param) || (rest != front && !waits.matches?(rest))
         end
+
+        # `if(a&&e.data.id!==n)return` lets go what is no `a`. `if(e.data&&…)` only looks whether there is a message.
+        private def self.and_first?(front : String, param : String) : Bool
+          m = and_front.match(front)
+          !m.nil? && m[1]? != param
+        end
+
+        class_getter and_front : Regex { Utf8.tolerant(/(?:\bif\s*+\(\s*+([\w$]++)(?:\s*+\??\.\s*+data)?\s*+)?&&[\s(]*+\z/) }
+
+        # `a||b&&e.data.id===n`
+        private def self.or_first?(front : String) : Bool
+          bytes = front.to_slice
+          from = {bytes.rindex(';'.ord.to_u8) || 0, bytes.rindex('{'.ord.to_u8) || 0, bytes.rindex('}'.ord.to_u8) || 0}.max
+          Utf8.text(bytes[from..]).gsub(in_brackets, "").includes?("||")
+        end
+
+        class_getter in_brackets : Regex { Utf8.tolerant(/\((?:[^()]|\((?:[^()]|\([^()]*+\))*+\))*+\)/) }
 
         # `if(!e.data)return;if(`, without what it asks.
         class_getter waits : Regex { /\A(?:[\s\d{};,!&|?:()]|\b(?:if|else|return|var|let|const|void)\b)*+\z/ }

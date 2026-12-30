@@ -6,6 +6,12 @@ private def js(store, code : String, target = "/app.js") : Array(String)
     content_type: "application/javascript", body: code, target: target))
 end
 
+# How a handler of `e` with this body is rated.
+private def rated(store, body : String, front = "") : Array(Gori::Store::Severity)
+  probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n", content_type: "application/javascript", target: "/app.js",
+    body: "#{front}window.addEventListener(\"message\",e=>{#{body}});").select(&.code.==("postmessage_no_origin")).map(&.severity)
+end
+
 private def messages(store, code : String) : Array(String)
   js(store, code).select(&.starts_with?("postmessage"))
 end
@@ -893,6 +899,44 @@ describe Gori::Probe::Passive::PostMessage do
         .each { |payload| {payload, messages(store, "parent.postMessage(#{payload},\"*\");")}.should eq({payload, ["postmessage_wildcard"]}) }
       [%q({type:E.TOKEN_READY}), %q(c.READY), %q({type:c.READY,height:h})]
         .each { |payload| {payload, messages(store, "parent.postMessage(#{payload},\"*\");")}.should eq({payload, [] of String}) }
+    end
+  end
+
+  it "takes nothing for granted of a handler that is longer than what is read" do
+    with_store do |store|
+      long = "m.step(\"abcdefghijklmnop\");" * 120
+      ["if(e.data.type===E.A){#{long}}else if(e.data.type===E.B)store.set(e.data.v)", "if(!e||!e.data)return;#{long}store.set(e.data)", "console.log(e.data);#{long}store.set(e.data)"]
+        .each { |body| rated(store, body).should eq([Gori::Store::Severity::Medium]), body[0, 60] }
+      rated(store, "if(e.data.id===n)ok(e.data);#{long}store.set(e.data)", "const n=crypto.randomUUID();").should eq([Gori::Store::Severity::Medium])
+    end
+  end
+
+  it "asks for an id of the script's own on every way to the message" do
+    with_store do |store|
+      own = ->(body : String) { rated(store, body, "const n=crypto.randomUUID();") }
+      medium = [Gori::Store::Severity::Medium]
+      ["if(\"a\"===e.data.type){if(e.data.id!==n)return;ok(e.data)}else token=e.data.token", "if(e.data.r){if(e.data.id!==n)return;ok(e.data)}if(e.data.html)add(e.data.html)",
+       "if(\"a\"===e.data.type||\"b\"===e.data.type&&e.data.id===n)go(e.data)", "if(a&&e.data.id!==n)return;go(e.data)"].each { |body| own.call(body).should eq(medium), body }
+      ["try{if(e.data.id!==n)return;ok(e.data)}catch(r){}", "if((a||b)&&e.data.id===n)go(e.data)", "const t=e.data;if(t&&t.id!==n)return;go(t)",
+       "if(e.data&&e.data.id!==n)return;go(e.data)"].each { |body| own.call(body).should be_empty, body }
+    end
+  end
+
+  it "sees what a handler does on its way to an answer, and in its log" do
+    with_store do |store|
+      medium = [Gori::Store::Severity::Medium]
+      ["if(!save(e.data))return;e.source.postMessage(\"ok\",e.origin)", "if((token=e.data.token)===\"\")return;e.source.postMessage(\"ok\",e.origin)", "console.log(\"r\",handle(e.data))"]
+        .each { |body| rated(store, body).should eq(medium), body }
+      ["if(e.data!==\"ping\")return;e.source.postMessage(\"pong\",e.origin)", "if(!KNOWN.includes(e.data.type))return;e.source.postMessage(\"pong\",e.origin)",
+       "if(!e.data||(e.data.type!==\"ping\"))return;e.source.postMessage(\"pong\",e.origin)", "console.log(\"got\",JSON.stringify(e.data))"].each { |body| rated(store, body).should be_empty, body }
+    end
+  end
+
+  it "takes a constant for a secret by its name, and no global of the page for one" do
+    with_store do |store|
+      sent = ->(value : String) { messages(store, "parent.postMessage({type:\"init\",v:#{value}},\"*\");") }
+      ["window.APP.XSRF", "window.APP.BUILD", "c.OTP", "c.LOGIN_PIN", "c.PHPSESSID_SID", "c.CUSTOMER_ID", "c.NONCE"].each { |value| sent.call(value).should eq(["postmessage_wildcard"]), value }
+      ["c.READY", "c.SHIPPING", "c.SIDEBAR", "c.MICROPHONE"].each { |value| sent.call(value).should be_empty, value }
     end
   end
 end
