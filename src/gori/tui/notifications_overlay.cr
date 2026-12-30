@@ -29,6 +29,8 @@ module Gori::Tui
   # this overlay was handed, so it stays a plain key case; the two actions that belong
   # to the SHELL (jump to a note's result, hop to the palette) are injected closures.
   class NotificationsOverlay < Overlay
+    private alias Entries = Notifications::NewestFirst | Array(Jobs::Job)
+
     # ^P leaves the center for the command palette. Injected because raising another
     # modal is the shell's job — and it must close this one FIRST, or the shell's own
     # close would land on top of the palette. See Runner#open_notifications.
@@ -58,7 +60,7 @@ module Gori::Tui
       # IS the open — which covers the cursor the operator never moved. `latest` is the
       # newest note, i.e. row 0 of the newest-first list, and is O(1) where `all` reverses
       # the whole ring.
-      @anchor = @page.all? ? @store.latest.try(&.id) : notes.first?.try(&.id)
+      @anchor = @page.all? ? @store.latest.try(&.id) : entries.first?.try(&.id)
     end
 
     def position(note : Notifications::Note) : Position
@@ -67,6 +69,7 @@ module Gori::Tui
 
     def finish_reading : Nil
       @store.mark_read_through(@read_through)
+      @store.release_alerts
     end
 
     # Put the cursor back on ONE note by id, rather than on the newest (#1090). The detail
@@ -78,40 +81,82 @@ module Gori::Tui
     # worse than a no-op — @selected is a ROW NUMBER, and re-seeding it from a list the note
     # has left points it at whichever note has since taken that row.
     def anchor_to(id : Int32) : Nil
-      return unless i = notes.index { |n| n.id == id }
+      i = case @page
+          when .alerts? then @store.newest_alerts.index_of_id(id)
+          when .jobs?   then job_entries.index { |job| job.id == id }
+          else               all_index(id)
+          end
+      return unless i
       @anchor = id
       @selected = i
     end
 
     def reset : Nil
       @selected = 0
-      @anchor = notes.first?.try(&.id)
+      @anchor = entries.first?.try(&.id)
     end
 
     def entry_count : Int32
-      notes.size
+      case @page
+      when .alerts? then @store.alert_count
+      when .jobs?   then @jobs.try(&.size) || 0
+      else               @store.size
+      end
     end
 
     def notes : Array(Notifications::Note)
+      return @store.alerts if @page.alerts?
+      list = entries
+      list.is_a?(Array(Jobs::Job)) ? list.map { |job| as_note(job) } : @store.all
+    end
+
+    # Keep the live order and cursor IDs. A job needs a full notification
+    # only when the caller requests a selection or a snapshot.
+    private def job_entries : Array(Jobs::Job)
+      @jobs.try(&.overview) || [] of Jobs::Job
+    end
+
+    private def entries : Entries
       case @page
-      when .alerts? then @store.all.select(&.level.in?(:warn, :error))
-      when .jobs?   then @jobs.try(&.overview.map { |job| job_note(job) }) || [] of Notifications::Note
-      else               @store.all
+      when .alerts? then @store.newest_alerts
+      when .jobs?   then job_entries
+      else               @store.newest_first
       end
     end
 
     # A snapshot for the existing wrapped detail reader, never pushed to the
     # unread ring, linked to an action, or persisted as a second event.
-    private def job_note(job : Jobs::Job) : Notifications::Note
-      level = case job.state
-              when :error   then :error
-              when :done    then :success
-              when :stopped then :warn
-              else               :info
-              end
-      detail = [job.label, job.note].compact.join("\n")
-      Notifications::Note.new(job.id, level, job.status_line, source: "jobs",
+    private def as_note(job : Jobs::Job) : Notifications::Note
+      detail = with_detail(job.label, job.note)
+      Notifications::Note.new(job.id, job_level(job), job.status_line, source: "jobs",
         detail: detail, created_at: job.started_at)
+    end
+
+    private def job_level(job : Jobs::Job) : Symbol
+      case job.state
+      when :error   then :error
+      when :done    then :success
+      when :stopped then :warn
+      else               :info
+      end
+    end
+
+    private record Row, level : Symbol, message : String, created_at : Time::Instant,
+      unread : Bool, agent : Bool, marker : String
+
+    # Every job opens a card. Leave its potentially long detail for the
+    # reader and pass only the visible fields to the painter.
+    private def row_data(job : Jobs::Job) : Row
+      Row.new(job_level(job), job.status_line, job.started_at, unread: false, agent: false, marker: "›")
+    end
+
+    private def row_data(note : Notifications::Note) : Row
+      marker = note.question_open? ? "?" : (note.opens_card? ? "›" : "")
+      Row.new(note.level, note.message, note.created_at, !note.read, note.agent?, marker)
+    end
+
+    private def with_detail(line : String, detail : String?) : String
+      detail ? "#{line}\n#{detail}" : line
     end
 
     private def toggle_page(page : Page) : Nil
@@ -119,7 +164,7 @@ module Gori::Tui
       reset
     end
 
-    # Where the cursor sits in `list`. The overlay holds no snapshot on purpose — `notes`
+    # Where the cursor sits in `list`. The overlay holds no snapshot on purpose — `entries`
     # re-derives the live store on every call, so a drain's note appears at once — and
     # pushes PREPEND (Notifications#all is `@notes.reverse`). A bare Int32 cursor therefore
     # slides onto the neighbour the moment any background completion lands: a Probe issue,
@@ -131,18 +176,46 @@ module Gori::Tui
     # slide onto a neighbor"). A Note's `id` is that stable key here: monotonic, and `clear`
     # does not reset the counter, so an id is never recycled onto a different note.
     #
-    # @selected is the FALLBACK, consulted only when the anchor no longer resolves — the
+    # @selected is a hint when the same id still occupies that row. It also gives
+    # us a fallback to clamp when the anchor no longer resolves — the
     # note aged out of the ring, or the store was cleared under us. OAST's re-anchor is a
     # no-op in exactly that case and for the same reason: leaving the cursor near where it
     # was beats snapping to the top of a list the operator never touched.
-    private def index_in(list : Array(Notifications::Note)) : Int32
+    private def index_in(list : Entries) : Int32
+      @page.all? ? all_selected : filtered_index(list)
+    end
+
+    private def filtered_index(list) : Int32
       return 0 if list.empty?
       if a = @anchor
-        if i = list.index { |n| n.id == a }
+        # Only newer alerts can precede a surviving alert. Jobs can
+        # reorder in both directions as their status changes.
+        if list.is_a?(Notifications::NewestFirst)
+          i = list.index(@selected) { |entry| entry.id == a }
+        else
+          return @selected if list[@selected]?.try(&.id) == a
+          i = list.index { |entry| entry.id == a }
+        end
+        return i if i
+      end
+      @selected.clamp(0, list.size - 1)
+    end
+
+    private def all_selected : Int32
+      if id = @anchor
+        if i = all_index(id)
           return i
         end
       end
-      @selected.clamp(0, list.size - 1)
+      @selected.clamp(0, {@store.size - 1, 0}.max)
+    end
+
+    # Only the unfiltered ring has consecutive ids. Returning from
+    # a card there needs just the newest id and the retention window.
+    private def all_index(id : Int32) : Int32?
+      return unless id.positive?
+      index = @store.latest_id - id
+      index if 0 <= index < @store.size
     end
 
     # --- Overlay contract (see overlay.cr) ---
@@ -266,13 +339,26 @@ module Gori::Tui
     # Both movers re-anchor: the cursor lands on a note, and it is that note the overlay
     # holds onto until the operator moves again.
     def move(d : Int32) : Nil
-      list = notes
-      @selected = (index_in(list) + d).clamp(0, {list.size - 1, 0}.max)
-      @anchor = list[@selected]?.try(&.id)
+      case @page
+      when .alerts? then move_in(@store.newest_alerts, d)
+      when .jobs?   then move_in(job_entries, d)
+      else               select_row(@store.newest_first, all_selected + d)
+      end
+    end
+
+    private def move_in(list, d : Int32) : Nil
+      select_row(list, filtered_index(list) + d)
     end
 
     def set_selected(idx : Int32) : Nil
-      list = notes
+      case @page
+      when .alerts? then select_row(@store.newest_alerts, idx)
+      when .jobs?   then select_row(job_entries, idx)
+      else               select_row(@store.newest_first, idx)
+      end
+    end
+
+    private def select_row(list, idx : Int32) : Nil
       @selected = idx.clamp(0, {list.size - 1, 0}.max)
       @anchor = list[@selected]?.try(&.id)
     end
@@ -295,14 +381,25 @@ module Gori::Tui
         @flash = "nothing to copy"
         return
       end
-      text = @page.jobs? ? [note.message, note.detail].compact.join("\n") : note.message
+      text = @page.jobs? ? with_detail(note.message, note.detail) : note.message
       written = Clipboard.copy(text)
       @flash = "copied #{written}b#{Clipboard.note(written, text)}"
     end
 
     def selected_note : Notifications::Note?
-      list = notes
-      list[index_in(list)]?
+      return @store.newest_first[all_selected]? if @page.all?
+      if @page.alerts?
+        alerts = @store.newest_alerts
+        return alerts[filtered_index(alerts)]?
+      end
+      if id = @anchor
+        if job = @jobs.try(&.find(id))
+          return as_note(job)
+        end
+        # A pruned job still falls back to the nearest remaining row.
+      end
+      list = @jobs.try(&.overview) || return
+      list[filtered_index(list)]?.try { |remaining| as_note(remaining) }
     end
 
     private def empty_guidance : EmptyGuidance
@@ -322,10 +419,14 @@ module Gori::Tui
       getter unread : Int32
       getter size : Int32
 
-      def initialize(list : Array(Notifications::Note), page : Page)
-        @unread = page.jobs? ? 0 : (list.index(&.read) || list.size)
-        @divider = 0 < @unread < list.size
-        @size = list.size + (@divider ? 1 : 0)
+      def self.for_entries(list : Entries) : Rows
+        unread = list.is_a?(Array(Jobs::Job)) ? 0 : list.leading_unread
+        new(list.size, unread)
+      end
+
+      def initialize(count : Int32, @unread : Int32)
+        @divider = 0 < @unread < count
+        @size = count + (@divider ? 1 : 0)
       end
 
       def start(selected : Int32, capacity : Int32) : Int32
@@ -350,13 +451,18 @@ module Gori::Tui
       end
     end
 
+    # Jobs have no unread divider. Geometry does not need their order.
+    private def layout_rows : Rows
+      @page.jobs? ? Rows.new(entry_count, 0) : Rows.for_entries(entries)
+    end
+
     def overlay_box(area : Rect) : Rect?
-      Rows.new(notes, @page).box(area)
+      layout_rows.box(area)
     end
 
     def render(screen : Screen, area : Rect) : Nil
-      list = notes
-      rows = Rows.new(list, @page)
+      list = entries
+      rows = Rows.for_entries(list)
       box = rows.box(area)
       unless box
         Overlay.too_small(screen, area, "notifications need a larger window")
@@ -399,20 +505,22 @@ module Gori::Tui
       end
     end
 
-    private def draw_row(screen : Screen, box : Rect, note : Notifications::Note, sel : Bool, py : Int32) : Nil
+    private def draw_row(screen : Screen, box : Rect, entry : Notifications::Note | Jobs::Job, sel : Bool, py : Int32) : Nil
+      row = row_data(entry)
+      unread = row.unread
+      marker = row.marker
       bg = Frame.row_band(screen, box, py, sel)
-      g, gc = glyph(note.level)
+      g, gc = glyph(row.level)
       screen.cell(box.x + 3, py, g, gc, bg)
-      unread = !@page.jobs? && !note.read
       screen.cell(box.x + 2, py, '●', Theme.focus_gold, bg) if unread
       bold = unread ? Attribute::Bold : Attribute::None
       fg = sel ? Theme.text_bright : Theme.text
-      stamp = Fmt.ago(note.created_at)
+      stamp = Fmt.ago(row.created_at)
       # Agent-originated notes (an MCP co-pilot acting in the loop) get a distinct "ai"
       # tag so the human can see at a glance which entries the AI produced. Other sources
       # already name themselves in the message ("Miner: …", "Probe: …"), so no tag.
       msg_x = box.x + 5
-      if note.agent?
+      if row.agent
         tag = "ai"
         screen.text(msg_x, py, tag, Theme.accent, bg, Attribute::Bold)
         msg_x += tag.size + 1
@@ -423,11 +531,10 @@ module Gori::Tui
       # the two columns it takes, so the marker cannot land on top of the text.
       # An agent's question still waiting on the operator (#1324) wears `?` instead, in the
       # `ask:` chip's colour: ↵ there opens the answer card, not the long form.
-      marker = note.question_open? ? "?" : (note.opens_card? ? "›" : "")
-      marker_fg = note.question_open? ? Theme.orange : Theme.muted
+      marker_fg = marker == "?" ? Theme.orange : Theme.muted
       tail = stamp.size + 1 + (marker.empty? ? 0 : 2)
       msg_w = {box.right - 1 - msg_x - tail, 1}.max
-      screen.text(msg_x, py, note.message, fg, bg, bold, width: msg_w)
+      screen.text(msg_x, py, row.message, fg, bg, bold, width: msg_w)
       screen.text(box.right - 1 - stamp.size - 2, py, marker, marker_fg, bg) unless marker.empty?
       screen.text(box.right - 1 - stamp.size, py, stamp, Theme.muted, bg)
     end
@@ -435,7 +542,7 @@ module Gori::Tui
     # The row a click on the list's scroll gauge asks for. The gauge rides the card's right
     # hairline; the window is derived from the selection, so this answers with a selection.
     def gauge_row_at(box : Rect, mx : Int32, my : Int32) : Int32?
-      rows = Rows.new(notes, @page)
+      rows = layout_rows
       line = Frame.scroll_gauge_row(Rect.new(box.x + 1, box.y + 2, box.w - 2, list_capacity(box)),
         rows.size, mx, my)
       rows.gauge_index(line) if line
@@ -449,8 +556,8 @@ module Gori::Tui
       cap = list_capacity(box)
       row = my - (box.y + 2)
       return nil if row < 0 || row >= cap
-      list = notes
-      rows = Rows.new(list, @page)
+      list = entries
+      rows = Rows.for_entries(list)
       rows.index(rows.start(index_in(list), cap) + row)
     end
 

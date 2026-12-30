@@ -11,7 +11,6 @@ module Gori::Tui
     # would mutate a copy and lose it).
     class Note
       getter id : Int32
-      getter level : Symbol # :info | :success | :warn | :error
       getter message : String
       getter created_at : Time::Instant
       getter goto : Jobs::Goto?
@@ -25,6 +24,8 @@ module Gori::Tui
       # reply body, the paragraph a one-line summary had to drop. nil for every note that is
       # only its summary, which is most of them, and the ring row says which is which.
       getter detail : String?
+      # Group the short fields to avoid padding on 64-bit builds.
+      getter level : Symbol # :info | :success | :warn | :error
       # Written TO the operator rather than about something that happened: an agent's
       # `reply_to_operator` answer. Miss Ring holds these in her bubble until the next key or
       # click (Settings.companion_holds_replies?) instead of letting them go with the usual
@@ -50,6 +51,10 @@ module Gori::Tui
         @question_state = nil
       end
 
+      def alert? : Bool
+        level.in?(:warn, :error)
+      end
+
       # Only a linked summary with no other action uses Enter for Activity.
       def opens_activity? : Bool
         !event_id.nil? && question_id.nil? && detail.nil? && goto.nil?
@@ -71,6 +76,10 @@ module Gori::Tui
       end
     end
 
+    # Materialize the filter only once the alerts page needs it.
+    # Keep the same notes so changes to read and question state stay visible.
+    @alert_notes : Array(Note)?
+
     def initialize
       @notes = [] of Note
       @next_id = 0
@@ -83,9 +92,13 @@ module Gori::Tui
              detail : String? = nil, addressed : Bool = false, question_id : Int64? = nil, event_id : Int64? = nil) : Note
       n = Note.new((@next_id += 1), level, message, goto, source, detail, addressed, question_id, event_id: event_id)
       @notes << n
+      @alert_notes.try { |alerts| alerts << n if n.alert? }
       # Drain to the live retention setting (CAP is the default; user may lower it).
       while @notes.size > Settings.notify_retention
-        @notes.shift
+        oldest = @notes.shift
+        # The filtered list is in arrival order too. Trimming can
+        # remove several entries when the retention setting shrinks.
+        @alert_notes.try { |alerts| alerts.shift if oldest.alert? }
       end
       # Terminal bell on non-info notes when enabled — a state-neutral `\a` tty write,
       # like the clipboard's OSC52, and to the same tty for the same reason (`TtyOut`:
@@ -126,13 +139,101 @@ module Gori::Tui
       nil
     end
 
+    # A read-only, live view for one overlay operation. A caller
+    # retaining a snapshot still gets a separate array from all.
+    struct NewestFirst
+      include Indexable(Note)
+
+      def initialize(@items : Array(Note))
+      end
+
+      def size : Int32
+        @items.size
+      end
+
+      # The separator follows only the leading unread run. Scan the
+      # underlying arrival order from its tail, without reversing indices.
+      def leading_unread : Int32
+        if last_read = @items.rindex(&.read)
+          size - last_read - 1
+        else
+          size
+        end
+      end
+
+      # Test the most recent rows first. Alert ids have gaps, but
+      # remain sorted, so deeper searches need only logarithmic work.
+      def index_of_id(id : Int32) : Int32?
+        row = 0
+        @items.reverse_each do |note|
+          return row if note.id == id
+          return if note.id < id
+          row += 1
+          break if row == 4
+        end
+        return if row == size
+        i = @items.bsearch_index { |note| note.id >= id }
+        size - i - 1 if i && @items[i].id == id
+      end
+
+      def unsafe_fetch(index : Int) : Note
+        @items.unsafe_fetch(size - 1 - index)
+      end
+    end
+
+    def newest_first : NewestFirst
+      NewestFirst.new(@notes)
+    end
+
     # Newest-first (the overlay renders top-down).
     def all : Array(Note)
       @notes.reverse
     end
 
+    def size : Int32
+      @notes.size
+    end
+
+    def newest_alerts : NewestFirst
+      alerts = @alert_notes ||= @notes.select(&.alert?)
+      NewestFirst.new(alerts)
+    end
+
+    # The overlay is leaving. Subsequent background notifications
+    # need only update the ring until the next alerts visit.
+    def release_alerts : Nil
+      @alert_notes = nil
+    end
+
+    def alert_count : Int32
+      @alert_notes.try(&.size) || @notes.count(&.alert?)
+    end
+
+    # Filter during the newest-first walk. The alerts page needs
+    # no reversed copy of unrelated notifications.
+    def alerts : Array(Note)
+      if filtered = @alert_notes
+        return filtered.reverse
+      end
+      alerts = [] of Note
+      @notes.reverse_each { |note| alerts << note if note.alert? }
+      alerts
+    end
+
     def unread : Int32
-      @notes.count { |n| !n.read }
+      # A caller can change any returned Note. Read the live flags in
+      # pairs from the tail, leaving at most the first note unpaired.
+      # The array cannot change during this scan and bounds the count.
+      items = @notes
+      count = 0
+      i = items.size
+      while i >= 2
+        i &-= 2
+        count &+= items.unsafe_fetch(i).read ? 0 : 1
+        count &+= items.unsafe_fetch(i &+ 1).read ? 0 : 1
+      end
+      count &+= 1 if i == 1 && !items.first.read
+      count
     end
 
     # The note that announced question `id`, while it is still in the ring.
@@ -147,14 +248,17 @@ module Gori::Tui
     # IDs keep increasing across retention and clear. A visit can acknowledge
     # its original prefix without consuming arrivals while the list was open.
     def mark_read_through(id : Int32) : Nil
-      @notes.each do |note|
-        break if note.id > id
-        note.read = true
-      end
+      # Only an oldest prefix is ever evicted, so retained ids are
+      # consecutive. The visit ends before any newer arrivals.
+      return unless first = @notes.first?
+      return if id < first.id
+      count = {id - first.id + 1, @notes.size}.min
+      count.times { |i| @notes.unsafe_fetch(i).read = true }
     end
 
     def clear : Nil
       @notes.clear
+      @alert_notes = nil
     end
 
     def empty? : Bool

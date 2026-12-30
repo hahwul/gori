@@ -452,3 +452,460 @@ describe "Notification retention under sustained use" do
     ov.selected_note.try(&.message).should eq("record 49999")
   end
 end
+
+describe Gori::Tui::NotificationsOverlay do
+  it "tracks only live alerts in reverse arrival order without modifying the ring" do
+    ring = Notifications.new
+    first = ring.push(:warn, "first")
+    view = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    middle = ring.push(:info, "middle")
+    last = ring.push(:error, "last")
+    view.notes.should eq([last, first])
+    ring.all.should eq([last, middle, first])
+    ring.clear
+    view.notes.should be_empty
+  end
+end
+
+describe Gori::Tui::NotificationsOverlay do
+  it "builds the selected job from the current progress after live reordering" do
+    jobs = Jobs.new
+    a = jobs.start(:book, "first")
+    jobs.start(:book, "second")
+    view = NotificationsOverlay.new(Notifications.new, jobs, NotificationsOverlay::Page::Jobs)
+    view.set_selected(1)
+    jobs.progress(a, 3, 9, "third")
+    jobs.start(:book, "new")
+    selected = view.selected_note.not_nil!
+    selected.id.should eq(a)
+    selected.message.should eq("running 3/9 · book #1")
+    selected.detail.should eq("first\nthird")
+    jobs.finish(a, :done, "complete")
+    view.selected_note.not_nil!.detail.should eq("first\ncomplete")
+    selected.detail.should eq("first\nthird")
+    view.notes.map(&.id).should eq([3, 2, 1])
+  end
+
+  it "reports current page counts without keeping an old list alive" do
+    ring = Notifications.new
+    all = NotificationsOverlay.new(ring)
+    alerts = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    missing = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Jobs)
+    ring.push(:success, "ready")
+    ring.push(:warn, "slow")
+    ring.push(:error, "late")
+    all.entry_count.should eq(3)
+    alerts.entry_count.should eq(2)
+    alerts.notes.map(&.message).should eq(["late", "slow"])
+    missing.entry_count.should eq(0)
+    missing.selected_note.should be_nil
+    ring.clear
+    all.entry_count.should eq(0)
+    alerts.entry_count.should eq(0)
+  end
+end
+
+describe "live notification order" do
+  it "keeps a returned list independent while navigating current notes after retention" do
+    ring = Notifications.new
+    ring.push(:info, "older")
+    ring.push(:info, "latest")
+    view = NotificationsOverlay.new(ring)
+    copy = view.notes
+    ring.push(:info, "new")
+    copy.map(&.message).should eq(["latest", "older"])
+    copy.clear
+    view.selected_note.not_nil!.message.should eq("latest")
+    view.move(1)
+    view.selected_note.not_nil!.message.should eq("older")
+    Gori::Settings.notify_retention.times { |i| ring.push(:info, "entry #{i}") }
+    view.notes.map(&.id).should eq(ring.all.map(&.id))
+    view.set_selected(0)
+    view.selected_note.should eq(ring.latest)
+    view.finish_reading
+    ring.unread.should eq(Gori::Settings.notify_retention)
+    ring.clear
+    view.selected_note.should be_nil
+  end
+end
+
+describe "live alert rows" do
+  it "keeps the selected warning and its current state when another alert arrives" do
+    ring = Notifications.new
+    older = ring.push(:warn, "older", question_id: 91_i64)
+    ring.push(:info, "ordinary")
+    alerts = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    newer = ring.push(:error, "newer")
+    alerts.finish_reading
+    older.question_state = :answered
+    alerts.selected_note.should eq(older)
+    alerts.selected_note.not_nil!.question_state.should eq(:answered)
+    older.read.should be_true
+    newer.read.should be_false
+    alerts.move(-1)
+    alerts.selected_note.should eq(newer)
+  end
+
+  it "counts warnings and errors before and after opening the alerts page" do
+    ring = Notifications.new
+    ring.alert_count.should eq(0)
+    ring.push(:success, "ready")
+    ring.push(:warn, "note")
+    ring.alert_count.should eq(1)
+    alerts = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    ring.push(:error, "late")
+    ring.push(:info, "other")
+    alerts.entry_count.should eq(2)
+    ring.clear
+    alerts.entry_count.should eq(0)
+    alerts.selected_note.should be_nil
+    item = ring.push(:warn, "fresh")
+    alerts.selected_note.should eq(item)
+    alerts.entry_count.should eq(1)
+  end
+
+  it "returns detached alert arrays even while two views share current notes" do
+    ring = Notifications.new
+    a = ring.push(:error, "a")
+    b = ring.push(:warn, "b")
+    before = ring.alerts
+    first = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    second = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    saved = second.notes
+    first.notes.clear
+    ring.alerts.reverse!
+    latest = ring.push(:error, "c")
+    before.should eq([b, a])
+    saved.should eq([b, a])
+    first.notes.should eq([latest, b, a])
+    second.selected_note.should eq(b)
+    ring.clear
+    saved.should eq([b, a])
+    first.notes.should be_empty
+  end
+
+  it "removes all expired alert rows after a live retention decrease" do
+    previous = Gori::Settings.notify_retention
+    begin
+      Gori::Settings.notify_retention = 6
+      ring = Notifications.new
+      alerts = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+      first = ring.push(:warn, "first")
+      ring.push(:info, "a")
+      ring.push(:error, "second")
+      ring.push(:success, "b")
+      last = ring.push(:warn, "third")
+      alerts.anchor_to(first.id)
+      Gori::Settings.notify_retention = 2
+      ring.push(:info, "c")
+      alerts.notes.should eq([last])
+      alerts.selected_note.should eq(last)
+      alerts.entry_count.should eq(1)
+      ring.push(:info, "d")
+      alerts.selected_note.should be_nil
+      alerts.entry_count.should eq(0)
+      newest = ring.push(:error, "fourth")
+      alerts.notes.should eq([newest])
+    ensure
+      Gori::Settings.notify_retention = previous
+    end
+  end
+end
+
+describe "leaving the alerts page" do
+  it "rebuilds from subsequent arrivals and keeps the original read boundary" do
+    ring = Notifications.new
+    old = ring.push(:error, "first")
+    left = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    second = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    pending = ring.push(:warn, "next")
+    left.finish_reading
+    ring.push(:info, "other")
+    last = ring.push(:error, "last")
+    second.selected_note.should eq(old)
+    second.notes.should eq([last, pending, old])
+    old.read.should be_true
+    pending.read.should be_false
+    last.read.should be_false
+    reopened = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    reopened.selected_note.should eq(last)
+    reopened.entry_count.should eq(3)
+  end
+end
+
+describe Gori::Tui::NotificationsOverlay do
+  it "keeps independently linked question and event fields on a notification" do
+    ring = Notifications.new
+    target = Jobs::Goto.new(:book, 64_i64)
+    note = ring.push(:warn, "book", target, source: "agent:reader", addressed: true,
+      detail: "page", question_id: 19_i64, event_id: 24_i64)
+    note.goto.should eq(target)
+    note.level.should eq(:warn)
+    note.source.should eq("agent:reader")
+    note.detail.should eq("page")
+    note.addressed?.should be_true
+    note.event_id.should eq(24)
+    note.question_id.should eq(19)
+    note.question_open?.should be_true
+    ring.mark_all_read
+    note.read.should be_true
+    note.question_state = :answered
+    note.question_open?.should be_false
+  end
+
+  it "validates the selected row after a new alert and a change in job order" do
+    ring = Notifications.new
+    first = ring.push(:warn, "one")
+    ring.push(:info, "two")
+    other = ring.push(:error, "three")
+    alerts = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    alerts.set_selected(1)
+    alerts.selected_note.should eq(first)
+    ring.push(:warn, "four")
+    alerts.selected_note.should eq(first)
+    alerts.move(-1)
+    alerts.selected_note.should eq(other)
+    alerts.anchor_to(first.id + 1)
+    alerts.selected_note.should eq(other)
+
+    jobs = Jobs.new
+    jobs.start(:book, "one")
+    second = jobs.start(:book, "two")
+    jobs.start(:book, "three")
+    view = NotificationsOverlay.new(ring, jobs, NotificationsOverlay::Page::Jobs)
+    view.set_selected(1)
+    jobs.finish(second, :done)
+    view.selected_note.try(&.id).should eq(second)
+    view.move(-1)
+    view.selected_note.try(&.id).should eq(1)
+  end
+
+  it "restores retained ids and ignores expired and out of range ids after clear" do
+    previous = Gori::Settings.notify_retention
+    begin
+      Gori::Settings.notify_retention = 3
+      ring = Notifications.new
+      gone = ring.push(:info, "gone")
+      ring.clear
+      view = NotificationsOverlay.new(ring)
+      view.anchor_to(gone.id)
+      view.selected_note.should be_nil
+      aged = ring.push(:info, "expired")
+      a = ring.push(:info, "a")
+      b = ring.push(:info, "b")
+      c = ring.push(:info, "c")
+      view.anchor_to(a.id)
+      view.selected_note.should eq(a)
+      [Int32::MIN, -1, 0, gone.id, aged.id, c.id + 1, Int32::MAX].each do |stale|
+        view.anchor_to(stale)
+        view.selected_note.should eq(a)
+      end
+      view.anchor_to(c.id)
+      view.selected_note.should eq(c)
+      view.anchor_to(b.id)
+      ring.push(:info, "new")
+      view.selected_note.should eq(b)
+    ensure
+      Gori::Settings.notify_retention = previous
+    end
+  end
+
+  it "distinguishes absent, empty and multiline job descriptions in snapshots" do
+    jobs = Jobs.new
+    id = jobs.start(:book, "기록")
+    view = NotificationsOverlay.new(Notifications.new, jobs, NotificationsOverlay::Page::Jobs)
+    before = view.selected_note.not_nil!
+    jobs.progress(id, 1, 2, "")
+    empty = view.selected_note.not_nil!
+    jobs.finish(id, :stopped, "하나\n둘")
+    after = view.notes.first
+    before.detail.should eq("기록")
+    empty.detail.should eq("기록\n")
+    after.detail.should eq("기록\n하나\n둘")
+    after.level.should eq(:warn)
+    after.opens_card?.should be_true
+    after.source.should eq("jobs")
+  end
+end
+
+describe "live notification selection" do
+  it "counts edits to retained notes and ignores edits to discarded ones" do
+    ring = store("first", "middle", "last")
+    saved = ring.all
+    ring.mark_all_read
+    saved[1].read = false
+    ring.unread.should eq(1)
+    saved.first.read = false
+    ring.unread.should eq(2)
+    saved[1].read = true
+    ring.unread.should eq(1)
+    ring.clear
+    saved.last.read = false
+    ring.unread.should eq(0)
+  end
+
+  it "moves relative to the live row and clamps after a retention drop" do
+    previous = Gori::Settings.notify_retention
+    begin
+      Gori::Settings.notify_retention = 5
+      ring = store("one", "two", "three")
+      view = NotificationsOverlay.new(ring)
+      view.anchor_to(ring.all[1].id)
+      ring.push(:info, "four")
+      view.move(-1)
+      view.selected_note.try(&.message).should eq("three")
+      Gori::Settings.notify_retention = 2
+      last = ring.push(:info, "five")
+      view.selected_note.try(&.message).should eq("four")
+      view.move(-1)
+      view.selected_note.should eq(last)
+      ring.clear
+      view.move(1)
+      view.selected_note.should be_nil
+    ensure
+      Gori::Settings.notify_retention = previous
+    end
+  end
+
+  it "uses the saved job row after the selected job is pruned" do
+    jobs = Jobs.new
+    id = jobs.start(:book, "old")
+    jobs.finish(id, :done)
+    jobs.start(:book, "running")
+    view = NotificationsOverlay.new(Notifications.new, jobs, NotificationsOverlay::Page::Jobs)
+    view.set_selected(1)
+    view.selected_note.try(&.id).should eq(id)
+    (Jobs::CAP - 1).times { |i| jobs.start(:book, "more #{i}") }
+    jobs.size.should eq(Jobs::CAP)
+    view.selected_note.try(&.id).should eq(jobs.overview[1].id)
+    view.move(-1)
+    view.selected_note.try(&.id).should eq(jobs.overview.first.id)
+  end
+end
+
+describe "notification read boundaries" do
+  it "counts both ends of odd and even retained lists after individual changes" do
+    ring = Notifications.new
+    ring.unread.should eq(0)
+    17.times do |i|
+      ring.push(:info, "entry #{i}").read = i.even?
+      ring.unread.should eq((i + 1) // 2)
+      ring.all.last.read = false
+      ring.unread.should eq((i + 1) // 2 + 1)
+      ring.all.last.read = true
+    end
+    ring.mark_all_read
+    ring.unread.should eq(0)
+    ring.clear
+    ring.push(:info, "single")
+    ring.unread.should eq(1)
+  end
+
+  it "distinguishes the leading unread run from a full count and tracks live edits" do
+    ring = Notifications.new
+    ring.newest_first.leading_unread.should eq(0)
+    older = ring.push(:error, "earlier")
+    ring.push(:info, "in between")
+    warning = ring.push(:warn, "warning")
+    newest = ring.push(:info, "last")
+    all = ring.newest_first
+    alerts = ring.newest_alerts
+    all.leading_unread.should eq(4)
+    alerts.leading_unread.should eq(2)
+    warning.read = true
+    all.leading_unread.should eq(1)
+    alerts.leading_unread.should eq(0)
+    ring.unread.should eq(3)
+    warning.read = false
+    older.read = true
+    all.leading_unread.should eq(3)
+    alerts.leading_unread.should eq(1)
+    newest.read = true
+    all.leading_unread.should eq(0)
+    alerts.leading_unread.should eq(1)
+  end
+
+  it "marks only the retained part of an earlier visit after pruning or clearing" do
+    previous = Gori::Settings.notify_retention
+    begin
+      Gori::Settings.notify_retention = 3
+      ring = Notifications.new
+      expired = ring.push(:info, "gone")
+      first = ring.push(:info, "first")
+      through = ring.push(:warn, "through")
+      future = ring.push(:info, "later")
+      ring.mark_read_through(Int32::MIN)
+      ring.mark_read_through(expired.id)
+      ring.unread.should eq(3)
+      ring.mark_read_through(through.id)
+      first.read.should be_true
+      through.read.should be_true
+      future.read.should be_false
+      expired.read.should be_false
+      ring.clear
+      ring.mark_read_through(Int32::MAX)
+      ring.push(:info, "new")
+      ring.mark_read_through(future.id)
+      ring.unread.should eq(1)
+      ring.mark_read_through(Int32::MAX)
+      ring.unread.should eq(0)
+    ensure
+      Gori::Settings.notify_retention = previous
+    end
+  end
+end
+
+describe "moving through filtered notifications" do
+  it "recovers a deep alert after multiple new arrivals and a filter rebuild" do
+    ring = Notifications.new
+    45.times { |i| ring.push(i.even? ? :warn : :info, "entry #{i}") }
+    view = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    view.set_selected(13)
+    chosen = ring.alerts[13]
+    above = ring.alerts[12]
+    4.times { |i| ring.push(:error, "alert #{i}") }
+    ring.release_alerts
+    ring.push(:info, "quiet")
+    view.selected_note.should eq(chosen)
+    view.move(-1)
+    view.selected_note.should eq(above)
+    view.move(1)
+    view.selected_note.should eq(chosen)
+  end
+
+  it "restores a filtered id across gaps and ignores missing targets" do
+    ring = Notifications.new
+    view = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    view.anchor_to(Int32::MIN)
+    view.selected_note.should be_nil
+    old = ring.push(:warn, "old")
+    gap = ring.push(:info, "gap")
+    newest = ring.push(:error, "new")
+    view.anchor_to(old.id)
+    [Int32::MAX, gap.id, 0, Int32::MIN].each do |id|
+      view.anchor_to(id)
+      view.selected_note.should eq(old)
+    end
+    view.anchor_to(newest.id)
+    view.selected_note.should eq(newest)
+    ring.clear
+    view.move(-1)
+    view.selected_note.should be_nil
+  end
+
+  it "clamps a vanished last alert to the remaining row and handles a missing jobs store" do
+    ring = Notifications.new
+    ring.push(:warn, "first")
+    ring.push(:error, "last")
+    view = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Alerts)
+    view.set_selected(Int32::MAX)
+    ring.clear
+    current = ring.push(:error, "current")
+    view.selected_note.should eq(current)
+    jobs = NotificationsOverlay.new(ring, page: NotificationsOverlay::Page::Jobs)
+    jobs.set_selected(Int32::MAX)
+    jobs.move(-1)
+    jobs.anchor_to(current.id)
+    jobs.selected_note.should be_nil
+  end
+end

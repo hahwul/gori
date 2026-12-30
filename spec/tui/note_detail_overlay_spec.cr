@@ -184,3 +184,96 @@ describe Gori::Tui::NoteDetailOverlay do
     h.render.row(box.y + 4).should contain("line0")
   end
 end
+
+describe Gori::Tui::TextDetailOverlay do
+  it "retains empty fields and drops just the CR immediately before each line end" do
+    body = "\r\r\n\n한국어\r\nآخر\r"
+    TextDetailOverlay.wrap_text(body, 80).should eq(["\r", "", "한국어", "آخر"])
+    TextDetailOverlay.wrap_text("a\n\n", 0).should eq(["a", "", ""])
+    TextDetailOverlay.wrap_text("", 0).should eq([""])
+  end
+
+  it "counts source characters afresh after byte fragments were joined" do
+    body = ["\u0600", "\xc3", "\xa9"].join
+    rows = TextDetailOverlay.wrap_text(body, 80)
+    rows.should eq(["\u0600é"])
+    rows.first.size.should eq(2)
+  end
+
+  it "wraps long printable tokens in a multilingual paragraph without dropping the tail" do
+    token = "x" * 8193
+    rows = TextDetailOverlay.wrap_text("문 " + token, 64)
+    rows.first.should eq("문")
+    rows[1, 128].all? { |row| row == "x" * 64 }.should be_true
+    rows.last.should eq("x")
+    rows.size.should eq(130)
+  end
+
+  it "keeps combining characters, wide glyphs and labelled controls on their original rows" do
+    TextDetailOverlay.wrap_text("한글" * 40, 5).should eq(Array.new(40, "한글"))
+    TextDetailOverlay.wrap_text("e\u0301👨‍👩‍👧‍👧a", 3).should eq(["e\u0301👨‍👩‍👧‍👧", "a"])
+    TextDetailOverlay.wrap_text("A\tB", 1).should eq(["A", "\t", "B"])
+  end
+
+  it "keeps the empty words surrounding printable wrap boundaries" do
+    TextDetailOverlay.wrap_text("abc  def  ", 3).should eq(["abc", "", "def", " "])
+    TextDetailOverlay.wrap_text("a  b", 1).should eq(["a", "", "b"])
+    TextDetailOverlay.wrap_text("  xyz", 2).should eq([" ", "xy", "z"])
+    TextDetailOverlay.wrap_text("한 두 글자", 5).should eq(["한 두", "글자"])
+  end
+
+  it "honours page keys before painting and reuses the last requested width" do
+    body = "y" * 145
+    view = NoteDetailOverlay.new(note("book", body))
+    view.entry_count.should eq(3)
+    narrow = view.lines(25)
+    view.entry_count.should eq(6)
+    view.lines(25).same?(narrow).should be_true
+    view.lines(68).join.should eq(body)
+    view.entry_count.should eq(3)
+    NoteDetailOverlay.new(note("book", body)).lines(25).should eq(narrow)
+  end
+end
+
+describe "empty detail rows" do
+  it "retains independent blank rows at all widths including zero" do
+    [0, 1, 20, Int32::MAX].each do |width|
+      TextDetailOverlay.wrap_text("\r\n\n\r", width).should eq(["", "", ""])
+      TextDetailOverlay.wrap_text("", width).should eq([""])
+    end
+  end
+end
+
+describe "text detail layout" do
+  it "honours the last requested width across hidden and visible frames" do
+    body = "x" * 145
+    view = NoteDetailOverlay.new(note("item", body))
+    view.entry_count.should eq(3)
+    view.overlay_box(Rect.new(0, 0, 24, 11)).should be_nil
+    view.entry_count.should eq(10)
+    narrow = view.lines(16)
+    view.overlay_box(Rect.new(0, 0, 24, 11)).should be_nil
+    view.lines(16).same?(narrow).should be_true
+    view.overlay_box(Rect.new(0, 0, 80, 8)).should be_nil
+    view.entry_count.should eq(3)
+    view.overlay_box(Rect.new(0, 0, 40, 12)).should_not be_nil
+    view.entry_count.should eq(5)
+    view.lines(32).join.should eq(body)
+  end
+
+  it "wraps printable slices independently across CRLF and empty lines" do
+    body = "abcd efghi\r\n\r\n123456789\r\n"
+    TextDetailOverlay.wrap_text(body, 4).should eq(["abcd", "efgh", "i", "", "1234", "5678", "9", ""])
+  end
+
+  it "preserves the last partial token and spaces around wide words" do
+    body = "한글한글한 a  b"
+    TextDetailOverlay.wrap_text(body, 4).should eq(["한글", "한글", "한 a", " b"])
+  end
+
+  it "keeps a combining sequence intact when an exact fit is followed by another word" do
+    cluster = "e\u0301"
+    body = ("한" + cluster) * 3 + " x"
+    TextDetailOverlay.wrap_text(body, 3).should eq(["한" + cluster, "한" + cluster, "한" + cluster, "x"])
+  end
+end
