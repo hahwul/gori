@@ -228,7 +228,7 @@ module Gori
             {"PDF.js", /\bdocId(?:\s*:\s*[\w$.]{1,30}+)?\s*,\s*apiVersion\s*:\s*["'`](?=\d+\.\d+\.)#{VER}["'`]/},
           ].map { |(name, re)| {name, Utf8.tolerant(re)} }
         end
-        class_getter ui_widget : Regex { Utf8.tolerant(/\.widget\s*\(\s*["'`]ui\.|\.[wW]idget\s*=\s*function\b|\.ui\.(?:mouse|keyCode)\b/) }
+        class_getter ui_widget : Regex { Utf8.tolerant(/\.widget\s*\(\s*["'`]ui\.|\.ui\.(?:position|mouse|keyCode)\b/) }
         WIDGET_WINDOW   = 20_000
         class_getter version_variable : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]{1,20})\s*=\s*["`]#{VER}[^"`]{0,400}["`]/) }
         VARIABLE_WINDOW = 8_000

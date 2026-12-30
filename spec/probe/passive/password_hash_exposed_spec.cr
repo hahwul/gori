@@ -269,6 +269,12 @@ describe Gori::Probe::Passive::PasswordHashExposed do
        %({"app":{"openapi":"3.0"},"user":{#{row}}})].each { |json| {json, found.call(json, "application/json")}.should eq({json, true}) }
       [%({"info":{"title":"x","contact":{"name":"a"}},"openapi":"3.0.0","x":{#{row}}}), %({"components":{"schemas":{"User":{#{row}}}}}),
        %({"definitions":{"User":{"type":"object","example":{#{row}}}}})].each { |json| {json, found.call(json, "application/json")}.should eq({json, false}) }
+      [%({"id":7,"spec":{"openapi":"3.0.3","info":{"title":"Pay"},"paths":{"/token":{"x":{#{row}}}}}}), %({"info":{"title":"x"},"servers":[{"url":"/"}],"paths":{"/a":{#{row}}},"openapi":"3.0.3"}),
+       %({"basePath":"/v1","definitions":{"Tok":{"properties":{"x":{"example":{#{row}}}}}},"swagger":"2.0"}), %({"definitions":{"Tok":{"example":{#{row}},"type":"object"}}})]
+        .each { |json| {json, found.call(json, "application/json")}.should eq({json, false}) }
+      # The fields of another name do not use up what is looked at.
+      many = Array.new(80) { |i| %({"meeting_password":"5f4dcc3b5aa765d61d8327deb8821#{i + 100}"}) }.join(',')
+      found.call(%({"meetings":[#{many}],"owner":{"password":"5f4dcc3b5aa765d61d8327deb882cf99"}}), "application/json").should be_true
       # PHP sends JSON as a page, with whatever comes after it.
       list = %([{"ID":"1",#{row}}])
       {"#{list}0", "#{list}<!-- 0.02s -->", "#{list}<br /><b>Warning</b>: x", %({"tpl":"<body>",#{row}}), list.rchop("}]")}

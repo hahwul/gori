@@ -194,9 +194,9 @@ module Gori
           asked = 0
           text.scan(PasswordHashExposed.keyed_digest) do |m|
             next if Secrets.masked.matches?(m[1]) || sent_by_request?(ctx, m[1], m[1])
-            next unless (asked += 1) <= MAX_ASKED && told?(text, m.byte_begin(1))
             key = key_before(text, m.byte_begin(1))
             next if !PasswordHashExposed.password_key.matches?(key) || manifest?(text, m)
+            next unless (asked += 1) <= MAX_ASKED && told?(text, m.byte_begin(1))
             return emit(ctx, acc, DIGESTS[m[1].size]? || "digest with its salt", key)
           end
         end

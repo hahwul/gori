@@ -150,5 +150,6 @@ describe Gori::Probe::Passive::Repeats do
     of = ->(cookie : String) { key(flow(1_i64, target: "/app.js?session_id=#{id}", req: {"Cookie" => "sid=k7Qx2Rv9TzLm4Wp8; _ga=#{cookie}"})) }
     of.call("GA1.1.5.7").should eq(of.call("GA1.1.5.9"))
     of.call(id).should_not eq(of.call("GA1.1.5.7"))
+    of.call("rum=1&id=#{id}").should_not eq(of.call("GA1.1.5.7"))
   end
 end

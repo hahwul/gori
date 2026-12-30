@@ -131,8 +131,8 @@ module Gori
           /(?:\A|[.,(\s])(?:#{reads}|emit|trigger|dispatch\w*|cb|callback|next|done|logger)\)?\z/
         end
         # The answer is one of several, `typeOf(e)==="nav"`, and no yes or no.
-        class_getter answer_compared : Regex { Utf8.tolerant(/\A\s*+[!=]==?+\s*+(?!true\b|false\b|![01]|null\b|void\b|undefined\b|-1\b|(?:[\w$]++\.)*+[\w$]*(?i:origin|host|contentWindow)\b)/) }
-        class_getter compared_answer : Regex { Utf8.tolerant(/(?<!true)(?<!false)(?<!![01])(?<!null)(?<!undefined)(?<!-1)(?<!\borigin)(?<!Origin)(?<!ORIGIN)(?<!\bhost)(?<!Host)(?<!HOST)(?<!contentWindow)(?<![=!\s])\s*[!=]==?\s*\z/) }
+        class_getter answer_compared : Regex { Utf8.tolerant(/\A\s*+[!=]==?+\s*+(?!true\b|false\b|![01]|null\b|void\b|undefined\b|-1\b|(?:[\w$]++\.)*+[\w$]*(?i:origin|host(?:name)?|contentWindow|popup)\b)/) }
+        class_getter compared_answer : Regex { Utf8.tolerant(/(?<!true)(?<!false)(?<!![01])(?<!null)(?<!undefined)(?<!-1)(?<!\borigin)(?<!Origin)(?<!ORIGIN)(?<!\bhost)(?<!hostname)(?<!Host)(?<!HOST)(?<!contentWindow)(?<![=!\s])\s*[!=]==?\s*\z/) }
         class_getter in_condition : Regex { Utf8.tolerant(/\bif\s*+\((?:[^(){};]|\([^(){}]*+\))*+\z/) }
         class_getter kept_answer : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=\s*+\z/) }
         class_getter answer_asked : Regex { Utf8.tolerant(/\A\s*+[;,]\s*+if\s*+\(\s*+!?\s*+([\w$]++)\s*+[)&|]/) }
@@ -393,8 +393,8 @@ module Gori
             other = by_name(bytes, live, at, found, receiver, !reads_message?(body, param), true)
             # What goes on with the event itself, or gives the message beside it (`run(e.data,e)`), is judged by
             # that function only if it does check.
-            settled = beside?(body, param) ? false : !answer_first.matches?(body) || answer_alone.matches?(body)
-            return other if settled || checks_sender?(other.body) || event_judged?(other.body, other.param)
+            return other if checks_sender?(other.body)
+            return other if beside?(body, param) ? event_judged?(other.body, other.param) : !answer_first.matches?(body) || answer_alone.matches?(body)
           end
           Handler.new(body, at, open, stop, param, receiver, false, destructured.matches?(m[0]), false)
         end
@@ -546,7 +546,7 @@ module Gori
 
         # Is the answer of the call `m`, between `before` and `after`, what decides whether to go on?
         private def self.decides?(m : Regex::MatchData, given : Regex::MatchData, before : String, after : String, param : String) : Bool
-          return false if one_of_several?(m[2], before, after) || optional?(m[2], before)
+          return false if one_of_several?(m[2], before, after) || (optional?(m[2], before) && !needed?(before, given[2]?))
           return true if m[1]? || given[2]? || in_condition.matches?(before)
           return false unless name = kept_answer.match(before).try(&.[1])
           return false unless (asked = answer_asked.match(after)) && asked[1] == name
@@ -554,10 +554,14 @@ module Gori
         end
 
         private def self.one_of_several?(callee : String, before : String, after : String) : Bool
+          return true if kind_compared.matches?(after) || compared_kind.matches?(before)
           return false if sender_word.matches?(callee)
           answer_compared.matches?(after) || compared_answer.matches?(before)
         end
 
+        # With a word, `getType(e)==="nav"`, and no address.
+        class_getter kind_compared : Regex { Utf8.tolerant(/\A\s*+[!=]==?\s*+(?:"[^".\/:]*+"|'[^'.\/:]*+')/) }
+        class_getter compared_kind : Regex { Utf8.tolerant(/(?<![\w$.])(?:"[^".\/:]{0,60}"|'[^'.\/:]{0,60}')\s*[!=]==?\s*\z/) }
         class_getter sender_word : Regex { /origin|sender|source|host|frame|trust|verif|allow|valid/i }
 
         # A hook that need not be there: `if(o.cb&&!1===o.cb(e))return`, `if(!o.cb||o.cb(e))`, `o.cb?.(e)`.
@@ -574,6 +578,13 @@ module Gori
           end
           false
         end
+
+        # Does nothing go on without the hook, `o.trusted&&o.trusted(e)&&run(e.data)`? Not where a `return` hangs on it.
+        private def self.needed?(before : String, operator : String?) : Bool
+          operator == "&&" && all_asked.matches?(before)
+        end
+
+        class_getter all_asked : Regex { Utf8.tolerant(/(?:\A|[;{}])\s*+(?:(?!\bif\b)[^;{}|!?]|!=|\?\.|\?\z)*+\z/) }
 
         ASKED_WINDOW = 40
         class_getter asked_whether : Regex { Utf8.tolerant(/\A\s*+\)?\s*+(?:&&|\|\||[!=]==?\s*+["'`])/) }
@@ -664,8 +675,10 @@ module Gori
           m[0].includes?("!=") ? turned_away.matches?(behind) : own_branch.matches?(behind)
         end
 
-        class_getter turned_away : Regex { Utf8.tolerant(/\A\s*+(?:\)\s*+\{?\s*+return\b|\|\|(?=[^;]*+\z))/) }
-        class_getter own_branch : Regex { Utf8.tolerant(/\A\s*+(?:\)\s*+\{[^{}]*+\z|\)[^;{}]*+\z|&&[^;|:{}]*+\z)/) }
+        class_getter turned_away : Regex { Utf8.tolerant(/\A\s*+(?:\)\s*+\{?\s*+return\s*+(?:!1|!0|void 0|false|true)?\s*+[;}]|\|\|#{ONE_CALL}\z)/) }
+        class_getter own_branch : Regex { Utf8.tolerant(/\A\s*+(?:\)\s*+\{[^{}]*+\z|\)#{ONE_CALL}\z|&&#{ONE_CALL}\z)/) }
+        # Up to the event, in the same call: a comma outside of one begins the next expression.
+        ONE_CALL = %q<[^;|:{},()]*+(?:\((?:[^;{}()]|\([^;{}()]*+\))*+)*+>
 
         # Is the script, given without its strings, a worker's? Never one inside a page.
         def self.worker?(stripped : String, ctx : Context) : Bool

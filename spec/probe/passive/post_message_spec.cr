@@ -617,6 +617,8 @@ describe Gori::Probe::Passive::PostMessage do
         "if(!ours(e,[#{(1..40).join(',') { |i| %("https://a#{i}.acme.test") }}]))return;run(e.data)",
         "const f=frameOf(e);if(!f)return;f.show(e.data)", "e.data&&a(e)&&run(e.data)", "if(getOrigin(e)!==HOST)return;run(e.data)",
         "if((0,o.senderOf)(e)!==frame.contentWindow)return;run(e.data)", "if(trusts(e)===undefined)return;run(e.data)",
+        "if(domainOf(e)!==location.hostname)return;run(e.data)", "o.isTrusted?.(e)&&run(e.data)",
+        %q(typeof o.isTrusted==="function"&&o.isTrusted(e)&&run(e.data)),
       }.each { |body| {body, js(store, listen % body).includes?("postmessage_no_origin")}.should eq({body, false}) }
       {
         "log(e)||run(e.data)".sub("log", "console.log"), "track(e);run(e.data)", "const m=parse(e);if(ready)run(m,e.data)", "if(isObject(e))run(e.data)",
@@ -625,6 +627,7 @@ describe Gori::Probe::Passive::PostMessage do
         "if(!e.data)return;const u=url(e);if(u)location.href=u", "if(!e.data)return;const m=parse(e);if(!m)return;const{type:n}=m;on[n]()",
         "if(o.cb&&!1===o.cb(e))return;run(e.data)", "if(!o.cb||o.cb(e))run(e.data)", "if(o.cb?.(e))return;run(e.data)",
         %q(if("function"==typeof o.cb&&!1===o.cb.call(this,e))return;run(e.data)),
+        %q(if(e.data&&this.iframe.getType(e)==="nav")run(e.data)), %q(if(e.data&&"nav"===this.source.typeOf(e))run(e.data)),
       }.each { |body| {body, js(store, listen % body).includes?("postmessage_no_origin")}.should eq({body, true}) }
     end
   end
@@ -643,6 +646,10 @@ describe Gori::Probe::Passive::PostMessage do
         %q(window.addEventListener("message",e=>{queue.waitUntil(run(e.data))});),
         %q(var n="run-"+Math.random();window.addEventListener("message",e=>{if(e.data===n)return t();run(e)});),
         %q(var n="run-"+Math.random();window.addEventListener("message",e=>{e.data===n?t():run(e)});),
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{if(e.data!==n)return run(e);t()});),
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{e.data!==n||t(),run(e)});),
+        # The helper has a condition of its own, and the message is read here.
+        %q(function kind(t){return isOld(t)?JSON.parse(t.data).type:t.data.type}window.addEventListener("message",e=>{const k=kind(e);if("nav"===k)go(e.data.url)});),
       }.each { |code| {code, js(store, code).includes?("postmessage_no_origin")}.should eq({code, true}) }
     end
   end

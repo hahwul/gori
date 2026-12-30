@@ -367,6 +367,8 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
       name.call(%q(t.ui=t.ui||{};var i=t.ui.version="1.12.1",s=0;t.widget("ui.menu",{}))).should eq(["jQuery UI 1.12.1"])
       name.call(%q(app.ui=app.ui||{};app.ui.version="1.4.2";)).should be_empty # another kit's
       name.call(%q(app.ui=app.ui||{};app.ui.version="1.4.2";) + " " * 30_000 + %q(t.ui.version="1.13.3";t.widget("ui.dialog",{}))).should be_empty
+      # The factory of the widgets alone, as a file upload ships it, has none of them.
+      name.call(%q(t.ui=t.ui||{},t.ui.version="1.12.1";t.widget=function(i,e,s){return e},t.Widget=function(){};)).should be_empty
       name.call(%q(a.ui=a.ui||{};a.ui.version||a.extend(a.ui,{version:"1.8.16",keyCode:{ALT:18}});)).should eq(["jQuery UI 1.8.16"])
       name.call(%q(X.VERSION="4.17.20",r("bind bindKey curry".split(" "),f);)).should eq(["lodash 4.17.20"])
       name.call(%q(t.ui=t.ui||{};var i=t.ui.version="1.13.3";)).should be_empty

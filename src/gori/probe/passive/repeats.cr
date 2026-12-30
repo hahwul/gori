@@ -128,11 +128,23 @@ module Gori
             crumb = line[0, line.index(';'.ord.to_u8) || line.size]
             line = line[{crumb.size + 1, line.size}.min..]
             eq = crumb.index('='.ord.to_u8) || crumb.size
-            value = crumb[{eq + 1, crumb.size}.min..]
             hasher = crumb.hash(hasher) if !CacheableApi.tracking?(AsciiBytes.trim(crumb[0, eq])) || object.matches?(Utf8.text(crumb)) ||
-                                           (value.size >= 8 && AsciiBytes.index(target, value))
+                                           holds_param?(crumb, target)
           end
           hasher
+        end
+
+        # What `Context#cookie_holds?` asks of a parameter's value.
+        private def self.holds_param?(crumb : Bytes, target : Bytes) : Bool
+          at = target.index('?'.ord.to_u8) || return false
+          while at
+            stop = target.index('&'.ord.to_u8, at + 1) || target.size
+            pair = target[at + 1, stop - at - 1]
+            value = pair[(pair.index('='.ord.to_u8) || pair.size - 1) + 1..]
+            return true if value.size >= 8 && AsciiBytes.index(crumb, value)
+            at = stop < target.size ? stop : nil
+          end
+          false
         end
 
         # `Cors` and `VulnerableJsLibrary` ask the Referer whose page made the request, the one beside an `Origin`,
