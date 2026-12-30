@@ -1,4 +1,5 @@
 require "../support/settings"
+require "../support/memory_backend"
 require "../../src/gori/tui/brand"
 require "../../src/gori/tui/project_picker"
 
@@ -94,5 +95,28 @@ describe "Brand::ART" do
   it "seats the widest line at ART_MIN_W" do
     right = Brand.art_origin_x(0, Brand::ART_MIN_W) + Brand::ART_LEFT + Brand::ART_INK_W - 1
     right.should be <= Brand::ART_MIN_W - 1
+  end
+end
+
+describe Brand do
+  it "draws the clipped mark with the caller's current ink and transparent gaps" do
+    backend = MemoryBackend.new(18, 12)
+    screen = Screen.new(backend)
+    [Theme.accent, Theme.text, Theme.focus_gold].each do |fg|
+      screen.fill(Rect.new(0, 0, 18, 12), Theme.accent_bg)
+      Brand.draw_art(screen, -2, 1, fg: fg)
+      Brand::ART.each_with_index do |line, y|
+        18.times do |x|
+          ch = line[x + 2]? || ' '
+          if ch == ' '
+            backend.bg_at(x, y + 1).should eq(Theme.accent_bg)
+          else
+            glyph, ink = Brand.ink(ch, fg)
+            backend.row(y + 1)[x].should eq(glyph)
+            backend.fg_at(x, y + 1).should eq(ink)
+          end
+        end
+      end
+    end
   end
 end

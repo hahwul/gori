@@ -88,3 +88,47 @@ describe Gori::Tui::Frame do
     b.row(1).should eq("────╯")
   end
 end
+
+describe Gori::Tui::Frame do
+  it "preserves the selection bar and colors on prefilled card rows" do
+    box = Rect.new(1, 1, 24, 6)
+    plain, fresh = MemoryBackend.new(27, 9), MemoryBackend.new(27, 9)
+    {plain, fresh}.each_with_index do |b, i|
+      screen = Screen.new(b)
+      screen.text(0, 2, "가나다라마바사", Theme.accent, Theme.bg)
+      Frame.card(screen, box)
+      Frame.row_band(screen, box, 2, false, prefilled: i == 1)
+      Frame.row_band(screen, box, 3, true, prefilled: i == 1)
+    end
+    fresh.cluster_grid.should eq(plain.cluster_grid)
+    fresh.fg_grid.should eq(plain.fg_grid)
+    fresh.bg_grid.should eq(plain.bg_grid)
+    fresh.cont_grid.should eq(plain.cont_grid)
+  end
+end
+
+describe Frame do
+  it "draws both sides of a two-column card over wide cells" do
+    backend = MemoryBackend.new(8, 4)
+    view = Screen.new(backend)
+    4.times { |y| view.text(0, y, "한글한글", Theme.text) }
+    Frame.card(view, Rect.new(1, 0, 2, 4))
+    backend.row(0)[0, 4].should eq(" ╭╮ ")
+    backend.row(1)[0, 4].should eq(" ││ ")
+    backend.row(3)[0, 4].should eq(" ╰╯ ")
+    backend.cont_grid.all?(&.[0, 4].none?).should be_true
+  end
+
+  it "clips the thumb and both rails without changing the scroll hit area" do
+    backend = MemoryBackend.new(12, 6)
+    view = Screen.new(backend)
+    rect = Rect.new(1, -2, 9, 10)
+    [0, 11, 30, 80].each do |top|
+      track = Frame.scroll_gauge(view, rect, 40, top, true).not_nil!
+      6.times do |y|
+        backend.row(y)[10].should eq(track.thumb?(y) ? '┃' : '│')
+        track.hit?(10, y).should be_true
+      end
+    end
+  end
+end
