@@ -490,6 +490,36 @@ describe Gori::Probe::Passive::BodyLeaks do
     end
   end
 
+  it "knows the frames and errors of the runtimes that print them their own way" do
+    with_store do |store|
+      {
+        "java.lang.Exception: x\n\tat controllers.Home$.index(Home.scala:21)"                               => ["Java stack frame", "Java exception"],
+        %q({"stackTrace":["  File \"/var/task/app.py\", line 9, in handler\n    x()\n"]})                   => ["Python stack frame"],
+        "Error: boom\n    at /srv/app/index.js:10:3\n    at async /srv/app/b.js:3:1"                        => ["Node.js stack frame"],
+        "Error: boom\n    at async Object.get [as x] (/srv/app/index.js:10:3)"                              => ["Node.js stack frame"],
+        "Error: boom\r\n    at new Foo (C:\\app\\b.js:3:1)\r\n"                                             => ["Node.js stack frame"],
+        "error: boom\n      at file:///app/main.ts:5:9"                                                     => ["Node.js stack frame"],
+        "thread 'main' (12) panicked at src/main.rs:12:5:\ncalled `Option::unwrap()`"                       => ["Rust panic"],
+        "** (KeyError) key :name not found\n    (app 0.1.0) lib/a/page.ex:7: AppWeb.PageController.index/2" => ["Elixir stack frame"],
+        "Can't locate object method \"x\" via package \"Y\" at /usr/lib/cgi-bin/a.pl line 12."              => ["Perl error"],
+        "The error occurred in <b>C:/inetpub/wwwroot/a.cfm: line 12</b>"                                    => ["ColdFusion error"],
+        "/usr/local/openresty/lua/a.lua:12: attempt to index a nil value (local 'x')"                       => ["Lua error"],
+        "jinja2.exceptions.UndefinedError: 'x' is undefined"                                                => ["Python exception"],
+        "django.db.utils.OperationalError: could not connect"                                               => ["Python exception"],
+        %q(Twig\\Error\\SyntaxError: Unexpected token in "a.twig" at line 3)                                => ["Twig error"],
+        "FreeMarker template error (DEBUG mode; use RETHROW in production!):"                               => ["FreeMarker error"],
+        "DB2 SQL Error: SQLCODE=-104, SQLSTATE=42601, SQLERRMC=x"                                           => ["DB2 error"],
+        %q({"query":"SELECT u.id FROM user u","parameters":[],"driverError":{"length":109,"severity":"X"}}) => ["SQL error"],
+        %q({"name":"QueryFailedError","driverError":{"name":"error"}})                                      => ["SQL error"],
+        %q({"driverError":{"errorNum":942,"offset":14}})                                                    => ["SQL error"],
+        %q({"name":"SequelizeUniqueConstraintError","fields":{"email":"a"}})                                => ["SQL error"],
+      }.each { |body, labels| {body, leaks(store, body)}.should eq({body, labels}) }
+      ["Meet at new York (12:30:15)", "    at the office, 10:30:15", "see lib/page.ex:7: the index/2 function", "Look at line 12.", "at a.pl line",
+       "The error occurred in the office", "config.lua:12: attempts", "a new thread 'main' was started", %q({"driverError":null}), %q({"driverError":{"title":"Driver not found"}}), %q({"driverError":{"code":"NOT_FOUND"}}), %q({"Twig\\Error\\LoaderError":"/src/a"}), %q(throws Twig\Error\LoaderError when), %q({"name":"SequelizeStore"})]
+        .each { |body| {body, leaks(store, body)}.should eq({body, [] of String?}) }
+    end
+  end
+
   it "reads what a database says to an ordinary statement that does not fit" do
     with_store do |store|
       {

@@ -41,6 +41,21 @@ describe Gori::Probe::Passive::JsScan do
     end
   end
 
+  it "knows how many characters each view has, and copies a script without a comment once" do
+    parts = ["é", "한글", "'", "\"", "`", "\\", "${", "}", "/*", "*/", "//", "\n", "/", "a=", "(", ")", "😀"]
+    rng = Random.new(20261230)
+    5_000.times do
+      src = Array.new(rng.rand(1..14)) { parts.sample(rng) }.join
+      JsScan.strip_both(src).each do |view|
+        view.bytesize.should eq(src.bytesize)
+        {src, view.size}.should eq({src, String.new(view.to_slice).size})
+        view.valid_encoding?.should be_true
+      end
+    end
+    src = "a='x//y';b=/\\/*/"
+    JsScan.strip_both(src)[1].should be(src)
+  end
+
   describe "template-literal nesting depth guard" do
     # Regression: `x=` + "`${" * 87381 (what CLIENT_BODY_CAP / 3 allows) recursed one frame per
     # level and killed the PROCESS — a Crystal stack overflow is a fatal signal, so the

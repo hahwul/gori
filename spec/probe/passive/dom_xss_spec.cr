@@ -86,9 +86,11 @@ describe Gori::Probe::Passive::DomXss do
 
     it "correlates a source that appears BEFORE the sink in the same statement" do
       with_store do |store|
-        dets = dom(store, body: html_script("document.getElementById(location.hash).innerHTML = out"))
+        dets = dom(store, body: html_script("$(location.hash).html(out)"))
         dets.size.should eq(1)
-        dets.first.evidence.should eq("location.hash → innerHTML")
+        dets.first.evidence.should eq("location.hash → jQuery.html()")
+        # Which element it is says nothing about what goes into it.
+        dom(store, body: html_script("document.getElementById(location.hash).innerHTML = out")).should be_empty
       end
     end
 
@@ -309,22 +311,26 @@ describe Gori::Probe::Passive::DomXss do
     end
 
     {
-      "location.href = location.hash.slice(1)"                                                               => "location.hash → location assignment",
-      "location.href = location.href.split('next=')[1]"                                                      => "location.href → location assignment",
-      "location.href = location.href.split('next=').pop()"                                                   => "location.href → location assignment",
-      "location = location.href.substring(location.href.indexOf('u=') + 2)"                                  => "location.href → location assignment",
-      "location.href = new URL(location.href).searchParams.get('next')"                                      => "location.href → location assignment",
-      "document.location = decodeURIComponent(location.hash).slice(1)"                                       => "location.hash → location assignment",
-      "location.replace(new URLSearchParams(location.search).get('u'))"                                      => "location.search → location.replace/assign",
-      "location.href = document.referrer.split('next=')[1]"                                                  => "document.referrer → location assignment",
-      "window.open(window.name)"                                                                             => "window.name → window.open",
-      "frames[0].location = location.hash.slice(1)"                                                          => "location.hash → location assignment",
-      "w.location.href = location.hash.slice(1)"                                                             => "location.hash → location assignment",
-      "top.location = location.hash.substring(1)"                                                            => "location.hash → location assignment",
-      "$window.location = location.hash.substring(1)"                                                        => "location.hash → location assignment",
-      "location.href = '/' + location.hash.slice(1)"                                                         => "location.hash → location assignment",
-      "location.href = 'https://' + location.hash.slice(1)"                                                  => "location.hash → location assignment",
-      "location.href = '//' + location.hash.slice(1)"                                                        => "location.hash → location assignment",
+      "location.href = location.hash.slice(1)"                              => "location.hash → location assignment",
+      "location.href = location.href.split('next=')[1]"                     => "location.href → location assignment",
+      "location.href = location.href.split('next=').pop()"                  => "location.href → location assignment",
+      "location = location.href.substring(location.href.indexOf('u=') + 2)" => "location.href → location assignment",
+      "location.href = new URL(location.href).searchParams.get('next')"     => "location.href → location assignment",
+      "document.location = decodeURIComponent(location.hash).slice(1)"      => "location.hash → location assignment",
+      "location.replace(new URLSearchParams(location.search).get('u'))"     => "location.search → location.replace/assign",
+      "location.href = document.referrer.split('next=')[1]"                 => "document.referrer → location assignment",
+      "window.open(window.name)"                                            => "window.name → window.open",
+      "frames[0].location = location.hash.slice(1)"                         => "location.hash → location assignment",
+      "w.location.href = location.hash.slice(1)"                            => "location.hash → location assignment",
+      "top.location = location.hash.substring(1)"                           => "location.hash → location assignment",
+      "$window.location = location.hash.substring(1)"                       => "location.hash → location assignment",
+      "location.href = '/' + location.hash.slice(1)"                        => "location.hash → location assignment",
+      "location.href = 'https://' + location.hash.slice(1)"                 => "location.hash → location assignment",
+      "location.href = '//' + location.hash.slice(1)"                       => "location.hash → location assignment",
+      # Safe to call, and not the value.
+      "location.href = safeDecodeURIComponent(new URLSearchParams(location.search).get('u'))"                => "location.search → location assignment",
+      "location.href = urlSafeBase64Decode(location.hash.slice(1))"                                          => "location.hash → location assignment",
+      "location.href = decodeURIComponent((''+location.search).split('next=')[1])"                           => "location.search → location assignment",
       "u = new URLSearchParams(location.search).get('n'), location.href = u"                                 => "location.search → location assignment",
       "(u = location.hash.slice(1)) && (location.href = u)"                                                  => "location.hash → location assignment",
       "(m = /next=([^&]*)/.exec(location.search)) && (location.href = m[1])"                                 => "location.search → location assignment",
@@ -525,12 +531,13 @@ describe Gori::Probe::Passive::DomXss do
     end
   end
 
-  # Heuristic limits stated in the doc comment: same-statement only.
+  # What counts as reaching the sink; the doc comment states it.
   describe "documented heuristic limits" do
-    it "does NOT follow a source through an intermediate variable (separate statements)" do
+    it "follows a source through a variable, but not one that a function fills" do
       with_store do |store|
-        # `;` ends the statement; the sink's statement holds only `x`, no taint source.
-        dom(store, body: html_script("var x = location.hash; el.innerHTML = x;")).should be_empty
+        dom(store, body: html_script("var x = location.hash; el.innerHTML = x;")).size.should eq(1)
+        dom(store, body: html_script("var x = render(location.hash); el.innerHTML = x;")).should be_empty
+        dom(store, body: html_script("o.x = location.hash; el.innerHTML = o.x;")).should be_empty
       end
     end
 
@@ -1160,6 +1167,21 @@ describe Gori::Probe::Passive::DomXss do
           %q(t=location.hash.slice(1),location.href=t+"?a="+t), %q(location.href=location.hash.slice(1)+"?a="+e), %q(location.href=`${location.hash.slice(1)}?a=${e}`),
           %q(location.href=e+"//"+location.hash.slice(1)), %q(location.href="".concat(location.pathname,location.hash.slice(1))),
           %q(location.href=f(e+"?a=",location.hash.slice(1))), %q(location.href=e+"?a"==="b"?location.hash.slice(1):"/"),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
+
+    it "follows a name into a location only where the location reads it" do
+      with_store do |store|
+        {
+          # A widely embedded ad tag, which takes its own flag off the URL.
+          %q(document&&window.location.hash&&(a=je.exec(window.location.hash))&&4===a.length&&(r="enable"===a[1],a=Number(a[3]),window.location.href=window.location.href.substr(0,window.location.href.indexOf("#")));),
+          %q(a=location.hash.slice(1),window.location.href=window.location.origin+"/x";),
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {
+          "location.hash&&(a=location.hash.slice(1))&&(r=1,window.location.href=a);", "a=location.hash.slice(1),b=[a],c=b.join(''),location.href=c;",
+          "o.push(location.hash.slice(1)),location=o[0];", "this.a=location.hash.slice(1),location.href=this.a;",
+          "window.next=location.hash.slice(1),location.href=window.next;", "self.next=location.hash.slice(1),k=1,document.location=self.next;",
         }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
       end
     end

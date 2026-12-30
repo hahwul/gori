@@ -275,6 +275,39 @@ describe Gori::Probe::Passive::SecretInUrl do
     end
   end
 
+  it "passes over a waiting line, a shelf, and the number of a visitor that services call a session" do
+    with_store do |store|
+      {
+        {"/ts.wseq?opcode=5101&nfid=0&prefix=NetFunnel.gRtype=5101;&sid=service_1&aid=a_1", "nf.shop.test"},
+        {"/pr?sid=mcr,96v,az2", "shop.test"}, {"/ads?sessionId=GA1.1.1093841221.1798609351", "shop.test"},
+        {"/embed/Tweet.html?sessionId=0a1b2c3d4e5f60718293a4b5c6d7e8f901234567", "platform.twitter.com"},
+        {"/uct?v=1&sid=Zx9_1a2bC&t=1", "uct.eu.usercentrics.eu"},
+      }.each { |(target, host)| {target, rate(store, target, host)}.should eq({target, nil}) }
+      {
+        {"/pr?sid=0a1b2c3d4e5f6071", "shop.test"}, {"/pr?sid=a8Gk,2Lq0-x91MmZp0aQ", "shop.test"}, {"/uct?v=1&sid=Zx9_1a2bC&t=1", "shop.test"},
+        {"/ads?sessionId=GA1.1.1093841221", "shop.test"},
+      }.each { |(target, host)| {target, rate(store, target, host)}.should eq({target, Severity::Medium}) }
+    end
+  end
+
+  it "rates the token of a file that every cache may keep as Low" do
+    with_store do |store|
+      sent = ->(target : String, headers : String) do
+        probe_check(Gori::Probe::Passive::SecretInUrl.new,
+          probe_capture_flow(store, "HTTP/1.1 200 OK\r\n#{headers}\r\n", target: target, content_type: "video/mp4", body: "x")).first?.try(&.severity)
+      end
+      token = "token=7b748219-29d3-4685-b573-ff5a1b2c3d4e"
+      sent.call("/m/a.mp4?#{token}", "Cache-Control: public, max-age=31536000\r\n").should eq(Severity::Low)
+      sent.call("/m/a.mp4?#{token}", "Cache-Control: private, max-age=60\r\n").should eq(Severity::High)
+      ["public, max-age=0", "public", "public, no-cache", "no-store, public, max-age=60", "private, public, max-age=60"]
+        .each { |value| sent.call("/m/a.mp4?#{token}", "Cache-Control: #{value}\r\n").should eq(Severity::High), value }
+      Time.measure { sent.call("/m/a.png?" + "#{token}&" * 5_000, "Cache-Control: public, max-age=31536000\r\n") }.should be < 300.milliseconds
+      sent.call("/reports/q3.pdf?#{token}", "Cache-Control: public, max-age=31536000\r\n").should eq(Severity::High)
+      sent.call("/m/a.mp4?access_#{token}", "Cache-Control: public, max-age=31536000\r\n").should eq(Severity::High)
+      sent.call("/api/me?#{token}", "Cache-Control: public, max-age=31536000\r\n").should eq(Severity::High)
+    end
+  end
+
   it "passes over the proof of work of Fastly's bot check" do
     with_store do |store|
       rate(store, "/_fs-ch-1T1wmsGaOgGaSxcX/pat?token=#{PROBE_KEY_TAIL}").should be_nil

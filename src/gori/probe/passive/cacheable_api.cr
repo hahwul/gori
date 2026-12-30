@@ -223,8 +223,18 @@ module Gori
         end
 
         private def named_by_content?(parts : Array(String), path : String) : Bool
+          return true if a_year?(parts) && CacheableApi.hashed_file.matches?(path)
           parts.includes?("immutable") && !CacheControl.directive?(parts, "private") &&
             (parts.includes?("public") || CacheableApi.data_file.matches?(path))
+        end
+
+        # The other way to say `immutable`: a year for every cache, of a file with a hash for a name
+        # (`horizon.specrules-5654ba2e.json`), and not a date, a number, the end of a UUID or a record's id in
+        # MongoDB, which has 24 digits.
+        class_getter hashed_file : Regex { /(?<!-[0-9a-f]{4}-[0-9a-f]{4})[.\-_](?=[a-f]*\d)(?=\d*[a-f])(?![0-9a-f]{24}\.)[0-9a-f]{8,64}\.(?:json|map)\z/ }
+
+        private def a_year?(parts : Array(String)) : Bool
+          CacheControl.directive?(parts, "public") && (CacheControl.int(parts, "max-age") || 0) >= 31_536_000
         end
 
         # `/api/users/john.doe` is none.

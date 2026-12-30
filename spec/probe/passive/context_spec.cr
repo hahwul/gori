@@ -115,6 +115,58 @@ describe Gori::Probe::Passive::Context do
     end
   end
 
+  describe "a binary body that no type says is one" do
+    data = Bytes.new(40_000) { |i| i % 7 == 0 ? 0_u8 : (0x80 + i % 60).to_u8 }
+    "MAPTILE\0".to_slice.copy_to(data)
+    "<?php eval($_GET[1]);".to_slice.copy_to(data[30_000, 21])
+
+    it "is read where it begins, and whole by an operator's rule" do
+      {"application/octet-stream", "application/x-protobuf", %(application/octet-stream; name="report.html")}.each do |type|
+        ctx = ctx_for(data, type, "HTTP/1.1 200 OK\r\n\r\n")
+        ctx.body_text.should eq(String.new(data[0, Passive::Context::BINARY_CAP]).scrub)
+        ctx.operator_body_text.should eq(String.new(data).scrub)
+        ctx.operator_whole_text.not_nil!.should contain("<?php eval")
+      end
+    end
+
+    it "is read whole where it is a database, or where the server gives it no type or calls it text" do
+      base = data.dup.tap { |copy| "SQLite format 3\0".to_slice.copy_to(copy) }
+      ctx_for(base, "application/octet-stream", "HTTP/1.1 200 OK\r\n\r\n").body_text.should eq(String.new(base).scrub)
+      ctx_for(data, nil, "HTTP/1.1 200 OK\r\n\r\n").body_text.should eq(String.new(data).scrub)
+      ctx_for(data, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "HTTP/1.1 200 OK\r\n\r\n").body_text.should be_nil
+      {"text/plain", "application/json", "text/css", "text/xml"}.each { |type| ctx_for(data, type, TEXT_HEAD).body_text.should eq(String.new(data).scrub) }
+      # A character that the 64 KB end in makes no text a binary one.
+      text = "a\0" + "é" * 40_000
+      ctx_for(text.to_slice, nil, "HTTP/1.1 200 OK\r\n\r\n").body_text.not_nil!.size.should be > 32_000
+    end
+
+    it "is read whole for a page, a script and a text in another charset" do
+      ctx_for(data, "text/html", HTML_HEAD).body_text.should eq(String.new(data).scrub)
+      ctx_for(data, "text/javascript", HTML_HEAD).body_text.should eq(String.new(data).scrub)
+      latin = data.map { |byte| byte == 0 ? 0x20_u8 : byte }
+      ctx_for(latin, "text/plain", TEXT_HEAD).body_text.should eq(String.new(latin).scrub)
+    end
+  end
+
+  describe "#release" do
+    it "leaves the buffer to the next scan, never to one that runs beside it" do
+      gzip = ->(text : String) { IO::Memory.new.tap { |io| Compress::Gzip::Writer.open(io, &.print(text)) }.to_slice }
+      head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n\r\n"
+      one, two = ctx_for(gzip.call("one " * 900), "text/plain", head), ctx_for(gzip.call("two " * 900), "text/plain", head)
+      one.body_start(4).should eq("one ".to_slice)
+      two.body_start(4).should eq("two ".to_slice)
+      one.body_text.should eq("one " * 900)
+      kept = two.body_text
+      one.release
+      two.release
+      three = ctx_for(gzip.call("three " * 900), "text/plain", head)
+      three.body_text.should eq("three " * 900)
+      kept.should eq("two " * 900)
+      two.release # a second one gives nothing back
+      three.body_start(6).should eq("three ".to_slice)
+    end
+  end
+
   # Both views come from ONE lex per fragment (JsScan.strip_both), filled by whichever getter is
   # asked first. A rule order that happens to ask for the comments-only view first must see the
   # same thing as one that asks for the stripped view first.
