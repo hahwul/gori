@@ -216,21 +216,22 @@ module Gori
 
         def info : RuleInfo
           RuleInfo.new("sqli_error_based", "Error-based SQL and XPath injection",
-            "Appends a quote-breaking payload to each query, form or JSON parameter; flags a parameter where a " \
+            "Appends a quote-breaking payload to each query, form or JSON parameter and each id in the path; flags one where a " \
             "database or XPath error signature appears in the probe response but not in the clean baseline.",
             Category::ACTIVE)
         end
 
-        # The captured request and up to MAX_PROBE_PARAMS probes; on a signature the captured request
-        # once more and the probe that showed it, on a crash without one the PARITY. Static annotation
-        # for the Rules sub-tab + the manual-run estimate (the analyzer sends the exact count for the flow at hand; AGGRESSIVE can
-        # send more).
+        # The captured request and a probe for each value; on a signature the captured request
+        # once more and the probe that showed it, for one in the path an unknown id too, on a crash without
+        # one the PARITY. Static annotation for the Rules sub-tab + the manual-run estimate (the analyzer
+        # sends the exact count for the flow at hand; AGGRESSIVE can send more).
         def requests_per_flow : Range(Int32, Int32)
-          2..(2 + (2 + PARITY.size) * MAX_PROBE_PARAMS)
+          segments = InsertionPoints::MAX_SEGMENTS
+          2..(2 + (2 + PARITY.size) * (MAX_PROBE_PARAMS + segments) + segments)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
+          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE, path: true) || return nil
           InsertionPoints.dedup_key("sqli_error_based", detail, s.method, s.path, slots)
         end
 
@@ -239,17 +240,33 @@ module Gori
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
-          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
+          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE, path: true) || return nil
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
           # One probe per param: that param's value = original + PAYLOAD, all others verbatim.
           first = ErrorBasedSqli.quotes(detail, slots)
           again = slots.map { |slot| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: PAYLOAD_AGAIN)}]) }
-          params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
+          params = slots.map { |slot| Param.new(slot.place, slot.name, slot.raw_value) }
           key = InsertionPoints.dedup_key("sqli_error_based", detail, s.method, s.path, slots)
           parity = slots.flat_map do |slot|
             PARITY.map { |(quotes, _)| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: quotes)}]) }
           end
-          Plan.new(baseline, params, key, first + [baseline] + again + parity, shared: 1 + first.size)
+          unknown = slots.select { |slot| slot.segment && s.method == "GET" }.map do |slot|
+            InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(replace: ErrorBasedSqli.unknown(slot.raw_value))}])
+          end
+          Plan.new(baseline, params, key, first + [baseline] + again + parity + unknown, shared: 1 + first.size)
+        end
+
+        # An id of the same kind as `id` that no record is likely to have. Its page is what the path gets
+        # whatever is wrong with it, and on a site about databases that may quote an error message. Of a GET
+        # alone, since a record may have it all the same.
+        def self.unknown(id : String) : String
+          case
+          when id.each_char.all?(&.ascii_number?)
+            id.size < 10 ? "1987654321" : id[0...-3] + id[-3..].tr("0123456789", "9876543210")
+          when Sitemap.template_class(id) == "{date}" then "1903-02-01"
+          when Route.fold(id) != id                   then id[0...-4] + id[-4..].tr("0123456789abcdefABCDEF", "fedcba9876543210543210")
+          else                                             Miner::Canary.fresh
+          end
         end
 
         # The first probe of each parameter, which other rules ask as well to see whether its value is
@@ -258,8 +275,9 @@ module Gori
           slots.map { |slot| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: PAYLOAD)}]) }
         end
 
-        # results = [baseline, probe per param, baseline, second probe per param, PARITY per param]. What
-        # follows the first probes is for a parameter that leaked something or crashed the handler.
+        # results = [baseline, probe per param, baseline, second probe per param, PARITY per param, an unknown
+        # id per segment of the path]. What follows the first probes is for a parameter that leaked something
+        # or crashed the handler.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           params = plan.params.size
           case results.size
@@ -276,7 +294,27 @@ module Gori
           return (0...params).none? { |i| signature?(results, 1 + i) } if at == 0
           return leak(plan, results, at).nil? if at <= params
           param, asked = (at - 1 - params).divmod(PARITY.size)
+          return !leaks?(plan, results, segments(plan)[at - 1 - params - params * PARITY.size]) if param >= params
           !silent?(plan, results, param) || signature?(results, 1 + param) || !(0...asked).all? { |k| parity?(plan, results, param, k) }
+        end
+
+        # Whether both probes of a parameter leaked an error of one kind.
+        private def leaks?(plan : Plan, results : Array(Repeater::Result), param : Int32) : Bool
+          first = leak(plan, results, 1 + param)
+          !first.nil? && leak(plan, results, 2 + plan.params.size + param).try(&.xpath) == first.xpath
+        end
+
+        # Whether an unknown id in place of this one leaks the same. Another error is the application's about a
+        # record that is not there (`ORA-01403: no data found`).
+        private def anyway?(plan : Plan, results : Array(Repeater::Result), param : Int32) : Bool
+          at = segments(plan).index(param) || return false
+          other = leak(plan, results, 2 + (2 + PARITY.size) * plan.params.size + at) || return false
+          other.signature == leak(plan, results, 1 + param).try(&.signature)
+        end
+
+        # The parameters that are segments of the path.
+        private def segments(plan : Plan) : Array(Int32)
+          plan.params.each_index.select { |i| plan.params[i].location == InsertionPoints::PATH }.to_a
         end
 
         # Whether a parameter's first probe failed the handler, which did not fail on the captured request,
@@ -299,7 +337,7 @@ module Gori
           answer = results[leg]?
           return false unless answer && Evidence.complete?(answer)
           status, failed = probe_status(answer), probe_status(results[1 + param])
-          return status == probe_status(results[0]) if !PARITY[k][1] && BooleanBlindSqli.login?(plan.params.map(&.name))
+          return status == probe_status(results[0]) if !PARITY[k][1] && BooleanBlindSqli.login?(fields(plan))
           PARITY[k][1] ? status == failed : status != failed && status < 500 && !status.in?(408, 429)
         end
 
@@ -308,11 +346,8 @@ module Gori
         # leaked.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           params = plan.params.size
-          found = (0...params).compact_map do |i|
-            first = leak(plan, results, 1 + i) || next
-            again = leak(plan, results, 2 + params + i) || next
-            {i, first} if first.xpath == again.xpath
-          end
+          found = (0...params).select { |i| leaks?(plan, results, i) && !anyway?(plan, results, i) }
+            .compact_map { |i| leak(plan, results, 1 + i).try { |leak| {i, leak} } }
           sql, xpath = found.partition { |(_, leak)| !leak.xpath }
           silent = (0...params).select do |i|
             silent?(plan, results, i) && PARITY.each_index.all? { |k| parity?(plan, results, i, k) }
@@ -328,7 +363,7 @@ module Gori
 
         private def quote_finding(params : Array(Int32), plan : Plan, detail : Store::FlowDetail) : Detection?
           first = params.first? || return nil
-          names = params.join(", ") { |i| "param `#{plan.params[i].name}`" }
+          names = params.join(", ") { |i| named(plan.params[i]) }
           Detection.new("sqli_error_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "SQL injection (one or three single quotes break the query, two do not)", Store::Severity::High,
             "#{names}: 1, 3 and 5 single quotes fail, 2, 4 and a double one do not"[0, 120], detail.row.id,
@@ -338,7 +373,7 @@ module Gori
         private def finding(found : Array({Int32, Leak}), plan : Plan, detail : Store::FlowDetail,
                             code : String, title : String) : Detection?
           return nil if found.empty?
-          evidence = found.join(", ") { |(i, leak)| "param `#{plan.params[i].name}`: #{leak.signature.inspect}" }
+          evidence = found.join(", ") { |(i, leak)| "#{named(plan.params[i])}: #{leak.signature.inspect}" }
           Detection.new(code, Category::ACTIVE, detail.row.host, detail.row.url, title,
             Store::Severity::High, evidence[0, 120], detail.row.id, leg: 1 + found.first[0])
         end

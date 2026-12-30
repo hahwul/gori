@@ -249,7 +249,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
     with_store do |store|
       plan = rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2")).not_nil!
       plan.followups.size.should eq(21)
-      rule.requests_per_flow.should eq(2..62)
+      rule.requests_per_flow.should eq(2..84)
     end
   end
 

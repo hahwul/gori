@@ -3,6 +3,8 @@ require "json"
 require "mime/multipart"
 require "./types"
 require "./recent"
+require "./route"
+require "../../static_asset"
 require "../../miner/types"
 require "../../miner/inject"
 require "../../json_spans"
@@ -54,6 +56,8 @@ module Gori
         #   nested    — a JSON value below the root object.
         #   carrier   — the query or form parameter a JSON value was read out of
         #               (`filter={"q":"lamp"}`), nil for one of a JSON body. Such a value is `nested`.
+        #   segment   — the value is a segment of the path, `index` its place among them. Only
+        #               `path_slots` makes these, for a rule that asks for them; `loc` says nothing then.
         record Slot,
           loc : Miner::Location,
           index : Int32,
@@ -63,7 +67,16 @@ module Gori
           raw_value : String,
           key : String = name,
           nested : Bool = false,
-          carrier : Carrier? = nil
+          carrier : Carrier? = nil,
+          segment : Bool = false do
+          # Where the value stands, as a finding names it.
+          def place : String
+            segment ? PATH : loc.label
+          end
+        end
+
+        # `Slot#place` of a path segment.
+        PATH = "path"
 
         # A class, since a slot cannot hold another one by value.
         class Carrier
@@ -244,6 +257,32 @@ module Gori
           text
         end
 
+        # How many ids of one path are asked about.
+        MAX_SEGMENTS = 2
+
+        # The ids in the path of an answer that was served, the last ones: a REST route has its record
+        # there (`/users/17/orders/42`) where others have it in a parameter. With `names`, which an AGGRESSIVE
+        # scan asks for, the last segment as well when it is a name behind another (`/tags/lamps`). None in
+        # the path of a file.
+        def self.path_slots(detail : Store::FlowDetail, path : String, names : Bool) : Array(Slot)
+          none = [] of Slot
+          return none unless (200..299).includes?(detail.row.status || 0) && path.valid_encoding?
+          segments = path.split('/')
+          last = segments.rindex { |text| !text.empty? } || return none
+          return none if StaticAsset.extension(segments[last]).try { |ext| StaticAsset::MEDIA_EXT.includes?(ext) || TEXT_FILES.includes?(ext) }
+          picked = segments.each_index.select { |i| id?(segments[i]) }.to_a.last(MAX_SEGMENTS)
+          picked << last if names && !picked.includes?(last) && segments.first(last).any? { |text| !text.empty? }
+          picked.map do |i|
+            Slot.new(Miner::Location::Query, i, decode(segments[i]), segments[i], decode(segments[i]), segments[i], segment: true)
+          end
+        end
+
+        private TEXT_FILES = {"js", "mjs", "css", "svg", "map"}
+
+        private def self.id?(segment : String) : Bool
+          !segment.empty? && Route.fold(segment) != segment
+        end
+
         private def self.json_text?(bytes : Bytes) : Bool
           first = bytes.find { |b| !b.unsafe_chr.ascii_whitespace? }
           first == '{'.ord || first == '['.ord
@@ -273,14 +312,18 @@ module Gori
         # `name@location` tokens. Length-prefixing stops a name containing '@'/','/':' from
         # colliding with a different set; sorting makes a reordered query dedup to one probe. This
         # is exactly reflected_param's historic format, now shared so every rule keys the same way.
-        # A list is one surface whatever its length (`ids=["a","b"]`), and a route whatever its record.
+        # A list is one surface whatever its length (`ids=["a","b"]`), and a route whatever its record. Where
+        # segments of the path are all there is to ask about, that takes no look at the page: every article of
+        # a site has another one, and none has a parameter that would tell them apart.
         def self.dedup_key(rule_id : String, detail : Store::FlowDetail, method_upcase : String,
                            path : String, slots : Array(Slot)) : String
           sig = slots.map do |s|
+            next "#{s.index}@#{PATH}" if s.segment
             name = s.name.includes?('[') ? s.name.scrub.gsub(LIST_INDEX, "[]") : s.name
             "#{name.bytesize}:#{name}@#{s.loc.label}"
           end.uniq!.sort!.join(",")
-          "#{rule_id}|#{detail.row.host}:#{detail.row.port}|#{method_upcase}|#{Route.key(detail, path)}|#{sig}"
+          route = slots.all?(&.segment) ? "#{Route.titles(detail, path)}~#{Route.sample(path)}" : Route.key(detail, path)
+          "#{rule_id}|#{detail.row.host}:#{detail.row.port}|#{method_upcase}|#{route}|#{sig}"
         end
 
         private LIST_INDEX = /\[\d+\]/
@@ -295,6 +338,8 @@ module Gori
           path, query = split_target(Active.origin_form(target))
           body = detail.request_body
           new_body = body
+          in_path, changes = changes.partition { |(s, _)| s.segment }
+          path = with_segments(path, in_path) unless in_path.empty?
           changes = with_carriers(changes)
 
           # Query: rebuild from the FULL split list so bare flags / empty / no-'=' segments pass
@@ -346,6 +391,14 @@ module Gori
           io << eol << eol
           io.write(b) unless b.empty?
           Fuzz::ContentLength.sync(io.to_slice, false)
+        end
+
+        private def self.with_segments(path : String, changes : Array({Slot, Change})) : String
+          segments = path.split('/')
+          changes.each do |(s, c)|
+            segments[s.index] = c.replace.try { |r| URI.encode_path_segment(r) } || "#{c.prefix}#{s.raw_value}#{c.suffix}"
+          end
+          segments.join('/')
         end
 
         # `changes` with those to values inside a parameter's JSON document made one change of that
