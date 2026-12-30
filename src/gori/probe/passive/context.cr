@@ -445,7 +445,7 @@ module Gori
           # A cap can split the last character of a mislabelled text body, so that tail is not
           # held against it.
           return @body_text = nil if binary_media? && !Unicode.valid?(Context.whole_chars(slice))
-          if slice.size > BINARY_CAP && !html? && !js? && slice[0, 1024].includes?(0_u8) && !Utf8.valid?(slice)
+          if slice.size > BINARY_CAP && !ct_low.try(&.matches?(Context.text_type)) && slice[0, 1024].includes?(0_u8) && !Utf8.valid?(Context.whole_chars(slice))
             slice = slice[0, BINARY_CAP]
             @body_text_cut = true
           end
@@ -456,6 +456,9 @@ module Gori
         # or a heap dump says what it is where it begins, and 64 KB of one took longer to repair than a
         # page takes to scan.
         BINARY_CAP = 16 * 1024
+
+        # A dump that a server calls text is read like one.
+        class_getter text_type : Regex { /text|json|xml|script|html/ }
 
         # `body_text` of a response whose type says nothing about its content: nil when the bytes are
         # not text, judged on them before anything is copied.
@@ -599,10 +602,11 @@ module Gori
         # `client_source_index`, with `e.data` in it only for a script that listens for messages, and with
         # the variables that a script keeps a source in.
         def client_taint_index : Array(JsScan::SourceIndex)
+          budget = JsScan::Budget.new
           @client_taint_index ||= client_source_index.map_with_index do |index, i|
             next index if index.empty?
             index = index.reject { |(_, label)| label == JsScan::MESSAGE_DATA } unless Cspt.messages?(index, self, i)
-            JsScan.with_names(client_code[i], client_scripts_nocomment[i], index)
+            JsScan.with_names(client_code[i], client_scripts_nocomment[i], index, budget)
           end
         end
 

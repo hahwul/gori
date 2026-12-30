@@ -129,6 +129,13 @@ describe Gori::Probe::Passive::Context do
       end
     end
 
+    it "is read whole where the server calls it text" do
+      {"text/plain", "application/json", "text/css", "text/xml"}.each { |type| ctx_for(data, type, TEXT_HEAD).body_text.should eq(String.new(data).scrub) }
+      # A character that the 64 KB end in makes no text a binary one.
+      text = "a\0" + "é" * 40_000
+      ctx_for(text.to_slice, nil, "HTTP/1.1 200 OK\r\n\r\n").body_text.not_nil!.size.should be > 32_000
+    end
+
     it "is read whole for a page, a script and a text in another charset" do
       ctx_for(data, "text/html", HTML_HEAD).body_text.should eq(String.new(data).scrub)
       ctx_for(data, "text/javascript", HTML_HEAD).body_text.should eq(String.new(data).scrub)

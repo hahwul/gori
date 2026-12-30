@@ -80,6 +80,24 @@ module Gori
           def initialize(@pairs : Array({String, String}), @host : String, @path : String)
           end
 
+          @public_file : Bool?
+
+          # Is what the flow of this query brought a picture or a recording that the server lets every cache keep?
+          # Whatever its `token` is, the file is not for one visitor only. A document may be, and `public, max-age=0` is
+          # what Express says of any file.
+          def public_file?(ctx : Context) : Bool
+            known = @public_file
+            return known unless known.nil?
+            @public_file = !!ctx.row.status.try { |status| 200 <= status < 300 } && kept_by_all?(ctx.cache_control) &&
+                           SecretInUrl.media_file.matches?(@path) && !SecretInUrl.document.matches?(@path)
+          end
+
+          private def kept_by_all?(parts : Array(String)) : Bool
+            return false unless CacheControl.directive?(parts, "public")
+            return false if {"private", "no-store", "no-cache"}.any? { |name| CacheControl.directive?(parts, name) }
+            (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age") || 0) > 0
+          end
+
           def named?(*names : String) : Bool
             names.all? { |name| values.has_key?(name) }
           end
@@ -149,6 +167,7 @@ module Gori
         # A link that Akamai (`token=exp=1735533300~acl=…~hmac=…`) or Bunny (`token=…&expires=1735533300`) signs
         # for a recording or a picture. A mailed link has an `expires` too, and no such name.
         class_getter media_file : Regex { /\.(?:m3u8|mpd|ts|m4s|mp[34]|m4a|webm|aac|vtt|jpe?g|png|webp|avif|gif|pdf|zip)\z/i }
+        class_getter document : Regex { /\.(?:pdf|zip)\z/i }
         class_getter epoch : Regex { /\A1\d{9}\z/ }
 
         private def media_link?(query : Query, value : String) : Bool
@@ -336,29 +355,13 @@ module Gori
         # script, which stands in the page itself. An app that sends its own users' keys to its own host
         # (Jellyfin, Redash) does so in a session.
         # The key of a tracking pixel (`/WTS/event.jpeg?accesskey=…`) stands in the page like a script's.
-        private def sent_by_page(ctx : Context, name : String, value : String, severity : Store::Severity) : Store::Severity
+        private def sent_by_page(ctx : Context, query : Query, name : String, value : String, severity : Store::Severity) : Store::Severity
           return session_sent_by(ctx, value, severity) if name.in?("sid", "session", "sessionid")
           return severity unless severity.high?
-          return other_sites_script?(ctx) || public_file?(ctx) ? Store::Severity::Low : severity if name.in?("token", "authorization")
+          return other_sites_script?(ctx) || query.public_file?(ctx) ? Store::Severity::Low : severity if name.in?("token", "authorization")
           return severity unless name.in?("apikey", "xapikey", "accesskey")
           return severity if ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && CacheableApi.session_sent?(ctx)
           for_destination(ctx, name, severity)
-        end
-
-        # A picture or a recording that the server lets every cache keep: whatever its `token` is, the file is
-        # not for one visitor only. A document may be, and `public, max-age=0` is what Express says of any file.
-        private def public_file?(ctx : Context) : Bool
-          return false unless ctx.row.status.try { |status| 200 <= status < 300 } && kept_by_all?(ctx.cache_control)
-          path = Utf8.subject(ctx.req.target.partition('?')[0])
-          SecretInUrl.media_file.matches?(path) && !SecretInUrl.document.matches?(path)
-        end
-
-        class_getter document : Regex { /\.(?:pdf|zip)\z/i }
-
-        private def kept_by_all?(parts : Array(String)) : Bool
-          return false unless CacheControl.directive?(parts, "public")
-          return false if {"private", "no-store", "no-cache"}.any? { |name| CacheControl.directive?(parts, name) }
-          (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age") || 0) > 0
         end
 
         # The severity of a key by what the page asked the browser for with it.
@@ -533,7 +536,7 @@ module Gori
         private def severity_sent(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
           name = query.norms[idx]
           return if adobe_target?(ctx, query, name) || bot_check?(ctx, name)
-          severity(query, idx, tier).try { |sev| sent_by_page(ctx, name, query.pairs[idx][1], sev) }
+          severity(query, idx, tier).try { |sev| sent_by_page(ctx, query, name, query.pairs[idx][1], sev) }
         end
 
         # A field that names what a page DOES about a password holds no password.

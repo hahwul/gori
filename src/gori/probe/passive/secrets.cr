@@ -215,7 +215,7 @@ module Gori
             {/AzFu(?<=(?<![\w\-])[\w\-]{44}AzFu)[\w\-]{5}[AQgw]==/, "Azure Functions key"},
             {/\+ASt(?<=(?<![A-Za-z0-9+\/])[A-Za-z0-9+\/]{76}\+ASt)[A-Za-z0-9+\/]{5}[AQgw]==/, "Azure Storage account key"},
             {/Q~(?<=(?<![\w~.\-])[\w~.]{3}\dQ~)[\w~.\-]{31,34}(?![\w~.\-])/, "Microsoft Entra client secret"},
-            {/\bABSK[A-Za-z0-9+\/]{109,269}={0,2}(?![A-Za-z0-9+\/=])/, "Amazon Bedrock API key"},
+            {/ABSK(?<=(?<![A-Za-z0-9+\/])ABSK)[A-Za-z0-9+\/]{109,269}+={0,2}+(?![A-Za-z0-9+\/=])/, "Amazon Bedrock API key"},
             {/\bv1\.0-[0-9a-f]{24}-[0-9a-f]{146}\b/, "Cloudflare origin CA key"},
             {/\b(?:cfut_|cfat_|cfk_)[A-Za-z0-9]{40,64}\b/, "Cloudflare API token"},
             {/\btskey-(?:auth|api|client|scim|webhook)-[A-Za-z0-9]{10,24}(?:CNTRL)?-[A-Za-z0-9]{20,40}\b/, "Tailscale key"},

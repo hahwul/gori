@@ -86,9 +86,11 @@ describe Gori::Probe::Passive::DomXss do
 
     it "correlates a source that appears BEFORE the sink in the same statement" do
       with_store do |store|
-        dets = dom(store, body: html_script("document.getElementById(location.hash).innerHTML = out"))
+        dets = dom(store, body: html_script("$(location.hash).html(out)"))
         dets.size.should eq(1)
-        dets.first.evidence.should eq("location.hash → innerHTML")
+        dets.first.evidence.should eq("location.hash → jQuery.html()")
+        # Which element it is says nothing about what goes into it.
+        dom(store, body: html_script("document.getElementById(location.hash).innerHTML = out")).should be_empty
       end
     end
 

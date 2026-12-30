@@ -833,7 +833,7 @@ module Gori
         private def self.source_taken(code : String, twin : Twin?, live : LiveSources, from : Int32, to : Int32,
                                       sink : String, m : Regex::MatchData) : String?
           return unless takes_effect?(code, twin, sink, m)
-          live.find { |index| source_reaching(code, twin, index, from, to, sink) }.try(&.sub(TAKEN, ""))
+          live.find { |index| source_reaching(code, twin, index, from, to, sink) }.try { |label| source_name(label) }
         end
 
         # Is the `location` at `from` the browser's? A variable of that name is not, nor is a
@@ -971,7 +971,7 @@ module Gori
               next if other_load?(sink_label, code.to_slice, m.byte_begin(0))
               # Router sources are scanned on the first sink hit, so a script with no request
               # sink pays nothing for them, and one with no source at all returns here.
-              all ||= LiveSources.new(code, sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
+              all ||= LiveSources.new(code, sources.reject { |(_, label)| no_path?(label) || (!messages && label == MESSAGE_DATA) } +
                                             router_spans(code, sieve), trusted)
               return pairs if all.index.empty?
               lo, hi = argument_span(code, m.byte_end(0), arg)
@@ -979,7 +979,7 @@ module Gori
               past = hi if lo < hi
               parts = path_parts(code, twin, lo, hi)
               next unless label = all.find { |index| first_of(parts) { |part| url_source(code, index, lo, part) } }
-              pair = {label.rchop(TAKEN), sink_label}
+              pair = {source_name(label), sink_label}
               next if pairs.includes?(pair)
               pairs << pair
               break if (found += 1) == all.index.size # every label already paired with this sink
@@ -991,6 +991,11 @@ module Gori
         JQUERY_AJAX = "jQuery.ajax"
         JQUERY_LOAD = "jQuery.load"
         JQUERY      = "jQuery".to_slice
+
+        # Is what a place with this label reads nothing that a link sets, or a text that is no path?
+        private def self.no_path?(label : String) : Bool
+          NOT_URL.includes?(label) || label.ends_with?(MIXED)
+        end
 
         # The second argument is that of `.open(`, which is a request only next to XMLHttpRequest.
         private def self.no_sink?(code : String, sink : Regex, arg : Int32, sieve : TextSieve::Sieve?) : Bool
@@ -1171,12 +1176,24 @@ module Gori
 
           def kept_at(off : Int32) : Int32
             return off if @code.size == @kept.size # no multi-byte literal char: same offsets
-            @c = @k = 0 if off < @c
+            @c = @k = 0 if off < @c // 2
+            while @c > off
+              @c = char_before(@code, @c)
+              @k = char_before(@kept, @k)
+            end
             while @c < off && @k < @kept.size
               @c += char_len(@code[@c])
               @k += char_len(@kept[@k])
             end
             @k
+          end
+
+          private def char_before(bytes : Bytes, i : Int32) : Int32
+            i -= 1
+            while i > 0 && bytes[i] & 0xC0 == 0x80
+              i -= 1
+            end
+            i
           end
 
           # Byte length of the UTF-8 sequence led by `b` (both sides are valid UTF-8).

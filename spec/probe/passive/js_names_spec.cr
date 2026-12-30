@@ -37,9 +37,13 @@ describe "Gori::Probe::Passive::JsScan.with_names" do
         %(const p=new URLSearchParams(location.search);\nconst u=p.has("next")?p.get("next"):"/";\nlocation.href=u;),
         %(const q=new URLSearchParams(location.search).get("q");\nconst html="<b>"+q+"</b>";\nel.innerHTML=html;),
         %(const q=new URLSearchParams(location.search).get("q");\nconst html=`<b>${q}</b>`;\nel.innerHTML=html;),
+        %(const q=new URLSearchParams(location.search).get("q");\nconst html=`<b class=${c}>${q}</b><i>${n}</i>`;\nel.innerHTML=html;),
         %(const next=new URL(location.href).searchParams.get("next");\nbtn.addEventListener("click",()=>{location.href=next});),
         "let n;\nn=location.hash.substring(1);\nsetTimeout(function(){eval(n)},1);",
         "const n=location.hash.slice(1);\nconsole.log(n);\ninput.value=n;\n$(\"#o\").html(n);",
+        %(if(n=new URLSearchParams(location.search),r=Number(n.get("a")),o=String(n.get("b")),r)el.innerHTML='<img src="//x/?b='+o+'">';),
+        %(const n=new URLSearchParams(location.search).get("next");\nconst u=n+"?ok=1";\nlocation.href=u;),
+        %(const h=new URLSearchParams(location.search).get("host");\nconst u=`https://${h}/login`;\nlocation.href=u;),
         %(const t=window.location.search.match(/\\?from=(.*?)(?=&|$)/);t?window.location=t[1]:refresh()),
         %(const u=new URLSearchParams(location.search).get("page");\n$.get(u,t=>el.innerHTML=t);),
       }.each { |code| {code, found(store, DOM, code).size}.should eq({code, 1}) }
@@ -54,11 +58,26 @@ describe "Gori::Probe::Passive::JsScan.with_names" do
         "return!n||!H(n)?(location.replace(`/`),!1):(location.replace(n),!1)",
         "const u=new URL(n,location.origin);\nif(u.origin===location.origin)location.href=n;", %(if(["a","b"].includes(n)){el.innerHTML=n}),
         "el.innerHTML=TABS[n];", "if(/^\\w+$/.test(n))el.innerHTML=n;", %(if(n==="home")location.href=n;), "if(n in PAGES)location.href=n;",
-        "if(allowed.indexOf(n)<0)return;\nlocation.href=n;",
+        "if(allowed.indexOf(n)<0)return;\nlocation.href=n;", "isLocal(n)&&(location.href=n);", "if(isLocal(n)&&ready){location.href=n}",
+        "if(!n||!isLocal(n)||n.length>200)return;\nlocation.href=n;", "/^\\/\\w/.test(n)&&(location.href=n);", "let u;\nu=new URL(n);\nif(u.host===location.host)location.href=n;",
+        %(if((n||"").startsWith("/"))location.href=n;), %(const d=n&&n[0]==="/"?n:"/";\nlocation.href=d;),
+        # The answer is kept, and asked about later.
+        "const ok=/^[a-z]+$/.test(n);\nif(!ok)return;\nel.innerHTML=n;", "const i=TABS.indexOf(n);\nif(i<0)return;\nel.innerHTML=n;",
+        "r=(0,o.isSafeUrl)(n);r&&(location.href=n)", "a.href=n;\nif(a.host!==location.host)return;\nlocation.href=n;",
+        %(const host=n.split("/")[2];\nif(host!==location.host)return;\nlocation.href=n;),
         # Made harmless on the way.
         "el.innerHTML=parseInt(n)+1;", "el.innerHTML=escapeHtml(n);", "const t=escapeHtml(n);\nel.innerHTML=t;",
         "const t=n.replace(/</g,'&lt;');\nel.innerHTML=t;", "const t=parseInt(n);\nel.innerHTML=t;", "const t=+n;\nel.innerHTML=t;", %(el.innerHTML=n=="a"?"x":"y";),
         # Behind a path of the script's own, or for what a server answers.
+        %(location.href=to+"&state="+n;), %(location.href=to+(to.indexOf("?")>0?"&":"?")+n;), %(location.href="app://open?code="+n;),
+        %(location.href=update(location.href,"page",n);), "location.href=getSafeRedirect(n);", "location.href=location.origin+this.root+\"#\"+n;",
+        %(fetch("/find?q="+n).then(r=>r.text()).then(t=>el.innerHTML=t);), %(el.innerHTML=await(await fetch("/find?q="+n)).text();),
+        "api.find(n).then(r=>el.innerHTML=r.html);", "el.innerHTML=await api.find(n);", %($.get("/find?q="+n).done(d=>$("#r").html(d));),
+        # Picks an element, or counts.
+        %($("#"+n).html(data);), %($("#a").attr("href","/join?ref="+n).html("Join");), "r=document.getElementById(n),i=o(e),r.innerHTML=i;",
+        %(el.innerHTML=document.getElementById(n+"-tpl").innerHTML;), %(el.innerHTML="Page "+(n-1);), "el.innerHTML=Math.ceil(n/10);", "const p=n|0;\nel.innerHTML=p;",
+        "el.innerHTML=new Date(n).toLocaleDateString();", %(el.innerHTML=t("title",n);), "el.innerHTML=stripTags(n);",
+        %(const d=n||p?"a":"b";\nel.innerHTML=d;), %(const d=n+""==="x";\nel.innerHTML=d;),
         %(location.href="/item?id="+n;), %($.get("/find?q="+n,t=>el.innerHTML=t);),
         %(fetch("/find?q="+encodeURIComponent(n)).then(r=>r.text()).then(t=>{el.innerHTML=t});),
       }.each { |code| {code, found(store, DOM, n + code)}.should eq({code, [] of String?}) }
@@ -70,10 +89,15 @@ describe "Gori::Probe::Passive::JsScan.with_names" do
       t = "var t=location.hash.slice(1);\n"
       {
         "function f(t){el.innerHTML=t}", "items.map(t=>{el.innerHTML=t});", "items.map(t=>el.innerHTML=t);", "items.map((t,i)=>el.innerHTML=t);",
+        "items.map(({html:t})=>{el.innerHTML=t});", "Object.entries(o).map(([k,t])=>{el.innerHTML=t});", "function f(t='a'){el.innerHTML=t}", "f=(...t)=>{el.innerHTML=t};",
+        "function f(e){const{html:t}=e;el.innerHTML=t}", "let i=x(),[t,n]=(0,r.useState)(1);el.innerHTML=t;", "for(const {html:t} of o)el.innerHTML+=t;", "for(t of o)el.innerHTML+=t;",
+        "try{x()}catch({message:t}){el.innerHTML=t}", "function a(){function t(e){return e}el.innerHTML=t(5)}",
         "t='a';\nel.innerHTML=t;", "el.innerHTML=o.t;", "el.innerHTML=tpl({t:1});",
       }.each { |code| {code, found(store, DOM, t + code)}.should eq({code, [] of String?}) }
       found(store, DOM, "function a(){var t=location.hash.slice(1);go(t)}\nfunction b(){var t=x();el.innerHTML=t}").should be_empty
-      found(store, DOM, "#{t}items.map(function(e){el.innerHTML=t});").should eq(["location.hash → innerHTML"])
+      {"items.map(function(e){el.innerHTML=t});", "items.map(({a,b})=>{el.innerHTML=t});", "log([t]);\nel.innerHTML=t;", "items.map(t=>{a(t)});\nel.innerHTML=t;"}.each do |code|
+        found(store, DOM, t + code).should eq(["location.hash → innerHTML"]), code
+      end
     end
   end
 
@@ -82,6 +106,9 @@ describe "Gori::Probe::Passive::JsScan.with_names" do
       {
         %(const p=new URLSearchParams(location.search);\np.set("page",2);\nlocation.href="/list?"+p.toString();), %(const q=location.search;\nlocation.href="/login"+q;),
         %(const u=new URL(location.href);\nu.searchParams.set("a","b");\nlocation.href=u.toString();), %(const u=new URL(location.href);\nlocation.href=u.href;),
+        %(const u=new URL(location.href);\nu.searchParams.delete("t");\nlocation.replace(u.pathname+u.search);), "const u=new URL(location.href);\nwindow.open(`${base}${u.pathname}${u.search}${u.hash}`);",
+        %(var u=location.href.split("//")[1];\nlocation.href="https://"+u;), %(var h=location.href.split("/")[2];\nlocation.href="https://"+h+"/login";),
+        %(const q=location.search;\nlocation.href=(0,i.go)("/"+lang+q);), "let a=`${location.pathname}${location.search}${location.hash}`,c=b?a:'/home';location.assign(e(c,u));", %(var l=document.location;\ndocument.write("<img src='"+l.protocol+"//t.test/p.gif?"+l.host+"'>");),
         %(var u=location.href;\nif(u.indexOf("http:")==0)location.href=u.replace("http:","https:");), "const u=location.href;\n$.get(u,h=>el.innerHTML=h);",
       }.each { |code| {code, found(store, DOM, code)}.should eq({code, [] of String?}) }
     end
@@ -99,18 +126,56 @@ describe "Gori::Probe::Passive::JsScan.with_names" do
     end
   end
 
+  it "knows a parameter that is asked for again after a look at it" do
+    with_store do |store|
+      p = "const p=new URLSearchParams(location.search);\n"
+      {
+        %(if(isLocal(p.get("next")))location.href=p.get("next");), %(const t=["a","b"].includes(p.get("t"))?p.get("t"):"a";\nel.innerHTML=t;),
+        %(if(p.get("t")==="a"||p.get("t")==="b"){el.innerHTML=p.get("t")}),
+      }.each { |code| {code, found(store, DOM, p + code)}.should eq({code, [] of String?}) }
+      ["if(isLocal(p.get('next')))el.innerHTML=p.get('html');", "if(p.get('next'))location.href=p.get('next');"].each do |code|
+        found(store, DOM, p + code).size.should eq(1), code
+      end
+      reader = "function getParam(k){return new URLSearchParams(location.search).get(k)}\n"
+      found(store, DOM, %(#{reader}if(isLocal(getParam("next")))location.href=getParam("next");)).should be_empty
+      # Asked about another URL, and with a value to fall back to.
+      found(store, DOM, %(#{READERS["getParam"]}\nel.innerHTML=getParam("v",link.href);)).should be_empty
+      found(store, DOM, %(#{READERS["getParam"]}\nel.innerHTML=getParam("v","none");)).size.should eq(1)
+    end
+  end
+
+  it "reads what a pattern takes out, unless that is a number or a word" do
+    with_store do |store|
+      {
+        "var m=/[?&]q=([^&]*)/.exec(location.search);\nif(m)el.innerHTML=decodeURIComponent(m[1]);", "const m=location.hash.match(/^#q=(.+)$/);\nif(m)el.innerHTML=m[1];",
+        %(function getQS(k){var m=new RegExp("[?&]"+k+"=([^&]*)").exec(location.search);return m&&decodeURIComponent(m[1])}\nel.innerHTML=getQS("q");),
+      }.each { |code| {code, found(store, DOM, code).size}.should eq({code, 1}) }
+      {
+        "var m=location.search.match(/[?&]page=(\\d+)/);\nif(m)el.innerHTML=m[1];", "var m=/lang=([a-z\\-]+)/.exec(location.search);\nif(m)el.innerHTML=m[1];",
+        "var m=location.hash.match(/^#([0-9a-f-]{36})$/);\nif(m)el.innerHTML=m[1];",
+        # The `=` in the pattern names no variable.
+        "var m=/[?&]q=([^&]*)/.exec(location.search);\nel.innerHTML=q;",
+      }.each { |code| {code, found(store, DOM, code)}.should eq({code, [] of String?}) }
+    end
+  end
+
   it "finds the path of a request that a variable builds" do
     with_store do |store|
       id = %(const id=new URLSearchParams(location.search).get("id");\n)
       {
         %(fetch("/api/users/"+id);), "fetch(`/api/users/${id}/posts`).then(r=>r.json());", %($.ajax({url:"/api/"+id,success:function(){}});),
+        %(const url="/api/users/"+id;\nfetch(url);), "const url=`${API}/users/${id}/posts`;\nfetch(url).then(r=>r.json());",
         %(var x=new XMLHttpRequest();\nx.open("GET","/api/"+id);), %(if(!id)return;\nfetch("/api/users/"+id);),
       }.each { |code| {code, found(store, CSPT, id + code).size}.should eq({code, 1}) }
       {
         %(fetch("/api/users/"+encodeURIComponent(id));), %(fetch("/api/users?id="+id);), "fetch(`/api/users?id=${id}`);", %(fetch("/api/users",{method:"POST",body:id});),
         %(fetch("/api/users/"+parseInt(id));), %(if(!/^\\d+$/.test(id))return;\nfetch("/api/users/"+id);), "fetch(ROUTES[id]);",
+        %(const url="/api/users?id="+id;\nfetch(url);), %(fetch(build("/users",{id:id}));), %(const load=async({id})=>{await fetch("/api/users/"+id)};),
       }.each { |code| {code, found(store, CSPT, id + code)}.should eq({code, [] of String?}) }
       found(store, CSPT, %(const q=location.search;\nfetch("/api/list"+q);)).should be_empty
+      found(store, CSPT, "const u=new URL(location.href);\nfetch(u.pathname+u.search);").should be_empty
+      found(store, CSPT, %(var q="?url="+location.href;\nfetch("/collect"+q);)).should be_empty
+      found(store, DOM, id + %(const url="/api/users/"+id;\n$.get(url,t=>el.innerHTML=t);\nlocation.href=url;)).should be_empty
     end
   end
 
@@ -119,7 +184,14 @@ describe "Gori::Probe::Passive::JsScan.with_names" do
       {
         "if(a){return location.hash;" * 9_000, "{" * 2_000 + "return location.hash;" * 12_000, "var a=location.hash.slice(1);" + "function a(a){a};" * 14_000,
         "var b00000=location.hash.slice(1);" + (0...15_000).join { |i| "b#{(i + 1).to_s.rjust(5, '0')}=b#{i.to_s.rjust(5, '0')};" },
-      }.each { |code| Time.measure { found(store, DOM, "#{code}el.innerHTML=x;") }.should be < 400.milliseconds }
+        # A name that is another one in each block, and each arrow, around it.
+        "function abc(){return location.hash}function z(abc){" + "y{" * 4_000 + "abc;" * 2_000, "x=location.hash.slice(1);function z(x){" * 16 + "y{" * 2_000 + "x;" * 4_000,
+        "function abc(){return location.hash}" + ("(" + "abc," * 47) * 80 + ")=>" * 80,
+        (0...16).join { |i| "a#{i}=location.hash;" } + "y{" * 1_000 + (0...16).join { |i| "a#{i};" } * 16,
+      }.each { |code| {code[0, 60], Time.measure { found(store, DOM, "#{code}el.innerHTML=x;") } < 400.milliseconds}.should eq({code[0, 60], true}) }
+      page = "<html><body>#{"<script>x=location.hash.slice(1);function z(x){#{"y{" * 1_000}#{"x;" * 1_000}</script>" * 40}</body></html>"
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/", content_type: "text/html", body: page)
+      Time.measure { probe_check(DOM, flow) }.should be < 600.milliseconds
     end
   end
 end

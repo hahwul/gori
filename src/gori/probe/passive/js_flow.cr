@@ -85,10 +85,50 @@ module Gori
         private def self.reach(bytes : Bytes, twin : Twin?, calls : Array(Call), use : Use, label : String,
                                lo : Int32, b : Int32, e : Int32, hi : Int32, *, carried = false) : Reach
           return Reach::No if judged?(bytes, calls, lo, b, e, hi) || lookup_key?(bytes, lo, b) || numbered?(bytes, twin, lo, b)
-          reach = cleaned(bytes, calls, use, b)
+          return Reach::No if read_from_name?(label) && goes_elsewhere?(bytes, calls, use, label, lo, b)
+          reach = cleaned(bytes, twin, calls, use, lo, b)
           return Reach::No if use.markup? && !reach.no? && no_markup?(bytes, twin, calls, label, lo, b, e, hi, carried)
           return reach unless use.navigation? && reach.yes?
-          steers?(bytes, calls, label, lo, b, e, hi) ? reach : Reach::No
+          steers?(bytes, twin, calls, label, lo, b, e, hi) ? reach : Reach::No
+        end
+
+        # Is what comes of the variable at `b` the answer of a server that was only asked about it:
+        # `fetch("/find?q="+q).then(…)`, `await api.find(q)`? One that it names is another matter, `fetch(u)`.
+        private def self.answered?(bytes : Bytes, calls : Array(Call), label : String, lo : Int32, b : Int32) : Bool
+          calls.any? do |call|
+            next false unless call.holds?(b)
+            next !label.ends_with?(TAKEN) || skip_space(bytes, call.open + 1, b) != b if call.kind.request?
+            call.kind.plain? && (word_before?(bytes, lo, call_start(bytes, skip_space_back(bytes, call.open, lo), lo), WAITS[0]) ||
+              member_name(bytes, call.close + 1).in?(ANSWERS))
+          end
+        end
+
+        private def self.goes_elsewhere?(bytes : Bytes, calls : Array(Call), use : Use, label : String, lo : Int32, b : Int32) : Bool
+          (!use.request? && answered?(bytes, calls, label, lo, b)) || (!use.navigation? && option?(bytes, calls, lo, b))
+        end
+
+        # Does a place with this label read what was taken out of its source before?
+        private def self.read_from_name?(label : String) : Bool
+          label.ends_with?(TAKEN) || label.ends_with?(BUILT) || label.ends_with?(MIXED)
+        end
+
+        # Is the variable at `b` a further argument of a function that nothing is known of: `t("title",lang)`,
+        # `renderNav(items,current)`? The first is what most give back.
+        private def self.option?(bytes : Bytes, calls : Array(Call), lo : Int32, b : Int32) : Bool
+          calls.any? do |call|
+            call.kind.plain? && call.holds?(b) && call.comma.try(&.<(b)) && !JsScan.puts_together.matches?(Utf8.text(call_name(bytes, lo, call.open)))
+          end
+        end
+
+        class_getter puts_together : Regex { Utf8.tolerant(/\A(?:concat|\w{0,10}(?:format|printf|assign|replace))\z/i) }
+
+        ANSWERS = {"then", "done", "success", "subscribe"}.map(&.to_slice)
+
+        # The `name` of the `.name` at `k`.
+        private def self.member_name(bytes : Bytes, k : Int32) : Bytes
+          k = skip_space(bytes, k, bytes.size)
+          return Bytes.empty unless bytes[k]? === '.'
+          bytes[k + 1, word_end(bytes, k + 1, bytes.size) - k - 1]
         end
 
         # Is what the calls make of the source at [b, e) no markup of the visitor's?
@@ -103,7 +143,7 @@ module Gori
         private def self.refreshes?(bytes : Bytes, twin : Twin?, calls : Array(Call), call : Call, label : String, b : Int32, e : Int32, carried : Bool) : Bool
           return false unless call.kind.request? && call.holds?(b) && WHOLE_URL.includes?(label)
           return false if twin && call.comma && takes_value?(bytes, twin, call, carried)
-          !steers?(bytes, calls.select { |inner| inner.open > call.open }, label, call.open + 1, b, e, call.close)
+          !steers?(bytes, twin, calls.select { |inner| inner.open > call.open }, label, call.open + 1, b, e, call.close)
         end
 
         # Is the `get(` of `call`, which has a second argument, the script's own reader of a URL? jQuery's takes
@@ -278,16 +318,13 @@ module Gori
 
         # What the calls around the source leave of it. Innermost first: `decodeURIComponent(
         # escape(…))` gives back what `escape` took.
-        private def self.cleaned(bytes : Bytes, calls : Array(Call), use : Use, b : Int32) : Reach
+        private def self.cleaned(bytes : Bytes, twin : Twin?, calls : Array(Call), use : Use, lo : Int32, b : Int32) : Reach
           reach = Reach::Yes
           calls.each do |call|
             next unless call.holds?(b)
+            return Reach::No if keeps?(bytes, call, b)
             case call.kind
-            when .number? then return Reach::No
-            when .search? then return Reach::No if searched_for?(bytes, call, b)
-            when .url?
-              # `new URL("/me", location.href)`: only the base. An empty first argument keeps its query.
-              return Reach::No if call.comma.try { |comma| b > comma && comma - call.open != EMPTY_STRING + 1 }
+            when .plain?   then reach = Reach::No if made_safe?(bytes, twin, call, use, lo, b)
             when .decoder? then reach = Reach::Yes
             when .markup?  then reach = Reach::No if use.markup?
             when .encoder? then reach = percent_encoded(reach, use)
@@ -296,7 +333,44 @@ module Gori
           reach
         end
 
+        # Does the call give back nothing of its argument at `b`?
+        private def self.keeps?(bytes : Bytes, call : Call, b : Int32) : Bool
+          case call.kind
+          when .number?, .lookup? then true
+          when .search?           then searched_for?(bytes, call, b)
+          when .url?
+            # `new URL("/me", location.href)`: only the base. An empty first argument keeps its query.
+            !!call.comma.try { |comma| b > comma && comma - call.open != EMPTY_STRING + 1 }
+          else false
+          end
+        end
+
         EMPTY_STRING = 2 # `""`
+
+        # Is the call one that an app names for what it does to a value (`stripTags(q)`, `getSafeRedirect(next)`), or
+        # one that only looks for an element with it, `$("#"+id)`?
+        class_getter escaper : Regex { Utf8.tolerant(/\A_*(?:(?:esc(?:ape)?|enc(?:ode)?|strip|clean|remove)_?(?:html|tags?\b|entit|xss|markup)|(?:html|xss)_?(?:esc|enc|clean|strip|filter)|saniti[sz]e|purif)/i) }
+        class_getter vetted : Regex { Utf8.tolerant(/\A(?!\w*unsafe)\w*(?:safe|saniti[sz]e|whitelist|allowlist)/i) }
+
+        private def self.made_safe?(bytes : Bytes, twin : Twin?, call : Call, use : Use, lo : Int32, b : Int32) : Bool
+          name = call_name(bytes, lo, call.open)
+          return JsScan.selector.matches?(twin.text_at(call.open + 1, MARKUP_WINDOW)) if twin && name.in?(JQUERY, DOLLAR)
+          return false if name.size > 40
+          (use.markup? && JsScan.escaper.matches?(Utf8.text(name))) || (use.navigation? && JsScan.vetted.matches?(Utf8.text(name)))
+        end
+
+        DOLLAR = "$".to_slice
+        # A string that jQuery takes for what to look for, and not for markup.
+        class_getter selector : Regex { Utf8.tolerant(/\A\s*["'`]\s*+[^<"'`$\s]/) }
+
+        # The last name of what the `(` at `open` calls.
+        private def self.call_name(bytes : Bytes, lo : Int32, open : Int32) : Bytes
+          stop = skip_space_back(bytes, open, lo)
+          return Bytes.empty unless stop > lo
+          stop = indirect_name(bytes, lo, stop) || stop
+          start = word_start(bytes, stop, lo)
+          bytes[start, stop - start]
+        end
 
         # Is the source at `b` in the first argument of a `.replace(` or a `.split(`? A regex there holds no
         # source, and brackets of its own. `S.replace(text, "#", "")` is some library's, and takes the text.
@@ -513,8 +587,26 @@ module Gori
           head = Utf8.text(code[{stop - HEAD_WINDOW, from}.max...stop])
           m = JsScan.parameters.match(head)
           return false if m.nil? || m[1]?.in?("if", "for", "while", "switch")
-          (m[2]? || m[3]).split(',').any? { |word| word.strip == name }
+          binds?((m[2]? || m[3]).to_slice, name.to_slice)
         end
+
+        # Is `name` one of the variables that the parameters `head` make: `e,t`, `{id,html:t}`, `[key,t]`, `t=1`, `...t`?
+        private def self.binds?(head : Bytes, name : Bytes) : Bool
+          i = 0
+          while i < head.size
+            stop = word_end(head, i, head.size)
+            if stop - i == name.size && head[i, stop - i] == name
+              front = skip_space_back(head, i, 0)
+              k = skip_space(head, stop, head.size)
+              return true if (front == 0 || BOUND_BEHIND.includes?(head[front - 1])) && (k == head.size || BOUND_BEFORE.includes?(head[k]))
+            end
+            i = stop + 1
+          end
+          false
+        end
+
+        BOUND_BEHIND = ",{[:.".to_slice
+        BOUND_BEFORE = ",}]=".to_slice
 
         HEAD_WINDOW = 200
         # With a call among the defaults, `(e,t=now())`.
@@ -583,16 +675,59 @@ module Gori
         # URL with something changed in it (`updateParam(location.href,"page",2)`), unless it is named
         # for taking a value out or one is taken from its result. `"".concat(…)` is Babel's `+`. A
         # referrer is a whole URL as well, never a `javascript:` one, and leads back where the visitor was.
-        private def self.steers?(bytes : Bytes, calls : Array(Call), label : String, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+        # A variable holds what was taken out already, which is only judged by where it stands.
+        private def self.steers?(bytes : Bytes, twin : Twin?, calls : Array(Call), label : String, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+          return opens_url?(bytes, twin, label, lo, b) if read_from_name?(label)
           whole_url = WHOLE_LINK.includes?(label)
           return true unless whole_url || label.in?("location.search", "location.hash")
-          return true if calls.any? do |call|
-                           next false if call.kind.condition? || !call.holds?(b) || word_before?(bytes, lo, call.open, CONCAT)
-                           !whole_url || takes_out?(bytes, lo, b, call, hi)
-                         end
+          # `go("/list"+location.search)`
+          kept = whole_url || bytes[{skip_space_back(bytes, path_start(bytes, b, lo), lo) - 1, 0}.max] == '+'.ord
+          return true if calls.any? { |call| reads_url?(bytes, lo, b, call) && (!kept || takes_out?(bytes, lo, b, call, hi)) }
           k = skip_space(bytes, e, hi)
           return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
           !whole_url || own_part_taken?(bytes, lo, b, e, k, hi)
+        end
+
+        # Is the source at `b` what the call is given, to do something with it?
+        private def self.reads_url?(bytes : Bytes, lo : Int32, b : Int32, call : Call) : Bool
+          !call.kind.condition? && call.holds?(b) && !word_before?(bytes, lo, call.open, CONCAT)
+        end
+
+        # Is the variable at `b` the front of the URL: alone, one of two, the first argument of a call, or behind
+        # nothing but a scheme or a slash (`"https://"+host`, `"/"+next`)?
+        private def self.opens_url?(bytes : Bytes, twin : Twin?, label : String, lo : Int32, b : Int32) : Bool
+          return false unless twin && label.ends_with?(TAKEN)
+          i = b
+          loop do
+            start = path_start(bytes, i, lo)
+            i = skip_space_back(bytes, start, lo)
+            next i = word_start(bytes, i, lo) if LED_BY.any? { |word| word_before?(bytes, lo, i, word) }
+            return true if i <= lo
+            case bytes[i - 1]
+            when '('.ord then i -= 1
+            when '`'.ord
+              return false unless start - i <= SCHEME_SPAN && JsScan.scheme_only.matches?(twin.text_at(i, start - i).rstrip.rchop("${"))
+              i -= 1
+            when '+'.ord, '"'.ord, '\''.ord
+              i = skip_space_back(bytes, i - 1, lo) if bytes[i - 1] == '+'.ord
+              i = scheme_start(bytes, twin, lo, i) || return false
+            else return OPENERS.includes?(bytes[i - 1])
+            end
+          end
+        end
+
+        LED_BY      = {"new", "await", "return"}.map(&.to_slice)
+        OPENERS     = "=?:|&>!{};\n".to_slice
+        class_getter scheme_only : Regex { Utf8.tolerant(%r{\A(?:(?:https?:)?//?)?\z}i) }
+        SCHEME_SPAN = 20
+
+        # Where the string that ends at `stop` starts, when all it holds is a scheme.
+        private def self.scheme_start(bytes : Bytes, twin : Twin, lo : Int32, stop : Int32) : Int32?
+          return unless stop - 2 >= lo && bytes[stop - 1].in?('"'.ord, '\''.ord, '`'.ord)
+          open = {stop - SCHEME_SPAN, lo}.max
+          start = bytes[open...stop - 1].rindex(bytes[stop - 1]) || return
+          start += open
+          start if JsScan.scheme_only.matches?(twin.text_at(start + 1, stop - start - 2))
         end
 
         private def self.own_part_taken?(bytes : Bytes, lo : Int32, b : Int32, e : Int32, k : Int32, hi : Int32) : Bool
@@ -673,6 +808,7 @@ module Gori
           Markup
           Number
           Search # `.replace(what, …)`, `.split(what)`: the first argument is looked for, not kept
+          Lookup # `document.getElementById(…)`: picks an element of the page
         end
 
         CALL_KINDS = {
@@ -686,7 +822,9 @@ module Gori
           "filterXSS" => CallKind::Markup, "xss" => CallKind::Markup, "escapeExpression" => CallKind::Markup,
           "htmlspecialchars" => CallKind::Markup, "htmlEntities" => CallKind::Markup, "createTextNode" => CallKind::Markup,
           "text" => CallKind::Markup, "parseInt" => CallKind::Number, "parseFloat" => CallKind::Number,
-          "Number" => CallKind::Number, "test" => CallKind::Number,
+          "Number" => CallKind::Number, "test" => CallKind::Number, "Date" => CallKind::Number,
+          "getElementById" => CallKind::Lookup, "querySelector" => CallKind::Lookup, "querySelectorAll" => CallKind::Lookup,
+          "getElementsByClassName" => CallKind::Lookup, "getElementsByName" => CallKind::Lookup,
           "fetch" => CallKind::Request, "get" => CallKind::Request, "post" => CallKind::Request,
           "getJSON" => CallKind::Request, "ajax" => CallKind::Request,
         }.map { |name, kind| {name.to_slice, kind} }
@@ -761,7 +899,7 @@ module Gori
 
         # The same for the names that say enough only behind the right object, or behind any.
         private def self.method_kind(bytes : Bytes, lo : Int32, start : Int32, word : Bytes) : CallKind
-          return CallKind::Number if word.in?(MIN, MAX) && word_before?(bytes, lo, start - 1, MATH)
+          return CallKind::Number if word_before?(bytes, lo, start - 1, MATH)
           return CallKind::Markup if word == ENCODE && word_before?(bytes, lo, start - 1, HE)
           return CallKind::Search if SEARCHES.includes?(word) && start > lo && bytes[start - 1] == '.'.ord &&
                                      LIBRARIES.none? { |name| word_before?(bytes, lo, start - 1, name) }
@@ -770,8 +908,6 @@ module Gori
 
         RETURN = "return".to_slice
         MATH   = "Math".to_slice
-        MIN    = "min".to_slice
-        MAX    = "max".to_slice
         HE     = "he".to_slice # the `he` library's `he.encode(…)`
         ENCODE = "encode".to_slice
         # `_.split(text, "=")`, and the same of a module's default export.
@@ -779,7 +915,7 @@ module Gori
         SEARCHES  = {"replace", "replaceAll", "split"}.map(&.to_slice)
 
         # Methods that say something about a string and give none of it back.
-        MEASURES = {"indexOf", "lastIndexOf", "includes", "startsWith", "endsWith", "search", "charCodeAt"}.map(&.to_slice)
+        MEASURES = {"indexOf", "lastIndexOf", "includes", "startsWith", "endsWith", "search", "charCodeAt", "charAt", "localeCompare"}.map(&.to_slice)
         LENGTH   = "length".to_slice
 
         # Is the source at [b, e) only written, compared, measured or tested? Follows the value out
@@ -789,12 +925,17 @@ module Gori
           k = e
           loop do
             k, measured = member_end(bytes, k, hi)
-            return true if measured || tested_at?(bytes, k, hi)
+            return true if measured || tested_at?(bytes, k, hi) || counted?(bytes, k, hi)
             k = default_end(bytes, k, hi)
             return false unless k < hi && bytes[k] == ')'.ord
             return false unless groups_only?(bytes, lo, b, k) || calls.any? { |call| call.close == k && !call.kind.condition? }
             k += 1
           end
+        end
+
+        # `page-1`, `page/10`: a number comes of it.
+        private def self.counted?(bytes : Bytes, k : Int32, hi : Int32) : Bool
+          k < hi && bytes[k].in?('-'.ord, '*'.ord, '/'.ord, '%'.ord)
         end
 
         # Past a literal a missing value falls back to (`(location.hash||"#home")==="#home"`), or `k`.
@@ -894,13 +1035,23 @@ module Gori
         # `e=location.hash.slice(1),el.innerHTML=e`. Never into a sink whose value is a constant (`fixed`).
         private def self.hands_on?(bytes : Bytes, twin : Twin?, calls : Array(Call), label : String, lo : Int32,
                                    b : Int32, e : Int32, from : Int32, hi : Int32, fixed : Bool) : Bool
-          return !fixed && carried?(bytes, lo, b, e, hi) if calls.any? { |call| call.kind.condition? && call.holds?(b) }
-          if request = calls.find { |call| call.kind.request? && call.holds?(b) }
+          around = calls.select(&.holds?(b))
+          return !fixed && carried?(bytes, lo, b, e, hi) if around.any?(&.kind.condition?)
+          return false if around.any? { |call| call.close < from && gives_elements?(bytes, lo, call) }
+          if request = around.find(&.kind.request?)
             return false if refreshes?(bytes, twin, calls, request, label, b, e, true)
-            # `$.get(url,t=>el.innerHTML=t)`. A variable is mostly a word to search for (`$.get("/find?q="+q,…)`).
-            return !label.ends_with?(TAKEN) || skip_space(bytes, request.open + 1, b) == b if request.close >= from
+            return true if request.close >= from # `$.get(url,t=>el.innerHTML=t)`
           end
           joined?(bytes, e, from) || (!fixed && carried?(bytes, lo, b, e, hi))
+        end
+
+        # jQuery's methods that give back elements, whatever they are given:
+        # `$("#share").attr("href",location.href).html("Share")`.
+        RECEIVERS = {"attr", "prop", "val", "css", "data", "find", "filter", "closest", "children", "parents", "siblings",
+                     "not", "addClass", "removeClass", "toggleClass"}.map(&.to_slice)
+
+        private def self.gives_elements?(bytes : Bytes, lo : Int32, call : Call) : Bool
+          call.kind.plain? && RECEIVERS.includes?(call_name(bytes, lo, call.open))
         end
 
         # Is no variable that a source was given to in front of the sink in the value that it takes at [to, hi)?
@@ -931,7 +1082,7 @@ module Gori
         end
 
         # `this.next` and `window.next` are variables too.
-        GLOBALS    = {"window", "self", "globalThis"}.map(&.to_slice)
+        GLOBALS    = {"window", "self", "globalThis", "this", "top", "document"}.map(&.to_slice)
         PAGE_WORDS = {"window", "document", "location", "self", "globalThis"}.map(&.to_slice)
 
         # Does the expression with a source that ends at `e` go on into the sink at `from`: as the
