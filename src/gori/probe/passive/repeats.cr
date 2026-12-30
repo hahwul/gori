@@ -74,7 +74,7 @@ module Gori
 
         # An exchange with more findings than a slot holds is not kept.
         def self.keep(key : Key, found : Findings, ctx : Context) : Nil
-          return if found.size > UInt8::MAX || 1 + found.sum { |(_, d)| 2 + texts(d, ctx).sum { |text| 2 + (text || "").bytesize } } > SLOT
+          return if @@slot_of.has_key?(key) || found.size > UInt8::MAX || 1 + found.sum { |(_, d)| 2 + texts(d, ctx).sum { |text| 2 + (text || "").bytesize } } > SLOT
           slot = @@slot_of.size < KEPT ? @@slot_of.size : @@slot_of.shift[1]
           @@slot_of[key] = slot
           io = IO::Memory.new(slice(slot))
@@ -109,7 +109,7 @@ module Gori
             name = h.name.downcase
             if name == "cookie"
               hasher = cookies(h.value.to_slice, hasher)
-            elsif !volatile?(name)
+            elsif !volatile?(name) || object.matches?(Utf8.subject(h.value))
               hasher = h.value.hash(name.hash(hasher))
             elsif name == "referer" && asked?(headers)
               hasher = origin(h.value).hash(hasher)
@@ -118,14 +118,17 @@ module Gori
           hasher
         end
 
+        # How a token or a serialized object opens, wherever it stands.
+        class_getter object : Regex { Utf8.tolerant(/eyJ|rO0|Tzo|YTo|BAh|gA[JNSW]|AAEAAAD|\/wE|%2FwE|aced0005|(?:[Oa]|%4F|%61)(?::|%3A)\d/i) }
+
         # All but those of analytics scripts and of the edge, which change from page to page and which no rule
-        # counts.
+        # counts, unless one holds an object.
         private def self.cookies(line : Bytes, hasher : Crystal::Hasher) : Crystal::Hasher
           while line.size > 0
             crumb = line[0, line.index(';'.ord.to_u8) || line.size]
             line = line[{crumb.size + 1, line.size}.min..]
             name = AsciiBytes.trim(crumb[0, crumb.index('='.ord.to_u8) || crumb.size])
-            hasher = crumb.hash(hasher) unless CacheableApi.tracking?(name)
+            hasher = crumb.hash(hasher) if !CacheableApi.tracking?(name) || object.matches?(Utf8.text(crumb))
           end
           hasher
         end

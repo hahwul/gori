@@ -127,4 +127,21 @@ describe Gori::Probe::Passive::Repeats do
     end
     checked.should eq(Passive::RULES.size)
   end
+
+  it "reads a token or an object again wherever it stands" do
+    unsigned = [%({"alg":"none"}), %({"sub":"42","role":"admin","exp":1893456000})].join('.') { |part| Base64.urlsafe_encode(part, padding: false) } + "."
+    {"Cookie" => "_ga=GA1.1.5.7; theme=#{unsigned}", "Referer" => "https://app.acme.test/?t=#{unsigned}"}.each do |name, value|
+      Passive.analyze(flow(1_i64))
+      Passive.analyze(flow(2_i64, req: {name => value})).map(&.code).should contain("jwt_alg_none"), name
+      Passive.analyze(flow(3_i64)).map(&.code).should_not contain("jwt_alg_none"), name
+    end
+    Passive.analyze(flow(4_i64, req: {"Cookie" => "lang=O:4:\"User\":1:{s:2:\"id\";i:7;}"})).map(&.code).should contain("serialized_object")
+  end
+
+  it "keeps nothing of an answer that tells when a signature runs out" do
+    sas = "https://acme.blob.core.windows.net/?sv=2024-11-04&ss=b&srt=sco&sp=rwdlac&se=2049-12-31T00:00:00Z&sig=k7Qx2Rv9TzLm4Wp8k7Qx2Rv9TzLm4Wp8k7Qx2Rv9Tz0%3D"
+    signed = flow(1_i64, "#{FILL}\nvar u=\"#{sas}\";")
+    Passive.analyze(signed).map(&.code).should contain("azure_sas_overbroad")
+    kept?(signed).should be_false
+  end
 end
