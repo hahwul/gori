@@ -955,9 +955,8 @@ module Gori
               lo, hi = argument_span(code, m.byte_end(0), arg)
               lo, hi = config_url_span(code, twin, lo, hi)
               past = hi if lo < hi
-              template = value_template(code, twin, lo, hi) # before `path_parts`: the twin walks forward
               parts = path_parts(code, twin, lo, hi)
-              next unless label = all.find { |index| first_of(parts) { |(from, stop)| url_source(code, index, lo, from, stop, template) } }
+              next unless label = all.find { |index| first_of(parts) { |part| url_source(code, index, lo, part) } }
               pair = {label, sink_label}
               next if pairs.includes?(pair)
               pairs << pair
@@ -1008,21 +1007,26 @@ module Gori
           false
         end
 
-        private def self.first_of(parts : Array({Int32, Int32}), & : {Int32, Int32} -> String?) : String?
+        private def self.first_of(parts : Array(UrlPart), & : UrlPart -> String?) : String?
           parts.each { |part| yield(part).try { |found| return found } }
         end
 
-        # The first source (in `all`'s order) whose value lands unencoded in [from, hi), a part of the path that
-        # the URL starting at `lo` builds, or nil. `template` is where the value sits that a template opens with.
-        private def self.url_source(code : String, all : SourceIndex, lo : Int32, from : Int32, hi : Int32, template : Int32?) : String?
+        # A part of the path that a URL builds. `template` is where the value sits that a template opens with.
+        private record UrlPart, from : Int32, stop : Int32, template : Int32?
+
+        # The first source (in `all`'s order) whose value lands unencoded in `part` of the URL that starts at
+        # `lo`, or nil.
+        private def self.url_source(code : String, all : SourceIndex, lo : Int32, part : UrlPart) : String?
           bytes = code.to_slice
+          hi = part.stop
           calls = nil
           all.each do |(spans, label)|
             whole_url = WHOLE_URL.includes?(label)
             query = label.in?("location.search", "location.hash")
-            each_span_in(spans, from, hi) do |b, e|
+            each_span_in(spans, part.from, hi) do |b, e|
               calls ||= calls_in(bytes, lo, hi)
-              own = template.try { |t| names_only?(bytes, t, b) } || !prefixed?(bytes, calls, lo, b)
+              own = part.template.try { |t| names_only?(bytes, t, b) } || !prefixed?(bytes, calls, lo, part.from, b)
+              own &&= part.from == lo || !side_prefixed?(bytes, lo, part.from)
               next if whole_url && own && !own_part_taken?(bytes, lo, b, e, skip_space(bytes, e, hi), hi)
               next if query && whole_query?(bytes, b, e, lo)
               return label if reach(bytes, nil, calls, Use::Request, label, lo, b, e, hi).yes?
@@ -1042,20 +1046,39 @@ module Gori
         # What of the URL span [lo, hi) builds the path: all in front of the first `?` inside a string or
         # template literal (blank in `code`, kept in `kept`). A `&page=` says that the `?` is in what
         # stands in front of it. Neither says anything of the other side of a `?:`, where the path goes on.
-        private def self.path_parts(code : String, twin : Twin?, lo : Int32, hi : Int32) : Array({Int32, Int32})
-          return [{lo, hi}] unless twin
-          parts = [] of {Int32, Int32}
+        private def self.path_parts(code : String, twin : Twin?, lo : Int32, hi : Int32) : Array(UrlPart)
+          return [UrlPart.new(lo, hi, nil)] unless twin
+          parts = [] of UrlPart
           c = code.to_slice
           i = lo
+          template = value_template(code, twin, lo, hi)
           while i < hi && parts.size < MAX_PARTS
             # A blank is ASCII, so it starts a char and `kept_at` lands on its twin exactly.
             if c[i] == ' '.ord && in_query?(twin.kept, twin.kept_at(i))
-              parts << {lo, i}
-              i = lo = other_side(c, i, hi) || return parts
+              parts << UrlPart.new(lo, i, template)
+              i = other_side(c, i, hi) || return parts
+              lo = i + 1
+              template = value_template(code, twin, lo, hi)
             end
             i += 1
           end
-          parts << {lo, hi}
+          parts << UrlPart.new(lo, hi, template)
+        end
+
+        # Is the `?:` whose other side starts at `from` joined to what stands in front of it, as in
+        # `"/api"+(p?"/x?p="+p:location.pathname)`?
+        private def self.side_prefixed?(bytes : Bytes, lo : Int32, from : Int32) : Bool
+          depth = 0
+          (from - 1).downto(lo) do |i|
+            case bytes[i]
+            when ')'.ord then depth += 1
+            when '('.ord
+              k = skip_space_back(bytes, i, lo)
+              return true if depth == 0 && k > lo && bytes[k - 1] == '+'.ord
+              depth -= 1 if depth > 0
+            end
+          end
+          false
         end
 
         MAX_PARTS = 8
@@ -1219,11 +1242,14 @@ module Gori
         #
         # `location.origin+` in front says nothing: the page's own path starts there anyway. Nor does the
         # `"".concat(` Babel writes for a template.
-        private def self.prefixed?(bytes : Bytes, calls : Array(Call), lo : Int32, b : Int32) : Bool
-          own_origin.match(Utf8.text(bytes[lo, {b - lo, ORIGIN_WINDOW}.min])).try { |m| lo += m[0].bytesize }
-          (lo...b).any? { |i| bytes[i].in?('+'.ord, '`'.ord) } ||
+        #
+        # `from` is where the side of a `?:` starts that `b` is in, or the URL's own start `lo`.
+        private def self.prefixed?(bytes : Bytes, calls : Array(Call), lo : Int32, from : Int32, b : Int32) : Bool
+          start = from
+          own_origin.match(Utf8.text(bytes[from, {b - from, ORIGIN_WINDOW}.min])).try { |m| start += m[0].bytesize }
+          (start...b).any? { |i| bytes[i].in?('+'.ord, '`'.ord) } ||
             calls.any? do |call|
-              call.open >= lo && call.holds?(b) && (call.comma.try { |comma| comma < b } || word_before?(bytes, lo, call.open, CONCAT))
+              call.open >= lo && !(from <= call.open < start) && call.holds?(b) && (call.comma.try { |comma| comma < b } || word_before?(bytes, lo, call.open, CONCAT))
             end
         end
 

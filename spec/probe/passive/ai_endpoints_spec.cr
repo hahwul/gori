@@ -158,7 +158,7 @@ describe Gori::Probe::Passive::AiEndpoints do
       {"change_password", "close_issue", "book_appointment", "enable_user", "github_assign_role", "change_price", "change_booking_date", "archive_logs"}.each do |name|
         tools(store, listed(%({"name":"#{name}"})))[0][0].should eq(Gori::Store::Severity::Medium), name
       end
-      {"browse_book", "change_history", "schedule", "summarize_comment"}.each do |name|
+      {"browse_book", "change_history", "change_log", "book_availability", "schedule", "summarize_comment"}.each do |name|
         tools(store, listed(%({"name":"#{name}"})))[0][0].should eq(Gori::Store::Severity::Low), name
       end
     end

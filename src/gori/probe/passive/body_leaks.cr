@@ -481,11 +481,11 @@ module Gori
           names = sieve.admits?(BodyLeaks.named_needs) ? NamedSecret.names(ctx, whole) : [] of String
           if sieve.may?(BodyLeaks.escaped_quote) && BodyLeaks.escaped_quote.matches?(whole)
             # A quote put back into a string (`"55\u0022 TV"`) turns code and strings around behind it, so the
-            # ones that were not escaped are left out for a name.
+            # ones that were not escaped are left out for a name, and the code sample of a guide with them.
             given = BodyLeaks.unescaped(whole, own_quotes: false)
             whole = BodyLeaks.unescaped(whole)
             sieve = TextSieve.read(whole)
-            names |= NamedSecret.names(ctx, given) if sieve.admits?(BodyLeaks.named_needs)
+            names |= NamedSecret.names(ctx, given, members: true) if sieve.admits?(BodyLeaks.named_needs)
           end
           check_secrets(ctx, acc, whole, sieve)
           flag_named_secrets(ctx, acc, names)
@@ -609,8 +609,8 @@ module Gori
         class_getter dir_before : Regex { Utf8.tolerant(/(?<![\/:\\])\\?\/\z/) }
         # An image server takes the host behind its size: `/unsafe/300x200/10.0.0.5/uploads/cat.jpg`.
         class_getter proxied : Regex { Utf8.tolerant(/\/(?:proxy|unsafe|fetch|\d{0,5}x\d{0,5})\\?\/\z/i) }
-        # Of a picture any size will do, and the host may stand in front: `/resize/300/10.0.0.5/uploads/cat.jpg`.
-        class_getter sized : Regex { Utf8.tolerant(/(?:\/(?:remote|\d{1,5}|[a-z]{1,2}_[\w.]{1,20}(?:,[a-z]{1,2}_[\w.]{1,20}){0,8})|\/\/[\w.\-]{1,100})\\?\/\z/i) }
+        # Of a picture any size will do, and an image host may stand in front: `/resize/300/10.0.0.5/uploads/cat.jpg`.
+        class_getter sized : Regex { Utf8.tolerant(/(?:\/(?:remote|\d{1,5}|[a-z]{1,2}_[\w.]{1,20}(?:,[a-z]{1,2}_[\w.]{1,20}){0,8})|\/\/(?:i\d|ima?ge?s?|thumb|resize)[\w.\-]{1,100})\\?\/\z/i) }
         class_getter picture_behind : Regex { Utf8.tolerant(/\A\\?\/[\w.\-\/\\]{1,90}\.(?:png|jpe?g|gif|webp|avif)\b/i) }
         class_getter dir_behind : Regex { Utf8.tolerant(/\A\\?\/[\w.\-\/\\]{1,90}\.(?:m?js|css|map|woff2?|png|svg|jpe?g|gif|webp|wasm|json|zip|exe|dmg|msi)\b/) }
 

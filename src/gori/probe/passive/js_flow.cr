@@ -110,11 +110,14 @@ module Gori
         # data there, and what asks a server is waited for or `carried` on to a callback, unless the argument is a name.
         private def self.takes_value?(bytes : Bytes, twin : Twin, call : Call, carried : Bool) : Bool
           stop = skip_space_back(bytes, call.open, 0)
-          stop = indirect_name(bytes, 0, stop) || return false if stop > 0 && bytes[stop - 1] == ')'.ord # `(0,r.get)(…)`
+          indirect = stop > 0 && bytes[stop - 1] == ')'.ord # `(0,r.get)(…)`
+          stop = indirect_name(bytes, 0, stop) || return false if indirect
           start = word_start(bytes, stop, 0)
           return false unless bytes[start, stop - start] == GET
           first = path_start(bytes, start, 0)
-          return false if bytes[first, start - first].in?(JQUERY_GET[0], JQUERY_GET[1]) || WAITS.any? { |word| word_before?(bytes, 0, first, word) }
+          return false if bytes[first, start - first].in?(JQUERY_GET[0], JQUERY_GET[1])
+          first = bytes.rindex('('.ord.to_u8, first) || first if indirect
+          return false if WAITS.any? { |word| word_before?(bytes, 0, first, word) }
           !carried || {call.open, call.comma || call.open}.any? { |at| JsScan.names_part.matches?(twin.text_at(at + 1, ARGUMENT)) }
         end
 

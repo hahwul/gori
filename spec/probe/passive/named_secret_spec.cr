@@ -59,6 +59,12 @@ describe Gori::Probe::Passive::NamedSecret do
       # The inch mark is a part of its string.
       named(store, %q({title:"55\u0022 TV"},cfg={signingSecret:") + PROBE_KEY_TAIL + %("})).should_not be_empty
       named(store, %q({title:"55\u0022 TV",code:"new Client({ apiSecret: ') + PROBE_KEY_TAIL + %(' })"})).should be_empty
+      # The sample of a guide, and JSON, with quotes that are escaped so.
+      quoted = ->(text : String) { text.gsub('"', "\\u0022") }
+      [%(const apiSecret = "#{PROBE_KEY_TAIL}";), %(Add WEBHOOK_SECRET="#{PROBE_KEY_TAIL}" to it), %(s = process.env.JWT_SECRET || "#{PROBE_KEY_TAIL}")]
+        .each { |sample| named(store, %({html:"#{quoted.call(sample)}"})).should be_empty, sample }
+      [%({"apiSecret":"#{PROBE_KEY_TAIL}"}), %({"apiSecret": "#{PROBE_KEY_TAIL}", "a": 1})]
+        .each { |json| named(store, %(c=JSON.parse("#{quoted.call(json)}"))).should_not be_empty, json }
     end
   end
 

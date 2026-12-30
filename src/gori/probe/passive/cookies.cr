@@ -139,18 +139,22 @@ module Gori
         end
 
         # A field of a form, of JSON or of XML that has a value, and the names of what a sign-in sends.
-        class_getter field_sent : Regex { Utf8.tolerant(/(?:(?:\A\s*+|[&{,<]\s*+)"?([\w.\-\[\]%]{2,40})"?\s*+[:=>]\s*+(?!(?:""|null|\{|\[|&|<|\z))|\bname="([\w.\-\[\]]{2,40})"\r\n\r\n(?!\r\n))/) }
+        class_getter field_sent : Regex { Utf8.tolerant(/(?:\A\s*+|[&{,]\s*+|<(?:\w{1,20}:)?)\\{0,3}"?([\w.\-\[\]%$]{2,120})\\{0,3}"?\s*+[:=>]\s*+(?!(?:\\{0,3}"\\{0,3}"|null|\{|\[|&|<|\z))(?:"([\w.\-\[\]$]{2,120})"\s*+,\s*+"value"\s*+:\s*+"(?!"))?|\bname="([\w.\-\[\]$]{2,120})"\r\n\r\n(?!\r\n)/) }
         MAX_FIELDS = 200
 
         private def signs_in?(body : String) : Bool
           read = 0
           body.scan(Cookies.field_sent) do |m|
             return false if (read += 1) > MAX_FIELDS
-            name = (m[1]? || m[2]).gsub(/%5[bd]/i, "")
-            return true if name.compare("otp", case_insensitive: true) == 0 || SecretInUrl.password_name?(name)
+            name = m[2]? || m[1]? || m[3]
+            name = name.gsub(/%[0-9a-f]{2}/i, "").downcase.delete("^a-z0-9")
+            return true if SecretInUrl.password_name?(name) || Cookies.login_field.matches?(name)
           end
           false
         end
+
+        # A code, and a password that the page made something else of first.
+        class_getter login_field : Regex { /\Aotp(?:code)?\z|passw(?:or)?d(?:hash|md5|sha|enc|digest|crypt)/ }
 
         # The pair of tokens a sign-in gives, whatever they look like.
         TOKEN_PAIR = {"access", "refresh"}

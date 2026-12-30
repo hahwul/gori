@@ -40,6 +40,12 @@ describe Gori::Probe::Passive::Cspt do
       cspt_dets(store, %(fetch(a?"/x":"/y?p="+(b?c:d)+location.hash.slice(1));)).should be_empty
       cspt_dets(store, %(fetch(a?"/y?p="+location.hash.slice(1):"/y");)).should be_empty
       cspt_dets(store, %(fetch("/y"+(a?"?p="+location.hash.slice(1):""));)).should be_empty
+      # Nor does its `+`: the page asks for itself there.
+      [%($.ajax({url:page?"?page="+page:location.href});), %($.get(u?u+"?ajax=1":location.href,f);), "fetch(p?`/l?p=${p}`:`${location.pathname}/data.json`);",
+       %(fetch(p?location.pathname+"?p="+p:location.pathname);), %(fetch(p?"/l?p="+p:"".concat(location.pathname,"/x"));)]
+        .each { |code| cspt_dets(store, code).should be_empty, code }
+      [%(fetch("/api"+(p?"/l?p="+p:location.pathname));), %(fetch(p?"/l?p="+p:"/api"+location.pathname);), %(fetch(join("/api",p?"l?p="+p:location.pathname));)]
+        .each { |code| cspt_dets(store, code).size.should eq(1), code }
       # An app-chosen prefix before the whole URL still counts.
       cspt_dets(store, %(fetch("/proxy/" + location.href);)).map(&.evidence).should eq(["location.href → fetch"])
     end

@@ -143,7 +143,7 @@ module Gori
         # In front of a name these are as often its noun: `order_status`, `post_search`.
         NOUNS = Set{"order", "post", "command", "sql"}
         # What such a word stands in front of as a noun: `start_time`, `close_price`, `change_log`.
-        READOUTS = Set{"time", "times", "date", "dates", "price", "prices", "log", "logs", "availability", "hours", "rate", "rates"}
+        class_getter readout : Regex { /\A(?:(?:start|stop|close)_(?:end_)?(?:times?|dates?|prices?|logs?|hours|rates?)|change_logs?|book_availability)\z/ }
         # Verbs no word beside them softens.
         STRONG = Set{"exec", "execute", "run", "shell", "bash", "cmd", "eval", "write", "delete", "remove", "drop", "deploy", "kill",
                      "terminate", "transfer", "pay", "refund", "purchase"}
@@ -157,11 +157,6 @@ module Gori
           name if acts?(words)
         end
 
-        # `start_time`, `close_price`.
-        private def readout?(words : Array(String)) : Bool
-          words.size == 2 && words[0].in?("start", "stop", "close") && READOUTS.includes?(words[1])
-        end
-
         private def acts?(words : Array(String)) : Bool
           if READING.includes?(words[0]?)
             # `get_workflow_run` reads one.
@@ -170,7 +165,7 @@ module Gori
           end
           # `update_user_info` updates.
           return true if ACTING.includes?(words[0]?) && !NOUNS.includes?(words[0]?)
-          return true if words.size > 1 && OPENING.includes?(words[0]) && words.none? { |w| READING.includes?(w) } && !readout?(words)
+          return true if words.size > 1 && OPENING.includes?(words[0]) && words.none? { |w| READING.includes?(w) } && !AiEndpoints.readout.matches?(words.join('_'))
           words.any? { |w| STRONG.includes?(w) } || (words.any? { |w| ACTING.includes?(w) } && words.none? { |w| READING.includes?(w) })
         end
       end

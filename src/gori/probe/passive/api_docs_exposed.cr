@@ -26,7 +26,7 @@ module Gori
         # A page that explains one of these names its files and its calls too, so a file counts where a tag
         # or an `import` loads it.
         def self.loaded(file : Regex) : Regex
-          /<(?:script|link)\b[^<>]{0,400}?\b(?:src|href)\s*+=\s*+["']?(?:[^"'<>\s]{0,300}?[^"'<>\s=])??#{file}|\b(?:from|import)\s*+\(?\s*+["'][^"'<>\s]{0,300}?#{file}/i
+          /<(?:script|link)\b[^<>]{0,400}?[\s"'](?:src|href)\s*+=\s*+["']?(?:[^"'<>\s]{0,300}?[^"'<>\s=])??#{file}|\b(?:from|import)\s*+\(?\s*+["'][^"'<>\s]{0,300}?#{file}/i
         end
 
         # {prefilter, pattern of the markup, call in a script, evidence label, severity}. The markup is an asset

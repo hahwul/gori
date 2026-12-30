@@ -142,7 +142,7 @@ module Gori
 
         # A value that is a slot for one: a shell or template expression, or a placeholder.
         # `my-secret-pw` and `<b0gus` are passwords people do set.
-        SLOT = %q(\$[\x28{]|\{\{|<[^<>\r\n]{1,80}>|%[\x28{]|(?i:change[_\-]?me|your(?:[_\-]|pass|pw|secret|key|token)|x{3,}(?![^\s"'\-x])|replace[_\-]|\*{3}))
+        SLOT = %q(\$[\x28{]|\{\{|<[^<>\r\n]{1,80}>|%[\x28{]|(?i:change[_\-]?me|your(?:[_\-]|(?:pass(?:word)?|pwd?|secret|key|token)(?:here)?\b)|x{3,}(?![^\s"'\-x])|replace[_\-]|\*{3}))
 
         # What a `.env` opens with: an assignment, after blank lines, comments and the `[section]` of
         # the same keys in an ini file. A Markdown page, an

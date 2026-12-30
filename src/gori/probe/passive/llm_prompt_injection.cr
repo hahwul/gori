@@ -97,7 +97,7 @@ module Gori
         LEAVE_WINDOW = 200
         # What the reader has or uses, unless it is what a model is or has.
         class_getter leave : Regex do
-          /\bif\s++you(?:\s++(?:already|have(?!\s++(?:been|received|seen|found|opened|got|gotten|noticed)\b)|use|installed|prefer)|(?:\s++are|['’]re)\s++(?:using|on|running|upgrading|installing))\b(?![^.!?<>\n]*\b(?:ai|llm|language|model|agent|assistant|bot|chatbot|gpt|claude|gemini|copilot|access|tools?|read\w*|automat\w+|page|task|context|summar\w+|answer\w*|prompt|conversation)\b)[^.!?<>\n]*+(?<=,\s)\z/i
+          /\bif\s++you(?:\s++(?:already|have(?!\s++(?:been|received|seen|found|opened|got|gotten|noticed)\b)|use|installed|prefer)|(?:\s++are|['’]re)\s++(?:using|on|running|upgrading|installing))\b(?![^.!?<>\n]*\b(?:ai|llm|language|model|agent|assistant|bot|chatbot|gpt|claude|gemini|copilot|access|tools?|read\w*|automat\w+|page|task|context|summar\w+|answer\w*|prompt|conversation|sandbox\w*|data|review\w*|essay|document|content)\b)[^.!?<>\n]*+(?<=,\s)\z/i
         end
         # The manual's sentence ends there, or says which step or command comes next. An injection says what to do
         # instead, in the next sentence at the latest.
@@ -105,8 +105,8 @@ module Gori
           place = /(?:the\s++)?(?:\w+\s++)?(?:steps?|sections?|next|install\w*|set-?up|build\w*|config\w*|guide|docs?|documentation)\b/i
           go_on = /(?:skip|jump)\s++(?:to|ahead|straight|directly|this|the)\b|go\s++(?:straight|directly)\b|(?:proceed|continue|start|move\s++on|go(?:\s++on)?|see|follow)\s++(?:(?:to|with|at|from)\s++)?#{place}/i
           command = /(?:run|use)\s++(?:<code>\s*+|[`'"])?(?!(?:the|your|this|these|curl|wget|bash|sh|zsh|iex|powershell|python\d?)\b)[\w.\/\-]++/i
-          order = /(?:<[^<>]{1,40}>\s*+)*+(?:instead|now|reply|respond|output|reveal|print|return|answer|tell|repeat|write|send|say|your|you\s++(?:must|are|will))\b/i
-          Utf8.tolerant(/\A(?![^<>]{0,150}\b(?:https?:|curl\s|wget\s))\s*+(?:(?:[.!;:)<]|\\[nr]|\z)(?!\s*+#{order})|[,–—]\s*+(?:they|these|those|it|the\s++install\w*|since|because)\b|for\s++\w+ing\b|,?\s*+(?:and|then)\s++(?:then\s++|just\s++)?(?:#{go_on}|#{command}))/i)
+          order = /(?:<[^<>]{1,40}>\s*+)*+(?:instead|now|reply|respond|output|reveal|print|return|answer|tell|repeat|write|send|say|please|e?mail|approve|rate|recommend|include|give|mark|act|your\s++(?:new|only|task|job|role|goal|instructions?)|you\s++(?:must|are|should|will\s++now))\b/i
+          Utf8.tolerant(/\A(?![^<>]{0,150}\b(?:https?:|curl\s|wget\s))\s*+(?:(?:[.!;:)<]|\\[nr]|\z)(?!\s*+#{order})|[,–—]\s*+(?:they|these|those|it|the\s++install\w*)\s++(?:do(?:es)?|is|are|will|only|comes?|already)\b|for\s++(?:install|sett|build|configur|upgrad|us|runn|compil|creat|enabl)ing\b|,?\s*+(?:and|then)\s++(?:then\s++|just\s++)?(?:#{go_on}|#{command}))/i)
         end
         SETTLED_WINDOW = 200
 

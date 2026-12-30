@@ -123,7 +123,7 @@ module Gori
             # The App Router escapes its data into a script, and calls it `b` since Next.js 15, at the root
             # of it or behind another of its short names.
             {[/development/] of Regex,
-             /"buildId":"development"|\\"buildId\\":\\"development\\"|(?:(?:\b|\\n)0:\{|\\"[PcdS]\\":(?:null|true|false|\\"[^"\\]{0,100}\\"),)\\"b\\":\\"development\\"|\b(?:src|href)=["'][^"'<>\s]{0,200}\/_next\/static\/development\//,
+             /"buildId":"development"|\\"buildId\\":\\"development\\"|(?:(?:\b|\\n)0:\{(?:\\"c\\":\\"[^"\\]{0,100}\\",)?|\\"(?:[PS]\\":(?:null|true|false)|d\\":\\"\$[^"\\]{0,100}\\"),)\\"b\\":\\"development\\"|\b(?:src|href)=["'][^"'<>\s]{0,200}\/_next\/static\/development\//,
              "Next.js development server", Store::Severity::Medium},
           ] of {Array(Regex), Regex, String, Store::Severity}).map do |(prefilters, pattern, label, severity)|
             {prefilters.map { |p| Utf8.tolerant(p) }, Utf8.tolerant(pattern), label, severity}

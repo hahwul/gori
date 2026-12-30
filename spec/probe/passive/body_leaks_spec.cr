@@ -143,7 +143,7 @@ describe Gori::Probe::Passive::BodyLeaks do
     with_store do |store|
       ip = ->(body : String) { probe_analyze_html(store, body).select(&.code.==("private_ip_leak")).map(&.evidence) }
       ["<dt>Version</dt><dd>10.2.4.1</dd>", "<b>Build number:</b>&nbsp;<span class=\"v\">10.2.4.1</span>", "버전: 10.2.4.1",
-       "Router firmware ver 10.2.4.1", "<th>Ver</th><td>10.2.4.1</td>", "/apps/remote/10.2.4.1/remoteEntry.js",
+       "Router firmware ver 10.2.4.1", "<th>Ver</th><td>10.2.4.1</td>", "/apps/remote/10.2.4.1/remoteEntry.js", "https://cdn.test/10.2.4.1/img/a.png",
        "player-10.2.4.1.min.js", "agent-10.0.1.2.zip", %({"ver":"10.2.4.1"}), "ver. 10.2.4.1",
        %(<script src="/libs/player/10.2.4.1/player.min.js">), %(<a href="https:\\/\\/cdn.test\\/app\\/10.2.4.1\\/setup.exe">)]
         .each { |body| {body, ip.call(body)}.should eq({body, [] of String?}) }

@@ -204,10 +204,13 @@ describe Gori::Probe::Passive::Cookies do
         probe_analyze(store, method: "POST", req_headers: "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Dest: empty\r\n", req_body: body,
           resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: uid=0f9a; Path=/\r\n\r\n").find(&.code.==("cookie_no_secure")).try(&.severity.to_s)
       end
-      ["user=kim&pass=hunter22", "user%5Bpassword%5D=hunter22", %({"userId":"kim","userPw":"hunter22"}), %({"phone":"1","otp":"482913"}),
+      ["user=kim&pass=hunter22", "user%5Bpassword%5D=hunter22", "ctl00%24Main%24LoginUser%24Password=hunter22",
+       %({"email":"a","passwordHash":"9f86d081"}), %([{"name":"user","value":"a"},{"name":"password","value":"hunter22"}]),
+       %q({"body":"{\"email\":\"a\",\"password\":\"hunter22\"}"}), "<u:user>a</u:user><u:password>hunter22</u:password>", %({"otpCode":"482913"}), %({"userId":"kim","userPw":"hunter22"}), %({"phone":"1","otp":"482913"}),
        "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nhunter22\r\n--b--"].each { |body| {body, severity.call(body)}.should eq({body, "Medium"}) }
       ["t=pageview&dl=https%3A%2F%2Facme.test%2Fforgot-password", %({"url":"https://acme.test/forgot-password"}),
-       %({"attributes":{"type":"password","name":"password"}}), "password=&t=view"].each { |body| {body, severity.call(body)}.should eq({body, "Low"}) }
+       %({"attributes":{"type":"password","name":"password"}}), "password=&t=view",
+       %q({"body":"{\"password\":\"\"}"}), "forgotPasswordUrl=/x"].each { |body| {body, severity.call(body)}.should eq({body, "Low"}) }
     end
   end
 end

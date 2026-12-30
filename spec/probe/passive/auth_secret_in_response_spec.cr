@@ -197,7 +197,8 @@ describe Gori::Probe::Passive::AuthSecretInResponse do
       secrets_in(store, %({"result":"0000","authNo":"30012345"}), target: "/mobile/payment").should be_empty
       secrets_in(store, %({"authNo":"482913"}), method: "GET", target: "/sms/1", req_body: nil).should be_empty
       {"/api/certificates/search" => %({"certNo":"20231234"}), "/mobile/v1/transactions" => %({"authNo":"30012345"}),
-       "/mobile/sendInfo" => %({"authCode":"ROLE01"}), "/api/certificate/issue" => %({"certNo":"20231234"})}.each do |target, body|
+       "/mobile/sendInfo" => %({"authCode":"ROLE01"}), "/api/certificate/issue" => %({"certNo":"20231234"}),
+       "/api/certification/issue" => %({"certNo":"482917"}), "/api/email/authors" => %({"authNo":"482917"})}.each do |target, body|
         secrets_in(store, body, target: target).should be_empty, target
       end
       {"/api/phone/request", "/member/requestMobileCert.do", "/api/auth-no", "/api/phone/auth", "/join/phoneAuth.do", "/auth/email",
@@ -214,6 +215,8 @@ describe Gori::Probe::Passive::AuthSecretInResponse do
       secrets_in(store, %({"id":7,"name":"kim","otp":"4821"}), method: "GET", target: "/api/borders/7", req_body: nil).size.should eq(1)
       secrets_in(store, %({"otp":"482913"}), method: "GET", target: "/api/bookings/send-otp?phone=1", req_body: nil).size.should eq(1)
       secrets_in(store, %({"verificationCode":"482913"}), method: "GET", target: "/api/rides/7781/verification-code", req_body: nil).should be_empty
+      secrets_in(store, %({"verificationCode":"482913"}), method: "GET", target: "/api/orders/91/pickup-verification", req_body: nil).should be_empty
+      secrets_in(store, %({"otp":"482913"}), method: "GET", target: "/api/orders/7781/payment/verify-otp", req_body: nil).size.should eq(1)
       secrets_in(store, %({"verificationCode":"482913"}), method: "GET", target: "/api/orders/verify?phone=1", req_body: nil).size.should eq(1)
       secrets_in(store, %({"otp":"482913"}), method: "GET", target: "/delivery/login/otp?mobile=1", req_body: nil).size.should eq(1)
     end

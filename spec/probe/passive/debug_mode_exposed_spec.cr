@@ -35,6 +35,7 @@ describe Gori::Probe::Passive::DebugModeExposed do
       [%q(<script>self.__next_f.push([1,"0:{\"b\":\"k2Jx9\",\"stage\":\"development\"}"])</script>),
        %q(<script>self.__next_f.push([1,"0:{\"P\":null,\"c\":[\"\"],\"S\":false,\"b\":\"k2Jx9\"}"])</script>),
        %q(<script>self.__next_f.push([1,"3:{\"a\":\"stage\",\"b\":\"development\"}"])</script>),
+       %q(<script>self.__next_f.push([1,"5:{\"c\":\"planning\",\"b\":\"development\"}"])</script>),
        %q(<script>self.__next_f.push([1,"3:{\"user\":{\"b\":\"development\"}}"])</script>),
        "<code>GET /_next/static/development/_buildManifest.js 404</code>", %(<p>Our "development" plan</p>), %(<div id="debugbar_loader">)]
         .each { |body| debug_pages(store, body).should be_empty, body }

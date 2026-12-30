@@ -1131,6 +1131,7 @@ describe Gori::Probe::Passive::DomXss do
       with_store do |store|
         {
           "box.innerHTML=await(await fetch(location.href)).text()", "$.get(location.href,t=>{box.innerHTML=t})",
+          "box.innerHTML=(await (0,r.get)(location.href,{headers:h})).data",
           %q($.get(updateParam(location.href,"page",n),d=>$("#list").html(d))), %q($.post(location.href,"refresh",d=>$("#list").html(d))),
           %q($.get(location.href,d=>($("#n").off("click","a",go),$("#list").html(d)))),
         }.each do |code|
