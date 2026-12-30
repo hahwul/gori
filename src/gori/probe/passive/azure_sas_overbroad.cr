@@ -55,7 +55,8 @@ module Gori
 
         private def judge(ctx : Context, acc : Array(Detection), query : String) : Nil
           fields = {} of String => String
-          query.split('&') do |pair|
+          # The way a connection string names the whole query.
+          query.lchop("SharedAccessSignature=").split('&') do |pair|
             name, _, value = pair.partition('=')
             fields[name] = URI.decode(value).scrub unless fields.has_key?(name)
           end

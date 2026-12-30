@@ -94,6 +94,17 @@ describe Gori::Probe::Passive::RedirectBodyLeak do
     end
   end
 
+  # A page of data with a box to sign in with.
+  it "does not take a small sign-in heading for the page when a table of data stands beside it" do
+    with_store do |store|
+      box = "<div class='modal'><h2>Sign in</h2></div>"
+      rows = (1..8).map { |i| "<tr><td>#{i}</td><td>Administrator</td></tr>" }.join
+      leaks(store, page("<h1>Users</h1><table>#{rows}</table>#{box}#{TEXT}")).map(&.[0]).should eq([Gori::Store::Severity::Medium])
+      leaks(store, page("<form action='/x'></form>#{box}#{TEXT}")).should be_empty
+      leaks(store, page("<h1>Sign in</h1><table>#{rows}</table>#{TEXT}")).should be_empty
+    end
+  end
+
   it "flags a list of small JSON records" do
     with_store do |store|
       list = "[" + (1..50).join(",") { |i| %({"id":#{i},"email":"u#{i}@acme.test","role":"user"}) } + "]"

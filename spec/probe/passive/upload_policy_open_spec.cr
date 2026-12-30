@@ -49,6 +49,14 @@ describe Gori::Probe::Passive::UploadPolicyOpen do
     end
   end
 
+  it "reads the policy of a form whose fields have the value first" do
+    with_store do |store|
+      field = ->(name : String) { %(<form><input type="hidden" value="#{encoded(BUCKET, ANY_KEY)}" name="#{name}"></form>) }
+      found(store, field.call("policy"), ct: "text/html").size.should eq(1)
+      found(store, field.call("state"), ct: "text/html").should be_empty
+    end
+  end
+
   it "is Low where the key is bound and a public object may be HTML" do
     with_store do |store|
       [%(["starts-with","$Content-Type",""]), %(["starts-with","$Content-Type","text/"]), %({"Content-Type":"text/html"})].each do |type|

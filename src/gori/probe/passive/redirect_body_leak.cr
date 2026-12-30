@@ -58,7 +58,7 @@ module Gori
           own = %q(\b(?<!last |recent |failed )(?:log|sign)[\s\-]?(?:in|on)\b(?!\s*+(?:history|attempts?|activity|logs?|records?|sessions?|settings|methods?|options)\b))
           latin = %q((?<!dernière |letzte |последний )\b(?:connexion|anmelden|anmeldung|iniciar sesión|вход)\b)
           cjk = %q((?<!최근 |마지막 )로그인(?!\s*+(?:기록|이력|내역|로그|현황|횟수|시도|실패))|ログイン(?!\s*+(?:履歴|記録))|登[录錄入](?!\s*+(?:日志|日誌|记录|記錄|历史|歷史)))
-          Utf8.tolerant(/<(?:title|h1|h2)\b[^<>]{0,200}>[^<]{0,100}?(?:#{own}|#{latin}|#{cjk})/i)
+          Utf8.tolerant(/<(?:title|h1|(h2))\b[^<>]{0,200}>[^<]{0,100}?(?:#{own}|#{latin}|#{cjk})/i)
         end
         # `index.php?page=login`: the page is a parameter of a front controller.
         class_getter sign_in_query : Regex { /[?&](?:page|action|view|route|path|r|p|do|op|mod|module|controller)=[^&#]{0,100}(?:log|sign)[\-_]?(?:in|on)\b/i }
@@ -94,8 +94,10 @@ module Gori
         end
 
         private def sign_in_page?(text : String) : Bool
-          RedirectBodyLeak.sign_in_title.matches?(text) ||
-            (SignIn.password_field.matches?(text) && !several_passwords?(text) && !data_table?(text) && !many_links?(text))
+          title = RedirectBodyLeak.sign_in_title.match(text)
+          # A box to sign in with, which a page of data may have as well.
+          return !data_table?(text) && !many_links?(text) if title && title[1]?
+          !title.nil? || (SignIn.password_field.matches?(text) && !several_passwords?(text) && !data_table?(text) && !many_links?(text))
         end
 
         private def several_passwords?(text : String) : Bool
