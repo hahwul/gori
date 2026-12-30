@@ -217,11 +217,11 @@ module Gori
         # a version must, since the version is read from its first match that has one.
         class_getter framework_markers : Array({Array(Regex), String, String, Bool}) do
           ([
-            {[/\bdata-reactroot\b/, /__REACT_DEVTOOLS_GLOBAL_HOOK__/, /-dom(?<=\breact-dom)(?:[.-][\w.]*)?\.js\b/], "tech_react", "React", false},
+            {[/\bdata-reactroot\b(?!\])/, /__REACT_DEVTOOLS_GLOBAL_HOOK__/, /-dom(?<=\breact-dom)(?:[.-][\w.]*)?\.js\b/], "tech_react", "React", false},
             {/\b__NEXT_DATA__\b|\/_next\/static\//, "tech_nextjs", "Next.js", false},
             {/\bwindow\.__NUXT__\b|\/_nuxt\//, "tech_nuxt", "Nuxt", false},
             {[/\bdata-v-[0-9a-f]{6,10}\b/, /\b__VUE__\b/, /\bVue\.createApp\b/], "tech_vue", "Vue", false},
-            {/\bng-version\s*=\s*"([^"]+)"|\bng-app\b|\[ng-version\]/, "tech_angular", "Angular", true},
+            {/\bng-version\s*=\s*"([^"]+)"|"ng-version",\s*"(\d[^"]*)"|\bng-app\b(?!\])/, "tech_angular", "Angular", true},
             {/\bj(?:query(?:[-.](\d+\.\d+(?:\.\d+)?)(?:\.slim)?(?:\.min)?\.js\b|(?<![.\-]jquery)(?<!types\/jquery)(?:@(\d+\.\d+(?:\.\d+)?)(?![\w.-])|\/(\d+\.\d+(?:\.\d+)?)\/(?:dist\/)?jquery(?:\.slim)?(?:\.min)?\.js\b)|(?<=\/wp-includes\/js\/jquery\/jquery)(?:\.min)?\.js\?ver=(\d+\.\d+(?:\.\d+)?)|(?<=\/jquery)(?:\.slim)?(?:\.min)?\.js\b)|Query\.fn\.jquery\b)/, "tech_jquery", "jQuery", true},
             {/<meta\s+name="generator"\s+content="WordPress\s+(\d+\.\d+(?:\.\d+)?)"|\/wp-(?:content|includes)\//, "tech_wordpress", "WordPress", true},
           ] of {Regex | Array(Regex), String, String, Bool}).map do |(markers, code, label, has_version)|

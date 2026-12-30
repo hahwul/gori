@@ -91,4 +91,18 @@ describe Gori::Probe::Passive::SessionCookieInBody do
       end
     end
   end
+
+  it "reads the page that comes with the cookie, but not a login's JSON nor a link that carries it" do
+    with_store do |store|
+      first = ->(body : String, flags : String, ct : String) do
+        echoed(store, "theme=dark", body, ct: ct, resp_headers: "Set-Cookie: PHPSESSID=#{SID}; Path=/#{flags}\r\n")
+      end
+      first.call("<script>var sid='#{SID}'</script>", "; HttpOnly", "text/html").should eq(["PHPSESSID"])
+      first.call("sid='#{SID}'", "; Secure; httponly", "application/javascript").should eq(["PHPSESSID"])
+      first.call("<script>var sid='#{SID}'</script>", "", "text/html").should be_empty
+      first.call(%({"sid":"#{SID}"}), "; HttpOnly", "application/json").should be_empty
+      first.call("<a href='/cart;jsessionid=#{SID}'>", "; HttpOnly", "text/html").should be_empty
+      echoed(store, "PHPSESSID=#{SID}", SID, resp_headers: "Set-Cookie: PHPSESSID=#{SID}; HttpOnly\r\n").should eq(["PHPSESSID"])
+    end
+  end
 end
