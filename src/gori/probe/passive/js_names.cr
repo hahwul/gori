@@ -190,6 +190,10 @@ module Gori
           end
           first = skip_space(bytes, lo, b)
           stop = word_end(bytes, first, b)
+          if bytes[first, stop - first] == IF # `if(m)return m[1]`
+            first = skip_space(bytes, closed_at(bytes, skip_space(bytes, stop, b), b) || return, b)
+            stop = word_end(bytes, first, b)
+          end
           {stop - 1, around} if bytes[first, stop - first] == RETURN
         end
 
@@ -338,6 +342,7 @@ module Gori
         # What gives a text back as it is, or read as what it is.
         DECODES = {"decodeURIComponent", "decodeURI", "unescape", "String"}.map(&.to_slice)
         EXEC    = "exec".to_slice
+        IF      = "if".to_slice
         PARAMS  = "URLSearchParams".to_slice
         URL     = "URL".to_slice
 
@@ -351,9 +356,17 @@ module Gori
           if first < stop && bytes[first, stop - first] != RETURN
             return unless leads || word_before?(bytes, open, start, NEW)
             made_of(bytes[first, stop - first], value.held).try { |made| {call_start(bytes, first, lo), close, value.copy_with(held: made)} } if value.text?
-          elsif leads && skip_space(bytes, k, hi) == close - 1 && (first < stop || !closes?(bytes, lo, stop))
+          elsif leads && fallback_end(bytes, k, hi) == close - 1 && (first < stop || !closes?(bytes, lo, stop))
             {open, close, value}
           end
+        end
+
+        # Past what stands in for a match that there is none of, `(re.exec(url)||[,""])[1]`, or for a text.
+        private def self.fallback_end(bytes : Bytes, k : Int32, hi : Int32) : Int32
+          k = default_end(bytes, skip_space(bytes, k, hi), hi)
+          return k unless k + 2 < hi && bytes[k] == '|'.ord && bytes[k + 1] == '|'.ord
+          list = skip_space(bytes, k + 2, hi)
+          list < hi && bytes[list] == '['.ord ? skip_space(bytes, close_of(bytes, list, hi), hi) : k
         end
 
         # Does a bracket close in front of `stop`, so that the `(` there calls what is in it, `(a||b)(c)`?
@@ -449,34 +462,84 @@ module Gori
           false
         end
 
-        # Yields what reads the variable `kept` in the code behind it, until something else is given to it or the
-        # value is looked at. Of a function, each call of it. What asks a function or a list of parameters for the
-        # same text again has it looked at already.
+        # Yields what reads the variable `kept` in the code behind it, until the value is looked at. Of a function, each
+        # call of it. What asks a function or a list of parameters for the same text again has it looked at already.
         private def self.each_reader(bytes : Bytes, twin : Twin, kept : Keeper, budget : Budget, & : Trace ->) : Nil
-          from = last = kept.from
-          hi = {bytes.size, from + kept.span}.min
-          uses = 0
+          hi = {bytes.size, kept.from + kept.span}.min
           asked = Set(String).new
-          budget.steps -= hi - from
-          each_named(bytes, kept.name, from, hi) do |b, e|
-            return if (budget.steps -= TRY_STEPS) < 0
-            k = skip_space(bytes, e, hi)
-            passed = names_variable?(bytes, from, b, k, hi) ? body_behind(bytes, from, b, k, hi) : e
-            next passed if passed
-            return if (uses += 1) > MAX_USES || given_anew?(bytes, from, b, k, hi, kept.function) || own_site?(bytes, last, b)
-            budget.steps -= USE_STEPS
-            last = e
+          each_use(bytes, kept, budget, hi) do |b, e|
             use = read_as(bytes, twin, b, e, hi, kept) || next
             seen = settled?(bytes, twin, use, asked)
             return if seen && kept.text?
             yield use unless seen || requested?(bytes, use)
+          end
+        end
+
+        # Yields where the variable `kept` stands in the code up to `hi`, until something else is given to it.
+        private def self.each_use(bytes : Bytes, kept : Keeper, budget : Budget, hi : Int32, & : Int32, Int32 ->) : Nil
+          from = last = kept.from
+          over = hi
+          uses = 0
+          budget.steps -= hi - from
+          each_named(bytes, kept.name, from, hi) do |b, e|
+            return if b >= over || (budget.steps -= TRY_STEPS) < 0
+            k = skip_space(bytes, e, hi)
+            passed = names_variable?(bytes, from, b, k, hi) ? body_behind(bytes, from, b, k, hi) : e
+            next passed if passed
+            return if (uses += 1) > MAX_USES || own_site?(bytes, last, b)
+            budget.steps -= USE_STEPS
+            last = e
+            if given_anew?(bytes, from, b, k, hi, kept.function)
+              k, stop = given_again(bytes, kept, from, b, k, hi) || return
+              over = {over, stop}.min
+              next k
+            end
+            yield b, e
             nil
           end
         end
 
+        # Where to go on reading the variable `kept` that is given something at `b`, with `k` behind it, and where that ends:
+        # behind the block that has one of its own, behind a value for when there is none (`if(!next)next="/home"`), and
+        # to the end of what is made of the value itself (`hash=hash.slice(1)`), which is another one from there on.
+        private def self.given_again(bytes : Bytes, kept : Keeper, from : Int32, b : Int32, k : Int32, hi : Int32) : {Int32, Int32}?
+          return if kept.function
+          if word = DECLARED_BY.find { |declared| word_before?(bytes, from, b, declared) }
+            return block_behind(bytes, from, b, hi, word == VAR).try { |stop| {stop, hi} }
+          end
+          return unless k < hi && bytes[k] == '='.ord
+          return {k, hi} if missing?(bytes, kept.name, from, b)
+          stop = {handler_end(bytes, k + 1, hi - k - 1), statement_bounds(bytes, b, k)[1]}.min
+          {k, stop} if word_in?(bytes, kept.name, k + 1, stop)
+        end
+
+        # Where the block around `b` ends that is opened behind `from`. A `var` belongs to the function, and not to an `if(…){`.
+        private def self.block_behind(bytes : Bytes, from : Int32, b : Int32, hi : Int32, function : Bool) : Int32?
+          depth = 0
+          floor = {b - HANDLER_WINDOW, from}.max
+          i = b
+          while (i -= 1) >= floor
+            case bytes[i]
+            when '}'.ord then depth += 1
+            when '{'.ord
+              next depth -= 1 if depth > 0
+              return if function && JsScan.block_head.matches?(Utf8.text(bytes[{i - HEAD_WINDOW, 0}.max...i]))
+              return handler_end(bytes, i, hi - i)
+            end
+          end
+        end
+
+        # Is the variable `name` given something at `b` only when it has no value?
+        class_getter missing : Regex { Utf8.tolerant(/(?:\bif\s*\(\s*(?:!\s*([\w$]++)|([\w$]++)\s*===?\s*(?:null|undefined|""|'')|(?:null|undefined|""|'')\s*===?\s*([\w$]++))\s*\)\s*\{?|([\w$]++)\s*\|\|\s*\()\s*\z/) }
+
+        private def self.missing?(bytes : Bytes, name : Bytes, from : Int32, b : Int32) : Bool
+          m = JsScan.missing.match(Utf8.text(bytes[{b - HEAD_WINDOW, from}.max...b])) || return false
+          (1..4).any? { |i| m[i]?.try(&.to_slice) == name }
+        end
+
         # Has the script looked at what `use` reads, there or, when it asks for the same text again, before?
         private def self.settled?(bytes : Bytes, twin : Twin, use : Trace, asked : Set(String)) : Bool
-          if use.value.text? && looked_at?(bytes, use.b, use.e)
+          if use.value.text? && looked_at?(bytes, use.b, use.e, whole_link?(use.value))
             asked << twin.text_at(use.b, use.e - use.b)
             return true
           end
@@ -484,12 +547,34 @@ module Gori
         end
 
         # Does the code in [from, to) compare something with the site's own host? What is asked is mostly made of the
-        # value: `a.href=next;if(a.host!==location.host)return;`.
-        class_getter own_site : Regex { Utf8.tolerant(/\blocation\.(?:host(?:name)?|origin)\s*+[!=]=|[!=]=\s*+(?:\w++\.)?location\.(?:host|origin)/) }
+        # value: `a.href=next;if(a.host!==location.host)return;`. Not a name: `location.hostname==="localhost"`.
+        class_getter own_site : Regex { Utf8.tolerant(/\blocation\.(?:host(?:name)?|origin)\b/) }
 
         private def self.own_site?(bytes : Bytes, from : Int32, to : Int32) : Bool
-          to - from > 20 && JsScan.own_site.matches?(Utf8.text(bytes[from, to - from]))
+          return false unless to - from > 20
+          Utf8.text(bytes[from, to - from]).scan(JsScan.own_site) do |m|
+            return true if compared_behind?(bytes, from + m.byte_end(0), to) || compared_in_front?(bytes, from, from + m.byte_begin(0))
+          end
+          false
         end
+
+        # `location.host===a.host`
+        private def self.compared_behind?(bytes : Bytes, e : Int32, to : Int32) : Bool
+          k = skip_space(bytes, e, to)
+          return false unless k + 1 < to && bytes[k].in?('='.ord, '!'.ord) && bytes[k + 1] == '='.ord
+          k = skip_space(bytes, bytes[k + 2]? == '='.ord ? k + 3 : k + 2, to)
+          !bytes[k]?.in?(QUOTES)
+        end
+
+        # `a.host===location.host`
+        private def self.compared_in_front?(bytes : Bytes, from : Int32, b : Int32) : Bool
+          k = skip_space_back(bytes, path_start(bytes, b, from), from)
+          return false unless k - 2 > from && bytes[k - 1] == '='.ord && bytes[k - 2].in?('='.ord, '!'.ord)
+          k -= bytes[k - 3].in?('='.ord, '!'.ord) ? 3 : 2
+          !bytes[{skip_space_back(bytes, k, from) - 1, 0}.max].in?(QUOTES)
+        end
+
+        QUOTES = {'"'.ord.to_u8, '\''.ord.to_u8, '`'.ord.to_u8}
 
         # Yields each word `name` in [from, hi), while the block that `from` stands in is open. The block says from
         # where on to go on looking, when that is behind the function that has a variable `name` of its own.
@@ -515,6 +600,7 @@ module Gori
 
         # Is the word at `b`, with `k` behind it, one of a variable: no member, and no key of an object?
         private def self.names_variable?(bytes : Bytes, from : Int32, b : Int32, k : Int32, hi : Int32) : Bool
+          return false if b > from && bytes[b - 1] == '/'.ord # the flag of a pattern, `/\n/g`
           front = skip_space_back(bytes, b, from)
           return false if front > from && bytes[front - 1] == '.'.ord && !(front > from + 2 && bytes[front - 2] == '.'.ord)
           !(k < hi && bytes[k] == ':'.ord && front > from && bytes[front - 1].in?('{'.ord, ','.ord))
@@ -548,6 +634,7 @@ module Gori
         end
 
         DECLARED_BY = {"const", "let", "var", "function"}.map(&.to_slice)
+        VAR         = "var".to_slice
 
         # Is the word at `b`, behind which `k` is, one that takes a part of an object: `const {id,html:t}=item`,
         # `[t,n]=useState()`, `for(const [id,t] of list)`?
@@ -586,7 +673,7 @@ module Gori
         private def self.call_end(bytes : Bytes, e : Int32, hi : Int32) : Int32?
           open = skip_space(bytes, e, hi)
           return unless open < hi && bytes[open] == '('.ord
-          close = close_of(bytes, open, hi)
+          close = closed_at(bytes, open, {open + CALL_ARGUMENTS, hi}.min) || return
           comma = nil
           i = open + 1
           while i < close - 1
@@ -596,6 +683,8 @@ module Gori
           end
           close
         end
+
+        CALL_ARGUMENTS = 500
 
         # What is read off the variable at [b, e), or nil for a part of an object that says nothing.
         private def self.read_as(bytes : Bytes, twin : Twin, b : Int32, e : Int32, hi : Int32, kept : Keeper) : Trace?
@@ -609,26 +698,44 @@ module Gori
           Trace.new(b, k, value)
         end
 
-        # `$.get(location.pathname+q, …)`: what comes back is the server's. A part or a path is judged where it is asked for.
+        # `$.get(location.pathname+q, …)`: what comes back is the server's. A part or a path is judged where it is asked
+        # for, and so is one that is taken there (`"/pages/"+hash.slice(1)`).
         private def self.requested?(bytes : Bytes, use : Trace) : Bool
           return false unless use.value.held.whole? || use.value.held.mixed?
+          return false if use.value.held.whole? && !whole_link?(use.value) && bytes[skip_space(bytes, use.e, bytes.size)]?.in?('.'.ord, '['.ord)
           lo, hi = statement_bounds(bytes, use.b, use.e)
           calls_in(bytes, lo, hi).any? { |call| call.kind.request? && call.holds?(use.b) }
         end
 
         # Does the script look at the value of the variable at [b, e): compare it with something, search it,
-        # look it up, or ask a function about it? `if(next)` and `next!==null` only ask whether there is one.
-        private def self.looked_at?(bytes : Bytes, b : Int32, e : Int32) : Bool
+        # look it up, or ask a function about it? `if(next)` and `next!==null` only ask whether there is one, and
+        # `new URL(href)` asks nothing of the page's own `link`.
+        private def self.looked_at?(bytes : Bytes, b : Int32, e : Int32, link : Bool) : Bool
           lo, hi = statement_bounds(bytes, b, e)
           return false if word_before?(bytes, lo, b, TYPEOF)
           calls = calls_in(bytes, lo, hi)
           around = calls.select(&.holds?(b))
+          there = JsScan.only_there.matches?(Utf8.text(bytes[e, {hi - e, THERE_WINDOW}.min]))
           if around.all?(&.kind.condition?)
             return true if grouped_end(bytes, lo, b, e, hi).try { |k| compared?(bytes, k, hi) }
-            return false if JsScan.only_there.matches?(Utf8.text(bytes[e, {hi - e, THERE_WINDOW}.min]))
-            return compared?(bytes, e, hi) || matched?(bytes, lo, b, e, hi)
+            return !there && (compared?(bytes, e, hi) || matched?(bytes, lo, b, e, hi) || match_asked?(bytes, lo, b, e, hi))
           end
-          return true if around.any?(&.kind.url?) || matched?(bytes, lo, b, e, hi)
+          return true if matched?(bytes, lo, b, e, hi) || (!there && asked_there?(bytes, lo, b, e, hi))
+          around.any?(&.kind.url?) ? !link : asked_by?(bytes, lo, b, hi, around)
+        end
+
+        # `ALLOWED.some(a=>next.startsWith(a))`
+        private def self.asked_there?(bytes : Bytes, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+          compared?(bytes, e, hi) || (arrow_before?(bytes, lo, b) && match_asked?(bytes, lo, b, e, hi))
+        end
+
+        private def self.arrow_before?(bytes : Bytes, lo : Int32, b : Int32) : Bool
+          k = skip_space_back(bytes, b, lo)
+          k - 2 >= lo && bytes[k - 1] == '>'.ord && bytes[k - 2] == '='.ord
+        end
+
+        # Does one of the calls `around` the value at `b` ask about it?
+        private def self.asked_by?(bytes : Bytes, lo : Int32, b : Int32, hi : Int32, around : Array(Call)) : Bool
           outer = nil
           around.any? do |call|
             next !outer.nil? && decides?(bytes, call, b, outer.close + 1) if call.kind.condition?
@@ -637,9 +744,21 @@ module Gori
           end
         end
 
-        # `PAGES[next]`, `"home"===next`, `next in PAGES`
+        # `PAGES[next]`, `"home"===next`, `next in PAGES`. Not `null!=next`.
         private def self.matched?(bytes : Bytes, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
-          lookup_key?(bytes, lo, b) || compared_before?(bytes, lo, b) || within?(bytes, e, hi)
+          lookup_key?(bytes, lo, b) || within?(bytes, e, hi) ||
+            (compared_before?(bytes, lo, b) && !JsScan.nothing_before.matches?(Utf8.text(bytes[{b - THERE_WINDOW, lo}.max...b])))
+        end
+
+        class_getter nothing_before : Regex { Utf8.tolerant(/(?:(?<![\w$.])(?:null|undefined|void 0)|""|'')\s*[!=]==?\s*\z/) }
+
+        # `if(next.match(/^\/\w/))`, `ALLOWED.some(re=>next.match(re))`. Not `if(m=next.match(…))`, which takes something out.
+        private def self.match_asked?(bytes : Bytes, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+          k = member_end(bytes, e, hi)[0]
+          return false unless k < hi && bytes[k].in?(')'.ord, '|'.ord)
+          stop = skip_space_back(bytes, k, e)
+          return false unless stop > e && bytes[stop - 1] == ')'.ord && (open = open_of(bytes, stop - 1, e))
+          call_name(bytes, e, open) == MATCH && (arrow_before?(bytes, lo, b) || given_at(bytes, lo, b).nil?)
         end
 
         # Is the call around the value at `b` that ends at `k` what the `condition` asks for? Not in

@@ -144,6 +144,40 @@ describe "Gori::Probe::Passive::JsScan.with_names" do
     end
   end
 
+  it "goes on with a variable that is given itself, a default or another one of its name in a block" do
+    with_store do |store|
+      q = "const p=new URLSearchParams(location.search);\nlet q=p.get('q');\n"
+      [
+        "q=q.trim();\nel.innerHTML=q;", "q=q||'none';\nel.innerHTML=q;", "if(q==null){q=''}\nel.innerHTML=q;", "if(!q)q='';\nel.innerHTML=q;", "q||(q='x');el.innerHTML=q;",
+        "items.forEach(function(){const q=1;log(q)});\nel.innerHTML=q;", "if(x){let q=2;log(q)}\nel.innerHTML=q;", "if(null!=q)el.innerHTML=q;", "el.innerHTML='<p>'.concat(null!=q?q:'','</p>');",
+        "if(location.hostname==='localhost'){debug=true}\nel.innerHTML='Results for '+q;",
+      ].each { |code| {code, found(store, DOM, q + code).size}.should eq({code, 1}) }
+      [
+        "q=escapeHtml(q);\nel.innerHTML=q;", "q=esc(q),el.innerHTML=q;", "q=q.replace(/</g,'&lt;');\nel.innerHTML=q;", "q=parseInt(q,10);\nel.innerHTML=q;", "q=ALLOWED.includes(q)?q:'a';\nel.innerHTML=q;",
+        "q='a';\nel.innerHTML=q;", "if(!ok){q='a'}\nel.innerHTML=q;", "{const q='x';el.innerHTML=q}", "function f(){var q=1;el.innerHTML=q}", "if(!isLocal(q)){q='a'}\nel.innerHTML=q;",
+        # A look at it.
+        "if(q.match(/[<>]/))return;\nel.innerHTML=q;", "if(!q||!q.match(/^[a-z]+$/))return;\nel.innerHTML=q;", "if(q&&TABS.some(a=>q.startsWith(a))){el.innerHTML=q}", "if(TABS.some(re=>q.match(re))){el.innerHTML=q}",
+        "const ok=TABS.some(a=>q.indexOf(a)===0);\nif(!ok)return;\nel.innerHTML=q;", "a.href=q;\nif(location.host!==a.host)return;\nel.innerHTML=q;",
+        # jQuery looks for it.
+        "$('#list').children().not(q).html('x');", "$('#c').html($('#tpl').find(q).html());", "const t='#'+q;\n$(t).html('x');",
+      ].each { |code| {code, found(store, DOM, q + code)}.should eq({code, [] of String?}) }
+      # The flag of a pattern.
+      found(store, DOM, "var g=location.hash.slice(1);\nel.innerHTML=s.replace(/\\n/g,'<br>');").should be_empty
+    end
+  end
+
+  it "knows more of the usual readers of a parameter" do
+    with_store do |store|
+      [
+        "function getQuery(n){var r=location.search.substr(1).match(new RegExp('(^|&)'+n+'=([^&]*)(&|$)'));if(r!=null)return unescape(r[2]);return null}\nel.innerHTML=getQuery('q');",
+        "function getQuery(n){return decodeURIComponent((new RegExp('[?|&]'+n+'=([^&;]+?)(&|#|;|$)').exec(location.search)||[null,''])[1].replace(/\\+/g,'%20'))||null}\nel.innerHTML=getQuery('q');",
+        "var s=location.href;\nvar url=new URL(s);\nvar c=url.searchParams.get('c');\nel.innerHTML=c;",
+      ].each { |code| {code, found(store, DOM, code).size}.should eq({code, 1}) }
+      found(store, CSPT, "const h=location.hash;\nfetch('/partials/'+h.slice(1)+'.html');").should eq(["location.hash → fetch"])
+      found(store, CSPT, "var s=location.search;\nfetch('/api/pages/'+s.split('id=')[1]);").size.should eq(1)
+    end
+  end
+
   it "reads what a pattern takes out, unless that is a number or a word" do
     with_store do |store|
       {
@@ -187,6 +221,8 @@ describe "Gori::Probe::Passive::JsScan.with_names" do
         # A name that is another one in each block, and each arrow, around it.
         "function abc(){return location.hash}function z(abc){" + "y{" * 4_000 + "abc;" * 2_000, "x=location.hash.slice(1);function z(x){" * 16 + "y{" * 2_000 + "x;" * 4_000,
         "function abc(){return location.hash}" + ("(" + "abc," * 47) * 80 + ")=>" * 80,
+        # Calls inside of each other that never close.
+        ('a'..'t').join { |c| "function ab#{c}(){return location.hash}" } + ('a'..'t').join { |c| "ab#{c}(" } * 16 + "f(" * 7_000,
         (0...16).join { |i| "a#{i}=location.hash;" } + "y{" * 1_000 + (0...16).join { |i| "a#{i};" } * 16,
       }.each { |code| {code[0, 60], Time.measure { found(store, DOM, "#{code}el.innerHTML=x;") } < 400.milliseconds}.should eq({code[0, 60], true}) }
       page = "<html><body>#{"<script>x=location.hash.slice(1);function z(x){#{"y{" * 1_000}#{"x;" * 1_000}</script>" * 40}</body></html>"

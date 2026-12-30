@@ -322,7 +322,7 @@ module Gori
           reach = Reach::Yes
           calls.each do |call|
             next unless call.holds?(b)
-            return Reach::No if keeps?(bytes, call, b)
+            return Reach::No if keeps?(bytes, call, lo, b)
             case call.kind
             when .plain?   then reach = Reach::No if made_safe?(bytes, twin, call, use, lo, b)
             when .decoder? then reach = Reach::Yes
@@ -334,9 +334,10 @@ module Gori
         end
 
         # Does the call give back nothing of its argument at `b`?
-        private def self.keeps?(bytes : Bytes, call : Call, b : Int32) : Bool
+        private def self.keeps?(bytes : Bytes, call : Call, lo : Int32, b : Int32) : Bool
           case call.kind
           when .number?, .lookup? then true
+          when .plain?            then FINDERS.includes?(call_name(bytes, lo, call.open))
           when .search?           then searched_for?(bytes, call, b)
           when .url?
             # `new URL("/me", location.href)`: only the base. An empty first argument keeps its query.
@@ -347,10 +348,13 @@ module Gori
 
         EMPTY_STRING = 2 # `""`
 
+        # What only takes its argument for what to look for, `$("#tpl").find(location.hash)`.
+        FINDERS = {"find", "filter", "closest", "children", "parents", "siblings", "not"}.map(&.to_slice)
+
         # Is the call one that an app names for what it does to a value (`stripTags(q)`, `getSafeRedirect(next)`), or
         # one that only looks for an element with it, `$("#"+id)`?
         class_getter escaper : Regex { Utf8.tolerant(/\A_*(?:(?:esc(?:ape)?|enc(?:ode)?|strip|clean|remove)_?(?:html|tags?\b|entit|xss|markup)|(?:html|xss)_?(?:esc|enc|clean|strip|filter)|saniti[sz]e|purif)/i) }
-        class_getter vetted : Regex { Utf8.tolerant(/\A(?!\w*unsafe)\w*(?:safe|saniti[sz]e|whitelist|allowlist)/i) }
+        class_getter vetted : Regex { Utf8.tolerant(/\A(?!\w*(?:unsafe|decod|parse|json|base64|b64|param|query))\w*(?:safe|saniti[sz]e|whitelist|allowlist)/i) }
 
         private def self.made_safe?(bytes : Bytes, twin : Twin?, call : Call, use : Use, lo : Int32, b : Int32) : Bool
           name = call_name(bytes, lo, call.open)
@@ -681,11 +685,19 @@ module Gori
           whole_url = WHOLE_LINK.includes?(label)
           return true unless whole_url || label.in?("location.search", "location.hash")
           # `go("/list"+location.search)`
-          kept = whole_url || bytes[{skip_space_back(bytes, path_start(bytes, b, lo), lo) - 1, 0}.max] == '+'.ord
+          kept = whole_url || put_behind?(bytes, lo, b)
           return true if calls.any? { |call| reads_url?(bytes, lo, b, call) && (!kept || takes_out?(bytes, lo, b, call, hi)) }
           k = skip_space(bytes, e, hi)
           return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
           !whole_url || own_part_taken?(bytes, lo, b, e, k, hi)
+        end
+
+        # Is the source at `b` put behind a text that is not empty?
+        private def self.put_behind?(bytes : Bytes, lo : Int32, b : Int32) : Bool
+          plus = skip_space_back(bytes, path_start(bytes, b, lo), lo) - 1
+          return false unless plus > lo && bytes[plus] == '+'.ord
+          k = skip_space_back(bytes, plus, lo)
+          !(k - 2 >= lo && bytes[k - 1].in?('"'.ord, '\''.ord) && bytes[k - 2] == bytes[k - 1])
         end
 
         # Is the source at `b` what the call is given, to do something with it?
@@ -1042,7 +1054,9 @@ module Gori
             return false if refreshes?(bytes, twin, calls, request, label, b, e, true)
             return true if request.close >= from # `$.get(url,t=>el.innerHTML=t)`
           end
-          joined?(bytes, e, from) || (!fixed && carried?(bytes, lo, b, e, hi))
+          # `t="#"+hash;$(t).html("x")`: jQuery looks for it.
+          return true if joined?(bytes, e, from) && !label.ends_with?(MIXED)
+          !fixed && carried?(bytes, lo, b, e, hi)
         end
 
         # jQuery's methods that give back elements, whatever they are given:
