@@ -563,17 +563,22 @@ module Gori
     # it. Putting the db file back to its pre-census value would then make `gori run project
     # list` sort a project by one time and print another, and every later reader (MCP
     # `list_projects`, the TUI picker) would see the older time for good.
-    def self.project_census(path : String) : ProjectCensus
+    #
+    # Only the CLI JSON listing needs all three fields. Older databases can
+    # lack either optional table, so keep the two queries independent.
+    def self.project_census(path : String, *, with_description : Bool = true, with_issues : Bool = true) : ProjectCensus
       read_quietly(path) do |db|
         flows = db.scalar("SELECT COUNT(*) FROM flows").as(Int64)
         desc = begin
-          db.query_one?("SELECT value FROM settings WHERE key = ?", Project::DESCRIPTION_KEY,
-            as: String).try(&.presence)
+          if with_description
+            db.query_one?("SELECT value FROM settings WHERE key = ?", Project::DESCRIPTION_KEY,
+              as: String).try(&.presence)
+          end
         rescue
           nil
         end
         issues = begin
-          db.scalar("SELECT COUNT(*) FROM issues").as(Int64)
+          db.scalar("SELECT COUNT(*) FROM issues").as(Int64) if with_issues
         rescue
           nil
         end
@@ -599,20 +604,29 @@ module Gori
     # One read-only connection to another project's database, its mtimes put back after (see
     # `project_census`). nil when the file is missing, not a database, or the read raised.
     private def self.read_quietly(path : String, &)
-      return nil unless File.exists?(path)
       # Same pre-flight `Store.open` and `Compact.measure` run, and for the first of their
-      # two reasons: a non-database file leaks the driver's fd inside `DB.open`, and this
+      # two reasons: a non-database file can leak the driver's fd on open, and this
       # is a path that opens hundreds of files in one command.
-      refuse_non_database(path)
+      return nil unless refuse_non_database(path)
       wal = "#{path}-wal"
       dir = File.dirname(path)
-      db_before, wal_before = mtime_of(path), mtime_of(wal)
+      db_before = mtime_of(path)
+      # Derive both the existence and the activity of the pre-open WAL
+      # from one snapshot. The post-open and pre-close checks stay fresh.
+      wal_info = file_info?(wal)
+      wal_before = wal_info.try(&.modification_time)
       # A project with no `.id` sidecar takes `Project#created` from this mtime, and
       # creating or deleting the WAL is a directory entry change.
       dir_before = mtime_of(dir)
-      wal_written = written_wal_time(wal)
+      wal_written = wal_before if wal_info && wal_info.size > 0
       activity = newer(db_before, wal_written)
-      db = DB.open(sqlite_url(path, "busy_timeout=2000"))
+      # This one-shot read needs one connection and no checkout pool.
+      # This is a local filename and a fixed timeout. Pass both to the
+      # same SQLite driver without escaping and parsing a URL per project.
+      options = SQLite3::Connection::Options.new(filename: path, busy_timeout: "2000")
+      # A listing executes each statement just once on this connection.
+      config = DB::Connection::Options.new(prepared_statements_cache: false)
+      db = SQLite3::Driver::ConnectionBuilder.new(config, options).build
       # Both stamps once this connection is open, and again before it closes. This read writes
       # neither file, so a change between the two is ANOTHER process writing the project right
       # now (a capturing TUI, a second `gori mcp`), and putting the old time back would set its
@@ -623,7 +637,14 @@ module Gori
       # the milliseconds it runs), so its coming, going or time says nothing about the project.
       opened = {mtime_of(path), written_wal_time(wal)}
       begin
-        db.exec("PRAGMA query_only = ON")
+        # Without the cache, DB auto-closes queries through their result
+        # sets. An exec has no result set, so close this statement here.
+        pragma = db.prepared("PRAGMA query_only = ON")
+        begin
+          pragma.exec
+        ensure
+          pragma.close
+        end
         yield db
       ensure
         peer_wrote = {mtime_of(path), written_wal_time(wal)} != opened
@@ -647,17 +668,19 @@ module Gori
       nil
     end
 
-    private def self.mtime_of(file : String) : Time?
-      File.info?(file).try(&.modification_time)
+    private def self.file_info?(file : String) : File::Info?
+      File.info?(file)
     rescue File::Error
       nil
     end
 
+    private def self.mtime_of(file : String) : Time?
+      file_info?(file).try(&.modification_time)
+    end
+
     # The time of a WAL that holds frames, nil for a missing or empty one (see `read_quietly`).
     private def self.written_wal_time(wal : String) : Time?
-      File.info?(wal).try { |info| info.modification_time if info.size > 0 }
-    rescue File::Error
-      nil
+      file_info?(wal).try { |info| info.modification_time if info.size > 0 }
     end
 
     # The newer of the two — the same rule `Project#last_modified` applies to the same two
@@ -726,6 +749,9 @@ module Gori
       return info if info.size.zero? # empty file: sqlite initialises it in place
       header = begin
         File.open(path) do |file|
+          # Read just the signature. This handle never needs a second read
+          # past the header, so the default read buffer would be wasted.
+          file.read_buffering = false
           buf = Bytes.new(SQLITE_MAGIC.size)
           file.read_fully?(buf) ? buf : nil
         end

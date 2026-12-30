@@ -85,3 +85,20 @@ describe "Gori::Project#db_size_with_wal" do
     end
   end
 end
+
+describe "Gori::Project#listing_stats" do
+  it "reads the main file size alongside the latest DB or WAL activity each time" do
+    with_db do |path|
+      project = Gori::Project.new("demo", path)
+      project.listing_stats.should eq({db_size: 0_i64, last_modified: nil})
+      File.write(path, "demo")
+      File.write(path + "-wal", "wal data")
+      stamp = Time.utc(2022, 4, 2)
+      File.utime(stamp, stamp, path)
+      File.utime(stamp + 1.hour, stamp + 1.hour, path + "-wal")
+      project.listing_stats.should eq({db_size: 4_i64, last_modified: stamp + 1.hour})
+      File.delete(path + "-wal")
+      project.listing_stats.should eq({db_size: 4_i64, last_modified: stamp})
+    end
+  end
+end

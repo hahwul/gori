@@ -66,7 +66,7 @@ module Gori
 
       # The stored + QL spelling. Every member is one word, so this is its lowercase name.
       def token : String
-        to_s.underscore
+        KIND_TOKENS[self]? || to_s.underscore
       end
 
       # The History SRC column's tag. At most 5 cells — the column is fixed-width, and the
@@ -169,8 +169,7 @@ module Gori
       # Parse a QL `src:` value or a stored token. Accepts the `#token` spelling AND the SRC
       # column's `#label`, case-insensitively — see the module comment for why both.
       def self.parse?(value : String) : Kind?
-        v = value.downcase
-        values.find { |k| k.token == v || k.label.downcase == v }
+        KIND_NAMES[value]? || KIND_NAMES[value.downcase]?
       end
 
       # Every `#token`, in declaration order — the QL value-completion pool and the docs read
@@ -207,13 +206,29 @@ module Gori
       Mcp
 
       def token : String
-        to_s.underscore
+        SURFACE_TOKENS[self]? || to_s.underscore
       end
 
       def self.parse?(value : String) : Surface?
-        v = value.downcase
-        values.find { |s| s.token == v }
+        SURFACE_NAMES[value]? || SURFACE_NAMES[value.downcase]?
       end
     end
+
+    # History reads these for every row. Derive the lookup once from the
+    # enum, preserving declaration order if two spellings ever coincide.
+    # The reverse projection is just as hot when exporting History rows.
+    private KIND_TOKENS    = Kind.values.to_h { |k| {k, k.to_s.underscore} }
+    private SURFACE_TOKENS = Surface.values.to_h { |s| {s, s.to_s.underscore} }
+
+    private KIND_NAMES = begin
+      names = {} of String => Kind
+      KIND_TOKENS.each do |kind, token|
+        names[token] ||= kind
+        names[kind.label.downcase] ||= kind
+      end
+      names
+    end
+
+    private SURFACE_NAMES = SURFACE_TOKENS.invert
   end
 end

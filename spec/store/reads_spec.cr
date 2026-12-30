@@ -205,3 +205,20 @@ describe Gori::Store, "#flows_over_retention" do
     end
   end
 end
+
+describe Gori::Store do
+  it "preserves duplicates, order and missing rows on both sides of a late-column batch" do
+    with_store do |store|
+      a = seed_ranked_flow(store, "a.test", 3_i64, 1, 2_i64)
+      b = seed_ranked_flow(store, "b.test", 9_i64, 1, 7_i64)
+      rows = store.recent_flows(2)
+      input = Array.new(1001) { |i| rows[i % 2] }
+      late = store.with_late_columns(input)
+      late.map(&.id).should eq(input.map(&.id))
+      late.map(&.ttfb_us).should eq(input.map { |row| row.id == a ? 2_i64 : 7_i64 })
+      store.with_late_columns([] of Gori::Store::FlowRow).should be_empty
+      store.flow_states([a, b, b, -1_i64]).keys.sort!.should eq([a, b])
+      store.flow_states([] of Int64).should be_empty
+    end
+  end
+end

@@ -1,6 +1,7 @@
 require "./proxy/codec/content_decode"
 require "./media_type"
 require "./utf8"
+require "./ascii_bytes"
 
 module Gori
   # Parses a Server-Sent Events (`text/event-stream`) body into discrete events.
@@ -73,16 +74,18 @@ module Gori
     end
 
     def self.response_window(head : Bytes?, body : Bytes?, *, limit : Int32 = MAX_EVENTS,
-                             latest : Bool = false) : Window
+                             latest : Bool = false, max_data_bytes : Int32 = MAX_EVENT_DATA) : Window
       return Window.new([] of Event, 0, 0) unless event_stream?(head)
       decoded, _ = Proxy::Codec::ContentDecode.decode(head, body)
-      window(decoded || body || Bytes.empty, limit: limit, latest: latest)
+      window(decoded || body || Bytes.empty, limit: limit, latest: latest, max_data_bytes: max_data_bytes)
     end
 
     # A complete empty event needs at least six bytes ("data\n\n"). For bodies
     # that might overflow the window, count first without allocating event strings.
     # Complete the last block for this view only, matching the tolerant EOF flush.
-    def self.window(body : Bytes, *, limit : Int32 = MAX_EVENTS, latest : Bool = false) : Window
+    def self.window(body : Bytes, *, limit : Int32 = MAX_EVENTS, latest : Bool = false,
+                    max_data_bytes : Int32 = MAX_EVENT_DATA) : Window
+      max_data_bytes = max_data_bytes.clamp(0, MAX_EVENT_DATA)
       limit = limit.clamp(0, MAX_EVENTS)
       if body.size > limit * 6
         counter = Counter.new
@@ -90,9 +93,9 @@ module Gori
         counter.feed("\n\n".to_slice, Int32::MAX)
         total = counter.count
         offset = latest ? {total - limit, 0}.max : 0
-        return Window.new(parse(body, limit, offset), total, offset)
+        return Window.new(parse(body, limit, offset, max_data_bytes), total, offset)
       end
-      rows = parse(body, limit, 0)
+      rows = parse(body, limit, 0, max_data_bytes)
       Window.new(rows, rows.size, 0)
     end
 
@@ -109,10 +112,10 @@ module Gori
       parse(body, MAX_EVENTS, 0)
     end
 
-    private def self.parse(body : Bytes, limit : Int32, skip : Int32) : Array(Event)
+    private def self.parse(body : Bytes, limit : Int32, skip : Int32, max_data_bytes : Int32 = MAX_EVENT_DATA) : Array(Event)
       events = [] of Event
       return events if body.empty? || limit == 0
-      state = Block.new(skip)
+      state = Block.new(skip, max_data_bytes)
       pos = 0
       # Drop one leading BOM (U+FEFF) — WHATWG preprocessing — so the first field name isn't
       # mangled (a BOM-prefixed stream would otherwise lose its first event).
@@ -133,10 +136,7 @@ module Gori
     # The line starting at `pos`, and where the next one starts. CR, LF and CRLF all end a
     # line; a lone CR is a terminator of its own (WHATWG).
     private def self.next_line(body : Bytes, pos : Int32) : {Bytes, Int32}
-      stop = pos
-      while stop < body.size && body[stop] != '\n'.ord && body[stop] != '\r'.ord
-        stop += 1
-      end
+      stop = AsciiBytes.index_any(body, pos, 0x0a_u8, 0x0d_u8)
       after = stop + 1
       after += 1 if body[stop]? == '\r'.ord && body[after]? == '\n'.ord
       {body[pos, stop - pos], after}
@@ -146,13 +146,16 @@ module Gori
     private class Block
       @last_id = nil.as(String?) # stream-level: persists across blocks (per spec)
       @pending_id = nil.as(Bytes?)
-      @data = IO::Memory.new # the block's data lines, LF-joined, as raw bytes
+      # Borrow the first field until flush. Only a second data field
+      # needs the LF-joined buffer. Utf8.text always returns an owned copy.
+      @first_data = Bytes.empty
+      @data = IO::Memory.new
       @data_lines = 0
       @truncated = false
       @type = nil.as(String?)
       @retry = nil.as(Int32?)
 
-      def initialize(@skip : Int32)
+      def initialize(@skip : Int32, @max_data_bytes : Int32)
       end
 
       def field(line : Bytes) : Nil
@@ -182,14 +185,20 @@ module Gori
       private def data(value : Bytes) : Nil
         return if @truncated
         sep = @data_lines > 0 ? 1 : 0
-        room = MAX_EVENT_DATA - @data.bytesize - sep
+        used = @data_lines == 1 ? @first_data.size : @data.bytesize
+        room = @max_data_bytes - used - sep
         if value.size > room
           @truncated = true
           return if room < 0
           value = Utf8.trim_incomplete_end(value[0, room])
         end
-        @data.write_byte('\n'.ord.to_u8) if sep == 1
-        @data.write(value)
+        if @data_lines == 0
+          @first_data = value
+        else
+          @data.write(@first_data) if @data_lines == 1
+          @data.write_byte('\n'.ord.to_u8)
+          @data.write(value)
+        end
         @data_lines += 1
       end
 
@@ -202,9 +211,11 @@ module Gori
             @last_id = Utf8.text(id)
             @pending_id = nil
           end
-          events << Event.new(@type, Utf8.text(@data.to_slice), @last_id, @retry, @truncated)
+          bytes = @data_lines == 1 ? @first_data : @data.to_slice
+          events << Event.new(@type, Utf8.text(bytes), @last_id, @retry, @truncated)
         end
-        @data.clear
+        @first_data = Bytes.empty
+        @data.clear if @data_lines > 1
         @data_lines = 0
         @truncated = false
         @type = nil
@@ -225,7 +236,7 @@ module Gori
     # stops after N events (`Repeater::StreamBound`) and must not re-parse the whole stream on
     # every read. The same rules: CR, LF or CRLF end a line (a CRLF split across two feeds is
     # one terminator), a leading BOM is dropped, and a blank line dispatches only a block that
-    # carried a `data` field. It keeps the first bytes of each line, enough for `split` to tell
+    # carried a `data` field. It keeps the first bytes of each line, enough to tell
     # a `data` field from any other.
     class Counter
       getter count = 0
@@ -238,21 +249,28 @@ module Gori
       # Feeds `bytes`. Returns how many of them it took to dispatch the `limit`th event, or nil
       # when the limit was not reached in them.
       def feed(bytes : Bytes, limit : Int32) : Int32?
-        bytes.each_with_index do |b, i|
-          lf = b == '\n'.ord
-          if @cr && lf # the LF of a CRLF
+        i = 0
+        while i < bytes.size
+          b = bytes[i]
+          i += 1
+          if b != '\n'.ord && b != '\r'.ord
             @cr = false
-            next
-          end
-          @cr = b == '\r'.ord
-          if lf || @cr
+            if @len < @head.size
+              @head[@len] = b
+              @len += 1
+            elsif i < bytes.size
+              # Only the prefix classifies the field. Leave the terminator
+              # for the state machine, even across fragment boundaries.
+              i = AsciiBytes.index_any(bytes, i, 0x0a_u8, 0x0d_u8)
+            end
+          elsif @cr && b == '\n'.ord
+            @cr = false
+          else
+            @cr = b == '\r'.ord
             line_end
             if @count >= limit
-              return bytes[i + 1]? == '\n'.ord && @cr ? i + 2 : i + 1
+              return @cr && bytes[i]? == '\n'.ord ? i + 1 : i
             end
-          else
-            @head[@len] = b if @len < @head.size
-            @len += 1
           end
         end
         nil
@@ -263,9 +281,9 @@ module Gori
           @count += 1 if @data
           @data = false
         else
-          line = @head[0, Math.min(@len, @head.size)]
+          line = @head[0, @len]
           line = line[3..] if @first && line.size >= 3 && line[0] == 0xEF && line[1] == 0xBB && line[2] == 0xBF
-          @data = true if Sse.split(line)[0] == "data".to_slice
+          @data = true if (line.size == 4 || line[4]? == ':'.ord) && line[0, 4] == "data".to_slice
         end
         @first = false
         @len = 0
@@ -358,13 +376,15 @@ module Gori
 
       # The stored form: 8 bytes, little-endian, per time.
       def self.pack(times : Array(Int64), from : Int32 = 0) : Bytes
-        io = IO::Memory.new((times.size - from) * 8)
-        (from...times.size).each { |i| io.write_bytes(times[i], IO::ByteFormat::LittleEndian) }
-        io.to_slice
+        bytes = Bytes.new((times.size - from) * 8)
+        (from...times.size).each do |i|
+          IO::ByteFormat::LittleEndian.encode(times[i], bytes[(i - from) * 8, 8])
+        end
+        bytes
       end
 
       # `pack`'s inverse into `into`. A trailing partial time (a crafted row) is ignored.
-      def self.unpack(bytes : Bytes, into : Array(Int64) = [] of Int64) : Array(Int64)
+      def self.unpack(bytes : Bytes, into : Array(Int64) = Array(Int64).new(bytes.size // 8)) : Array(Int64)
         (bytes.size // 8).times { |i| into << IO::ByteFormat::LittleEndian.decode(Int64, bytes[i * 8, 8]) }
         into
       end
@@ -385,7 +405,7 @@ module Gori
           io << "▸ event #" << base + i + 1
           if offset = offset_ms(times, base + i)
             io << "  +"
-            io.printf("%.3f", offset / 1000.0)
+            write_offset(io, offset)
             io << 's'
           end
           io << "  type=" << e.type if e.type
@@ -403,7 +423,9 @@ module Gori
           break if shown == EVENT_DATA_LINE_CAP
         end
         if shown == EVENT_DATA_LINE_CAP
-          omitted = e.data.count('\n') + 1 - shown
+          # LF is a single byte and never part of a UTF-8 sequence.
+          # Count the hidden rows without decoding a multi-MiB tail.
+          omitted = e.data.to_slice.count(0x0a_u8) + 1 - shown
           lines << "    … (#{omitted} more lines)" if omitted > 0
         end
       end
@@ -411,6 +433,17 @@ module Gori
     end
 
     EVENT_DATA_LINE_CAP = 1000 # max rendered data lines per event
+
+    # Offsets already have millisecond precision. Preserve printf's
+    # rounding for out-of-order and unusually large stored timestamps.
+    def self.write_offset(io : IO, ms : Int64) : Nil
+      if 0 <= ms <= (1_i64 << 42)
+        io << ms // 1000 << '.'
+        (ms % 1000).to_s(io, precision: 3)
+      else
+        io.printf("%.3f", ms / 1000.0)
+      end
+    end
 
     # Event `i`'s arrival in milliseconds after the first event's, or nil when it has no time.
     # MCP and `gori run` report this as `t_ms`.
