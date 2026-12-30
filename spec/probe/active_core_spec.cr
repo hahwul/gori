@@ -717,9 +717,12 @@ describe "Gori::Probe::Active (manual run estimate)" do
     # One request where nothing is wrong; the controls follow what looks like a hit.
     by_id["reflected_context"].should eq(1..6)
     by_id["reflected_query"].should eq(1..1)
+    by_id["ssrf_error"].should eq(1..2)
     by_id["identity_header_bypass"].should eq(1..7)
     by_id["api_version_bypass"].should eq(1..8)
     by_id["signed_url_unchecked"].should eq(1..4)
+    by_id["directory_listing_active"].should eq(1..1)
+    by_id["cloud_bucket_listing_active"].should eq(1..2)
   end
 
   it "estimate_label renders a fixed count and a range" do

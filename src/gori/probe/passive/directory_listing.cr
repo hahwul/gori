@@ -71,19 +71,23 @@ module Gori
           # Only a served listing counts; a 403/404 error page can carry the same words.
           return unless (200..299).includes?(resp.status)
           text = ctx.body_text
-          return if text.nil? || !(autoindex?(text) || other_index?(text) || DirectoryListing.go_index.matches?(text))
+          return if text.nil? || !DirectoryListing.index?(text)
           acc << Detection.new("directory_listing", Category::INFOLEAK, ctx.host, ctx.url,
             "Directory listing enabled (auto-generated index)", Store::Severity::Low,
             "autoindex page", ctx.fid)
         end
 
-        private def autoindex?(text : String) : Bool
-          DirectoryListing.needle.matches?(text) && DirectoryListing.title.matches?(text) &&
-            DirectoryListing.structure.any?(&.matches?(text))
+        # Whether an HTML page is a server's own index of a directory. Shared with `directory_listing_active`.
+        def self.index?(text : String) : Bool
+          autoindex?(text) || other_index?(text) || go_index.matches?(text)
         end
 
-        private def other_index?(text : String) : Bool
-          DirectoryListing.others.any? do |(needle, title, beside)|
+        private def self.autoindex?(text : String) : Bool
+          needle.matches?(text) && title.matches?(text) && structure.any?(&.matches?(text))
+        end
+
+        private def self.other_index?(text : String) : Bool
+          others.any? do |(needle, title, beside)|
             needle.matches?(text) && title.matches?(text) && beside.matches?(text)
           end
         end
