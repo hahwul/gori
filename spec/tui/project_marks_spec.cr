@@ -12,6 +12,17 @@ describe Gori::Tui::ProjectMarks do
   # and survives a rename.
   dirs = ["/p/alpha", "/p/beta", "/p/gamma"]
 
+  it "counts hidden marks directly from project rows even when display names repeat" do
+    projects = dirs.map { |dir| Gori::Project.new("demo", File.join(dir, "gori.db")) }
+    marks = ProjectMarks.new
+    marks.mark_all([dirs.first, dirs.last])
+    marks.hidden_count(projects, &.dir).should eq(0)
+    marks.hidden_count(projects.first(2), &.dir).should eq(1)
+    marks.hidden_count(projects.first(0), &.dir).should eq(2)
+    marks.clear
+    marks.hidden_count(projects, &.dir).should eq(0)
+  end
+
   it "toggles a mark on and back off" do
     m = ProjectMarks.new
     m.empty?.should be_true

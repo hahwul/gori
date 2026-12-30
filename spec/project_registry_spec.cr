@@ -52,6 +52,7 @@ end
 private class ObservedRegistry < Gori::ProjectRegistry
   getter names = [] of String
   getter ids = [] of String
+  getter workspaces = [] of String
   getter tags = [] of String
 
   private def display_name(dir : String, slug : String) : String
@@ -64,6 +65,11 @@ private class ObservedRegistry < Gori::ProjectRegistry
     super
   end
 
+  def workspace_of(project : Gori::Project) : String?
+    workspaces << slug_of(project)
+    super
+  end
+
   def tags_of(project : Gori::Project) : Array(String)
     tags << slug_of(project)
     super
@@ -71,6 +77,133 @@ private class ObservedRegistry < Gori::ProjectRegistry
 end
 
 describe Gori::ProjectRegistry do
+  it "preserves case and whitespace rules for stored Unicode tags" do
+    raw = ["서울", "東京", "한  글", " A\u3000B ", "워크\t플로", "# 한글", "서울"]
+    Gori::ProjectRegistry.normalize_tags(raw).should eq(["서울", "東京", "한-글", "A-B", "워크-플로", "한글"])
+    Gori::ProjectRegistry.salvage_tags(["가" * 33, "가" * 32, "가,나", "한\0글"]).should eq(["가" * 32])
+  end
+
+  it "keeps the first tag spelling when the list switches from ASCII to Unicode" do
+    raw = ["TEST", "test", "K", "K", "İ", "i\u0307", "SS", "ß", "Test", "Σ", "ς"]
+    expected = ["TEST", "K", "İ", "SS", "ß", "Σ", "ς"]
+    Gori::ProjectRegistry.normalize_tags(raw).should eq(expected)
+    Gori::ProjectRegistry.salvage_tags(raw).should eq(expected)
+  end
+
+  it "streams large tag files without dropping lines across buffer boundaries" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      project = reg.create("Large")
+      path = File.join(project.dir, ".tags")
+      tags = Array.new(12) { |i| "한글-#{i}" }
+      [4095, 4096, 4097, 8200].each do |bytes|
+        text = "a\n" * (bytes // 2) + " " * (bytes % 2) + tags.join("\r\n") + "\r\n" + "bad,tag\n" * 1024
+        File.write(path, text)
+        reg.read_tags(project).should eq(["a"] + tags.first(9))
+      end
+      File.write(path, "a\r\n" * 4096 + "\xff\n마지막")
+      reg.read_tags(project).should eq(["a", "마지막"])
+    end
+  end
+
+  it "compares Unicode tag prefixes and single address bytes across expansions" do
+    ["İdea", "Kelvin", "한글#A", "A\xffZ", "\x90", "Kİ", "집\0끝"].each do |value|
+      ["", "k", "i", "i\u0307", "i\u0307d", "한", "z", "�", "\0", "\xff", "\xed"].each do |q|
+        Gori::ProjectRegistry::Entry.matches_tag?([value], q).should eq(value.downcase.starts_with?(q))
+        Gori::ProjectRegistry::Entry.contains?(value, q).should eq(value.downcase.includes?(q))
+      end
+    end
+  end
+
+  it "matches a single folded letter in each address field and preserves the Unicode fallback" do
+    ["", "A", "a", "AAaaBb", "12345678Z", "한Z", "İ", "K", "Ångström", "서울K", "A\0İ", "한\xffK", "\xC4\xAF"].each do |value|
+      ["a", "b", "z", "i", "k", "å", "ng", "1"].each do |q|
+        Gori::ProjectRegistry::Entry.contains?(value, q).should eq(value.downcase.includes?(q))
+      end
+    end
+  end
+
+  it "stops counting at a matching ID or workspace but returns complete rows" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      %w[north south west].each_with_index do |name, i|
+        project = reg.create(name, tags: ["sample"])
+        File.write(File.join(project.dir, ".id"), "af00#{i}")
+        File.write(File.join(project.dir, ".workspace"), "/tmp/shared/#{i}")
+        File.touch(project.db_path, Time.utc(2025, 1, 3 - i))
+      end
+      ["AF00", "Shared"].each do |query|
+        observed = ObservedRegistry.new(root)
+        observed.entries_page(1, 1, query).should eq({[reg.entries[1]], 3, 3})
+        observed.ids.should eq(%w[north south west])
+        observed.workspaces.should eq(query == "AF00" ? ["south"] : %w[north south west])
+        observed.tags.should eq(["south"])
+      end
+    end
+  end
+
+  it "keeps the first ten usable tags across duplicate, malformed and excess lines" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      project = reg.create("Alpha")
+      tags = (1..10).map { |n| "Tag-#{n}" }
+      lines = "tag,invalid\r\nTag-1\r\nTAG-1\n" + tags.join("\r\n") + "\n" + "excess\n" * 2048
+      File.write(File.join(project.dir, ".tags"), lines)
+      reg.read_tags(project).should eq(tags)
+    end
+  end
+
+  it "matches mixed-case ASCII tag prefixes without changing Unicode folding" do
+    tags = ["Alpha-Beta", "MiXeD", "Ångström", "서울"]
+    ["", "alpha", "mixed", "not", "ång", "서울", "alpha-b", "alpha-beta-x"].each do |prefix|
+      Gori::ProjectRegistry::Entry.matches_tag?(tags, prefix).should eq(tags.any?(&.downcase.starts_with?(prefix)))
+    end
+  end
+
+  it "matches address substrings across case, punctuation and Unicode expansions" do
+    project = Gori::Project.new("A Name", "/example/Git-Lab/gori.db")
+    entry = Gori::ProjectRegistry::Entry.new(project, "AF31", "Git-Lab", "/home/İpek/Test", ["Red-Team", "Ångström"])
+    ["name", "af3", "t-l", "i\u0307pek", "test", "red team", "ång", "#ång"].each do |query|
+      entry.matches?(query).should be_true
+    end
+    entry.matches?("#af3").should be_false
+    entry.matches?("T-L").should be_false
+  end
+
+  it "counts off-page name and slug hits without opening unrelated sidecars" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      %w[one two three].each_with_index do |name, i|
+        project = reg.create("Team-#{name}", tags: ["staff"])
+        File.touch(project.db_path, Time.utc(2025, 1, 3 - i))
+      end
+      File.write(File.join(root, "team-three", ".name"), "Other")
+      observed = ObservedRegistry.new(root)
+      page, matched, total = observed.entries_page(1, 1, "TEam")
+      {matched, total}.should eq({3, 3})
+      page.map(&.slug).should eq(["team-two"])
+      observed.names.should eq(["team-two"])
+      observed.ids.should eq(["team-two"])
+      observed.tags.should eq(["team-two"])
+      reg.entries_page(0, 1, "staff")[1].should eq(3)
+    end
+  end
+
+  it "checks the roster without treating an activity change as a rename" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      reg.roster.should be_empty
+      a = reg.create("first")
+      b = reg.create("second")
+      reg.roster.should eq(Set{ {a.dir, a.name}, {b.dir, b.name} })
+      File.write(File.join(b.dir, ".name"), "first")
+      File.utime(Time.utc, Time.utc, a.db_path)
+      reg.roster.should eq(Set{ {a.dir, "first"}, {b.dir, "first"} })
+      File.delete(File.join(b.dir, ".name"))
+      reg.roster.should eq(reg.list.map { |p| {p.dir, p.name} }.to_set)
+    end
+  end
+
   it "orders subsecond activity across the database and WAL, breaking ties by directory" do
     with_root do |root|
       reg = Gori::ProjectRegistry.new(root)
@@ -176,6 +309,71 @@ describe Gori::ProjectRegistry do
       File.delete(path)
       Dir.mkdir(path) # An existing but unreadable sidecar.
       reg.entries.first.workspace.should be_nil
+    end
+  end
+
+  it "reads a replaced short ID without backfilling blank or absent IDs" do
+    with_root do |root|
+      reg = ResizedSidecarRegistry.new(root)
+      project = reg.create("Plan")
+      path = File.join(project.dir, Gori::ProjectRegistry::ID_FILE)
+      File.write(path, "  a1b2c3d4\n")
+      [0_i64, 2_i64, Int32::MAX.to_i64 + 1].each do |hint|
+        reg.old_size = hint
+        reg.id_of(project).should eq("a1b2c3d4")
+      end
+      File.write(path, "  ")
+      reg.id_of(project).should be_nil
+      File.delete(path)
+      reg.id_of(project).should be_nil
+      File.exists?(path).should be_false
+      Dir.mkdir(path)
+      reg.id_of(project).should be_nil
+    end
+  end
+
+  it "keeps the directory slug across full and tagged pages with stray files" do
+    with_root do |root|
+      reg = Gori::ProjectRegistry.new(root)
+      project = reg.create("Blue Team", tags: ["Desk"])
+      Dir.mkdir(File.join(root, "empty"))
+      File.write(File.join(root, "notes"), "")
+      File.symlink("gone", File.join(root, "dangling"))
+      File.symlink(File.basename(project.dir), File.join(root, "alias"))
+      all = reg.entries
+      all.map(&.slug).sort!.should eq(["alias", File.basename(project.dir)].sort)
+      all.map(&.project.name).should eq(["Blue Team", "Blue Team"])
+      [nil, "#de"].each do |query|
+        reg.entries_page(0, 2, query).should eq({all, 2, 2})
+        reg.entries_page(0, 20, query).should eq({all, 2, 2})
+        reg.entries_page(1, 1, query).should eq({all.last(1), 2, 2})
+        reg.entries_page(4, 0, query).should eq({[] of Gori::ProjectRegistry::Entry, 2, 2})
+      end
+    end
+  end
+
+  it "reads past a replaced workspace at the small sidecar boundary" do
+    with_root do |root|
+      reg = ResizedSidecarRegistry.new(root)
+      project = reg.create("Plan")
+      path = File.join(project.dir, Gori::ProjectRegistry::WORKSPACE_FILE)
+      [0_i64, 2_i64, 4096_i64].each do |hint|
+        reg.old_size = hint
+        [0, 4093, 4094, 4095, 4096, 4097, 20_000].each do |size|
+          workspace = "a" * size + "한 "
+          File.write(path, workspace)
+          reg.workspace_of(project).should eq(workspace)
+        end
+      end
+    end
+  end
+
+  it "matches one letter in multilingual metadata with the default case mapping" do
+    ["서울A", "K씨", "İstanbul", "no\\0hit", "abc\\xffX", "한글"].each do |value|
+      ('a'..'z').each do |char|
+        letter = char.to_s
+        Gori::ProjectRegistry::Entry.contains?(value, letter).should eq(value.downcase.includes?(letter))
+      end
     end
   end
 
@@ -1241,6 +1439,65 @@ describe Gori::Session do
 end
 
 describe "Gori::ProjectRegistry tags" do
+  it "compares shared tag suffixes without folding ASCII punctuation or prefixes together" do
+    raw = %w[Team-1 team-2 tEAM-1 worker WORKER Team-11 @team-1 `team-1]
+    Gori::ProjectRegistry.normalize_tags(raw).should eq(%w[Team-1 team-2 worker Team-11 @team-1 `team-1])
+  end
+
+  it "keeps distinct tags after repeated lines and repeated invalid spellings" do
+    raw = Array.new(512, "# a b") + Array.new(64, "bad,tag") + ["A-B", "new"]
+    Gori::ProjectRegistry.salvage_tags(raw).should eq(["a-b", "new"])
+    expect_raises(Gori::Error, /commas/) { Gori::ProjectRegistry.normalize_tags(raw) }
+  end
+
+  it "keeps strict tag failures while listings skip damaged lines" do
+    invalid = String.new(Bytes[0xff])
+    too_long = "한" * 33
+    raw = [invalid, "ok", "a,b", "broken\0tag", too_long, "next"]
+    Gori::ProjectRegistry.salvage_tags(raw).should eq(["ok", "next"])
+    expect_raises(Gori::Error, /valid UTF-8/) { Gori::ProjectRegistry.normalize_tags(raw) }
+    expect_raises(Gori::Error, /at most 32/) { Gori::ProjectRegistry.normalize_tags([too_long]) }
+  end
+
+  it "ignores empty tag lines and checks controls after joining words" do
+    raw = ["", "\t", " # a b ", "", "c\td", "a b", ""]
+    Gori::ProjectRegistry.normalize_tags(raw).should eq(["a-b", "c-d"])
+    expect_raises(Gori::Error, /control/) { Gori::ProjectRegistry.normalize_tags(raw + ["x\0"]) }
+  end
+
+  it "keeps both the ordinary and normalized tag spellings of a query" do
+    Gori::ProjectRegistry::Entry::Filter.new("work").tag.should eq("work")
+    Gori::ProjectRegistry::Entry::Filter.new("##work").tag.should eq("work")
+    Gori::ProjectRegistry::Entry::Filter.new("team\tname").tag.should eq("team-name")
+    Gori::ProjectRegistry::Entry::Filter.new("#서울 서부").tag.should eq("서울-서부")
+  end
+
+  it "returns the same already folded ASCII needle while preserving Unicode expansion" do
+    plain = "team-1"
+    Gori::ProjectRegistry.needle(plain).not_nil!.same?(plain).should be_true
+    Gori::ProjectRegistry.needle("  TEAM-1 ").should eq(plain)
+    Gori::ProjectRegistry.needle(" İ ").should eq("i\u0307")
+    Gori::ProjectRegistry.needle("  ").should be_nil
+  end
+
+  it "keeps ASCII punctuation, length boundaries and whitespace rules for a single tag" do
+    tag = "a" * 32
+    Gori::ProjectRegistry.normalize_tags([tag, "A" * 32, "a#b", " #  a\tb "]).should eq([tag, "a#b", "a-b"])
+    Gori::ProjectRegistry.normalize_tags(["한" * 32]).should eq(["한" * 32])
+    ["a,b", "a" * 33, "\u007f", "x\0y", "\xff"].each do |bad|
+      expect_raises(Gori::Error) { Gori::ProjectRegistry.normalize_tags([bad]) }
+    end
+  end
+
+  it "breaks equal tag totals and equal spelling counts by first appearance" do
+    rows = [["Beta", "abc"], ["ABC", "BETA"], ["Last"]].map_with_index do |tags, i|
+      p = Gori::Project.new(i.to_s, "/p/#{i}/gori.db")
+      Gori::ProjectRegistry::Entry.new(p, nil, i.to_s, nil, tags)
+    end
+    Gori::ProjectRegistry.tag_counts(rows).should eq([{"Beta", 2}, {"abc", 2}, {"Last", 1}])
+    Gori::ProjectRegistry.tag_counts(rows.reverse).should eq([{"ABC", 2}, {"BETA", 2}, {"Last", 1}])
+  end
+
   it "normalizes tags: trims, drops a leading #, joins words with -, keeps case and dedups by case" do
     Gori::ProjectRegistry.normalize_tags(["  #Web ", "red team", "web", "모바일", "", "##api"]).should eq(["Web", "red-team", "모바일", "api"])
   end
@@ -1251,6 +1508,18 @@ describe "Gori::ProjectRegistry tags" do
     expect_raises(Gori::Error, /at most 32/) { Gori::ProjectRegistry.normalize_tags(["x" * 33]) }
     expect_raises(Gori::Error, /too many/) { Gori::ProjectRegistry.normalize_tags((1..11).map(&.to_s)) }
     expect_raises(Gori::Error, /UTF-8/) { Gori::ProjectRegistry.normalize_tags([String.new(Bytes[0xff])]) }
+  end
+
+  it "retains the first spelling and applies the salvage limit before the final cleanup" do
+    registry = Gori::ProjectRegistry
+    tags = ["# #", "  Web ", "weB", "bad,tag", "모바일", String.new(Bytes[255])] + (1..20).map(&.to_s)
+    registry.salvage_tags(tags).should eq(["Web", "모바일"] + (1..7).map(&.to_s))
+    registry.salvage_tags(["# #Web", "WEB", "web", "서울"]).should eq(["Web", "서울"])
+    registry.normalize_tags(["Web"]).should eq(["Web"])
+    registry.normalize_tags([" A ", "B", "#a", "b", "two  words"]).should eq(["A", "B", "two-words"])
+    expect_raises(Gori::Error, /commas/) do
+      registry.normalize_tags((1..20).map(&.to_s) + ["bad,tag"])
+    end
   end
 
   it "adopts peer tags on an unchanged edit and accepts a convergent edit" do

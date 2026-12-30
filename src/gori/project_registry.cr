@@ -2,6 +2,7 @@ require "file_utils"
 require "digest/sha256"
 require "./durable_file"
 require "./project"
+require "./ascii_bytes"
 require "./store"
 require "./env"
 require "./capture_lock"
@@ -258,7 +259,11 @@ module Gori
     # created before ids existed (which stays addressable by slug/name). Parallels
     # workspace_of — a small sidecar read, never an open of the project DB.
     def id_of(project : Project) : String?
-      File.read(File.join(project.dir, ID_FILE)).strip.presence
+      path = File.join(project.dir, ID_FILE)
+      # A missing legacy ID is common, especially when listing every project.
+      info = File.info?(path)
+      return unless info && info.file?
+      read_sidecar(path, info.size).strip.presence
     rescue
       nil
     end
@@ -331,22 +336,113 @@ module Gori
       # Against a tag the needle is folded as `normalize_tags` stored it, so `#red team` finds
       # the `red-team` that typing it saved.
       def matches?(needle : String) : Bool
-        return true if needle.empty?
-        if prefix = Entry.tag_prefix(needle)
-          return Entry.matches_tag?(tags, prefix)
+        matches?(Filter.new(needle))
+      end
+
+      # A listing or a keystroke folds spaces in the tag query just once.
+      struct Filter
+        getter needle : String
+        getter tag : String
+        getter? prefix : Bool
+
+        def initialize(@needle : String)
+          prefix = Entry.tag_prefix(@needle)
+          @prefix = !prefix.nil?
+          @tag = prefix || Entry.tag_query(@needle)
         end
-        tag = needle.strip.gsub(/\s+/, "-")
-        project.name.downcase.includes?(needle) || slug.downcase.includes?(needle) ||
-          !!id.try(&.downcase.includes?(needle)) || !!workspace.try(&.downcase.includes?(needle)) ||
-          tags.any?(&.downcase.includes?(tag))
+
+        def matches_field?(value : String?) : Bool
+          !!value.try { |v| Entry.contains?(v, needle) }
+        end
+
+        def matches_tags?(tags : Array(String)) : Bool
+          tags.any? { |v| Entry.contains?(v, tag) }
+        end
       end
 
       def self.tag_prefix(needle : String) : String?
-        needle.lstrip('#').strip.gsub(/\s+/, "-") if needle.starts_with?('#')
+        tag_query(needle.lstrip('#')) if needle.starts_with?('#')
+      end
+
+      # A plain ASCII word needs neither trimming nor a regular expression.
+      def self.tag_query(value : String) : String
+        return value if value.to_slice.all? { |byte| 33 <= byte <= 126 }
+        value.strip.gsub(/\s+/, "-")
+      end
+
+      def matches?(filter : Filter) : Bool
+        return true if filter.needle.empty?
+        return true if !filter.prefix? && Entry.contains?(project.name, filter.needle)
+        matches_address?(filter)
+      end
+
+      # A fuzzy name miss in the picker has already ruled out a substring.
+      def matches_address?(filter : Filter) : Bool
+        return Entry.matches_tag?(tags, filter.tag) if filter.prefix?
+        Entry.contains?(slug, filter.needle) || matches_sidecars?(filter)
+      end
+
+      def matches_sidecars?(filter : Filter) : Bool
+        filter.matches_field?(id) || filter.matches_field?(workspace) || filter.matches_tags?(tags)
       end
 
       def self.matches_tag?(tags : Array(String), prefix : String) : Bool
-        tags.any?(&.downcase.starts_with?(prefix))
+        tags.any? do |tag|
+          if tag.ascii_only?
+            AsciiBytes.starts_with_ci?(tag.to_slice, prefix.to_slice)
+          else
+            unicode_prefix?(tag, prefix)
+          end
+        end
+      end
+
+      # A mismatching first letter settles most tag lookups. Stream
+      # expanded lowercase characters only as far as the prefix.
+      private def self.unicode_prefix?(tag : String, prefix : String) : Bool
+        return true if prefix.empty?
+        return tag.downcase.starts_with?(prefix) unless tag.valid_encoding? && prefix.valid_encoding?
+        chars = Char::Reader.new(prefix)
+        tag.each_char do |char|
+          char.downcase do |folded|
+            return false unless folded == chars.current_char
+            return true unless chars.next_char?
+          end
+        end
+        false
+      end
+
+      # The needle has already been folded once. Keep Unicode case
+      # mapping for non-ASCII metadata, including a hand-edited sidecar.
+      def self.contains?(value : String, needle : String) : Bool
+        bytes = value.to_slice
+        # A literal byte settles most single-letter lookups even for a
+        # Unicode workspace or tag. A miss can still match İ or K.
+        if needle.bytesize == 1 && 0x61 <= (byte = needle.byte_at(0)) <= 0x7a
+          return contains_letter?(value, needle, byte)
+        end
+        if needle.bytesize > 1 && AsciiBytes.missing_letter?(bytes, needle.byte_at(needle.bytesize - 1))
+          return false
+        end
+        unless AsciiBytes.ascii_only?(bytes)
+          return unicode_letter?(value, needle.byte_at(0)) if needle.bytesize == 1 && needle.byte_at(0) < 0x80 && value.valid_encoding?
+          return value.downcase.includes?(needle)
+        end
+        AsciiBytes.contains_ci?(bytes, needle.to_slice)
+      end
+
+      private def self.contains_letter?(value : String, needle : String, byte : UInt8) : Bool
+        bytes = value.to_slice
+        return true if bytes.index(byte) || bytes.index(byte - 0x20_u8)
+        source = AsciiBytes.unicode_lowercase_source(byte)
+        return false unless source && value.byte_index(source)
+        value.valid_encoding? || value.downcase.includes?(needle)
+      end
+
+      private def self.unicode_letter?(value : String, byte : UInt8) : Bool
+        value.each_char do |char|
+          char.downcase { |folded| return true if folded.ord == byte }
+        end
+        false
       end
     end
 
@@ -355,25 +451,56 @@ module Gori
       list.map { |project| entry_for(project) }
     end
 
-    private def entry_for(project : Project, tags : Array(String) = tags_of(project)) : Entry
-      Entry.new(project, id_of(project), slug_of(project), workspace_of(project), tags)
+    private def entry_for(project : Project, tags : Array(String) = tags_of(project), slug : String = slug_of(project)) : Entry
+      Entry.new(project, id_of(project), slug, workspace_of(project), tags)
     end
 
     # Page, matching count and registry count. Only a search needs the sidecars
     # outside this page. A workspace or tag can match even in a brief listing.
     def entries_page(offset : Int32, limit : Int32, query : String? = nil) : {Array(Entry), Int32, Int32}
       if needle = ProjectRegistry.needle(query)
-        if prefix = Entry.tag_prefix(needle)
-          return tagged_page(offset, limit, prefix)
-        end
-        matches = entries
-        total = matches.size
-        matches.select!(&.matches?(needle))
-        return {matches[offset, limit]? || [] of Entry, matches.size, total}
+        filter = Entry::Filter.new(needle)
+        return tagged_page(offset, limit, filter.tag) if filter.prefix?
+        return matching_page(offset, limit, filter)
       end
       projects = ordered_candidates(with_names: false)
-      page = projects[offset, limit]? || [] of Project
-      {page.map { |project| entry_for(named(project)) }, projects.size, projects.size}
+      # CLI --all and short registries need every candidate.
+      page = offset == 0 && limit >= projects.size ? projects : projects[offset, limit]? || [] of Project
+      rows = page.map { |project| entry_for(named(project), slug: project.name) }
+      {rows, projects.size, projects.size}
+    end
+
+    # The slug is already present on each candidate. Outside the page it
+    # may settle the match without even opening the display name.
+    private def matching_page(offset : Int32, limit : Int32, filter : Entry::Filter) : {Array(Entry), Int32, Int32}
+      if offset < 0 || limit < 0
+        matches = entries
+        total = matches.size
+        matches.select!(&.matches?(filter))
+        return {matches[offset, limit]? || [] of Entry, matches.size, total}
+      end
+      page = [] of Entry
+      matched = 0
+      projects = ordered_candidates(with_names: false)
+      projects.each do |project|
+        slug = project.name
+        if matched >= offset && page.size < limit
+          entry = entry_for(named(project), slug: slug)
+          next unless entry.matches?(filter)
+          page << entry
+        else
+          next unless counts_toward_page?(project, slug, filter)
+        end
+        matched += 1
+      end
+      {page, matched, projects.size}
+    end
+
+    # A count needs only the first match. A returned row needs all fields.
+    private def counts_toward_page?(project : Project, slug : String, filter : Entry::Filter) : Bool
+      filter.matches_field?(slug) || filter.matches_field?(display_name(project.dir, slug)) ||
+        filter.matches_field?(id_of(project)) || filter.matches_field?(workspace_of(project)) ||
+        filter.matches_tags?(tags_of(project))
     end
 
     # Count every tag hit, but read names, IDs and workspaces only for the page.
@@ -384,7 +511,7 @@ module Gori
       projects.each do |project|
         tags = tags_of(project)
         next unless Entry.matches_tag?(tags, prefix)
-        page << entry_for(named(project), tags) if matched >= offset && page.size < limit
+        page << entry_for(named(project), tags, slug: project.name) if matched >= offset && page.size < limit
         matched += 1
       end
       {page, matched, projects.size}
@@ -407,19 +534,26 @@ module Gori
       return [] of String unless info
       info = File.info(path) if info.symlink?
       raise Gori::Error.new("could not read project tags at #{path}: not a regular file") unless info.file?
-      ProjectRegistry.salvage_tags(read_sidecar(path, info.size).lines)
+      # A hand-edited file may be arbitrarily long. Stop at MAX_TAGS
+      # without retaining its tail. Keep small, normal files on one read.
+      if info.size > 4096
+        File.open(path) do |file|
+          file.buffer_size = 4096
+          ProjectRegistry.salvage_tags(file.each_line)
+        end
+      else
+        ProjectRegistry.salvage_tags(read_sidecar(path, info.size).each_line)
+      end
     end
 
     # `normalize_tags` for tags gori did not just take from the operator (a sidecar on disk, an
     # archive's manifest): a tag it refuses is dropped rather than raised, and past MAX_TAGS the
     # rest are dropped too.
     def self.salvage_tags(raw : Enumerable(String)) : Array(String)
-      kept = raw.compact_map do |t|
-        normalize_tags([t]).first?
-      rescue Gori::Error
-        nil
-      end
-      normalize_tags(kept.uniq(&.downcase).first(MAX_TAGS))
+      kept = collect_tags(raw, salvage: true)
+      # A hand-edited "# #name" can expose a second leading hash. Preserve
+      # the final normalization after the limit for these unusual lines.
+      kept.any?(&.starts_with?('#')) ? normalize_tags(kept) : kept
     end
 
     # Replace a project's tags (an empty list removes the sidecar), answering what was stored.
@@ -474,10 +608,14 @@ module Gori
           spellings[t] = (spellings[t]? || 0) + 1
         end
       end
-      counted = groups.values.map do |spellings|
-        {spellings.max_by { |(_, n)| n }[0], spellings.values.sum}
+      # Keep the encounter index for ties without sorting a second copy.
+      counted = Array({String, Int32, Int32}).new(groups.size)
+      groups.each_value do |spellings|
+        winner = spellings.max_by { |(_, n)| n }[0]
+        counted << {winner, spellings.sum { |_, n| n }, counted.size}
       end
-      counted.each_with_index.to_a.sort_by! { |(pair, i)| {-pair[1], i} }.map(&.[0])
+      counted.sort! { |a, b| a[1] == b[1] ? a[2] <=> b[2] : b[1] <=> a[1] }
+      counted.map { |name, count, _| {name, count} }
     end
 
     # The one rule every surface stores tags under: trimmed, a leading `#` dropped (it is how
@@ -487,21 +625,93 @@ module Gori
     # typed. Refuses a comma (the separator the CLI and the TUI form split on), control
     # characters, invalid UTF-8, a tag over MAX_TAG_CHARS characters, and more than MAX_TAGS.
     def self.normalize_tags(raw : Enumerable(String)) : Array(String)
-      tags = [] of String
-      raw.each do |r|
-        raise Gori::Error.new("invalid tag: it must be valid UTF-8") unless r.valid_encoding?
-        t = r.strip.lstrip('#').strip.gsub(/\s+/, "-")
-        next if t.empty?
-        if t.each_char.any? { |c| c == ',' || c.control? }
-          raise Gori::Error.new("invalid tag #{t.inspect}: commas and control characters are not allowed")
-        end
-        if t.size > MAX_TAG_CHARS
-          raise Gori::Error.new("invalid tag #{t.inspect}: at most #{MAX_TAG_CHARS} characters")
-        end
-        tags << t unless tags.any? { |o| o.downcase == t.downcase }
-      end
+      tags = collect_tags(raw, salvage: false)
       raise Gori::Error.new("too many tags: at most #{MAX_TAGS} per project") if tags.size > MAX_TAGS
       tags
+    end
+
+    # Retain the first spelling. Compare ASCII tags without building
+    # a second array. A strict edit still validates every line.
+    private def self.collect_tags(raw : Enumerable(String), *, salvage : Bool) : Array(String)
+      tags = [] of String
+      folded = nil
+      previous = nil
+      raw.each do |r|
+        # A repeated line has the same spelling and validation outcome.
+        # Never retain an arbitrarily long line from a hand-edited file.
+        next if previous == r
+        previous = r if r.bytesize <= 4 * MAX_TAG_CHARS
+        next unless tag = normalize_tag(r, salvage: salvage)
+        unless tags.empty?
+          if !folded && tags.first.ascii_only? && tag.ascii_only?
+            next if tags.any? { |item| same_ascii_tag?(item, tag) }
+          else
+            # Unicode case folding and downcase differ. Once a non-ASCII
+            # spelling occurs, use the original downcase rule throughout.
+            seen = folded ||= tags.map(&.downcase)
+            key = tag.downcase
+            next if seen.includes?(key)
+            seen << key
+          end
+        end
+        tags << tag
+        break if salvage && tags.size == MAX_TAGS
+      end
+      tags
+    end
+
+    # Both tags are ASCII. Compare their bytes without Unicode case
+    # mapping, from the end so labels sharing a prefix diverge early.
+    private def self.same_ascii_tag?(left : String, right : String) : Bool
+      return false unless left.bytesize == right.bytesize
+      i = left.bytesize
+      while i > 0
+        i -= 1
+        return false unless AsciiBytes.downcase(left.byte_at(i)) == AsciiBytes.downcase(right.byte_at(i))
+      end
+      true
+    end
+
+    # A listing silently skips unusable lines. Avoid allocating an
+    # exception and its backtrace for each rejection. Edits still raise.
+    private def self.normalize_tag(raw : String, *, salvage : Bool) : String?
+      return if raw.empty?
+      # A stored, printable ASCII tag without spaces or a leading hash
+      # already satisfies the length, encoding and character rules.
+      if raw.bytesize.in?(1..MAX_TAG_CHARS) && !raw.starts_with?('#') &&
+         raw.to_slice.all? { |b| 33 <= b <= 126 && b != ','.ord }
+        return raw
+      end
+      unless raw.valid_encoding?
+        return if salvage
+        raise Gori::Error.new("invalid tag: it must be valid UTF-8")
+      end
+      # A stored Unicode tag usually needs no trimming or whitespace
+      # normalization. Validate before returning the original spelling.
+      return raw if canonical_tag?(raw)
+      validate_tag(raw.strip.lstrip('#').strip.gsub(/\s+/, "-"), salvage: salvage)
+    end
+
+    private def self.validate_tag(tag : String, *, salvage : Bool) : String?
+      return if tag.empty?
+      tag.each_char do |char|
+        next unless char == ',' || char.control?
+        return if salvage
+        raise Gori::Error.new("invalid tag #{tag.inspect}: commas and control characters are not allowed")
+      end
+      if tag.size > MAX_TAG_CHARS
+        return if salvage
+        raise Gori::Error.new("invalid tag #{tag.inspect}: at most #{MAX_TAG_CHARS} characters")
+      end
+      tag
+    end
+
+    private def self.canonical_tag?(tag : String) : Bool
+      return false if tag.empty? || tag.starts_with?('#') || tag.size > MAX_TAG_CHARS
+      tag.each_char do |char|
+        return false if char.whitespace? || char.control? || char == ','
+      end
+      true
     end
 
     # The needle `Entry#matches?` takes: a caller's raw query folded once, or nil when it
@@ -509,7 +719,18 @@ module Gori
     # narrowing cannot fold it differently — a query that is trimmed on one surface and not
     # the other is the same drift as two predicates.
     def self.needle(query : String?) : String?
-      query.try(&.strip.presence).try(&.downcase)
+      return unless value = query.try(&.strip.presence)
+      # String#downcase also allocates for a lowercase ASCII query.
+      return value if value.to_slice.all? { |byte| byte < 0x80 && !(65 <= byte <= 90) }
+      value.downcase
+    end
+
+    # A refresh only cares about membership and names. Avoid reading
+    # activity timestamps and sorting by them just to discard the order.
+    def roster : Set({String, String})
+      names = Set({String, String}).new
+      each_candidate(with_names: true) { |project| names << {project.dir, project.name} }
+      names
     end
 
     # Existing named projects, most-recently-active first.
@@ -531,7 +752,8 @@ module Gori
         next if child.starts_with?(TEMP_PREFIX) || child.starts_with?('.')
         dir = File.join(@root, child)
         db = File.join(dir, Project::DB_FILE)
-        next unless (Dir.exists?(dir) rescue false) && File.exists?(db)
+        # Looking up a child already requires a traversable directory.
+        next unless File.exists?(db)
         yield Project.new(with_names ? display_name(dir, child) : child, db)
       end
     end
@@ -900,7 +1122,16 @@ module Gori
     private def read_sidecar(path : String, size_hint : Int64) : String
       return File.read(path) if size_hint > 4096
       File.open(path) do |file|
-        String.build(size_hint.to_i) { |io| IO.copy(file, io) }
+        # Read through EOF even if the file changed after the stat.
+        # An extra byte lets an exact 4 KiB sidecar stay on this path.
+        buffer = uninitialized UInt8[4097]
+        file.read_buffering = false
+        size = file.read_greedy(buffer.to_slice)
+        return String.new(buffer.to_slice[0, size]) if size < buffer.size
+        String.build do |io|
+          io.write(buffer.to_slice)
+          IO.copy(file, io)
+        end
       end
     end
 

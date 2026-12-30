@@ -12,6 +12,20 @@ private class ProjectSearchTerminal < Termisu
 end
 
 private class ProjectSearchPicker < ProjectPicker
+  def visible(value : String) : Array(Gori::Project)
+    @project_query.set(value)
+    filtered_projects
+  end
+
+  def poll_due : Nil
+    @registry_polled_at = Time.instant - REGISTRY_POLL
+    tick_registry
+  end
+
+  def refresh : Nil
+    reload_projects
+  end
+
   def footer(width : Int32) : MemoryBackend
     backend = MemoryBackend.new(width, 1)
     row, fitted, x = list_hint_layout(width)
@@ -39,6 +53,148 @@ private class ProjectSearchPicker < ProjectPicker
 end
 
 describe "ProjectPicker search field" do
+  it "restores a previous Unicode result on backspace and invalidates it on clear" do
+    root = File.tempname("gori-picker-unicode-back")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      project = registry.create("sample", tags: ["서울"])
+      picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, registry)
+      first = picker.visible("#서")
+      first.should eq([project])
+      picker.visible("#서울2").should be_empty
+      picker.visible("#서").same?(first).should be_true
+      picker.visible(" ")
+      picker.visible("#서").same?(first).should be_false
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "keeps ranking and match order when every candidate survives an extension" do
+    root = File.tempname("gori-picker-subset")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      ["aab", "abc", "axbc", "Desk"].each_with_index do |name, i|
+        project = registry.create(name, tags: [i == 3 ? "abc" : "work"])
+        File.touch(project.db_path, Time.utc(2026, 2, i + 1))
+      end
+      picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, registry)
+      entries = registry.entries
+      %w[a ab abc abcd abcde abcdef ab abc #a #ab #abc #x #xy x].each do |key|
+        picker.visible(key).should eq(ProjectPicker.narrow(entries, key).map(&.project))
+      end
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "reranks short candidate lists in registry order and widens on an edit" do
+    root = File.tempname("gori-picker-candidates")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      ["abc", "axb", "zabc", "Delta"].each_with_index do |name, i|
+        project = registry.create(name, tags: [i.even? ? "red-team" : "red"])
+        # IDs are also searchable. Include a deterministic address hit
+        # instead of depending on whether a random ID contains "ab2".
+        File.write(File.join(project.dir, ".id"), i == 3 ? "fab2d310" : "0102020#{i}")
+        File.touch(project.db_path, Time.utc(2026, 1, i + 1))
+      end
+      picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, registry)
+      entries = registry.entries
+      ["a", "ab", "abc", "ab", "az", "azx", "d", "#red", "#red t", "#red team",
+       "#", "red", "red t", "", "x" * 257, "x" * 258, "ab"].each do |query|
+        picker.visible(query).should eq(ProjectPicker.narrow(entries, query).map(&.project))
+      end
+      registry.create("ab2")
+      picker.refresh
+      picker.visible("ab2").map(&.name).should eq(%w[ab2 Delta])
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "reuses the empty search list and forgets the last query on clear" do
+    root = File.tempname("gori-picker-clear")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      registry.create("서울")
+      picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, registry)
+      all = picker.visible("")
+      picker.visible("").same?(all).should be_true
+      result = picker.visible("서울")
+      picker.visible("").same?(all).should be_true
+      picker.visible("서울").same?(result).should be_false
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "reuses a short search after backspace and clears both searches on reload and blank input" do
+    root = File.tempname("gori-picker-backspace")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      project = registry.create("Alpha", tags: ["wip"])
+      picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, registry)
+      first = picker.visible("#wi")
+      first.should eq([project])
+      second = picker.visible("#wiz")
+      second.should be_empty
+      picker.visible("#wi").same?(first).should be_true
+      picker.visible("#wiz").same?(second).should be_true
+      registry.set_tags(project, ["ready"])
+      picker.refresh
+      picker.visible("#wi").should be_empty
+      empty = picker.visible("#wiz")
+      picker.visible(" ").should eq([project])
+      picker.visible("#wiz").same?(empty).should be_false
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "returns ranked names first and keeps registry order for equal scores and address hits" do
+    root = File.tempname("gori-picker-order")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      %w[one two ax ad three].each_with_index do |name, i|
+        project = registry.create(name, tags: ["active"])
+        File.touch(project.db_path, Time.utc(2025, 1, 5 - i))
+      end
+      picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, registry)
+      picker.visible("A").map(&.name).should eq(%w[ax ad one two three])
+      picker.visible("#act").map(&.name).should eq(%w[one two ax ad three])
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "invalidates one cached search after reload, peer rename and removal" do
+    root = File.tempname("gori-picker-refresh")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      alpha = registry.create("alpha")
+      picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, registry)
+      initial = picker.visible("alpha")
+      picker.visible("alpha").same?(initial).should be_true
+      picker.visible("missing").should be_empty
+      picker.visible("  ").map(&.name).should eq(["alpha"])
+      picker.visible("#new").should be_empty
+      registry.set_tags(alpha, ["new"])
+      picker.refresh
+      picker.visible("#new").map(&.name).should eq(["alpha"])
+      picker.visible("renamed").should be_empty
+      File.write(File.join(alpha.dir, ".name"), "renamed")
+      picker.poll_due
+      picker.visible("renamed").map(&.name).should eq(["renamed"])
+      File.delete(alpha.db_path)
+      picker.poll_due
+      picker.visible("renamed").should be_empty
+      picker.visible("").should be_empty
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
   it "positions the caret by key or click and opens the project only on Enter" do
     root = File.tempname("gori-picker-input")
     begin
@@ -85,6 +241,30 @@ private def twin_registry
 end
 
 describe "ProjectPicker.narrow" do
+  it "ranks literal hashes in names ahead of tag hits without skipping Unicode names" do
+    tagged = Gori::ProjectRegistry::Entry.new(Gori::Project.new("서울", "/left/gori.db"),
+      nil, "left", nil, ["Team"])
+    literal = entry("일정 #Team", "plan")
+    ignored = entry("한글 Team", "other")
+    ProjectPicker.narrow([tagged, literal, ignored], " #te ").should eq([literal, tagged])
+    ProjectPicker.narrow([ignored, tagged], "한글").should eq([ignored])
+  end
+
+  it "keeps tag prefixes, plain words and mixed-case duplicate names in sync" do
+    rows = [
+      Gori::ProjectRegistry::Entry.new(Gori::Project.new("Same", "/p/left/gori.db"),
+        "aa11", "left", nil, ["Red-Team", "서울"]),
+      entry("SAME", "right"),
+      entry("Other", "other", "bb22", "/w/team red"),
+    ]
+    ProjectPicker.narrow(rows, "  ##RED  T  ").should eq([rows[0]])
+    ProjectPicker.narrow(rows, "red team").should eq([rows[0]])
+    ProjectPicker.narrow(rows, "team red").should eq([rows[2]])
+    ProjectPicker.narrow(rows, "#서").should eq([rows[0]])
+    ProjectPicker.tags_by_dir(rows).should eq({rows[0].project.dir => ["Red-Team", "서울"]})
+    ProjectPicker.row_discriminators(rows).should eq({rows[0].project.dir => "left", rows[1].project.dir => "right"})
+  end
+
   it "keeps every project for a query that narrows nothing" do
     entries = twin_registry
     ProjectPicker.narrow(entries, "").should eq(entries)
@@ -224,6 +404,27 @@ describe "ProjectPicker.quick_create_name" do
 end
 
 describe "Project picker shortcuts" do
+  it "updates the same-width footer and hit areas when the command modifier changes" do
+    saved = Gori::Settings.command_modifier
+    os = Gori::Settings.keymap_os
+    root = File.tempname("gori-footer-refresh")
+    begin
+      Gori::Settings.keymap_os = "linux"
+      picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, Gori::ProjectRegistry.new(root))
+      ["ctrl", "alt", "ctrl"].each do |modifier|
+        Gori::Settings.command_modifier = modifier
+        text = picker.footer(180).row(0)
+        key = modifier == "ctrl" ? "Ctrl+F" : "Alt+F"
+        offset = text.index("#{key}:Search all").not_nil!
+        picker.footer_action(offset, 180).should eq(:search_all)
+      end
+    ensure
+      Gori::Settings.command_modifier = saved
+      Gori::Settings.keymap_os = os
+      FileUtils.rm_rf(root)
+    end
+  end
+
   it "keeps all buttons whole on action, search, and marked rows at 80 columns" do
     root = File.tempname("gori-picker-shortcuts")
     begin
@@ -275,5 +476,48 @@ describe "Project picker shortcuts" do
     ensure
       FileUtils.rm_rf(root) if Dir.exists?(root)
     end
+  end
+end
+
+describe "ProjectPicker.narrow ordering" do
+  it "keeps registry order among equal scores, followed by address hits in registry order" do
+    entries = Array.new(128) { |i| entry(i.even? ? "other" : "api", "api-#{i}") }
+    expected = entries.select(&.project.name.==("api")) + entries.select(&.project.name.==("other"))
+    ProjectPicker.narrow(entries, "ap").should eq(expected)
+    ProjectPicker.narrow(entries, "api-").should eq(entries)
+  end
+end
+
+private class ProjectSearchPicker
+  def synthetic(entries : Array(Gori::ProjectRegistry::Entry)) : Nil
+    @entries = entries
+    @projects = entries.map(&.project)
+    @previous_filter = @filtered = nil
+  end
+end
+
+describe "ProjectPicker candidate bounds" do
+  it "keeps selective extensions ordered and releases wide previous results" do
+    registry = Gori::ProjectRegistry.new(File.tempname("unused-registry"))
+    picker = ProjectSearchPicker.new(ProjectSearchTerminal.allocate, registry)
+    [64, 65, 128, 256, 257, 510].each do |size|
+      entries = Array.new(512) do |i|
+        name = i < size && i.even? ? "서울 Kite #{i}" : "Warsaw #{i}"
+        ws = i < size && i.odd? ? "/demo/KITE" : nil
+        entry(name, "item-#{i}", workspace: ws)
+      end
+      picker.synthetic(entries)
+      result = picker.visible("k")
+      result.size.should eq(size)
+      picker.visible("ki").should eq(ProjectPicker.narrow(entries, "ki").map(&.project))
+      picker.visible("k").same?(result).should eq(size <= 256)
+      ["kq", "ki", "kít", "k", "kx", "w", "", "se", "서울"].each do |q|
+        picker.visible(q).should eq(ProjectPicker.narrow(entries, q).map(&.project))
+      end
+    end
+    picker.synthetic(Array.new(128) { |i| entry("Kite", "project-#{i}") })
+    broad = picker.visible("k")
+    picker.visible("kq").should be_empty
+    picker.visible("k").same?(broad).should be_false
   end
 end

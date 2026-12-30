@@ -49,3 +49,13 @@ describe Gori::ProjectRegistry do
     end
   end
 end
+
+describe Gori::ProjectRegistry::Entry do
+  it "keeps literal suffixes and Unicode expansions when screening multi-letter fields" do
+    ["서울 KITE", "İzmir/K", "x\xffz", "Åbc/AB", "ab\0Q", "", "i\u0307"].each do |value|
+      ["", "kq", "ki", "te", "/k", "i\u0307", "i", "z", "서울", "ab", "b\0q", "not-in-word"].each do |q|
+        Gori::ProjectRegistry::Entry.contains?(value, q).should eq(value.downcase.includes?(q))
+      end
+    end
+  end
+end
