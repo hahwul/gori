@@ -23,11 +23,16 @@ module Gori
           member = %q((?<event>[\w$]++)(?:\s*+\??\.\s*+originalEvent)?\s*+\??\.\s*+(?<what>data|origin|source)\b)
           same = %q(\k{event}(?:\s*+\??\.\s*+originalEvent)?\s*+\??\.\s*+\k{what}\b)
           is_text = %q(["']string["']\s*===?\s*typeof\s+[\w$.]{1,40}|typeof\s+[\w$.]{1,40}\s*===?\s*["']string["'])
-          asked = %q((?:[^;:,{}()?]{1,80}&&\s*+|(?:IS_TEXT)\s*\?\s*)?).sub("IS_TEXT", is_text)
+          asked = %q((?:(?<asked>[^;:,{}()?]{1,80}&&)\s*+|(?:IS_TEXT)\s*\?\s*)?).sub("IS_TEXT", is_text)
           Utf8.tolerant(/(?<![\w$.])(?<name>[\w$]++)\s*+=(?![=>])\s*+#{asked}(?:JSON\s*\.\s*parse\(\s*+)?#{member}(?<of>\s*+\??\.\s*+[\w$]++)?\s*+\)?(?<then>\s*+\??\.\s*+[\w$]++)?(?:\s*+(?:\|\||:)\s*+(?:#{same}|\{\s*\}|""|''))?\s*+(?=[;,\n})]|\z)/)
         end
         # `{data:t,origin:n}=e`, `{type:t}=e.data`. The groups are the names, the event and its message.
         class_getter apart : Regex { Utf8.tolerant(/(\{(?:[^{}()]|\{[^{}()]*+\}){0,200}+\})\s*+=(?![=>])\s*+([\w$]++)(\s*+\??\.\s*+data\b)?\s*+(?=[;,\n}]|\z)/) }
+        # `let ` or `const n=f(e,{a:1}),` in front of one.
+        class_getter declaring : Regex { Utf8.tolerant(/\A(?>.*(?<![\w$.])(?:var|let|const)(?![\w$]))(?:[^;(){}\[\]]|\((?:[^()]|\([^()]*+\))*+\)|\{(?:[^{}]|\{[^{}]*+\})*+\}|\[[^\[\]]*+\])*+\z/m) }
+        class_getter taken_name : Regex { Utf8.tolerant(/(?<![\w$])([\w$]++)\s*+(?=[,}=])/) }
+        # `e&&`, `e.data&&`
+        class_getter there : Regex { Utf8.tolerant(/\A\s*+([\w$]++)(?:\s*+\??\.\s*+data)?\s*+&&\z/) }
         class_getter one : Regex { Utf8.tolerant(/\A\s*+([\w$]++)\s*+(?::\s*+([\w$]++)\s*+)?(?:=(?!=)[\s\S]*+)?\z/) }
         class_getter nested : Regex { Utf8.tolerant(/(?<![\w$])data\s*+:\s*+(\{[^{}]*+\})/) }
         # What is left of a declaration whose names are written out.
@@ -78,12 +83,20 @@ module Gori
           private def read_declared : Set(String)
             found = Set(String).new
             bytes = @body.to_slice
+            read = members = 0
             @body.scan(NamesIn.declaration) do |m|
-              start = m.byte_end(0)
-              each_member(bytes, start) { |from, to| NamesIn.declares.match(Utf8.text(bytes[from, to - from])).try { |name| found << name[1] } }
+              break if (read += 1) > MAX_DECLARATIONS
+              each_member(bytes, m.byte_end(0)) do |from, to|
+                next if (members += 1) > MAX_MEMBERS
+                NamesIn.declares.match(Utf8.text(bytes[from, to - from])).try { |name| found << name[1] }
+              end
             end
             found
           end
+
+          # A name past them is not followed.
+          MAX_DECLARATIONS =  64
+          MAX_MEMBERS      = 256
 
           # Yields each `t=…` of the declaration at `start`, as far as its brackets tell.
           private def each_member(bytes : Bytes, start : Int32, & : Int32, Int32 ->) : Nil
@@ -143,16 +156,28 @@ module Gori
           # whoever reads it there.
           private def follow_given : Nil
             @body = @body.gsub(MessageEvent.given) do |text, m|
-              m["event"] == @param && names_in.declared.includes?(m["name"]) && add(m["name"], "#{@param}.#{m["what"]}#{(m["of"]? || m["then"]?).try(&.gsub(/[\s?]/, ""))}", 1) ? " " : text
+              next text unless m["event"] == @param && names_in.declared.includes?(m["name"])
+              next text unless add(m["name"], "#{@param}.#{m["what"]}#{(m["of"]? || m["then"]?).try(&.gsub(/[\s?]/, ""))}", 1)
+              # `t=n===HOST&&e.data` asks for more than the message.
+              asked = m["asked"]?
+              asked.nil? || MessageEvent.there.match(asked).try(&.[1].==(@param)) ? " " : " #{asked}0"
             end
           end
 
           private def follow_apart : Nil
-            @body = @body.gsub(MessageEvent.apart) do |text, m|
-              next text unless m[2] == @param
+            body = @body
+            read = 0
+            @body = body.gsub(MessageEvent.apart) do |text, m|
+              next text unless m[2] == @param && (read += 1) <= MAX_NAMES && own_names?(m[1], body.byte_slice(0, m.byte_begin(0)))
               take_apart(m[1], m[3]? ? "#{@param}.data" : @param, 0) ? " 0" : text
             end
             @body = @body.gsub(MessageEvent.emptied, "") unless @names.empty?
+          end
+
+          # `({token:a}=e.data,go())` keeps the message for whoever reads the `a` outside.
+          private def own_names?(pattern : String, before : String) : Bool
+            MessageEvent.declaring.matches?(before) ||
+              pattern.scan(MessageEvent.taken_name).all? { |m| names_in.declared.includes?(m[1]) }
           end
 
           # Every name of the pattern, or none.
@@ -161,7 +186,7 @@ module Gori
             unless whole.ends_with?(".data")
               pattern = pattern.gsub(MessageEvent.nested) do |_, m|
                 understood &&= take_apart(m[1], "#{whole}.data", assigned)
-                "data:_"
+                "data:#{EVENT}"
               end
             end
             pattern[1...-1].split(',').each do |member|
@@ -174,7 +199,7 @@ module Gori
 
           # `assigned` is how often the body gives the name a value where it is this one.
           private def add(name : String, value : String, assigned : Int32) : Bool
-            return true if name == "_"
+            return true if name == EVENT
             ok = !@refused.includes?(name) && @refused.size < MAX_NAMES && @names.size < MAX_NAMES && !@names.has_key?(name) &&
                  names_in.one_value?(name, assigned)
             if ok

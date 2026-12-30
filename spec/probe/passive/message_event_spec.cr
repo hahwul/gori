@@ -48,4 +48,30 @@ describe MessageEvent do
       "{data:[t,n]}" => false, "{data:{a:{b:t}}}" => false,
     }.each { |param, known| {param, written_out("{t===1&&f()}", param)[1]}.should eq({param, known}) }
   end
+
+  it "follows a name that is an underscore" do
+    {
+      "{var _=e.data;go(_)}" => "go(e.data)", "{var _=e.origin;if(_!==A)return}" => "e.origin!==A", "{const{token:_}=e.data;go(_)}" => "go(e.data.token)",
+    }.each { |body, part| written_out(body)[0].should contain(part), body }
+    written_out("{if(_!==A)return;go(t)}", "{data:t,origin:_}")[0].should contain("$ev.origin!==A")
+  end
+
+  it "takes a pattern apart only into names of the handler" do
+    ["{({token:a}=e.data,go())}", "{var f=function(){var x=1};({token:a}=e.data,go(a))}", "{x(),{token:a}=e.data}"]
+      .each { |body| written_out(body)[0].should contain("{token:a}=e.data"), body }
+    {
+      "{var x=f(e,{a:1}),{token:a}=e.data;go(a)}" => "go(e.data.token)", "{let a;({token:a}=e.data,go(a))}" => "go(e.data.token)",
+      "{for(const{token:a}=e.data;;)go(a)}" => "go(e.data.token)",
+    }.each { |body, part| written_out(body)[0].should contain(part), body }
+  end
+
+  it "keeps what else a value was asked for" do
+    written_out("{const n=e.origin,t=n===A&&e.data;t&&go(t)}")[0].should contain("e.origin===A&&0")
+    written_out("{const t=e&&e.data;go(t)}")[0].should_not contain("&&")
+  end
+
+  it "is through declarations of nothing at once" do
+    body = "{let t=e.data;#{"let ," * 20_000}go(t)}"
+    Time.measure { MessageEvent.read(body, "e") }.should be < 250.milliseconds
+  end
 end
