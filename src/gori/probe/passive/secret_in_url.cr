@@ -255,14 +255,34 @@ module Gori
         # still have been meant for the server alone, so it stays Medium, and Low for the address of a
         # script, which stands in the page itself. An app that sends its own users' keys to its own host
         # (Jellyfin, Redash) does so in a session.
+        # The key of a tracking pixel (`/WTS/event.jpeg?accesskey=…`) stands in the page like a script's.
         private def sent_by_page(ctx : Context, name : String, severity : Store::Severity) : Store::Severity
-          return severity unless name.in?("apikey", "xapikey") && severity.high?
+          return {severity, Store::Severity::Info}.min if name.in?("sid", "session", "sessionid") && beacon?(ctx)
+          return severity unless name.in?("apikey", "xapikey", "accesskey") && severity.high?
           return severity if ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && CacheableApi.session_sent?(ctx)
           case ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase)
           when "script" then Store::Severity::Low
+          when "image"  then beacon?(ctx) ? Store::Severity::Low : severity
           when "empty"  then ctx.req.headers.get?("Sec-Fetch-Mode").try(&.strip.downcase) == "navigate" ? severity : Store::Severity::Medium
           else               severity
           end
+        end
+
+        # The bytes a tracking pixel is made of, at most.
+        PIXEL_MAX = 1024
+
+        # A report a page sent to another site, which answered it with nothing or with a pixel. The
+        # `sid` in one numbers a visit: an id that opened something would have got it back.
+        private def beacon?(ctx : Context) : Bool
+          return false unless ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip.downcase) == "cross-site"
+          return false unless ctx.response && ctx.row.status.try { |status| 200 <= status < 300 }
+          size = ctx.detail.response_body.try(&.size) || 0
+          size <= 2 || (size <= PIXEL_MAX && !!ctx.ct_low.try(&.starts_with?("image/")))
+        end
+
+        # The proof of work Fastly's bot check asks a browser for, which it sends to the site's own host.
+        private def bot_check?(ctx : Context, name : String) : Bool
+          name == "token" && ctx.req.target.starts_with?("/_fs-ch-")
         end
 
         class_getter gigya_key : Regex { /\A[34]_[A-Za-z0-9_\-]{40,}\z/ }
@@ -369,7 +389,7 @@ module Gori
           TIERS.each do |(tier, names)|
             query.norms.each_with_index do |nm, idx|
               next unless names.includes?(nm) || (tier.high? && password_param?(nm))
-              next if ctx && adobe_target?(ctx, query, nm)
+              next if ctx && (adobe_target?(ctx, query, nm) || bot_check?(ctx, nm))
               next unless sev = severity(query, idx, tier)
               sev = sent_by_page(ctx, nm, sev) if ctx
               best = {query.pairs[idx][0], sev} if best.nil? || sev > best[1]

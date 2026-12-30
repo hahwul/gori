@@ -187,4 +187,31 @@ describe Gori::Probe::Passive::SecretInUrl do
       rate(store, "/oauth/x?client_secret=#{PROBE_KEY_TAIL}").should eq(Severity::High)
     end
   end
+
+  it "does not take the visit a page reports to another site for a login" do
+    with_store do |store|
+      id = "3e7ecf1a-2beb-4c1d-9a0e-5f6b7c8d9e0f"
+      sent = ->(target : String, site : String, dest : String, type : String?, body : String?) do
+        probe_check(Gori::Probe::Passive::SecretInUrl.new,
+          probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: type, body: body,
+            req_headers: "Sec-Fetch-Site: #{site}\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Dest: #{dest}\r\n")).first?.try(&.severity)
+      end
+      pixel = "GIF89a" + "\u{1}" * 37
+      sent.call("/pba.gif?org_id=1101&s_id=#{id}", "cross-site", "empty", "image/gif", pixel).should eq(Severity::Info)
+      sent.call("/exd?tid=1&sid=#{id}", "cross-site", "empty", nil, nil).should eq(Severity::Info)
+      sent.call("/WTS/event.jpeg?accesskey=#{id}", "cross-site", "image", "image/jpeg", nil).should eq(Severity::Low)
+      # It opened something, or it stayed on the site that issued it.
+      sent.call("/me?sid=#{id}", "cross-site", "empty", "application/json", %({"name":"kim"})).should eq(Severity::Medium)
+      sent.call("/photo?sid=#{id}", "cross-site", "image", "image/jpeg", "x" * 4096).should eq(Severity::Medium)
+      sent.call("/photo?accesskey=#{id}", "cross-site", "image", "image/jpeg", "x" * 4096).should eq(Severity::High)
+      sent.call("/ping?sid=#{id}", "same-origin", "empty", nil, nil).should eq(Severity::Medium)
+    end
+  end
+
+  it "passes over the proof of work of Fastly's bot check" do
+    with_store do |store|
+      rate(store, "/_fs-ch-1T1wmsGaOgGaSxcX/pat?token=#{PROBE_KEY_TAIL}").should be_nil
+      rate(store, "/fs-ch/pat?token=#{PROBE_KEY_TAIL}").should eq(Severity::High)
+    end
+  end
 end
