@@ -35,7 +35,7 @@ module Gori
 
         class_getter yes : Regex { /\A(?:true|1|y|yes|ok|done|pass(?:ed)?|success(?:ful)?|verified|approved|confirmed|valid(?:ated)?)\z/i }
         class_getter settled : Regex { /\A(?:true|1|y|yes|paid|success(?:ful)?|succeeded|completed?|approved|captured?|settled|settlement)\z/i }
-        class_getter amount : Regex { /\A(?:[$€£¥₩]\s?|[A-Z]{3}\s)?(?!0+(?:\.0+)?(?:\s[A-Z]{3})?\z)\d{1,12}(?:[.,]\d{1,4})?(?:\s?[€₩]|\s[A-Z]{3})?\z/ }
+        class_getter amount : Regex { /\A(?:[$€£¥₩]\s?|[A-Z]{3}\s)?(?!0+(?:[.,]0+)?(?:\s?[€₩]|\s[A-Z]{3})?\z)\d{1,12}(?:[.,]\d{1,4})?(?:\s?[€₩]|\s[A-Z]{3})?\z/ }
         # `"amount":{"value":1999,"currency":"EUR"}`
         class_getter money : Regex { /(?:amount|price|total)\.(?:value|amount)\z/i }
         # What somebody else in the page is: the badge of who is answered, of a seller.
@@ -121,10 +121,10 @@ module Gori
           (bill || !name.in?("ispaid", "haspaid")) && ClientDecides.settled.matches?(input.value)
         end
 
-        class_getter bill : Regex { /pay|order|invoice|bill|purchase|checkout|transaction|subscri/i }
+        class_getter bill : Regex { /pay(?!roll|load|_?period)|order|invoice|bill|purchase|checkout|transaction|subscri/i }
 
         private def bill?(input : Context::Input) : Bool
-          ClientDecides.bill.matches?(input.name) && !input.name.matches?(/paid/i)
+          (ClientDecides.bill.matches?(input.name) && !input.name.matches?(/paid/i)) || ClientDecides.price.matches?(Sent.bare(input.name))
         end
 
         private def transaction?(path : String, inputs : Array(Context::Input)) : Bool

@@ -754,11 +754,13 @@ describe Gori::Probe::Passive::PrototypePollution do
     with_store do |store|
       {
         "$.extend(!0,opts,JSON.parse(decodeURIComponent(location.hash.slice(1))));", "jQuery.extend(true,opts,JSON.parse(location.hash.slice(1)));",
-        "!function(e){var t=e.extend(!0,{},s,JSON.parse(location.hash.slice(1)))}(jQuery);",
+        "!function(e){var t=e.extend(!0,{},s,JSON.parse(location.hash.slice(1)))}(jQuery);", "e.extend(!0,{},a(b),f(JSON.parse(x)));",
       }.each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 1}) }
       {
         "(function($){$.fn.carousel=function(options){var settings=$.extend(true,{},defaults,options);}})(jQuery);",
         "!function(e){var t=e.extend({},s,JSON.parse(location.hash.slice(1)))}(jQuery);", "t.extend(!0,e);",
+        # Behind the call.
+        "var o=e.extend(!0,{},n,t),r=JSON.parse(localStorage.getItem(\"prefs\"));", "this.opts=t.extend(!0,{},a,n),this.hash=location.hash.slice(1);",
       }.each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 0}) }
     end
   end
