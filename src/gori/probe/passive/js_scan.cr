@@ -846,7 +846,10 @@ module Gori
             {/\bfetch\s*\((?:(?<!\)\.fetch\()|(?<=window\)\.fetch\(|self\)\.fetch\())/, "fetch", 0},
             {/(?<!window)\.open\s*\(/, "XMLHttpRequest.open", 1},
             {/\baxios(?:\.(?:get|post|put|patch|delete|request))?\s*\(/, "axios", 0},
-            {/(?:\$|\bjQuery)\.(?:ajax|get|post|getJSON)\s*\(/, "jQuery.ajax", 0},
+            {/(?:\$|\bjQuery)\.(?:get|post)\s*\(/, JQUERY_AJAX, 0},
+            # jQuery is `e` or `i()` in a bundle, and these two names are its own.
+            {/ajax(?<=\.ajax)\s*\(/, JQUERY_AJAX, 0},
+            {/getJSON(?<=\.getJSON)\s*\(/, JQUERY_AJAX, 0},
             {/\bnew\s+Request\s*\(/, "Request", 0},
             # `$("#box").load(url)`, whose answer goes into the page. `$(window).load(function(){…})` waits for
             # the page.
@@ -923,7 +926,7 @@ module Gori
                                             router_spans(code, sieve), trusted)
               return pairs if all.index.empty?
               lo, hi = argument_span(code, m.byte_end(0), arg)
-              lo, hi = config_url_span(code, lo, hi)
+              lo, hi = config_url_span(code, twin, lo, hi)
               past = hi if lo < hi
               template = value_template(code, twin, lo, hi) # before `path_end`: the twin walks forward
               stop = path_end(code, twin, lo, hi)
@@ -937,6 +940,7 @@ module Gori
           pairs
         end
 
+        JQUERY_AJAX = "jQuery.ajax"
         JQUERY_LOAD = "jQuery.load"
         JQUERY      = "jQuery".to_slice
 
@@ -1005,13 +1009,26 @@ module Gori
         end
 
         # Where the path part of the URL span [lo, hi) ends: at the first `?` inside a string or
-        # template literal (blank in `code`, kept in `kept`), or `hi`.
+        # template literal (blank in `code`, kept in `kept`), or `hi`. A `&page=` says that the `?` is in what
+        # stands in front of it.
         private def self.path_end(code : String, twin : Twin?, lo : Int32, hi : Int32) : Int32
           return hi unless twin
           c = code.to_slice
           # A blank is ASCII, so it starts a char and `kept_at` lands on its twin exactly.
-          (lo...hi).find { |i| c[i] == ' '.ord && twin.kept[twin.kept_at(i)]? == '?'.ord } || hi
+          (lo...hi).find { |i| c[i] == ' '.ord && in_query?(twin.kept, twin.kept_at(i)) } || hi
         end
+
+        private def self.in_query?(kept : Bytes, k : Int32) : Bool
+          return true if kept[k]? == '?'.ord
+          return false unless kept[k]? == '&'.ord
+          stop = k + 1
+          while stop - k < PARAM_NAME && (byte = kept[stop]?) && (ident_char?(byte.unsafe_chr) || byte.unsafe_chr.in?('-', '.', '[', ']', '%'))
+            stop += 1
+          end
+          stop > k + 1 && kept[stop]? == '='.ord
+        end
+
+        PARAM_NAME = 64
 
         # `code` and `kept` hold the same chars (one emitted per consumed char), but not the same
         # bytes: a multi-byte char inside a literal is ONE blank in `code`. This walks both in
@@ -1091,7 +1108,7 @@ module Gori
         # value of its top-level `url:` key, or to nothing when it has none (Backbone's
         # `coll.fetch({data: …})`). Any other argument is returned as is. Each property is
         # walked as one top-level "argument" of the object.
-        private def self.config_url_span(code : String, lo : Int32, hi : Int32) : {Int32, Int32}
+        private def self.config_url_span(code : String, twin : Twin?, lo : Int32, hi : Int32) : {Int32, Int32}
           bytes = code.to_slice
           i = skip_space(bytes, lo, hi)
           return {lo, hi} unless i < hi && bytes[i] == '{'.ord
@@ -1100,13 +1117,21 @@ module Gori
             _, e = argument_span(code, prop, 0)
             e = hi if e > hi
             k = skip_space(bytes, prop, e)
-            if bytes[k, {URL_KEY.size, e - k}.min] == URL_KEY && (c = skip_space(bytes, k + URL_KEY.size, e)) < e && bytes[c] == ':'.ord
+            if (stop = url_key_end(bytes, twin, k, e)) && (c = skip_space(bytes, stop, e)) < e && bytes[c] == ':'.ord
               return {c + 1, e}
             end
             break unless e < hi && bytes[e] == ','.ord
             prop = e + 1
           end
           {hi, hi}
+        end
+
+        # Just past the key at `k` when it is `url`, `"url"` or `'url'`. What a quote holds is blank in `code`.
+        private def self.url_key_end(bytes : Bytes, twin : Twin?, k : Int32, e : Int32) : Int32?
+          return k + URL_KEY.size if bytes[k, {URL_KEY.size, e - k}.min] == URL_KEY
+          stop = k + URL_KEY.size + 1
+          return unless twin && stop < e && bytes[k].in?('"'.ord, '\''.ord) && bytes[stop] == bytes[k]
+          stop + 1 if twin.text_at(k + 1, URL_KEY.size).to_slice == URL_KEY
         end
 
         URL_KEY = "url".to_slice

@@ -110,6 +110,15 @@ describe Gori::Probe::Passive::Cspt do
         %q($("#box").load("/part/"+location.hash.slice(1));)           => "location.hash → jQuery.load",
         %q($("#list").load(location.href+" #list");)                   => nil,
         %q(player.load("/part/"+location.hash.slice(1));)              => nil,
+        %q(e.ajax({url:"/api/u/"+location.hash.slice(1)});)            => "location.hash → jQuery.ajax",
+        %q(i().getJSON("/api/u/"+location.hash.slice(1),f);)           => "location.hash → jQuery.ajax",
+        %q($.ajax({"type":"GET","url":"/u/"+location.hash.slice(1)});) => "location.hash → jQuery.ajax",
+        %q($.ajax({"src":"/u/"+location.hash.slice(1)});)              => nil,
+        %q(e.get("/api/u/"+location.hash.slice(1));)                   => nil,
+        %q(ajax("/api/u/"+location.hash.slice(1));)                    => nil,
+        %q(fetch(e+"&q="+location.hash.slice(1));)                     => nil,
+        %q(fetch(`${e}&filter[name]=${location.hash.slice(1)}`);)      => nil,
+        %q(fetch("/a&b/"+location.hash.slice(1));)                     => "location.hash → fetch",
       }.each { |code, evidence| {code, cspt_dets(store, code).first?.try(&.evidence)}.should eq({code, evidence}) }
     end
   end
