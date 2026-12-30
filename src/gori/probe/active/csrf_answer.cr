@@ -89,6 +89,40 @@ module Gori
           besides.all? { |name, value| envelope?(name, value) || (plain && KINDS.includes?(name.downcase)) }
         end
 
+        # Whether it holds something besides how the request went: what a request that reads gets.
+        def data? : Bool
+          json.try { |value| holds?(value) } || false
+        end
+
+        # Whether one of `values` stands in it, in any spelling that JSON has for a letter.
+        def says_any?(values : Array(String)) : Bool
+          return true if values.any? { |value| @text.includes?(value) }
+          text = json.try(&.to_json) || return false
+          values.any? { |value| text.includes?(value.to_json[1...-1]) }
+        end
+
+        # `{"success":true,"data":{"message":"Saved"}}`, `{"updated":1}` and a flag are no data.
+        private def holds?(value : JSON::Any) : Bool
+          return !value.as_a.empty? if value.as_a?
+          value.as_h?.try(&.any? { |name, held| data_member?(name.downcase.delete("-_"), held) }) || false
+        end
+
+        private def data_member?(name : String, held : JSON::Any) : Bool
+          return false if held.raw.nil? || held.raw == "" || !held.as_bool?.nil?
+          return holds?(held) if held.as_h?
+          if list = held.as_a?
+            return list.any? { |item| item.as_h? || item.as_a? } || !(list.empty? || ENVELOPE.includes?(name))
+          end
+          return false if {ENVELOPE, OUTCOME, ANSWERS}.any?(&.includes?(name))
+          !held.as_s?.nil? || !DONE.matches?(name)
+        end
+
+        # What an answer about a success holds besides.
+        ANSWERS = Set{"redirect", "redirecturl", "redirecturi", "redirectto", "returnurl", "next", "nexturl", "location", "resultcode",
+                      "resultmsg", "resultmessage", "rescode", "resmsg", "respcode", "respmsg", "rspcode", "rspmsg", "returncode", "returnmsg",
+                      "retmsg", "rc", "toast", "flash", "notice", "notification", "alert", "refresh", "reload", "id", "uuid"}
+        DONE = Utf8.tolerant(/\A(?:rows)?(?:saved|updated|deleted|created|modified|affected|changed|inserted|removed|added|sent)(?:count|rows)?\z/)
+
         # A list of what went wrong elsewhere, which an administrator reads: `{"errors":[{"id":1,"stack":"…"}]}`.
         # The entries of a log have a time each, and another one or a level. What is wrong with this request
         # may have a time as well.
@@ -209,10 +243,11 @@ module Gori
         # `text` without its times and generated values. Those change between letters and digits more
         # often than a code with a number in it does (`BIZ-40301-INVALID-TOKEN`).
         private def folded(text : String) : String
-          text.gsub(RUN) { |run| generated?(run) ? "*" : run }.gsub(TIMES, "*")
+          text.gsub(RUN) { |run| CsrfAnswer.generated?(run) ? "*" : run }.gsub(TIMES, "*")
         end
 
-        private def generated?(run : String) : Bool
+        # Whether `run` is one that nobody made up.
+        def self.generated?(run : String) : Bool
           turns, last = 0, nil
           run.each_byte do |byte|
             char = byte.unsafe_chr

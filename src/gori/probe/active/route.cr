@@ -81,7 +81,30 @@ module Gori
         def self.key(detail : Store::FlowDetail, path : String) : String
           folded = fold(path)
           return path if folded == path || detail.row.status.in?(REDIRECTS)
-          "#{folded}~#{skeleton(detail).to_s(16)}~#{Digest::CRC32.checksum(path) % SAMPLES}"
+          "#{folded}~#{skeleton(detail).to_s(16)}~#{sample(path)}"
+        end
+
+        # Which of the SAMPLES records of its route `path` stands for.
+        def self.sample(path : String) : UInt32
+          Digest::CRC32.checksum(path) % SAMPLES
+        end
+
+        # As many titles in front of an id as `titles` keeps apart.
+        TITLES = 4
+
+        # `fold` for a rule that asks about the segments themselves, with the title of a page as `*` too: a site
+        # has one for each article (`/2024/05/17/my-first-post`). In front of an id it may be the name of a
+        # handler as well (`/admin/sales-order-lines/17`), so some of those are asked about. An API has no
+        # titles there.
+        def self.titles(detail : Store::FlowDetail, path : String) : String
+          folded = fold(path)
+          return folded unless Gori::MediaType.html_document?(detail.row.content_type)
+          segments = folded.split('/')
+          last = segments.rindex { |segment| !segment.empty? }
+          segments.map_with_index do |segment, i|
+            next segment if segment.count('-') < 2
+            i == last ? "*" : "*#{Digest::CRC32.checksum(segment) % TITLES}"
+          end.join('/')
         end
 
         # What the captured page is made of, not what it holds: its status and type with the member

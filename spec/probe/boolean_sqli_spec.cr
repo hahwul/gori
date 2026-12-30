@@ -514,8 +514,8 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
     end
   end
 
-  it "requests_per_flow is 2 where nothing moves, and up to 180 with every pair a candidate (default posture)" do
-    rule.requests_per_flow.should eq(2..180)
+  it "requests_per_flow is 2 where nothing moves, and up to 210 with every pair a candidate (default posture)" do
+    rule.requests_per_flow.should eq(2..210)
   end
 
   # A filter form submits every field it has.

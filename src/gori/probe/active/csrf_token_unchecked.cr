@@ -139,12 +139,17 @@ module Gori
           control = results[plan.followups.size]? || return none
           answer = answer_of(results[taken])
           return none if !Evidence.answered?(control) || answer_of(control).anyones?(answer)
-          how = "#{taken == 0 ? "left out" : "changed"}: #{answer.status} as captured (check that it took effect)"
-          [Detection.new("csrf_token_unchecked", Category::ACTIVE, detail.row.host, detail.row.url,
-            "Possible CSRF: anti-CSRF token is not checked", answer.page? ? Store::Severity::Low : Store::Severity::Medium,
-            "#{plan.params.first.name[0, 118 - how.size]} #{how}", detail.row.id, leg: taken)]
+          [finding(plan, detail, answer, taken)]
         rescue
           [] of Detection
+        end
+
+        # `answer` is what the forged request `taken` got.
+        private def finding(plan : Plan, detail : Store::FlowDetail, answer : CsrfAnswer, taken : Int32) : Detection
+          how = "#{taken == 0 ? "left out" : "changed"}: #{answer.status} as captured (check that it took effect)"
+          Detection.new("csrf_token_unchecked", Category::ACTIVE, detail.row.host, detail.row.url,
+            "Possible CSRF: anti-CSRF token is not checked", answer.page? ? Store::Severity::Low : Store::Severity::Medium,
+            "#{plan.params.first.name[0, 118 - how.size]} #{how}", detail.row.id, leg: taken)
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
@@ -169,14 +174,20 @@ module Gori
         end
 
         private def gate(detail : Store::FlowDetail, opts : Options) : {InsertionPoints::Surface, Tokens}?
+          surface, req = post(detail, opts) || return nil
+          tokens = tokens_of(surface, req) || return nil
+          {surface, tokens}
+        end
+
+        # The captured POST, when it worked and another site could have a browser send it.
+        private def post(detail : Store::FlowDetail, opts : Options) : {InsertionPoints::Surface, Proxy::Codec::RawRequest}?
           return nil unless opts.allow_unsafe && detail.row.method.compare("POST", case_insensitive: true) == 0
           return nil if detail.response_body_truncated? || !(200..303).includes?(detail.row.status || 0)
           req = forgeable(detail) || return nil
           surface = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil if signs_out?(surface)
-          tokens = tokens_of(surface, req) || return nil
           return nil if GraphqlIntrospection.endpoint?(detail, req.target) || captured_answer(detail).try(&.refusal?) != false
-          {surface, tokens}
+          {surface, req}
         end
 
         # The request, when nothing but its cookies signs it in and it can be written anew.

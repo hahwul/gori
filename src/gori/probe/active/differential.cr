@@ -184,12 +184,28 @@ module Gori
         # asked for (a sign-in link with `?next=`, "admin was not found") is else a new page per path.
         # `instead` takes its place, spelled the same way.
         def self.without_path(body : String, path : String, instead : String = "") : String
+          without_name(without_whole(body, path, instead), path)
+        end
+
+        # `body` without any of `paths`. The last segment of one may end another, which would then stay in
+        # part, so those go last.
+        def self.without_paths(body : String, paths : Array(String)) : String
+          body = paths.reduce(body) { |rest, path| without_whole(rest, path, "") }
+          paths.reduce(body) { |rest, path| without_name(rest, path) }
+        end
+
+        private def self.without_whole(body : String, path : String, instead : String) : String
           spelled = SPELLINGS.map { |spell| {spell.call(path), spell.call(instead)} }
-          (spelled.to_a << {path.lchop('/'), ""} << {path.rpartition('/')[2], ""}).each do |(shown, other)|
-            next if shown.bytesize < 3 || AsciiBytes.index(body.to_slice, shown.to_slice).nil?
-            body = body.gsub(shown, other)
-          end
-          body
+          (spelled.to_a << {path.lchop('/'), ""}).reduce(body) { |rest, (shown, other)| swapped(rest, shown, other) }
+        end
+
+        private def self.without_name(body : String, path : String) : String
+          swapped(body, path.rpartition('/')[2], "")
+        end
+
+        private def self.swapped(body : String, shown : String, other : String) : String
+          return body if shown.bytesize < 3 || AsciiBytes.index(body.to_slice, shown.to_slice).nil?
+          body.gsub(shown, other)
         end
 
         private SPELLINGS = {

@@ -1,8 +1,10 @@
 require "uri"
 require "./types"
 require "./evidence"
+require "./client_template"
 require "./insertion_points"
 require "../../ascii_bytes"
+require "../../media_type"
 require "../../miner/types"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
@@ -43,6 +45,10 @@ module Gori
       # Known misses: Thymeleaf evaluates only inside `[[…]]` or an attribute, Handlebars has no
       # inline arithmetic, and Velocity and Liquid spell it in forms of their own.
       #
+      # The first answer is also read for the templates of the BROWSER (`ClientTemplate`): a page of AngularJS
+      # or Vue that prints `{{7*7}}` where the framework reads it evaluates it there, however well the server
+      # escaped the value. That is reported as `client_template_injection`, and costs no request.
+      #
       # Gated to body-comparable methods (GET by default, HEAD out; Options#allow_unsafe widens), since
       # the confirmation reads response bodies. Insertion points come from the shared
       # `InsertionPoints` model (query today).
@@ -59,8 +65,9 @@ module Gori
         ROUNDS = 4
 
         def info : RuleInfo
-          RuleInfo.new("ssti", "Server-side template injection",
-            "Injects a template arithmetic polyglot (Jinja2, Twig, FreeMarker, ERB, Razor and others) and flags a parameter whose value is evaluated.",
+          RuleInfo.new("ssti", "Server-side and client-side template injection",
+            "Injects a template arithmetic polyglot (Jinja2, Twig, FreeMarker, ERB, Razor and others) and flags a parameter whose value is evaluated, " \
+            "or printed where AngularJS or Vue evaluates it in the browser.",
             Category::ACTIVE)
         end
 
@@ -138,6 +145,29 @@ module Gori
         # Flag a parameter with a canary region that evaluated BOTH products (49 in A, 56 in B) of one
         # expression.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          found = on_the_server(plan, results, detail)
+          found.empty? ? in_the_browser(plan, results, detail) : found
+        rescue
+          [] of Detection
+        end
+
+        # The parameters that a page prints where a framework evaluates them.
+        private def in_the_browser(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          results.first(group_count(plan)).each_with_index do |result, leg|
+            next unless result.ok? && !(300..399).includes?(probe_status(result)) && Gori::MediaType.html_document?(response_content_type(result))
+            page = decoded_text(result)
+            read_by = ClientTemplate.frameworks(page, plan.params.map(&.canary), EXPR_A)
+            hits = plan.params.zip(read_by).compact_map { |(param, name)| {param, name} if name }
+            next if hits.empty?
+            names = hits.map { |(param, _)| "#{param.name} (#{param.location})" }.uniq!.join(", ")
+            return [Detection.new("client_template_injection", Category::ACTIVE, detail.row.host, detail.row.url,
+              "Client-side template injection (#{hits.first[1]} evaluates the value)", Store::Severity::Medium,
+              names[0, 120], detail.row.id, leg: leg)]
+          end
+          [] of Detection
+        end
+
+        private def on_the_server(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           groups = group_count(plan)
           return [] of Detection if groups == 0 || results.size <= groups
           if refusal = refusal(plan, results, detail)
@@ -156,8 +186,6 @@ module Gori
           [Detection.new("ssti", Category::ACTIVE, detail.row.host, detail.row.url,
             "Server-side template injection (arithmetic evaluated)", Store::Severity::High,
             hits.map(&.[0]).uniq!.join(", ")[0, 120], detail.row.id, leg: hits.first[1])]
-        rescue
-          [] of Detection
         end
 
         # What Django and Go's `text/template` say of either expression: they have no arithmetic, so no

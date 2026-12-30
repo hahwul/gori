@@ -66,10 +66,16 @@ module Gori
           called = m[4]
           return unless (m[1]? || called).lchop("window.") == called
           # Whatever the parameter is called (`callback`, `j`, `json.wrf`), its value is what the body calls.
-          return unless (name = parameter_of(ctx.req.target, called)) && data_payload?(text.byte_slice(m.byte_end(0)))
+          return unless (name = parameter_of(ctx.req.target, called)) && Jsonp.data_payload?(text.byte_slice(m.byte_end(0)))
           acc << Detection.new("jsonp_credentialed", Category::CORS, ctx.host, ctx.url,
             "JSONP response readable by any origin", Store::Severity::Low,
             "#{evidence_text(name)} parameter, Cookie sent", ctx.fid)
+        end
+
+        # The data in `text` where that is a call of `name`, for the active twin.
+        def self.called(text : String, name : String) : JSON::Any?
+          m = call_head.match(text) || return nil
+          payload(text.byte_slice(m.byte_end(0))) if m[4] == name && (m[1]? || name).lchop("window.") == name
         end
 
         # What a browser runs from the `<script>` tag of another site: a successful answer in a JavaScript type, and
@@ -77,13 +83,16 @@ module Gori
         # `text/html` or JSON, or names no type). Chrome's response blocking withholds a JSON type only
         # with `nosniff`, or when the body reads as JSON, which a call does not.
         private def runs_as_script?(ctx : Context, resp) : Bool
-          return false unless (200..299).includes?(resp.status)
+          (200..299).includes?(resp.status) && Jsonp.runs_as_script?(ctx.content_type, resp.headers)
+        end
+
+        def self.runs_as_script?(type : String?, headers : Proxy::Codec::HeaderList) : Bool
           # The browser withholds it from another site then, script or not.
-          return false if resp.headers.get?("Cross-Origin-Resource-Policy").try(&.strip.downcase).in?("same-origin", "same-site")
-          return true if ctx.js?
-          return false unless ctx.html? || ctx.content_type.nil? || Gori::MediaType.json_document?(ctx.content_type) ||
-                              Gori::MediaType.essence(ctx.ct_low || "") == "text/plain"
-          resp.headers.get?("X-Content-Type-Options").try(&.strip.downcase) != "nosniff"
+          return false if headers.get?("Cross-Origin-Resource-Policy").try(&.strip.downcase).in?("same-origin", "same-site")
+          return true if Gori::MediaType.javascript?(type)
+          return false unless type.nil? || Gori::MediaType.html_document?(type) || Gori::MediaType.json_document?(type) ||
+                              Gori::MediaType.essence(type.downcase) == "text/plain"
+          headers.get?("X-Content-Type-Options").try(&.strip.downcase) != "nosniff"
         end
 
         private def credentialed?(ctx : Context) : Bool
@@ -99,9 +108,13 @@ module Gori
           end
         end
 
+        def self.data_payload?(rest : String) : Bool
+          !payload(rest).nil?
+        end
+
         # The text after `cb(`: everything up to the closing `)` must be a JSON object or array
         # with content, or a string of one. A trailing `;`, a comment and whitespace are allowed after the call.
-        private def data_payload?(rest : String) : Bool
+        private def self.payload(rest : String) : JSON::Any?
           tail = rest.rstrip
           if tail.ends_with?("*/") && (m = Jsonp.comment_tail.match(tail.byte_slice({tail.bytesize - MAX_COMMENT, 0}.max).scrub))
             tail = tail.byte_slice(0, tail.bytesize - m[0].bytesize)
@@ -110,22 +123,23 @@ module Gori
           if tail.ends_with?('}') && (m = Jsonp.catch_tail.match(tail.byte_slice({tail.bytesize - MAX_CATCH, 0}.max)))
             tail = tail.byte_slice(0, tail.bytesize - m[0].bytesize)
           end
-          return false unless tail.ends_with?(')')
+          return nil unless tail.ends_with?(')')
           inner = unquoted(tail.rchop(')').strip)
-          return false unless inner.starts_with?('{') || inner.starts_with?('[')
+          return nil unless inner.starts_with?('{') || inner.starts_with?('[')
           json = RawJson.parse(inner)
-          json.as_h?.try { |h| record?(h) } || (json.as_h?.nil? && tells?(json))
+          h = json.as_h?
+          json if h ? record?(h) : tells?(json)
         rescue JSON::ParseException
-          false
+          nil
         end
 
         # An answer that did not fail, and says more than that.
-        private def record?(h : Hash(String, JSON::Any)) : Bool
+        private def self.record?(h : Hash(String, JSON::Any)) : Bool
           !reports?(h["error"]?) && !reports?(h["errors"]?) && h.any? { |name, member| !about_itself?(name, member) && tells?(member) }
         end
 
         # `cb('{"id":7}')`: the JSON in the string.
-        private def unquoted(inner : String) : String
+        private def self.unquoted(inner : String) : String
           case inner[0]?
           when '\'' then inner.size > 1 && inner.ends_with?('\'') ? inner[1..-2].gsub("\\'", "'").gsub("\\\"", "\"") : inner
           when '"'  then JSON.parse(inner).as_s? || inner
@@ -134,7 +148,7 @@ module Gori
         end
 
         # Does `json` hold a value?
-        private def tells?(json : JSON::Any) : Bool
+        private def self.tells?(json : JSON::Any) : Bool
           case value = json.raw
           when Hash   then value.any? { |_, member| tells?(member) }
           when Array  then value.any? { |member| tells?(member) }
@@ -144,7 +158,7 @@ module Gori
         end
 
         # Is the member `name` of the whole answer only about it?
-        private def about_itself?(name : String, member : JSON::Any) : Bool
+        private def self.about_itself?(name : String, member : JSON::Any) : Bool
           name = name.downcase.delete("_-")
           value = member.raw
           return member.as_h?.nil? && member.as_a?.nil? if ENVELOPE.includes?(name)
@@ -158,13 +172,13 @@ module Gori
           end
         end
 
-        private def sentence?(value : String) : Bool
+        private def self.sentence?(value : String) : Bool
           value.size <= MAX_SENTENCE && !Jsonp.own_text.matches?(value)
         end
 
         # An `error` member that says something went wrong. Many an API sends `"error":null`,
         # `"error":0` or `"errors":[]` next to the data.
-        private def reports?(error : JSON::Any?) : Bool
+        private def self.reports?(error : JSON::Any?) : Bool
           case value = error.try(&.raw)
           when Nil, false, 0, "" then false
           when Array, Hash       then !value.empty?

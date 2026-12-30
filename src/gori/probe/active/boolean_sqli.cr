@@ -205,8 +205,8 @@ module Gori
 
         def info : RuleInfo
           RuleInfo.new("sqli_boolean_based", "Boolean-based blind SQL injection",
-            "Appends an always-true and an always-false SQL predicate to each parameter; flags a " \
-            "parameter whose true leg matches the baseline while its false leg diverges (blind " \
+            "Appends an always-true and an always-false SQL predicate to each parameter and each id in the path; flags " \
+            "one whose true leg matches the baseline while its false leg diverges (blind " \
             "injection with no error and no reflection).",
             Category::ACTIVE)
         end
@@ -216,11 +216,12 @@ module Gori
         # sends more (every breakout, ≤10 params) but the sub-tab annotation reports the default
         # posture, like the sibling rules.
         def requests_per_flow : Range(Int32, Int32)
-          2..PairedRule.most(4 * MAX_PROBE_PARAMS, gates: MAX_PROBE_PARAMS)
+          segments = InsertionPoints::MAX_SEGMENTS
+          2..PairedRule.most(4 * MAX_PROBE_PARAMS + 2 * segments, gates: MAX_PROBE_PARAMS + segments)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
+          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE, path: true) || return nil
           key_string(detail, s.method, s.path, slots, opts)
         end
 
@@ -229,16 +230,16 @@ module Gori
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
-          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
+          s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE, path: true) || return nil
           # Per param, one (false, true) pair per breakout, laid out CONTIGUOUSLY (`owners`).
-          login = BooleanBlindSqli.login?(slots.map(&.name))
-          asked = slots.flat_map { |slot| contexts(slot.name, slot.raw_value, opts.aggressive, login).map { |b| {slot, b} } }
+          login = BooleanBlindSqli.login?(slots.reject(&.segment).map(&.name))
+          asked = slots.flat_map { |slot| contexts(slot.name, slot.raw_value, opts.aggressive, login, slot.segment).map { |b| {slot, b} } }
           pair = ->(slot : InsertionPoints::Slot, b : Breakout, round : Int32) do
             {b.falsy(round, slot.raw_value.scrub), b.truthy(round)}.map { |change| InsertionPoints.build(detail, [{slot, change}]) }
           end
           pairs = asked.map { |(slot, b)| pair.call(slot, b, 0) }
           repeats = asked.flat_map { |(slot, b)| (1..REPEATS).map { |round| pair.call(slot, b, round) } }
-          params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
+          params = slots.map { |slot| Param.new(slot.place, slot.name, slot.raw_value) }
           gates = ErrorBasedSqli.quotes(detail, slots)
           Plan.new(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), params,
             key_string(detail, s.method, s.path, slots, opts), paired_followups(detail, pairs, repeats, gates),
@@ -260,6 +261,12 @@ module Gori
           param = plan.params[owner]
           return owner if breakout.label.in?(DOUBLE_CTX.label, PAREN_CTX.label, LIKE_PAREN_CTX.label)
           owner if (!breakout.broken.empty? && numeric?(param.canary)) || (breakout.label == LIKE_CTX.label && !search?(param.name))
+        end
+
+        # Those of an id in the path are asked in any case. `sqli_error_based` has sent them, and where they
+        # got another page, as an unknown id does, the like legs alone settle it.
+        private def gate_asked?(plan : Plan, gate : Int32) : Bool
+          super || plan.params[gate].location == InsertionPoints::PATH
         end
 
         # Every parameter's quotes say whether its value is looked up.
@@ -316,7 +323,7 @@ module Gori
           owner = asked(plan).map(&.[0])
           hits = confirmed(plan, results).uniq! { |pair| owner[pair] }
           return [] of Detection if hits.empty?
-          names = hits.map { |pair| "param `#{plan.params[owner[pair]].name}`" }
+          names = hits.map { |pair| named(plan.params[owner[pair]]) }
           [Detection.new("sqli_boolean_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "Boolean-based blind SQL injection (true/false differential)", Store::Severity::Critical,
             names.join(", ")[0, 120], detail.row.id, leg: unlike_leg(plan, hits.first))]
@@ -336,9 +343,9 @@ module Gori
         private def asked(plan : Plan) : Array({Int32, Breakout})
           pairs = pair_count(plan)
           ASKED.fetch({plan.params, pairs}) do
-            login = BooleanBlindSqli.login?(plan.params.map(&.name))
+            login = BooleanBlindSqli.login?(fields(plan))
             default, every = {false, true}.map do |aggressive|
-              plan.params.each_with_index.flat_map { |(p, i)| contexts(p.name, p.canary, aggressive, login).map { |b| {i, b} } }.to_a
+              plan.params.each_with_index.flat_map { |(p, i)| contexts(p.name, p.canary, aggressive, login, p.location == InsertionPoints::PATH).map { |b| {i, b} } }.to_a
             end
             pairs == default.size ? default : every
           end
@@ -397,7 +404,8 @@ module Gori
         end
 
         # The breakouts one param gets, by its name and its captured value as spelled.
-        private def contexts(name : String, raw_value : String, aggressive : Bool, login : Bool = false) : Array(Breakout)
+        private def contexts(name : String, raw_value : String, aggressive : Bool, login : Bool, segment : Bool) : Array(Breakout)
+          return in_path(raw_value) if segment
           fitted = fitted(dotted(name), raw_value.scrub)
           if aggressive
             comment = fitted.empty? && !login && numeric?(raw_value)
@@ -408,6 +416,12 @@ module Gori
           return [STRING_CTX, LIKE_CTX, LIKE_PAREN_CTX, DOUBLE_CTX] if fitted.empty? && search?(name)
           return numbers(fitted, login) if numeric?(raw_value) && !paging?(field(name))
           fitted.empty? ? words(raw_value, login) : [STRING_CTX] + fitted
+        end
+
+        # An id in the path is compared with `=`, and what an aggressive scan asks besides is often the name of
+        # the route. The comments need a slash, which most servers refuse there.
+        private def in_path(raw_value : String) : Array(Breakout)
+          numeric?(raw_value) ? [STRING_CTX, NUMERIC_CTX] : [STRING_CTX]
         end
 
         # A filter by a part of a name goes by the name of its column (`?title=lamp`).
@@ -458,7 +472,8 @@ module Gori
           key = InsertionPoints.dedup_key("sqli_boolean_based", detail, method, path, slots)
           return "#{key}|aggr" if opts.aggressive
           {"num" => NUMERIC_CTX}.merge(FITTED).each do |tag, wanted|
-            names = slots.select { |s| contexts(s.name, s.raw_value, false).any? { |b| b.label == wanted.label } }.map(&.name).sort!
+            names = slots.select { |s| contexts(s.name, s.raw_value, false, false, s.segment).any? { |b| b.label == wanted.label } }
+              .map { |s| s.segment ? "#{s.index}@#{InsertionPoints::PATH}" : s.name }.sort!
             key += "|#{tag}:#{names.join(',')}" unless names.empty?
           end
           key

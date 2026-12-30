@@ -5,6 +5,7 @@ require "../../support/probe_sim_origin"
 private alias A = Gori::Probe::Active
 private ID         = "oauth_redirect_uri"
 private FOREIGN    = "gori-oauth-probe.example"
+private REGISTERED = "app.acme.com"
 private LOOK_ALIKE = "app.acme.com.gori-oauth-acme.com"
 private QUERY      = "response_type=code&client_id=app1&redirect_uri=https%3A%2F%2Fapp.acme.com%2Fcb&state=xyz"
 private CAPTURED   = "HTTP/1.1 302 Found\r\nLocation: https://app.acme.com/cb?code=REALCODE&state=xyz\r\n\r\n"
@@ -62,26 +63,25 @@ private ROWS = [
   {"backslashes after the scheme", fixed("https:\\\\#{FOREIGN}/cb?code=#{SECRET}"), :credential, 1},
   {"backslash and slash, no scheme", fixed("/\\#{FOREIGN}/cb?code=#{SECRET}"), :credential, 1},
   # From an http page this is a path, and the plan does not know the page's scheme, so the
-  # look-alike leg still goes out.
-  {"one slash after a different scheme", fixed("http:/#{FOREIGN}/cb?code=#{SECRET}"), :credential, 2},
+  # other legs still go out.
+  {"one slash after a different scheme", fixed("http:/#{FOREIGN}/cb?code=#{SECRET}"), :credential, 4},
   {"the registered host as userinfo before the probe host", fixed("https://app.acme.com@#{FOREIGN}/cb?code=#{SECRET}"), :credential, 1},
   {"an upper-case host with a trailing dot", fixed("HTTPS://GORI-OAUTH-PROBE.EXAMPLE./cb?code=#{SECRET}"), :credential, 1},
   {"two identical Location headers", fixed("https://#{FOREIGN}/cb?code=#{SECRET}", "https://#{FOREIGN}/cb?code=#{SECRET}"), :credential, 1},
   # refuses
-  {"an exact-match server's error page", server("") { |u| u == "https://app.acme.com/cb" }, nil, 2},
-  {"a dotted suffix match", server("?code=#{SECRET}") { |u| (URI.parse(u).host || "").ends_with?(".acme.com") }, nil, 2},
+  {"an exact-match server's error page", server("") { |u| u == "https://app.acme.com/cb" }, nil, 4},
   {"a login redirect with the probe URI nested in a parameter", ->(req : String) {
     redirect("https://auth.acme.com/login?next=#{URI.encode_www_form(sent_uri(req))}")
-  }, nil, 2},
-  {"a redirect to the registered URI that ignored the probe", fixed("https://app.acme.com/cb?code=#{SECRET}"), nil, 2},
-  {"a relative Location", fixed("/cb?to=https://#{FOREIGN}/cb"), nil, 2},
-  {"two different Location headers", fixed("https://#{FOREIGN}/cb?code=#{SECRET}", "https://app.acme.com/cb"), nil, 2},
-  {"the probe host as userinfo before the real host", fixed("https://#{FOREIGN}@app.acme.com/cb?code=#{SECRET}"), nil, 2},
-  {"one slash after the page's own scheme (a path)", fixed("https:/#{FOREIGN}/cb?code=#{SECRET}"), nil, 2},
-  {"the probe host on a non-redirect status", ->(req : String) { {"201 Created", "Location: #{sent_uri(req)}?code=#{SECRET}\r\n", ""} }, nil, 2},
-  {"a 200 page linking to the probe host", ->(req : String) { {"200 OK", "Content-Type: text/html\r\n", "<a href=\"#{sent_uri(req)}?code=x\">continue</a>"} }, nil, 2},
-  {"a custom-scheme Location", fixed("#{FOREIGN}://cb?code=#{SECRET}"), nil, 2},
-  {"a wss: Location to the probe host", fixed("wss://#{FOREIGN}/cb?code=#{SECRET}"), nil, 2},
+  }, nil, 4},
+  {"a redirect to the registered URI that ignored the probe", fixed("https://app.acme.com/cb?code=#{SECRET}"), nil, 4},
+  {"a relative Location", fixed("/cb?to=https://#{FOREIGN}/cb"), nil, 4},
+  {"two different Location headers", fixed("https://#{FOREIGN}/cb?code=#{SECRET}", "https://app.acme.com/cb"), nil, 4},
+  {"the probe host as userinfo before the real host", fixed("https://#{FOREIGN}@app.acme.com/cb?code=#{SECRET}"), nil, 4},
+  {"one slash after the page's own scheme (a path)", fixed("https:/#{FOREIGN}/cb?code=#{SECRET}"), nil, 4},
+  {"the probe host on a non-redirect status", ->(req : String) { {"201 Created", "Location: #{sent_uri(req)}?code=#{SECRET}\r\n", ""} }, nil, 4},
+  {"a 200 page linking to the probe host", ->(req : String) { {"200 OK", "Content-Type: text/html\r\n", "<a href=\"#{sent_uri(req)}?code=x\">continue</a>"} }, nil, 4},
+  {"a custom-scheme Location", fixed("#{FOREIGN}://cb?code=#{SECRET}"), nil, 4},
+  {"a wss: Location to the probe host", fixed("wss://#{FOREIGN}/cb?code=#{SECRET}"), nil, 4},
 ]
 
 describe A::OAuthRedirectUri do
@@ -94,7 +94,7 @@ describe A::OAuthRedirectUri do
           origin = ProbeSimOrigin.new(handler, Gori::Fuzz::Origin.new("https", "auth.acme.com", 443))
           dets = probe_run_only(ID, auth_flow(store), origin)
           origin.wire.size.should eq(sent)
-          origin.wire.map { |w| URI.parse(sent_uri(w)).host }.should eq([FOREIGN, LOOK_ALIKE].first(sent))
+          origin.wire.map { |w| URI.parse(sent_uri(w)).host }.should eq([FOREIGN, LOOK_ALIKE, REGISTERED, REGISTERED].first(sent))
           if kind
             dets.map(&.code).should eq(["oauth_redirect_unchecked"])
             dets.first.severity.should eq(HIGH)
@@ -126,20 +126,71 @@ describe A::OAuthRedirectUri do
       d = auth_flow(store, req_headers: "Cookie: sid=abc123\r\nUser-Agent: Mozilla/5.0\r\n")
       plan = rule.plan(d).not_nil!
       captured = String.new(d.request_head)
-      want = ["https%3A%2F%2Fgori-oauth-probe.example%2Fcb", "https%3A%2F%2Fapp.acme.com.gori-oauth-acme.com%2Fcb"]
+      want = ["https%3A%2F%2Fgori-oauth-probe.example%2Fcb", "https%3A%2F%2Fapp.acme.com.gori-oauth-acme.com%2Fcb",
+              "https%3A%2F%2Fapp.acme.com%2Fgori-oauth-probe", "https%3A%2F%2Fapp.acme.com%2Fcb%2F..%2Fgori-oauth-probe"]
       ([plan.request] + plan.followups).map { |r| String.new(r) }.should eq(
         want.map { |w| captured.sub("redirect_uri=https%3A%2F%2Fapp.acme.com%2Fcb", "redirect_uri=#{w}") })
-      rule.requests_per_flow.should eq(1..2)
+      rule.requests_per_flow.should eq(1..4)
     end
   end
 
-  it "keeps the registered port and path on both legs" do
+  it "keeps the registered port on every leg, and the path on another host" do
     with_store do |store|
       q = "response_type=code&client_id=app1&redirect_uri=https%3A%2F%2Fapp.acme.com%3A8443%2Fauth%2Fcb%3Fx%3D1"
       plan = rule.plan(auth_flow(store, q)).not_nil!
       ([plan.request] + plan.followups).map { |r| sent_uri(String.new(r)) }.should eq([
         "https://gori-oauth-probe.example:8443/auth/cb?x=1", "https://app.acme.com.gori-oauth-acme.com:8443/auth/cb?x=1",
+        "https://app.acme.com:8443/gori-oauth-probe", "https://app.acme.com:8443/auth/cb/../gori-oauth-probe",
       ])
+      {"https%3A%2F%2Fapp.acme.com", "https%3A%2F%2Fapp.acme.com%2F"}.each do |bare|
+        rule.plan(auth_flow(store, "response_type=code&client_id=app1&redirect_uri=#{bare}")).not_nil!.followups.size.should eq(1)
+      end
+    end
+  end
+
+  describe "another path on the registered host" do
+    code = "oauth_redirect_path_unchecked"
+    host_only = ->(uri : String) { URI.parse(uri).host == REGISTERED }
+
+    it "is reported by itself, Low since the client may be registered by its host" do
+      with_store do |store|
+        origin = ProbeSimOrigin.new(server("?code=#{SECRET}", &host_only))
+        probe_run_only(ID, auth_flow(store), origin).map { |d| {d.code, d.severity, d.evidence, d.leg} }
+          .should eq([{code, Gori::Store::Severity::Low, "redirected to /gori-oauth-probe on the registered host with code", 2}])
+        origin.wire.size.should eq(3)
+      end
+    end
+
+    it "is Medium where the server checks the start of the URI and not what `..` makes of it" do
+      with_store do |store|
+        origin = ProbeSimOrigin.new(server("#access_token=#{SECRET}", &.starts_with?("https://app.acme.com/cb")))
+        probe_run_only(ID, auth_flow(store), origin).map { |d| {d.code, d.severity, d.evidence, d.leg} }
+          .should eq([{code, Gori::Store::Severity::Medium,
+                       "redirected to the registered path + /../gori-oauth-probe on the registered host with access_token", 3}])
+      end
+    end
+
+    it "is what a server that takes any subdomain accepts" do
+      with_store do |store|
+        origin = ProbeSimOrigin.new(server("?code=#{SECRET}") { |uri| (URI.parse(uri).host || "").ends_with?(".acme.com") })
+        probe_run_only(ID, auth_flow(store), origin).map(&.code).should eq([code])
+      end
+    end
+
+    it "is not one that the server turned down and told so" do
+      with_store do |store|
+        origin = ProbeSimOrigin.new(server("?error=redirect_uri_mismatch&state=xyz", &host_only))
+        probe_run_only(ID, auth_flow(store), origin).should be_empty
+      end
+    end
+
+    it "is not the registered one, nor a page of the server itself" do
+      with_store do |store|
+        {fixed("https://app.acme.com/cb?code=#{SECRET}"), fixed("https://app.acme.com/login?next=/gori-oauth-probe"),
+         fixed("/gori-oauth-probe"), server("?code=#{SECRET}") { |uri| uri == "https://app.acme.com/cb" }}.each do |handler|
+          probe_run_only(ID, auth_flow(store), ProbeSimOrigin.new(handler)).should be_empty
+        end
+      end
     end
   end
 
@@ -211,9 +262,9 @@ describe A::OAuthRedirectUri do
       origin = ProbeSimOrigin.new(server("") { |u| u == "https://app.acme.com/cb" })
       probe_run_only(ID, auth_flow(store), origin, seen: seen)
       probe_run_only(ID, auth_flow(store, QUERY.sub("state=xyz", "state=other")), origin, seen: seen)
-      origin.wire.size.should eq(2)
-      probe_run_only(ID, auth_flow(store, QUERY.sub("client_id=app1", "client_id=app2")), origin, seen: seen)
       origin.wire.size.should eq(4)
+      probe_run_only(ID, auth_flow(store, QUERY.sub("client_id=app1", "client_id=app2")), origin, seen: seen)
+      origin.wire.size.should eq(8)
     end
   end
 

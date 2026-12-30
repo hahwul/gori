@@ -12,6 +12,10 @@ module Gori
         # What a browser adds to a request of its own accord.
         BROWSER_HEADERS = Set{"host", "user-agent", "cookie", "accept-language"}
 
+        # The headers of a link that is followed, which is what takes `SameSite=Lax` cookies along.
+        NAVIGATION = ["Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                      "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document"]
+
         # A header that holds a credential, unless it is a CSRF token. An author or the index of a signed-in
         # account (`X-Goog-AuthUser`) is none.
         CREDENTIAL = /auth(?!or(?!i[sz])|user)|token|secret|session|credential|jwt|api[-_]?key|access[-_]?key/i

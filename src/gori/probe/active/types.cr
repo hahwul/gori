@@ -246,16 +246,29 @@ module Gori
         # Shared gate for plan + dedup_key so the two can't drift (equivalence-spec invariant).
         # Returns {surface, the first ≤cap injectable slots} for an eligible flow, else nil. The cap
         # spans ALL enumerated locations at once, so a wide param set can't blow up the request count.
+        # With `path` the ids in the path follow (`InsertionPoints.path_slots`), and take no parameter's
+        # place.
         protected def injectables(detail : Store::FlowDetail, opts : Options, max_params : Int32,
-                                  max_params_aggressive : Int32) : {InsertionPoints::Surface, Array(InsertionPoints::Slot)}?
+                                  max_params_aggressive : Int32, path : Bool = false) : {InsertionPoints::Surface, Array(InsertionPoints::Slot)}?
           s = InsertionPoints.enumerate(detail, opts, InsertionPoints::DEFAULT_LOCATIONS) || return nil
           return nil unless diff_method_allowed?(s.method, opts)
           cap = opts.aggressive ? max_params_aggressive : max_params
           slots = single_slots(s, detail, opts)
           # Stable, so the enumeration order still decides among the rest.
           slots = by_rank(slots) if slots.size > cap
-          return nil if slots.empty?
-          {s, slots.first(cap)}
+          slots = slots.first(cap)
+          slots += InsertionPoints.path_slots(detail, s.path, opts.aggressive) if path
+          slots.empty? ? nil : {s, slots}
+        end
+
+        # The names of the parameters, without the segments of the path, which are no fields of a form.
+        protected def fields(plan : Plan) : Array(String)
+          plan.params.reject(&.location.==(InsertionPoints::PATH)).map(&.name)
+        end
+
+        # `param` as the evidence names it.
+        protected def named(param : Param) : String
+          "#{param.location == InsertionPoints::PATH ? "path segment" : "param"} `#{param.name.scrub}`"
         end
 
         # A field sent empty, a boolean and the further values of a repeated name (`ids[]=1&ids[]=2`,
@@ -447,13 +460,14 @@ module Gori
 
         # `result`'s page without the paths that were asked for, as sent and as the server decoded them:
         # a not-found page prints its own, so on a short one no two requests would get the same page.
-        # The longest first, since it may hold another.
-        protected def page_without(result : Repeater::Result, paths : Enumerable(String)) : Differential::Page
+        # The longest first, since it may hold another. Nor has it the cache buster of `uncached`, and what
+        # `added` matches, which a rule put into the path.
+        protected def page_without(result : Repeater::Result, paths : Enumerable(String), added : Regex? = nil) : Differential::Page
           paths = spelled(paths)
-          page_of(result, paths) do |body|
-            text = String.new(Differential.steady(body))
-            paths.each { |path| text = Differential.without_path(text, path) }
-            text.to_slice
+          page_of(result, added ? paths + [added.source] : paths) do |body|
+            text = String.new(Differential.without_buster(Differential.steady(body)))
+            text = text.gsub(added, "") if added
+            Differential.without_paths(text, paths).to_slice
           end
         end
 
@@ -471,7 +485,7 @@ module Gori
           return nil unless answers.all? { |answer| json?(answer) }
           paths = spelled(paths)
           other, result, again = answers.map do |answer|
-            text = paths.reduce(decoded_text(answer)) { |rest, path| Differential.without_path(rest, path) }
+            text = Differential.without_paths(decoded_text(answer), paths)
             CsrfAnswer.new(probe_status(answer), answer.head, text)
           end
           return nil unless result.same_words?(again, CsrfAnswer::LONG)

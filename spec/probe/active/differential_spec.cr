@@ -63,6 +63,10 @@ describe D do
       D.without_path("<b>a</b>", "/a").should eq("<b>a</b>")
     end
 
+    it "takes whole paths out before the last segment of one, which may end another" do
+      D.without_paths(%({"self":"/orders/1234","by":"1234"}), ["/api/orders/x/1234", "/orders/1234"]).should eq(%({"self":"","by":""}))
+    end
+
     it "puts another path in its place" do
       D.without_path(%(<a href="/login?next=%2Fadmin">), "/admin", "/").should eq(%(<a href="/login?next=%2F">))
     end

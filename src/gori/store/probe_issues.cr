@@ -199,7 +199,7 @@ module Gori
       "cookie_no_secure", "cookie_no_httponly", "cookie_no_samesite",
       "cookie_samesite_none_insecure", "cookie_prefix_violation", "cookie_broad_domain",
       "cookie_invalid_samesite", "cookie_partitioned_insecure",
-      "oauth_redirect_unchecked", "jwt_weak_secret", "cookie_weak_secret", "cache_poisoning",
+      "oauth_redirect_unchecked", "oauth_redirect_path_unchecked", "jwt_weak_secret", "cookie_weak_secret", "cache_poisoning",
       "second_order_reflection", "auth_secret_in_response", "baas_anonymous_read", "session_cookie_in_body",
       "azure_sas_overbroad", "upload_policy_open", "predictable_token",
       "orm_filter_param", "saml_weak_assertion", "client_state_unsigned", "credential_to_third_party",
