@@ -49,10 +49,9 @@ module Gori
         # A literal of Basic authentication in a script: `Authorization:"Basic YXBwOnMzY3IzdA=="`, and the pair a
         # script encodes itself, `"Basic "+btoa("app:s3cr3t")`, or by way of a variable.
         class_getter basic : Regex do
-          Utf8.tolerant(/Basic (?<=["'`]Basic )(?:([A-Za-z0-9+\/]{8,300}={0,2})["'`]|(?:["'`]\s{0,80}+(?:\+|\.concat\()|\$\{)\s{0,80}+(?:(?:(?:window|self|globalThis)\.)?#{ENCODED_PAIR}|([\w$]{1,64}+)(?![\w$.(\[])))/)
+          Utf8.tolerant(/Basic (?<=["'`]Basic )(?:([A-Za-z0-9+\/]{8,300}={0,2})["'`]|(?:["'`]\s{0,80}+(?:\+|\.concat\()|\$\{)\s{0,80}+(?:(?:(?:window|self|globalThis)\.)?#{pair}|([\w$]{1,64}+)(?![\w$.(\[])))/)
         end
-        ENCODED_PAIR = /btoa\(\s{0,80}+["'`]([^"'`\\\s:${}<>]{1,64}:[^"'`\\\s${}<>]{4,128})["'`]\s{0,80}+\)/
-        class_getter pair : Regex { Utf8.tolerant(ENCODED_PAIR) }
+        class_getter pair : Regex { Utf8.tolerant(/btoa\(\s{0,80}+["'`]([^"'`\\\s:${}<>]{1,64}:[^"'`\\\s${}<>]{4,128})["'`]\s{0,80}+\)/) }
         class_getter pair_name : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]{1,64}+)\s{0,4}=\s{0,80}+(?:(?:window|self|globalThis)\.)?\z/) }
         BASIC = "Authorization: Basic"
 
