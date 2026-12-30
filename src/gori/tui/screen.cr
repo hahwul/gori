@@ -1,11 +1,36 @@
 require "termisu"
 require "./theme"
 require "../unicode_reveal"
+require "../ascii_bytes"
 require "./console_glyphs"
 require "./scrollbars"
 require "./char_seek"
 
 module Gori::Tui
+  # These assigned ranges contain only ordinary two-column letters.
+  # Combining jamo, punctuation, selectors and compound glyphs still go
+  # through the full Unicode rules.
+  private module WideLetter
+    @[AlwaysInline]
+    def self.includes?(cp : Int32) : Bool
+      0x4e00 <= cp <= 0x9fff || 0xac00 <= cp <= 0xd7a3 ||
+        0x3041 <= cp <= 0x3096 || 0x30a1 <= cp <= 0x30fa
+    end
+  end
+
+  private module DisplayScalar
+    # A complete three-byte scalar can go through the same width
+    # table directly. Defer invalid bytes and clusters to the reader.
+    @[AlwaysInline]
+    def self.three_bytes(g : String, offset : Int32) : Int32?
+      a, b, c = g.byte_at(offset), g.byte_at(offset + 1), g.byte_at(offset + 2)
+      return unless 0xe0 <= a <= 0xef && (b & 0xc0) == 0x80 && (c & 0xc0) == 0x80
+      # Exclude overlong sequences and UTF-16 surrogates.
+      return if (a == 0xe0 && b < 0xa0) || (a == 0xed && b >= 0xa0)
+      ((a.to_i & 15) << 12) | ((b.to_i & 63) << 6) | (c.to_i & 63)
+    end
+  end
+
   # The cell sink Screen draws into. TermisuBackend targets the real terminal;
   # a recording backend is used in specs to assert what was rendered.
   abstract class Backend
@@ -14,6 +39,11 @@ module Gori::Tui
     # buffer which handles display width (including full-width CJK/Hangul).
     abstract def put(x : Int32, y : Int32, grapheme : Char | String, fg : Color, bg : Color, attr : Attribute) : Nil
     abstract def size : {Int32, Int32}
+
+    # Screen already measured this cluster while fitting the text.
+    def put_cluster(x : Int32, y : Int32, glyph : String, width : Int32, fg : Color, bg : Color, attr : Attribute) : Nil
+      put(x, y, glyph, fg, bg, attr)
+    end
 
     # Present the accumulated frame to the terminal. `sync` forces a full repaint
     # (after a resize / external clear) instead of a diff. Recording backends
@@ -37,9 +67,38 @@ module Gori::Tui
       w.times { |i| put(x + i, y, ' ', fg, bg, Attribute::None) }
     end
 
+    def fill_rect(x : Int32, y : Int32, w : Int32, h : Int32, fg : Color, bg : Color) : Nil
+      h.times { |dy| fill_span(x, y + dy, w, fg, bg) }
+    end
+
     # A run of one-column box drawing glyphs, already clipped by Screen.
     def rule_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color) : Nil
       w.times { |i| put(x + i, y, "─", fg, bg, Attribute::None) }
+    end
+
+    def block_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color, attr : Attribute) : Nil
+      w.times { |i| put(x + i, y, "█", fg, bg, attr) }
+    end
+
+    # One column of the card border or scroll indicator.
+    def rule_column(x : Int32, y : Int32, h : Int32, heavy : Bool, fg : Color, bg : Color) : Nil
+      glyph = heavy ? "┃" : "│"
+      h.times { |i| put(x, y + i, glyph, fg, bg, Attribute::None) }
+    end
+
+    # Screen already checked that every byte is printable ASCII and
+    # clipped the run. Recording backends can keep the per-cell path.
+    def ascii_span(x : Int32, y : Int32, bytes : Bytes, fg : Color, bg : Color, attr : Attribute) : Nil
+      bytes.each_with_index { |byte, i| put(x + i, y, Screen::ASCII_CELL[byte], fg, bg, attr) }
+    end
+
+    # Foreground indices refer to the original characters, including
+    # those clipped off the left edge of the screen.
+    def styled_ascii_span(x : Int32, y : Int32, bytes : Bytes, fg : Color, bg : Color,
+                          colors : Array(Color), offset : Int32) : Nil
+      bytes.each_with_index do |byte, i|
+        put(x + i, y, Screen::ASCII_CELL[byte], colors[offset + i]? || fg, bg, Attribute::None)
+      end
     end
 
     # Captured and edited text opts out of classic-console ASCII substitution.
@@ -60,43 +119,131 @@ module Gori::Tui
   # eliminating the per-frame allocation churn for partial updates. termisu still does
   # its own front/back diff underneath; we simply stop feeding it no-op work.
   #
-  # Generic over the terminal type `T` (duck-typed: `set_cell(x, y, String, *, fg, bg,
+  # Generic over the terminal type `T` (duck-typed: `set_cell(x, y, Char | String, *, fg, bg,
   # attr)`, `render`, `sync`, `size`) purely so specs can drive the real diff + wide-char
   # logic against a recording double — `Termisu.new` needs a live `/dev/tty` that CI lacks.
   # In production `T` is `Termisu`, monomorphized with zero overhead.
   class TermisuBackend(T) < Backend
-    # One terminal cell as gori intends to draw it. A value struct, so the two grids
-    # hold their cells inline (no per-cell heap object) and comparison is field-wise.
+    # Both grids store ordinary cells inline and compare their style and text.
     # `cont` marks the trailing column of a wide (2-column) grapheme: termisu creates
     # that column implicitly from the lead cell, so a continuation is never forwarded.
     private struct GridCell
-      getter grapheme : String
-      getter fg : Color
-      getter bg : Color
-      getter attr : Attribute
-      getter? cont : Bool
+      # Bits 0..24 hold foreground, 25..49 background, 50..57 the
+      # named attribute flags and bit 63 the wide-cell continuation.
+      # This leaves one reference and one UInt64 per grid position.
+      private RGB     = 1_u32 << 24
+      private ANSI256 = 1_u32 << 16
+      private MASK    = (1_u64 << 25) - 1
+      private COLOURS = (1_u64 << 50) - 1
+      private CONT    = 1_u64 << 63
 
-      def initialize(@grapheme : String, @fg : Color, @bg : Color, @attr : Attribute, @cont : Bool = false)
+      # Keep all 16 bits for raw attributes outside the eight named
+      # flags. Only those exceptional values need a separate object.
+      private class RawGlyph
+        getter text : String
+        getter attr : Attribute
+
+        def initialize(@text : String, @attr : Attribute)
+        end
+
+        def_equals @text, @attr
+      end
+
+      def self.inline?(attr : Attribute) : Bool
+        attr.value <= UInt8::MAX
+      end
+
+      @glyph : String | RawGlyph
+      @style : UInt64
+
+      def initialize(grapheme : String, fg : Color, bg : Color, attr : Attribute, cont : Bool = false)
+        @glyph = GridCell.inline?(attr) ? grapheme : RawGlyph.new(grapheme, attr)
+        @style = encode(fg).to_u64 | (encode(bg).to_u64 << 25) | (attr.value.to_u8!.to_u64 << 50)
+        @style |= CONT if cont
+      end
+
+      def cont? : Bool
+        (@style & CONT) != 0
+      end
+
+      def attr : Attribute
+        if g = @glyph.as?(RawGlyph)
+          g.attr
+        else
+          Attribute.new((@style >> 50).to_u8!.to_u16)
+        end
+      end
+
+      def grapheme : String
+        g = @glyph
+        g.is_a?(String) ? g : g.text
+      end
+
+      # Only used by ascii_span after checking inline? once per run.
+      def ascii=(text : String)
+        @glyph = text
+      end
+
+      # Styled ASCII spans retain one background and use no attributes.
+      def styled_ascii(text : String, color : Color) : Nil
+        @glyph = text
+        @style = (@style & ~MASK) | encode(color).to_u64
+      end
+
+      private def encode(c : Color) : UInt32
+        if c.mode.rgb?
+          RGB | (c.r.to_u32 << 16) | (c.g.to_u32 << 8) | c.b.to_u32
+        else
+          # Both palettes accept -1 for the default colour.
+          (c.mode.ansi256? ? ANSI256 : 0_u32) | (c.index + 1).to_u32
+        end
+      end
+
+      private def decode(code : UInt32) : Color
+        if code >= RGB
+          Color.rgb((code >> 16).to_u8!, (code >> 8).to_u8!, code.to_u8!)
+        elsif code >= ANSI256
+          Color.ansi256((code - ANSI256).to_i - 1)
+        else
+          Color.ansi8(code.to_i - 1)
+        end
+      end
+
+      def fg : Color
+        decode((@style & MASK).to_u32)
+      end
+
+      def bg : Color
+        decode(((@style >> 25) & MASK).to_u32)
       end
 
       # The cell termisu holds where nothing (or a cleared wide glyph) is drawn: exactly
       # `Termisu::Cell.default` (a space, default fg/bg). Used for the initial/resized grid
       # and to mirror termisu clearing an orphaned wide-glyph column, so the two stay
       # byte-identical there. (Color.white is termisu's default fg — its ANSI index 7.)
-      def self.blank : GridCell
-        new(" ", Color.white, Color.default, Attribute::None)
+      BLANK = new(Screen::ASCII_CELL[32], Color.white, Color.default, Attribute::None)
+
+      # No drawable cell has an empty glyph without being a continuation.
+      UNKNOWN = new("", Color.white, Color.default, Attribute::None)
+
+      # Termisu derives the second column from its lead. This marker
+      # is never sent to the terminal and needs no style of its own.
+      TRAILING = new("", Color.white, Color.default, Attribute::None, cont: true)
+
+      def same_colours?(other : GridCell) : Bool
+        (@style & COLOURS) == (other.@style & COLOURS)
       end
 
       def ==(other : GridCell) : Bool
-        cont? == other.cont? && grapheme == other.grapheme &&
-          fg == other.fg && bg == other.bg && attr == other.attr
+        @style == other.@style && (@glyph.same?(other.@glyph) || @glyph == other.@glyph)
       end
     end
 
     def initialize(@term : T, *, @ascii : Bool = ConsoleGlyphs.ascii?)
       @w, @h = @term.size
-      @back = Array(GridCell).new(@w * @h) { GridCell.blank }
-      @front = Array(GridCell).new(@w * @h) { GridCell.blank }
+      @back = Array(GridCell).new(@w * @h, GridCell::BLANK)
+      @front = Array(GridCell).new(@w * @h, GridCell::BLANK)
+      @spans = Array({Int32, Int32}).new(@h, {@w, 0})
       @dirty_top = @h
       @dirty_bottom = 0
       @full = true # first flush forwards the whole frame
@@ -129,13 +276,26 @@ module Gori::Tui
       # 0 → termisu would reject this glyph (returns false, mutating nothing): leave the grid
       # cell untouched so it stays the fill's space, exactly the cell termisu keeps.
       return if width == 0
-      dirty_row(y)
+      write_glyph(x, y, g, width, fg, bg, attr)
+    end
+
+    def put_cluster(x : Int32, y : Int32, glyph : String, width : Int32, fg : Color, bg : Color, attr : Attribute) : Nil
+      # Console substitution can change both the glyph and its width.
+      return super if @ascii && !@verbatim
+      return unless 0 <= x < @w && 0 <= y < @h
+      return unless 1 <= width <= 2 && width <= @w - x
+      write_glyph(x, y, glyph, width, fg, bg, attr)
+    end
+
+    @[AlwaysInline]
+    private def write_glyph(x, y, g, width, fg, bg, attr) : Nil
+      dirty_row(y, x, x + width)
       idx = y * @w + x
       # Overwriting a wide glyph's trailing (continuation) column orphans its lead at x-1;
       # termisu clears that lead to its default cell (clear_continuation_owner), so mirror it
       # or our @front caches a phantom lead the diff never repairs (e.g. an overlay landing on
       # the right half of a CJK/emoji body glyph).
-      @back.unsafe_put(idx - 1, GridCell.blank) if x > 0 && @back.unsafe_fetch(idx).cont?
+      @back.unsafe_put(idx - 1, GridCell::BLANK) if x > 0 && @back.unsafe_fetch(idx).cont?
       @back.unsafe_put(idx, GridCell.new(g, fg, bg, attr))
       return if x + 1 >= @w
       ni = idx + 1
@@ -143,15 +303,15 @@ module Gori::Tui
         # Covering a wide lead at x+1 also releases its tail at x+2.
         # Otherwise flush skips that orphan as a continuation forever.
         if x + 2 < @w && @back.unsafe_fetch(idx + 2).cont?
-          @back.unsafe_put(idx + 2, GridCell.blank)
+          @back.unsafe_put(idx + 2, GridCell::BLANK)
         end
         # Claim the trailing column as a continuation so the earlier full-screen `fill` (which
         # wrote a space there) can't forward that space and clobber termisu's continuation cell.
-        @back.unsafe_put(ni, GridCell.new("", fg, bg, attr, cont: true))
+        @back.unsafe_put(ni, GridCell::TRAILING)
       elsif @back.unsafe_fetch(ni).cont?
         # A narrow write over a wide glyph drawn earlier THIS frame orphans its trailing
         # continuation; termisu clears that column to its default, so mirror it here too.
-        @back.unsafe_put(ni, GridCell.blank)
+        @back.unsafe_put(ni, GridCell::BLANK)
       end
     end
 
@@ -161,6 +321,47 @@ module Gori::Tui
       # the wordmark, shortcut symbols. The same codepoint is both.
       return glyph if @verbatim
       @ascii && glyph.bytesize > 1 ? ConsoleGlyphs::ASCII.fetch(glyph, glyph) : glyph
+    end
+
+    # A full-width band cannot leave a wide glyph straddling an edge.
+    # Check against the tracked dimensions too, in case Screen predates a resize.
+    def fill_rect(x : Int32, y : Int32, w : Int32, h : Int32, fg : Color, bg : Color) : Nil
+      return if w <= 0 || h <= 0
+      # Reuse the same space as text spans so equal runs compare byte for byte.
+      cell = GridCell.new(Screen::ASCII_CELL[32], fg, bg, Attribute::None)
+      if x == 0 && w == @w && y >= 0 && h <= @h - y
+        @back.fill(cell, y * w, h * w)
+        @spans.fill({0, w}, y, h)
+        @dirty_top = y if y < @dirty_top
+        @dirty_bottom = y + h if y + h > @dirty_bottom
+      else
+        # write_band bounds the entire run within one visible row.
+        write_band(x, y, w, h) { |idx, count| (@back.to_unsafe + idx).fill(count, cell) }
+      end
+    end
+
+    # Clip once against the current grid, even if the drawing surface
+    # still reports its old dimensions after a resize.
+    private def write_band(x : Int32, y : Int32, w : Int32, h : Int32, & : Int32, Int32 ->) : Nil
+      if h == 1
+        write_span(x, y, w) { |idx, count| yield idx, count }
+        return
+      end
+      left = {x, 0}.max
+      right = {x.to_i64 + w, @w}.min.to_i
+      top = {y, 0}.max
+      bottom = {y.to_i64 + h, @h}.min.to_i
+      return if left >= right || top >= bottom
+      @dirty_top = top if top < @dirty_top
+      @dirty_bottom = bottom if bottom > @dirty_bottom
+      count = right - left
+      while top < bottom
+        idx = top * @w + left
+        dirty_span(top, left, right)
+        repair_edges(idx, left, right)
+        yield idx, count
+        top += 1
+      end
     end
 
     # The bulk form of `put` for a run of blanks. `Screen#fill` paints the WHOLE screen this
@@ -176,14 +377,74 @@ module Gori::Tui
     # inside and has just been overwritten, so it is cleared too. A continuation INSIDE the
     # span is simply overwritten along with its lead.
     def fill_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color) : Nil
-      write_span(x, y, w, GridCell.new(" ", fg, bg, Attribute::None))
+      cell = GridCell.new(Screen::ASCII_CELL[32], fg, bg, Attribute::None)
+      write_span(x, y, w) { |idx, count| @back.fill(cell, idx, count) }
     end
 
     def rule_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color) : Nil
-      write_span(x, y, w, GridCell.new(display_grapheme("─"), fg, bg, Attribute::None))
+      cell = GridCell.new(display_grapheme("─"), fg, bg, Attribute::None)
+      write_span(x, y, w) { |idx, count| @back.fill(cell, idx, count) }
     end
 
-    private def write_span(x : Int32, y : Int32, w : Int32, cell : GridCell) : Nil
+    def block_span(x : Int32, y : Int32, w : Int32, fg : Color, bg : Color, attr : Attribute) : Nil
+      cell = GridCell.new(display_grapheme("█"), fg, bg, attr)
+      write_span(x, y, w) { |idx, count| @back.fill(cell, idx, count) }
+    end
+
+    # Both line glyphs and their ASCII substitutions occupy one column.
+    # write_span still handles the two halves of an underlying wide glyph.
+    def rule_column(x : Int32, y : Int32, h : Int32, heavy : Bool, fg : Color, bg : Color) : Nil
+      return if h <= 0
+      glyph = display_grapheme(heavy ? "┃" : "│")
+      cell = GridCell.new(glyph, fg, bg, Attribute::None)
+      write_band(x, y, 1, h) { |idx| @back.unsafe_put(idx, cell) }
+    end
+
+    # Plain text uses one style for the entire row segment. Only the
+    # glyph changes. The grid stores each cell by value.
+    def ascii_span(x : Int32, y : Int32, bytes : Bytes, fg : Color, bg : Color, attr : Attribute) : Nil
+      return write_raw_ascii(x, y, bytes, fg, bg, attr) unless GridCell.inline?(attr)
+      cell = GridCell.new(" ", fg, bg, attr)
+      write_span(x, y, bytes.size) do |idx, count, offset|
+        bytes[offset, count].each_with_index do |byte, i|
+          cell.ascii = Screen::ASCII_CELL[byte]
+          @back.unsafe_put(idx + i, cell)
+        end
+      end
+    end
+
+    # An unrecognised attribute must keep all sixteen bits. Share the
+    # immutable representation within a run of the same character.
+    private def write_raw_ascii(x, y, bytes, fg, bg, attr) : Nil
+      write_span(x, y, bytes.size) do |idx, count, offset|
+        previous = bytes[offset]
+        cell = GridCell.new(Screen::ASCII_CELL[previous], fg, bg, attr)
+        count.times do |i|
+          byte = bytes[offset + i]
+          if byte != previous
+            cell = GridCell.new(Screen::ASCII_CELL[byte], fg, bg, attr)
+            previous = byte
+          end
+          @back.unsafe_put(idx + i, cell)
+        end
+      end
+    end
+
+    def styled_ascii_span(x : Int32, y : Int32, bytes : Bytes, fg : Color, bg : Color,
+                          colors : Array(Color), offset : Int32) : Nil
+      cell = GridCell.new(" ", fg, bg, Attribute::None)
+      write_span(x, y, bytes.size) do |idx, count, skip|
+        count.times do |i|
+          glyph = Screen::ASCII_CELL[bytes[skip + i]]
+          color = colors[offset + skip + i]? || fg
+          cell.styled_ascii(glyph, color)
+          @back.unsafe_put(idx + i, cell)
+        end
+      end
+    end
+
+    private def write_span(x : Int32, y : Int32, w : Int32, & : Int32, Int32, Int32 ->) : Nil
+      start = x
       return unless 0 <= y < @h && w > 0
       if x < 0
         w += x
@@ -191,15 +452,18 @@ module Gori::Tui
       end
       w = @w - x if w > @w - x
       return if w <= 0
-      dirty_row(y)
+      dirty_row(y, x, x + w)
       idx = y * @w + x
-      @back.unsafe_put(idx - 1, GridCell.blank) if x > 0 && @back.unsafe_fetch(idx).cont?
-      stop = idx + w
-      while idx < stop
-        @back.unsafe_put(idx, cell)
-        idx += 1
-      end
-      @back.unsafe_put(stop, GridCell.blank) if x + w < @w && @back.unsafe_fetch(stop).cont?
+      repair_edges(idx, x, x + w)
+      yield idx, w, x - start
+    end
+
+    # A span writes only single-column glyphs. Clear the other half
+    # of a wide glyph if either edge cuts through it.
+    private def repair_edges(idx : Int32, left : Int32, right : Int32) : Nil
+      @back.unsafe_put(idx - 1, GridCell::BLANK) if left > 0 && @back.unsafe_fetch(idx).cont?
+      stop = idx + (right - left)
+      @back.unsafe_put(stop, GridCell::BLANK) if right < @w && @back.unsafe_fetch(stop).cont?
     end
 
     # The column width termisu will render `g` at (1 or 2), or 0 if termisu's set_cell would
@@ -216,18 +480,43 @@ module Gori::Tui
         return 0 if b < 0x20_u8 || b == 0x7f_u8 # C0 control / DEL — termisu rejects it
         return 1
       end
-      cp = g[0].ord
-      return 0 if cp >= 0x7f && cp <= 0x9f # C1 control (a C0 can't lead a multibyte sequence)
-      w = Termisu::UnicodeWidth.grapheme_width(g).to_i32
-      return 0 if w == 0 || (w == 2 && x + 1 >= @w)
-      w
+      w = multibyte_width(g)
+      w == 2 && x + 1 >= @w ? 0 : w
     end
 
-    # Wide glyph overlaps never affect an adjacent row. Track a single
-    # half-open interval so a full repaint needs no per-row bookkeeping.
-    private def dirty_row(y : Int32) : Nil
+    private def multibyte_width(g : String) : Int32
+      if g.bytesize == 3 && (scalar = DisplayScalar.three_bytes(g, 0))
+        return scalar_width(scalar)
+      end
+      reader = Char::Reader.new(g)
+      cp = reader.current_char.ord
+      return 0 if 0x7f <= cp <= 0x9f
+      return scalar_width(cp) if reader.current_char_width == g.bytesize
+      Termisu::UnicodeWidth.grapheme_width(g).to_i32
+    end
+
+    # The box, block and Braille characters in the terminal chrome
+    # occupy one column. A base with any extension still uses the full
+    # grapheme width, including presentation selectors.
+    private def scalar_width(cp : Int32) : Int32
+      return 2 if WideLetter.includes?(cp)
+      return 1 if 0x2500 <= cp <= 0x259f || 0x2800 <= cp <= 0x28ff
+      Termisu::UnicodeWidth.codepoint_width(cp).to_i32
+    end
+
+    # A write can also release one column on either side of a wide
+    # glyph. Expand the spans at flush time, never past the row edge.
+    private def dirty_row(y : Int32, start : Int32, stop : Int32) : Nil
       @dirty_top = y if y < @dirty_top
       @dirty_bottom = y + 1 if y >= @dirty_bottom
+      dirty_span(y, start, stop)
+    end
+
+    private def dirty_span(y : Int32, start : Int32, stop : Int32) : Nil
+      left, right = @spans.unsafe_fetch(y)
+      if start < left || stop > right
+        @spans.unsafe_put(y, { {left, start}.min, {right, stop}.max })
+      end
     end
 
     # Forward the net-changed cells to termisu, then render (diff) or sync (full repaint).
@@ -236,40 +525,101 @@ module Gori::Tui
     # wide cell it overwrites, so forwarding a cleared lead before its (now-blank) trailing
     # column keeps our grid and termisu's buffer in agreement across width transitions.
     def flush(sync : Bool = false) : Nil
+      # Reuse decoded colours between adjacent writes. A scrolling
+      # text row often changes its glyphs without changing the style.
+      previous = GridCell::BLANK
+      fg, bg = Color.white, Color.default
+      # Most cells in a full repaint already match Termisu's buffer.
+      # Keep their strings for its equality check. Converting ASCII to
+      # Char pays off on the changed cells in an incremental update.
       full = @full || sync
+      flush_rows(full) do |x, y, b|
+        unless b.same_colours?(previous)
+          previous = b
+          fg, bg = b.fg, b.bg
+        end
+        glyph = b.grapheme
+        if !full && glyph.bytesize == 1 && (byte = glyph.byte_at(0)) < 128
+          @term.set_cell(x, y, byte.unsafe_chr, fg: fg, bg: bg, attr: b.attr)
+        else
+          @term.set_cell(x, y, glyph, fg: fg, bg: bg, attr: b.attr)
+        end
+      end
+      @full = false
+      sync ? @term.sync : @term.render
+    end
+
+    private def flush_rows(full : Bool, & : Int32, Int32, GridCell -> Bool) : Nil
       y = full ? 0 : @dirty_top
-      i = y * @w
-      n = full ? @back.size : @dirty_bottom * @w
+      stop = full ? @h : @dirty_bottom
       retry_top = @h
       retry_bottom = 0
-      # (x, y) are carried rather than derived: `i % @w` and `i // @w` are two integer
-      # divisions per forwarded cell, and a `sync` forwards every cell on the screen.
-      x = 0
-      while i < n
+      while y < stop
+        if flush_row(y, full) { |x, row, cell| yield x, row, cell }
+          retry_top = y if y < retry_top
+          retry_bottom = y + 1
+        end
+        y += 1
+      end
+      @dirty_top = retry_top
+      @dirty_bottom = retry_bottom
+    end
+
+    private def flush_bounds(y : Int32, full : Bool) : {Int32, Int32}
+      return {0, @w} if full
+      left, right = @spans.unsafe_fetch(y)
+      return {left, right} if left >= right
+      left -= 1 if left > 0
+      right += 1 if right < @w
+      changed_run(y * @w, left, right)
+    end
+
+    private def changed_run(row : Int32, left : Int32, right : Int32) : {Int32, Int32}
+      return {left, right} if right - left < 16
+      return {right, right} if same_run?(row + left, right - left)
+      # For sparse changes, trim matching blocks from both ends.
+      while right - left >= 32 && same_run?(row + left, 32)
+        left += 32
+      end
+      while right - left >= 32 && same_run?(row + right - 32, 32)
+        right -= 32
+      end
+      {left, right}
+    end
+
+    # The expanded run is within the tracked row in both grids.
+    # Identical bytes prove that styles and glyph references match.
+    # Different references may still have equal text, so fall back to ==.
+    private def same_run?(i : Int32, count : Int32) : Bool
+      (@back.to_unsafe + i).memcmp(@front.to_unsafe + i, count.to_i64) == 0
+    end
+
+    # A single dirty span per row covers writes and retryable cells.
+    # Don't replace its bounds until the entire row has been forwarded.
+    private def flush_row(y : Int32, full : Bool, & : Int32, Int32, GridCell -> Bool) : Bool
+      x, right = flush_bounds(y, full)
+      retry_left, retry_right = @w, 0
+      i = y * @w + x
+      while x < right
         b = @back.unsafe_fetch(i)
         if full || b != @front.unsafe_fetch(i)
-          # Advance @front only when the cell was actually accepted (or is a continuation
-          # termisu builds from its lead). If termisu rejects a write it leaves the cell
-          # unchanged, so caching it as sent would make the diff skip the still-wrong cell.
-          accepted = b.cont? || @term.set_cell(x, y, b.grapheme, fg: b.fg, bg: b.bg, attr: b.attr)
-          if accepted
+          # Keep rejected cells dirty even if the next frame is idle.
+          if b.cont? || (yield x, y, b)
             @front.unsafe_put(i, b)
           else
-            retry_top = y if y < retry_top
-            retry_bottom = y + 1
+            # A later write to the other half of a wide cell can erase
+            # the old glyph even when this write failed. Invalidate the
+            # cached value so restoring that glyph still sends it.
+            @front.unsafe_put(i, GridCell::UNKNOWN)
+            retry_left = x if retry_left > x
+            retry_right = x + 1
           end
         end
         i += 1
         x += 1
-        if x == @w
-          x = 0
-          y += 1
-        end
       end
-      @dirty_top = retry_top
-      @dirty_bottom = retry_bottom
-      @full = false
-      sync ? @term.sync : @term.render
+      @spans.unsafe_put(y, {retry_left, retry_right})
+      retry_left < retry_right
     end
 
     # Re-fit both grids to new terminal dimensions. Driven by the caller's Resize-event
@@ -278,12 +628,26 @@ module Gori::Tui
     # every cell (the terminal was cleared/reflowed).
     def resize(w : Int32, h : Int32) : Nil
       return if w == @w && h == @h
+      count = w * h
+      blank = GridCell::BLANK
+      @back = reset_grid(@back, count, blank)
+      @front = reset_grid(@front, count, blank)
+      @spans = reset_grid(@spans, h, {w, 0})
       @w, @h = w, h
-      @back = Array(GridCell).new(w * h) { GridCell.blank }
-      @front = Array(GridCell).new(w * h) { GridCell.blank }
       @dirty_top = @h
       @dirty_bottom = 0
       @full = true
+    end
+
+    # A drag can repeatedly cross the same size. Reuse a small surplus
+    # and clear even the inactive tail so it cannot pin old strings.
+    # The visible grid is always bounded by @w and @h.
+    private def reset_grid(grid : Array(U), count : Int32, value : U) : Array(U) forall U
+      if 0 <= count <= grid.size && grid.size - count <= count // 4
+        grid.fill(value)
+      else
+        Array(U).new(count, value)
+      end
     end
   end
 

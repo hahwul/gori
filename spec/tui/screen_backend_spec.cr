@@ -16,17 +16,20 @@ module Gori::Tui
   private class FakeTerm
     getter buffer : Termisu::Buffer
     getter set_calls : Int32 = 0
+    getter char_calls : Int32 = 0
     getter renders : Int32 = 0
     getter syncs : Int32 = 0
     property? reject = false
+    property reject_column : Int32?
 
     def initialize(@w : Int32, @h : Int32)
       @buffer = Termisu::Buffer.new(@w, @h)
     end
 
-    def set_cell(x : Int32, y : Int32, g : String, *, fg : Color, bg : Color, attr : Attribute) : Bool
+    def set_cell(x : Int32, y : Int32, g : Char | String, *, fg : Color, bg : Color, attr : Attribute) : Bool
       @set_calls += 1
-      return false if @reject
+      @char_calls += 1 if g.is_a?(Char)
+      return false if @reject || @reject_column == x
       @buffer.set_cell(x, y, g, fg: fg, bg: bg, attr: attr)
     end
 
@@ -51,6 +54,7 @@ module Gori::Tui
 
     def reset_counts : Nil
       @set_calls = 0
+      @char_calls = 0
     end
   end
 
@@ -96,6 +100,449 @@ module Gori::Tui
   end
 
   describe TermisuBackend do
+    it "repaints a wide letter after its replacement failed but its neighbour changed" do
+      term = FakeTerm.new(3, 1)
+      backend = TermisuBackend.new(term, ascii: false)
+      screen = Screen.new(backend)
+      screen.cell(0, 0, '한', Theme.text)
+      backend.flush
+
+      # The second write displaces the wide letter even if the first fails.
+      term.reject_column = 0
+      screen.text(0, 0, "AB", Theme.text)
+      backend.flush
+      term.buffer.get_cell(1, 0).not_nil!.grapheme.should eq("B")
+
+      term.reject_column = nil
+      screen.cell(0, 0, '한', Theme.text)
+      backend.flush
+      term.buffer.get_cell(0, 0).not_nil!.grapheme.should eq("한")
+      term.buffer.get_cell(1, 0).not_nil!.continuation?.should be_true
+      term.reset_counts
+      backend.flush
+      term.set_calls.should eq(0)
+    end
+
+    it "keeps trailing, cleared and unconfirmed cells distinct during a rejected repaint" do
+      term = FakeTerm.new(8, 2)
+      backend = TermisuBackend.new(term, ascii: false)
+      view = Screen.new(backend)
+      view.text(0, 0, "한中", Theme.text)
+      backend.flush
+      term.reject = true
+      view.cell(1, 0, 'z', Theme.text)
+      view.cell(2, 0, 'a', Theme.text)
+      backend.flush(sync: true)
+      term.reset_counts
+      term.reject = false
+      backend.flush
+      term.set_calls.should eq(16)
+      4.times do |x|
+        cell = term.buffer.get_cell(x, 0).not_nil!
+        cell.continuation?.should be_false
+        cell.grapheme.should eq([" ", "z", "a", " "][x])
+      end
+      term.reset_counts
+      backend.flush
+      term.set_calls.should eq(0)
+    end
+
+    it "preserves three-byte scalar widths, composite clusters and right-edge clipping" do
+      term = FakeTerm.new(8, 1)
+      backend = TermisuBackend.new(term, ascii: false)
+      eager = EagerRefBackend.new(8, 1)
+      ["\u0800", "┊", "⣿", "한", "힣", "中", "\uE000", "\uFFFF", "e\u0301", "☀️", "春"].each do |glyph|
+        [backend, eager].each do |surface|
+          surface.fill_span(0, 0, 8, Theme.text, Theme.bg)
+          [0, 4, 7].each { |x| surface.put(x, 0, glyph, Theme.text, Theme.bg, Attribute::Bold) }
+        end
+        backend.flush
+        Gori::Tui.buffers_identical(term.buffer, eager.buffer, 8, 1).should be_nil
+      end
+    end
+
+    it "clips runs of repeated ASCII without discarding raw attribute bits" do
+      term = FakeTerm.new(12, 1)
+      backend = TermisuBackend.new(term, ascii: false)
+      eager = EagerRefBackend.new(12, 1)
+      [0x100, 0xa001, 0xffff, 0x101, 1].each do |bits|
+        [backend, eager].each do |surface|
+          surface.put(0, 0, "한", Theme.text, Theme.bg, Attribute::None)
+          surface.put(10, 0, "中", Theme.text, Theme.bg, Attribute::None)
+          surface.ascii_span(1, 0, "aac  bbbcc".to_slice, Theme.text, Theme.bg, Attribute.new(bits.to_u16))
+          surface.ascii_span(-2, 0, "12333".to_slice, Theme.accent, Theme.bg, Attribute.new(bits.to_u16))
+        end
+        backend.flush
+        Gori::Tui.buffers_identical(term.buffer, eager.buffer, 12, 1).should be_nil
+        term.buffer.get_cell(6, 0).not_nil!.attr.value.should eq(bits)
+      end
+    end
+
+    it "clips a tall panel to its resized grid and repairs both cut glyphs on every row" do
+      term = FakeTerm.new(20, 12)
+      backend = TermisuBackend.new(term, ascii: false)
+      old_view = Screen.new(backend)
+      term.resize(10, 6)
+      backend.resize(10, 6)
+      eager = EagerRefBackend.new(10, 6)
+      [backend, eager].each do |surface|
+        6.times do |y|
+          [0, 6, 8].each { |x| surface.put(x, y, "한", Theme.text, Theme.bg, Attribute::Bold) }
+        end
+      end
+      old_view.fill(Rect.new(1, 1, 6, 11), Theme.panel)
+      eager.fill_rect(1, 1, 6, 5, Theme.text, Theme.panel)
+      backend.flush
+      Gori::Tui.buffers_identical(term.buffer, eager.buffer, 10, 6).should be_nil
+      term.reset_counts
+      backend.fill_rect(1, 1, 6, 256, Theme.text, Theme.panel)
+      backend.flush
+      term.set_calls.should eq(0)
+    end
+
+    it "clips short and tall vertical rules without losing the neighbouring column" do
+      term = FakeTerm.new(9, 6)
+      backend = TermisuBackend.new(term, ascii: false)
+      eager = EagerRefBackend.new(9, 6)
+      [backend, eager].each do |surface|
+        6.times { |y| surface.put(4, y, "중", Theme.accent, Theme.bg, Attribute::None) }
+        surface.rule_column(5, -24, 64, true, Theme.text, Theme.panel)
+        surface.rule_column(5, 1, 1, false, Theme.accent, Theme.bg)
+        surface.rule_column(8, 4, 6, false, Theme.accent, Theme.panel)
+        surface.rule_column(9, 0, 3, true, Theme.text, Theme.panel)
+      end
+      backend.flush
+      Gori::Tui.buffers_identical(term.buffer, eager.buffer, 9, 6).should be_nil
+    end
+
+    it "writes only the clipped part of each band and leaves the rest of the grid untouched" do
+      term = FakeTerm.new(21, 7)
+      backend = TermisuBackend.new(term, ascii: false)
+      eager = EagerRefBackend.new(21, 7)
+      [{-6, -3, 10, 5}, {2, 1, 18, 6}, {20, 3, 10, 8}, {1, 2, 16, 1}, {-3, 1, 2, 5}, {12, 4, 1, 2}].each_with_index do |rect, i|
+        x, y, w, h = rect
+        bg = i.even? ? Theme.panel : Theme.bg
+        [backend, eager].each(&.fill_rect(x, y, w, h, Theme.accent, bg))
+        backend.flush
+        Gori::Tui.buffers_identical(term.buffer, eager.buffer, 21, 7).should be_nil
+      end
+    end
+
+    it "keeps each text attribute separate from both colours and the wide trailing column" do
+      term = FakeTerm.new(4, 1)
+      backend = TermisuBackend.new(term, ascii: false)
+      fg = Color.rgb(255, 255, 255)
+      bg = Color.rgb(128, 255, 1)
+      [0, 1, 2, 4, 8, 16, 32, 64, 128, 255, 256, 0x8001, 0xffff, 255].each do |raw|
+        attr = Attribute.new(raw.to_u16)
+        backend.put(0, 0, "春", fg, bg, attr)
+        backend.ascii_span(2, 0, "Aa".to_slice, bg, fg, attr)
+        backend.flush
+        [0, 2, 3].each do |x|
+          cell = term.buffer.get_cell(x, 0).not_nil!
+          cell.attr.should eq(attr)
+          {cell.fg, cell.bg}.should eq(x == 0 ? {fg, bg} : {bg, fg})
+        end
+        term.buffer.get_cell(1, 0).not_nil!.continuation?.should be_true
+        term.reset_counts
+        backend.put(0, 0, "春", fg, bg, attr)
+        backend.ascii_span(2, 0, "Aa".to_slice, bg, fg, attr)
+        backend.flush
+        term.set_calls.should eq(0)
+      end
+    end
+
+    it "compares equal graphemes from different strings and detects a style-only change" do
+      term = FakeTerm.new(4, 1)
+      backend = TermisuBackend.new(term, ascii: false)
+      ["e\u0301", "가", "👩‍💻"].each do |letter|
+        first = String.new(letter.to_slice)
+        second = String.new(letter.to_slice)
+        first.same?(second).should be_false
+        backend.put(0, 0, first, Color.ansi256(-1), Color.ansi8(-1), Attribute::Bold)
+        backend.flush
+        term.reset_counts
+        backend.put(0, 0, second, Color.ansi256(-1), Color.ansi8(-1), Attribute::Bold)
+        backend.flush
+        term.set_calls.should eq(0)
+        backend.put(0, 0, first, Color.ansi256(-1), Color.ansi8(-1), Attribute::Dim)
+        backend.flush
+        term.set_calls.should eq(1)
+        term.buffer.get_cell(0, 0).not_nil!.attr.should eq(Attribute::Dim)
+      end
+    end
+
+    it "rechecks a rejected identical row and always forwards explicit syncs" do
+      term = FakeTerm.new(128, 3)
+      backend = TermisuBackend.new(term, ascii: false)
+      line = "music   " * 16
+      ink = Color.ansi256(255)
+      bg = Color.rgb(255, 254, 255)
+      screen = Screen.new(backend)
+      3.times { |y| screen.text(0, y, line, ink, bg) }
+      backend.flush
+      term.reset_counts
+      3.times { |y| screen.text(0, y, line, ink, bg) }
+      backend.flush
+      term.set_calls.should eq(0)
+      term.reject = true
+      backend.flush(sync: true)
+      term.set_calls.should eq(384)
+      term.reject = false
+      term.reset_counts
+      backend.flush
+      term.set_calls.should eq(384)
+      term.reset_counts
+      backend.flush
+      term.set_calls.should eq(0)
+      backend.flush(sync: true)
+      term.set_calls.should eq(384)
+    end
+
+    it "finds a single changed column in otherwise identical rows at either edge" do
+      [15, 16, 17, 31, 32, 33, 132].each do |w|
+        term = FakeTerm.new(w, 3)
+        backend = TermisuBackend.new(term, ascii: false)
+        screen = Screen.new(backend)
+        line = "a" * w
+        3.times { |y| screen.text(0, y, line, Theme.text) }
+        backend.flush
+        [0, w // 2, w - 1].each do |x|
+          term.reset_counts
+          3.times { |y| screen.text(0, y, line, Theme.text) }
+          screen.cell(x, 1, 'Z', Theme.text)
+          backend.flush
+          term.set_calls.should eq(1)
+          term.buffer.get_cell(x, 1).not_nil!.grapheme.should eq("Z")
+          screen.text(0, 1, line, Theme.text)
+          backend.flush
+          term.set_calls.should eq(2)
+        end
+      end
+    end
+
+    it "tracks clipped foreground changes independently of the encoded background" do
+      term = FakeTerm.new(46, 2)
+      backend = TermisuBackend.new(term, ascii: false)
+      palette = [Color.ansi8(-1), Color.ansi256(-1), Color.ansi256(255), Color.rgb(255, 255, 255), Color.rgb(0, 0, 0)]
+      colors = Array.new(42) { |i| palette[i % palette.size] }
+      palette.each do |bg|
+        backend.styled_ascii_span(-3, 1, ("p" * 56).to_slice, Color.ansi8(7), bg, colors, 2)
+        backend.flush
+        46.times do |x|
+          cell = term.buffer.get_cell(x, 1).not_nil!
+          {cell.grapheme, cell.fg, cell.bg, cell.attr}.should eq({"p", colors[x + 5]? || Color.ansi8(7), bg, Attribute::None})
+        end
+      end
+    end
+
+    it "clears retained rows, wide continuations and retry spans when sizes oscillate" do
+      term = FakeTerm.new(12, 4)
+      backend = TermisuBackend.new(term)
+      [{11, 4}, {12, 4}, {10, 4}, {8, 6}, {12, 4}].each do |(w, h)|
+        screen = Screen.new(backend)
+        screen.cell(screen.width - 2, screen.height - 1, "👨‍💻", Theme.text)
+        backend.flush
+        term.resize(w, h)
+        backend.resize(w, h)
+        term.reset_counts
+        backend.flush
+        term.set_calls.should eq(w * h)
+        Gori::Tui.buffers_identical(term.buffer, Termisu::Buffer.new(w, h), w, h).should be_nil
+        backend.flush
+        term.set_calls.should eq(w * h)
+      end
+    end
+
+    it "clips bands to the tracked grid even when the screen predates a resize" do
+      term = FakeTerm.new(16, 8)
+      backend = TermisuBackend.new(term)
+      stale = Screen.new(backend)
+      term.resize(12, 6)
+      backend.resize(12, 6)
+      eager = EagerRefBackend.new(12, 6)
+      stale.fill(Rect.new(-3, -3, 25, 16), Theme.bg)
+      Screen.new(eager).fill(Rect.new(0, 0, 12, 6), Theme.bg)
+      backend.flush
+      [backend, eager].each do |target|
+        screen = Screen.new(target)
+        screen.cell(0, 0, '界', Theme.text)
+        screen.cell(0, 3, '界', Theme.accent)
+        screen.cell(9, 3, '한', Theme.text)
+        screen.cell(10, 5, '界', Theme.accent)
+        screen.fill(Rect.new(-2, 1, 18, 2), Theme.panel)
+        screen.fill(Rect.new(1, 3, 9, 2), Theme.bg)
+      end
+      backend.flush
+      Gori::Tui.buffers_identical(term.buffer, eager.buffer, 12, 6).should be_nil
+    end
+
+    it "keeps single scalars, clusters and right-edge width checks in step with Termisu" do
+      term = FakeTerm.new(8, 4)
+      backend = TermisuBackend.new(term)
+      eager = EagerRefBackend.new(8, 4)
+      [backend, eager].each do |target|
+        ["가", "⚠️", "⚠︎", "e\u0301"].each_with_index do |g, y|
+          [1, 7].each { |x| target.put(x, y, g, Theme.text, Theme.bg, Attribute::None) }
+          target.put(4, y, "", Theme.text, Theme.bg, Attribute::None)
+        end
+      end
+      backend.flush
+      Gori::Tui.buffers_identical(term.buffer, eager.buffer, 8, 4).should be_nil
+    end
+
+    it "retries rejected blanks on the initial frame until the terminal accepts them" do
+      term = FakeTerm.new(5, 2)
+      backend = TermisuBackend.new(term)
+      term.reject = true
+      2.times do
+        term.reset_counts
+        backend.flush
+        term.set_calls.should eq(10)
+      end
+      term.reject = false
+      term.reset_counts
+      backend.flush
+      term.set_calls.should eq(10)
+      backend.flush
+      term.set_calls.should eq(10)
+    end
+
+    it "repairs a failed sync even when its contents match the previous frame" do
+      term = FakeTerm.new(5, 2)
+      backend = TermisuBackend.new(term)
+      Screen.new(backend).cell(2, 0, '界', Theme.text)
+      backend.flush
+      term.reject = true
+      backend.flush(sync: true)
+      term.reject = false
+      term.reset_counts
+      backend.flush
+      term.set_calls.should eq(9) # the trailing column is implicit
+      backend.flush
+      term.set_calls.should eq(9)
+    end
+
+    it "keeps strings for full repaints and forwards changed ASCII characters directly" do
+      term = FakeTerm.new(6, 2)
+      backend = TermisuBackend.new(term)
+      screen = Screen.new(backend)
+      screen.text(0, 0, "start", Theme.text)
+      backend.flush
+      {term.set_calls, term.char_calls}.should eq({12, 0})
+      term.reset_counts
+      screen.cell(0, 0, 'S', Theme.text)
+      backend.flush
+      {term.set_calls, term.char_calls}.should eq({1, 1})
+      term.reset_counts
+      backend.flush(sync: true)
+      {term.set_calls, term.char_calls}.should eq({12, 0})
+      term.buffer.get_cell(0, 0).not_nil!.grapheme.should eq("S")
+    end
+
+    it "forwards isolated ASCII and multi-codepoint changes with the correct colours" do
+      term = FakeTerm.new(12, 2)
+      backend = TermisuBackend.new(term)
+      screen = Screen.new(backend)
+      backend.flush
+      fg = Color.rgb(13, 120, 251)
+      bg = Color.ansi256(91)
+      screen.text(0, 0, "abcd", fg, bg)
+      screen.text(4, 0, "가e\u0301", fg, bg)
+      screen.text(0, 1, "ABCD", fg, bg, Attribute::Bold)
+      term.reject = true
+      backend.flush
+      term.reject = false
+      backend.flush
+      term.buffer.get_cell(4, 0).not_nil!.grapheme.should eq("가")
+      term.buffer.get_cell(6, 0).not_nil!.grapheme.should eq("e\u0301")
+      screen.cell(2, 0, 'Z', fg, bg)
+      screen.cell(2, 1, 'z', fg, Color.default, Attribute::Bold)
+      term.reset_counts
+      backend.flush
+      term.set_calls.should eq(2)
+      cell = term.buffer.get_cell(2, 0).not_nil!
+      {cell.grapheme, cell.fg, cell.bg}.should eq({"Z", fg, bg})
+      cell = term.buffer.get_cell(2, 1).not_nil!
+      {cell.grapheme, cell.fg, cell.bg, cell.attr}.should eq({"z", fg, Color.default, Attribute::Bold})
+    end
+
+    it "keeps ANSI modes, default indices and RGB channels distinct across colour-only changes" do
+      fake = FakeTerm.new(3, 1)
+      backend = TermisuBackend.new(fake)
+      screen = Screen.new(backend)
+      palette = [Color.default, Color.ansi256(-1), Color.ansi8(7), Color.ansi256(7),
+                 Color.ansi256(255), Color.rgb(0, 0, 0), Color.rgb(255, 0, 255), Color.rgb(0, 255, 1)]
+      palette.each_with_index do |fg, i|
+        bg = palette[-1 - i]
+        screen.cell(1, 0, 'x', fg, bg, Attribute::Bold)
+        backend.flush
+        cell = fake.buffer.get_cell(1, 0).not_nil!
+        {cell.fg, cell.bg, cell.attr}.should eq({fg, bg, Attribute::Bold})
+        fake.reset_counts
+        screen.cell(1, 0, 'x', fg, bg, Attribute::Bold)
+        backend.flush
+        fake.set_calls.should eq(0)
+      end
+    end
+
+    it "preserves colour runs across rows, attribute changes and repeated syncs" do
+      term = FakeTerm.new(6, 2)
+      backend = TermisuBackend.new(term)
+      eager = EagerRefBackend.new(6, 2)
+      [Color.rgb(221, 7, 64), Color.ansi256(0), Color.white].each do |fg|
+        [backend, eager].each do |target|
+          screen = Screen.new(target)
+          screen.text(0, 0, "ab中cd", fg, Color.default)
+          screen.cell(0, 1, 'X', fg, Color.default, Attribute::Bold)
+          screen.text(1, 1, "e fg", fg, Color.ansi256(127))
+        end
+        backend.flush(sync: true)
+        Gori::Tui.buffers_identical(eager.buffer, term.buffer, 6, 2).should be_nil
+      end
+    end
+
+    it "starts a resized grid with clean independent cells and no stale retries" do
+      term = FakeTerm.new(7, 3)
+      backend = TermisuBackend.new(term)
+      backend.flush
+      term.reject = true
+      Screen.new(backend).cell(4, 2, '界', Theme.accent)
+      backend.flush
+      term.reject = false
+      term.resize(3, 2)
+      backend.resize(3, 2)
+      term.reset_counts
+      Screen.new(backend).cell(2, 1, 'X', Theme.text)
+      backend.flush
+      term.set_calls.should eq(6)
+      term.buffer.get_cell(0, 0).not_nil!.grapheme.should eq(" ")
+      term.buffer.get_cell(2, 1).not_nil!.grapheme.should eq("X")
+      backend.flush
+      term.set_calls.should eq(6)
+    end
+
+    it "retries disjoint updates on distant rows and clears both edges of a wide overlap" do
+      term = FakeTerm.new(8, 30)
+      backend = TermisuBackend.new(term)
+      s = Screen.new(backend)
+      s.text(1, 0, "한글", Theme.text)
+      backend.flush
+      term.reject = true
+      term.reset_counts
+      s.cell(2, 0, '界', Theme.accent)
+      s.cell(0, 29, 'X', Theme.text)
+      s.cell(7, 29, 'Y', Theme.text)
+      backend.flush
+      term.set_calls.should eq(5)
+      term.reject = false
+      backend.flush
+      term.set_calls.should eq(10)
+      {1, 4}.each { |col| term.buffer.get_cell(col, 0).not_nil!.grapheme.should eq(" ") }
+      term.buffer.get_cell(2, 0).not_nil!.grapheme.should eq("界")
+      term.buffer.get_cell(7, 29).not_nil!.grapheme.should eq("Y")
+    end
+
     it "retries rejected rows and still presents idle frames" do
       term = FakeTerm.new(6, 10)
       backend = TermisuBackend.new(term)
