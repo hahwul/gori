@@ -60,7 +60,7 @@ module Gori
         # base64( 80 <protocol 2..5> ), the head of a Python pickle; its last byte is `.` (STOP).
         class_getter pickle : Regex { /\Ag(?:AJ|AN|AS|AW)[A-Za-z0-9+\/_\-]{8,}={0,2}\z/ }
         # How any of them opens as a member of JSON, and the Java stream as a body of its own.
-        class_getter json_member : Regex { Utf8.tolerant(/"([^"\\]{1,64})"\s*+:\s*+"((?:rO0AB|[Aa][Cc][Ee][Dd]0005|AAEAAAD\\?\/|[Oa]:\d|Tzo|YTo|BAh|gA[JNSW])(?:[^"\\]++|\\.)*+)"/) }
+        class_getter json_member : Regex { Utf8.tolerant(/"([^"\\]{1,64})"\s*+:\s*+"((?:rO0AB|[Aa][Cc][Ee][Dd]0005|AAEAAAD\\?\/|[Oa]:\d|Tzo|YTo|BAh|gA[JNSW])(?:[^"\\]++|\\.)*+)(?:"|\\?\z)/) }
         MAX_MEMBERS = 64
         JAVA_STREAM = Bytes[0xac, 0xed, 0x00, 0x05]
 
@@ -154,9 +154,10 @@ module Gori
           return unless Gori::MediaType.json_document?(ctx.req.headers.get?("Content-Type")) && (body = ctx.request_body_text)
           read = 0
           body.scan(SerializedObject.json_member) do |m|
-            break if (read += 1) > MAX_MEMBERS
             value = m[2].includes?('\\') ? m[2].gsub(/\\(["\\\/])/, "\\1") : m[2]
-            classify(value).try { |fmt| mark(hits, fmt, "JSON member '#{evidence_text(m[1])}'", Store::Severity::Medium) }
+            next unless fmt = classify(value)
+            mark(hits, fmt, "JSON member '#{evidence_text(m[1])}'", Store::Severity::Medium)
+            break if (read += 1) > MAX_MEMBERS
           end
         end
 

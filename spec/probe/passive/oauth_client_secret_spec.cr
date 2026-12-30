@@ -141,4 +141,15 @@ describe Gori::Probe::Passive::OAuthClientSecret do
       served(store, "<script>var a=JSON.parse('#{escaped}')</script>", ct: "text/html").should eq(found)
     end
   end
+
+  it "reads JSON that a page is labelled for, and a page behind stray output" do
+    with_store do |store|
+      json = %({"clientId":"web","clientSecret":"#{PROBE_KEY_TAIL}"})
+      signed_in = "Cookie: session=k3j9x7q2m5v8b1n4\r\n"
+      [json, "[]<!DOCTYPE html><html><script>var o=#{json}</script></html>"].each do |body|
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", content_type: "text/html", body: body, req_headers: signed_in)
+          .select(&.code.==("oauth_client_secret")).map(&.severity.label).should eq(["low"])
+      end
+    end
+  end
 end

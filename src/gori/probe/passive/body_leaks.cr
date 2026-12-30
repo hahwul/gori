@@ -631,6 +631,8 @@ module Gori
 
         # The rest of an arc, whose two radii stand in front run together: its angle, its two flags and where it
         # goes (`a.75.75 0 01-1.496.106`, `a68 68 0 0 1-1.54`).
+        # In front of them the path goes on: a letter or a number.
+        class_getter arc_before : Regex { Utf8.tolerant(/(?:[A-Za-z]|\d[ ,]?-?)\z/) }
         class_getter arc_behind : Regex { Utf8.tolerant(/\A[ ,]-?\d{1,3}(?:\.\d{1,3})?[ ,][01][ ,]?[01][ ,]?-?\.?\d/) }
 
         # `/libs/player/10.2.4.1/player.min.js`: the directory of a release, `10.13.0.5-release_5314` too.
@@ -652,7 +654,8 @@ module Gori
 
         private def path_data?(before : String, bytes : Bytes, stop : Int32) : Bool
           behind = Utf8.text(bytes[stop, {PATH_NUMBER_WINDOW, bytes.size - stop}.min])
-          (BodyLeaks.fraction_before.matches?(before) && BodyLeaks.fraction_behind.matches?(behind)) || BodyLeaks.arc_behind.matches?(behind)
+          (BodyLeaks.fraction_before.matches?(before) && BodyLeaks.fraction_behind.matches?(behind)) ||
+            (BodyLeaks.arc_before.matches?(before) && BodyLeaks.arc_behind.matches?(behind))
         end
 
         PATH_NUMBER_WINDOW = 24

@@ -228,4 +228,32 @@ describe Gori::Probe::Passive::JwtWeaknesses do
        %({"user":{"email":"a@b.test"},"exp":9999999999})].each { |claims| {claims, found.call(claims)}.should eq({claims, ["jwt_sensitive_claims"]}) }
     end
   end
+
+  it "rates a right that the token of nobody denies High" do
+    with_store do |store|
+      rate = ->(claims : String) { jwt(store, req_headers: "Authorization: Bearer #{token(%({"alg":"none"}), claims, "")}\r\n").find!(&.code.==("jwt_alg_none")).severity.label }
+      [%({"sub":"","is_admin":false}), %({"anonymous":true,"role":""}), %({"anonymous":true,"plan":"free"}), %({"sub":"","data":{"userId":5}})]
+        .each { |claims| {claims, rate.call(claims)}.should eq({claims, "high"}) }
+      rate.call(%({"iss":"a","jti":"x","sub":"","anon":true})).should eq("low")
+    end
+  end
+
+  it "takes an unsigned token in JSON for one only as a value of its own" do
+    with_store do |store|
+      tok = token(%({"alg":"none"}), %({"sub":"1","exp":9999999999}), "")
+      found = ->(json : String) { jwt(store, content_type: "application/json", body: json).any?(&.code.==("jwt_alg_none")) }
+      found.call(%({"token":"Bearer #{tok}"})).should be_true
+      found.call(%({"content":"An attacker sends #{tok} here"})).should be_false
+      found.call(%({"openapi":"3.0.0","paths":{"/a":{"example":"#{tok}"}}})).should be_false
+      # A client asks for a login with a request object that nobody has to sign.
+      jwt(store, target: "/authorize?client_id=a&request=#{tok}").any?(&.code.==("jwt_alg_none")).should be_false
+    end
+  end
+
+  it "reads an unsigned token whose claims are not text" do
+    with_store do |store|
+      token = [%({"alg":"none"}).to_slice, "{\"anon\":true,\"\xff\xfe\":1}".to_slice].join('.') { |part| Base64.urlsafe_encode(part, padding: false) } + "."
+      probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", req_headers: "Cookie: t=#{token}\r\n", body: "x").map(&.code).should contain("jwt_alg_none")
+    end
+  end
 end

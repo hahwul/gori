@@ -239,4 +239,20 @@ describe Gori::Probe::Passive::PasswordHashExposed do
       found.call("const row=#{row}", "application/javascript", 200).should be_false
     end
   end
+
+  it "reads the JSON in a string and not the article in one" do
+    with_store do |store|
+      hash = "$2b$10$" + "N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+      found = ->(json : String, type : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: json).any?(&.code.==("password_hash_exposed"))
+      }
+      found.call({"row" => {"password" => hash}.to_json}.to_json, "application/json").should be_true
+      found.call({"content" => %(<code>{"password": "#{hash}"}</code>)}.to_json, "application/json").should be_false
+      found.call({"body" => %(Send:\n{"password":"5f4dcc3b5aa765d61d8327deb882cf99"})}.to_json, "application/json").should be_false
+      found.call("data: #{{"delta" => %(const hash = "#{hash}";)}.to_json}\n\n", "text/event-stream").should be_false
+      found.call({"openapi" => "3.0.0", "paths" => {"example" => hash}}.to_json, "application/json").should be_false
+      # The article is passed over, and the row behind it is found.
+      found.call({"content" => %(say "#{hash}")}.to_json.rchop('}') + %(,"password":"#{hash}"}), "application/json").should be_true
+    end
+  end
 end

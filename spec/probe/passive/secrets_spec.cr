@@ -451,4 +451,13 @@ describe Gori::Probe::Passive::Secrets do
       end
     end
   end
+
+  it "passes over the signed address of a file, however it is escaped" do
+    aws = Gori::Probe::Passive::Secrets.patterns.find! { |entry| entry[1] == Gori::Probe::Passive::Secrets::AWS_KEY_ID }
+    leaked = ->(text : String) { Gori::Probe::Passive::Secrets.leaked_after_escape?(aws[0], aws[2], text) }
+    ["%3D", "%253D", "\\u003d", "\\u003e", "\\x3d"].each do |sign|
+      {sign, leaked.call("https://b.s3.amazonaws.com/a.png?AWSAccessKeyId#{sign}#{PROBE_AWS_KEY_ID}&Expires=1")}.should eq({sign, false})
+      {sign, leaked.call("key#{sign}#{PROBE_AWS_KEY_ID}")}.should eq({sign, true}) unless sign == "%253D"
+    end
+  end
 end

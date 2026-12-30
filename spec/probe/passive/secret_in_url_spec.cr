@@ -348,4 +348,38 @@ describe Gori::Probe::Passive::SecretInUrl do
       end
     end
   end
+
+  it "keeps the rating of a token that opens more than a public picture" do
+    with_store do |store|
+      hex = "3f9a1c7e5b2d8f604a6c9e1b7d3f5a8c0e2b4d6f"
+      rate = ->(target : String, type : String, cache : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\nCache-Control: #{cache}\r\n\r\n", content_type: type, body: "x" * 2000, target: target,
+          req_headers: "Sec-Fetch-Dest: image\r\nSec-Fetch-Site: same-origin\r\n").select(&.code.==("secret_in_url")).map(&.severity.label)
+      }
+      rate.call("/image?src=%2Fa.png&token=#{hex}", "image/png", "public, max-age=60").should eq(["low"])
+      rate.call("/file?url=%2Fpassports%2F8812.jpg&token=#{hex}", "image/jpeg", "private, no-store").should eq(["high"])
+      rate.call("/file?url=%2Fa.jpg&token=#{hex}", "application/json", "max-age=60").should eq(["high"])
+      rate.call("/export/customers.zip?token=#{hex}&sig=#{hex}", "application/zip", "max-age=60").should eq(["high"])
+    end
+  end
+
+  it "reports the signature of what an empty answer took" do
+    with_store do |store|
+      found = ->(method : String, target : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 201 Created\r\n\r\n", status: 201, method: method, target: target,
+          req_headers: "Sec-Fetch-Site: cross-site\r\n").any?(&.code.==("secret_in_url"))
+      }
+      found.call("PUT", "/docs/a.pdf?sv=2024-05-04&sr=b&sp=cw&sig=k3j9x7q2m5v8b1n4").should be_true
+      found.call("POST", "/invoke?sp=%2Frun&sv=1.0&sig=k3j9x7q2m5v8b1n4").should be_true
+      found.call("GET", "/pagead/adview?ai=x&sig=k3j9x7q2m5v8b1n4").should be_false
+    end
+  end
+
+  it "reads a token of nothing but times in one go" do
+    payload = "{#{"\"t\":1#{" " * 200}" * 5}\"x\"}"
+    token = [%({"alg":"HS256"}), payload].join('.') { |part| Base64.urlsafe_encode(part, padding: false) } + ".k7Qx2Rv9TzLm4Wp8k7Qx2Rv9"
+    with_store do |store|
+      probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/a?access_token=#{token}", body: "x").map(&.code).should contain("secret_in_url")
+    end
+  end
 end

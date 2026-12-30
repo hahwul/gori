@@ -379,4 +379,15 @@ describe Gori::Probe::Passive::CleartextCredentials do
       found.call("text/xml", call.call("system.multicall")).should be_empty
     end
   end
+
+  it "reads the argument of a GraphQL query and not the code a comment quotes" do
+    with_store do |store|
+      sent = ->(json : String) {
+        probe_analyze(store, scheme: "http", resp_head: "HTTP/1.1 200 OK\r\n\r\n", method: "POST", req_headers: "Content-Type: application/json\r\n",
+          req_body: json).any?(&.code.==("cleartext_credentials"))
+      }
+      sent.call(%({"query":"mutation{login(user:\\"a\\",password:\\"Str0ng!pw\\"){id}}"})).should be_true
+      sent.call(%({"comment":"Use connect(user: \\"app\\", password: \\"Str0ng!pw\\") as told"})).should be_false
+    end
+  end
 end

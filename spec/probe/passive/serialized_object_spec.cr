@@ -258,4 +258,16 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
       [%({"data":"Tzo"}), %({"note":"a:1 is not one"}), %({"data":"gASM"})].each { |body| {body, found.call("application/json", body)}.should eq({body, [] of {String, String}}) }
     end
   end
+
+  it "finds an object in JSON that is cut off, and one behind many other members" do
+    with_store do |store|
+      found = ->(json : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", body: "{}",
+          method: "POST", req_headers: "Content-Type: application/json\r\n", req_body: json).select(&.code.==("serialized_object")).map(&.evidence)
+      }
+      name = ["Java serialized object in JSON member 'state'"]
+      found.call(%({"state":"rO0ABXNy#{"A" * 90_000}"})).should eq(name)
+      found.call("{" + (1..80).map { |i| %("m#{i}":"BAh") }.join(',') + %(,"state":"rO0ABXNyAAAA"})).should eq(name)
+    end
+  end
 end

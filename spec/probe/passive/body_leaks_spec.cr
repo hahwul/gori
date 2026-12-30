@@ -730,4 +730,12 @@ describe Gori::Probe::Passive::BodyLeaks do
       found.call(%(<a href=" javascript:run(q)">x</a>)).should eq(["inline_js_uri"])
     end
   end
+
+  it "tells the address in a log on a page with a drawing from an arc" do
+    with_store do |store|
+      found = ->(text : String) { probe_codes_of(probe_analyze_html(store, "<svg><path d='M0 0'/></svg>#{text}")).includes?("private_ip_leak") }
+      ["<td>10.0.0.12 200 1024</td>", "<pre>10.20.3.12,443,100</pre>"].each { |text| {text, found.call(text)}.should eq({text, true}) }
+      found.call(%(<path d="M1 1a68 68 0 0 1-1.54 10.42.75.75 0 01-.1 1"/>)).should be_false
+    end
+  end
 end

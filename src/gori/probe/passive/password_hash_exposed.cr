@@ -154,12 +154,31 @@ module Gori
               next if sent_by_request?(ctx, raw, value)
               key = key_before(text, opening_quote(text, m.byte_begin(0)))
               next if page && !PasswordHashExposed.password_key.matches?(key)
+              next unless page || told?(text, m.byte_begin(0))
               emit(ctx, acc, family, key)
               return true
             end
           end
           false
         end
+
+        # Is the hash at `at` data, and not the example of a schema or of an article (`"content":"… \"$2b$10$…\" …"`)?
+        # A string holds data where it is JSON itself, which is looked for as far as an article is long.
+        private def told?(text : String, at : Int32) : Bool
+          return false if JsonObjects.described.matches?(text)
+          bytes = text.to_slice
+          quote = bytes[0, at].rindex('"'.ord.to_u8)
+          return true if quote.nil? || quote == 0 || bytes[quote - 1] != '\\'.ord
+          floor = {at - ARTICLE, 0}.max
+          while quote && quote > floor && bytes[quote - 1] == '\\'.ord
+            quote = bytes[floor, quote - floor].rindex('"'.ord.to_u8).try(&.+(floor))
+          end
+          quote.nil? || quote <= floor || PasswordHashExposed.json_inside.matches?(Utf8.text(bytes[quote + 1, {INSIDE_WINDOW, bytes.size - quote - 1}.min]))
+        end
+
+        ARTICLE       = 8192
+        INSIDE_WINDOW =   64
+        class_getter json_inside : Regex { Utf8.tolerant(/\A(?:\s|\\[nrt])*+(?:\{(?:\s|\\[nrt])*+\\|\[(?:\s|\\[nrt])*+[{\\\[])/) }
 
         # The byte after the quote that opens the value: an encoder's name may stand between.
         private def opening_quote(text : String, at : Int32) : Int32
@@ -170,7 +189,7 @@ module Gori
           check_salted_pair(ctx, acc, text)
           return unless PasswordHashExposed.digest_gates.any?(&.matches?(text))
           text.scan(PasswordHashExposed.keyed_digest) do |m|
-            next if Secrets.masked.matches?(m[1]) || sent_by_request?(ctx, m[1], m[1])
+            next if Secrets.masked.matches?(m[1]) || sent_by_request?(ctx, m[1], m[1]) || !told?(text, m.byte_begin(1))
             key = key_before(text, m.byte_begin(1))
             next if !PasswordHashExposed.password_key.matches?(key) || manifest?(text, m)
             return emit(ctx, acc, DIGESTS[m[1].size]? || "digest with its salt", key)

@@ -503,4 +503,16 @@ describe Gori::Probe::Passive::JsonObjects do
       secrets_in(store, {"ok" => true, "data" => %({"resetToken":"#{token}"})}.to_json, target: "/api/password/forgot", req_body: ask).should eq(found)
     end
   end
+
+  it "does not take the name of an error for a token" do
+    with_store do |store|
+      found = ->(token : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n", status: 400, content_type: "application/json",
+          body: %({"errors":{"resetToken":"#{token}"}}), method: "POST", target: "/api/password/reset",
+          req_headers: "Content-Type: application/json\r\n", req_body: %({"email":"a@b.test"})).any?(&.code.==("auth_secret_in_response"))
+      }
+      found.call("ERR_TOKEN_4003").should be_false
+      found.call("k3j9x7q2m5v8b1n4c6z0").should be_true
+    end
+  end
 end

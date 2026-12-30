@@ -94,7 +94,8 @@ module Gori
         end
         # What a sentence says before a number it turns down, or before an error's.
         class_getter turned_down : Regex { Utf8.tolerant(/invalid|incorrect|wrong|expired|error|fail|already/i) }
-        class_getter token_value : Regex { /\A(?=[^\d]*\d)[A-Za-z0-9_\-.~+\/=:|]{8,1024}\z/ }
+        # Not the name of an error (`ERR_TOKEN_4003`).
+        class_getter token_value : Regex { /\A(?=[^\d]*\d)(?![A-Z]{2,20}(?:_[A-Z]{2,20}|_\d{1,6}){1,8}\z)[A-Za-z0-9_\-.~+\/=:|]{8,1024}\z/ }
         # In a link: too long and too mixed for a word.
         class_getter link_token : Regex { /\A(?=(?:[^\d]*\d){2})[A-Za-z0-9_\-.~]{16,}\z/ }
         class_getter link_name : Regex { /\A(?!code_challenge|api_?-?key|.*(?:client|tenant|public|site)).*(?:token|code|key|hash|secret|ticket|otp|signature)|\A(?:t|k|h|sig)\z/i }

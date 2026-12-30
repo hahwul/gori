@@ -202,7 +202,11 @@ module Gori
         # The argument of a GraphQL field that is written into the query: `login(password:\"…\")`.
         class_getter inline_argument : Regex { Utf8.tolerant(/[(,\s](\w{0,40}(?:assword|asswd|wd|assphrase))\s*+:\s*+\\"((?:[^"\\]|\\\\.){1,256})\\"/) }
 
+        # Any other text may quote a call.
+        class_getter graphql_query : Regex { Utf8.tolerant(/"query"\s*+:\s*+"(?:\s|\\[nrt])*+(?:\{|(?:query|mutation|subscription)\b)/) }
+
         private def inline_password(body : String) : String?
+          return unless CleartextCredentials.graphql_query.matches?(body)
           body.scan(CleartextCredentials.inline_argument) do |m|
             return safe_name(m[1]) if password_name?(m[1]) && !no_secret?(m[2])
           end

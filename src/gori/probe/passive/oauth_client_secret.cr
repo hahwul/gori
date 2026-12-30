@@ -107,7 +107,7 @@ module Gori
         end
 
         private def served?(ctx : Context) : Bool
-          return ctx.req.method == "GET" && ctx.anonymous? if ctx.json_answer?
+          return ctx.req.method == "GET" && ctx.anonymous? if ctx.json_answer? && !ctx.html?
           ctx.html? || ctx.js?
         end
 

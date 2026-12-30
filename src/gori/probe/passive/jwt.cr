@@ -166,11 +166,19 @@ module Gori
                 Utf8.subject(h.value).scan(JwtWeaknesses.unsigned) { |m| yield evidence_text(h.name), m[0] }
               end
             end
-            Utf8.subject(ctx.req.target).scan(JwtWeaknesses.unsigned) { |m| yield "URL", m[0] } if ctx.req.target.includes?(ANCHOR)
+            ctx.query_pairs.each do |(name, value)|
+              # OpenID Connect lets a client ask for a login with a request object that nobody signed.
+              next if !value.includes?(ANCHOR) || name == "request"
+              value.scan(JwtWeaknesses.unsigned) { |m| yield "URL", m[0] }
+            end
           end
           return unless ctx.response && Gori::MediaType.json_document?(ctx.content_type) && ctx.sieve.may?(JwtWeaknesses.unsigned)
-          ctx.body_text.try &.scan(JwtWeaknesses.unsigned) { |m| yield "response body", m[0] }
+          return if (text = ctx.body_text).nil? || JsonObjects.described.matches?(text)
+          text.scan(JwtWeaknesses.unsigned_member) { |m| yield "response body", m[1] }
         end
+
+        # The whole of a member: in the text of an article it is an example.
+        class_getter unsigned_member : Regex { Utf8.tolerant(/"(?:Bearer )?(eyJ[A-Za-z0-9_\-]++\.eyJ[A-Za-z0-9_\-]++\.)"/) }
 
         protected def self.each_cookie_pair(value : String, & : String, String ->) : Nil
           value.split(';').each do |part|
@@ -233,10 +241,11 @@ module Gori
         private def names_nobody?(token : String) : Bool
           return false unless claims = payload_object(token)
           return false unless {"anon", "anonymous"}.any? { |name| claims[name]?.try(&.raw) == true } || claims["sub"]?.try(&.raw) == ""
-          claims.none? { |name, value| name != "sub" && JwtWeaknesses.person.matches?(name) && !value.raw.in?(nil, false, "", 0) }
+          claims.none? { |name, value| name != "sub" && (JwtWeaknesses.person.matches?(Utf8.subject(name)) || !value.as_h?.nil?) }
         end
 
-        class_getter person : Regex { /id\z|sub|user|mail|name|role|admin|group|perm|scope|account|sess|login|member|auth|priv/i }
+        # Whatever it says now: `"is_admin":false` is the one to change.
+        class_getter person : Regex { Utf8.tolerant(/(?<!j)id\z|sub|user|mail|name|role|admin|group|perm|scope|account|sess|login|member|auth|priv|tenant|org|plan|tier|level|company|customer|staff|access|owner|\A(?:is|can|has)(?-i:[_A-Z])/i) }
 
         private def check_claims(ctx : Context, acc : Array(Detection), location : String, token : String) : Nil
           return unless claims = payload_object(token)

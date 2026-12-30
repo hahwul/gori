@@ -173,7 +173,7 @@ module Gori
         private def media_link?(query : Query, value : String) : Bool
           return true if value.includes?("exp=") && value.includes?("hmac=")
           return false unless SecretInUrl.media_file.matches?(query.path)
-          query.named?("sig") || !!query.values["expires"]?.try { |at| SecretInUrl.epoch.matches?(at) }
+          (query.named?("sig") && !SecretInUrl.document.matches?(query.path)) || !!query.values["expires"]?.try { |at| SecretInUrl.epoch.matches?(at) }
         end
 
         # The anti-CSRF token of a shop's cart (PrestaShop) or of Drupal's way out, worth the click it is for.
@@ -360,7 +360,7 @@ module Gori
           return session_sent_by(ctx, value, severity) if name.in?("sid", "session", "sessionid")
           return severity unless severity.high?
           if name.in?("token", "authorization")
-            return other_sites_script?(ctx) || query.public_file?(ctx) || resized_image?(ctx, query) ? Store::Severity::Low : severity
+            return other_sites_script?(ctx) || query.public_file?(ctx) || (name == "token" && resized_image?(ctx, query)) ? Store::Severity::Low : severity
           end
           return severity unless name.in?("apikey", "xapikey", "accesskey")
           return severity if ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && CacheableApi.session_sent?(ctx)
@@ -368,12 +368,18 @@ module Gori
         end
 
         # A picture that a service fetched and made smaller, for which the page signed the address:
-        # `/image?src=https%3A%2F%2F…%2Fa.png&width=640&token=<hex>`.
+        # `/image?src=https%3A%2F%2F…%2Fa.png&width=640&token=<hex>`. One that is for its reader alone says so.
+        class_getter for_one : Regex { /\b(?:private|no-store)\b/i }
         class_getter address : Regex { /\A(?:https?(?::|%3[Aa])|\/|%2[Ff])/ }
 
         private def resized_image?(ctx : Context, query : Query) : Bool
-          return false unless ctx.ct_low.try(&.starts_with?("image/")) || ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase) == "image"
-          {"src", "url"}.any? { |name| query.values[name]?.try { |value| SecretInUrl.address.matches?(value) } }
+          return false unless {"src", "url"}.any? { |name| query.values[name]?.try { |value| SecretInUrl.address.matches?(value) } }
+          return true if ctx.ct_low.try(&.starts_with?("image/")) && beacon?(ctx)
+          return false unless ctx.row.status.try { |status| 200 <= status < 400 } && (resp = ctx.response)
+          # A redirect to the picture says nothing of its type.
+          return false unless ctx.ct_low.try(&.starts_with?("image/")) ||
+                              (ctx.row.status.try(&.>=(300)) && ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase) == "image")
+          resp.headers.get_all("Cache-Control").none? { |line| SecretInUrl.for_one.matches?(Utf8.subject(line)) }
         end
 
         # The severity of a key by what the page asked the browser for with it.
@@ -397,11 +403,18 @@ module Gori
         # login of its own (a chat's `session_id`) is no login.
         private def session_sent_by(ctx : Context, value : String, severity : Store::Severity) : Store::Severity
           # What a tracker keeps in a cookie of its own is the number of a visit all the same.
-          return severity if value.size >= 8 && ctx.cookie_holds?(value) && !(cross_site?(ctx) && beacon?(ctx))
+          return severity if value.size >= 8 && ctx.cookie_holds?(value) && !(cross_site?(ctx) && beacon?(ctx) && !login_holds?(ctx, value))
           return {severity, Store::Severity::Info}.min if beacon?(ctx) || other_sites_script?(ctx)
           return severity unless SecretInUrl.uuid.matches?(value) &&
                                  (CacheableApi.caller_header?(ctx, "Authorization") || CacheableApi.session_sent?(ctx))
           {severity, Store::Severity::Low}.min
+        end
+
+        # The ping that keeps a single sign-on alive carries the login itself. A tracker has a `sid` too.
+        class_getter login_cookie : Regex { /\A\s*(?:[^=]*(?:sso|login|auth|jsession|phpsess|asp\.net)[^=]*|sessionid)=/i }
+
+        private def login_holds?(ctx : Context, value : String) : Bool
+          ctx.req.headers.get_all("Cookie").any?(&.split(';').any? { |pair| pair.includes?(value) && SecretInUrl.login_cookie.matches?(Utf8.subject(pair)) })
         end
 
         class_getter uuid : Regex { /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i }
@@ -528,9 +541,9 @@ module Gori
           best
         end
 
-        # The times it is good for and what it is of: a number of a mail or a team (`{"t":81432}`), a version.
-        # Any other name may say whose it is (`{"idx":5}`).
-        class_getter timed_only : Regex { Utf8.tolerant(/\A\{\s*(?:"(?:iat|exp|nbf|t|ts|time|timestamp|magic|v|ver|version|team|campaign)"\s*:\s*\d{1,13}(?:\.\d{1,9})?\s*,?\s*){1,5}\}\z/) }
+        # The number of a mail or a campaign (`{"t":81432}`) and the times it is good for. Any other name may
+        # say whose it is (`{"idx":5}`), and the times alone open a door to whoever has it.
+        class_getter timed_only : Regex { Utf8.tolerant(/\A\{(?=[^{}]*"(?:t|magic|campaign)")\s*(?:"(?:iat|exp|nbf|t|ts|time|timestamp|magic|v|ver|version|campaign)"\s*:\s*\d{1,13}(?:\.\d{1,9})?\s*+(?:,\s*+)?){1,5}\}\z/) }
 
         private def names_nobody?(value : String) : Bool
           SecretInUrl.claims(value).try { |claims| SecretInUrl.timed_only.matches?(claims) } || false
@@ -564,8 +577,14 @@ module Gori
         # `severity` for a parameter of the request's own query.
         private def severity_sent(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
           name = query.norms[idx]
-          return if adobe_target?(ctx, query, name) || bot_check?(ctx, name) || (LOW_PARAMS.includes?(name) && beacon?(ctx))
+          return if adobe_target?(ctx, query, name) || bot_check?(ctx, name) || (LOW_PARAMS.includes?(name) && !grants?(ctx, query) && beacon?(ctx))
           severity(query, idx, tier).try { |sev| sent_by_page(ctx, query, name, query.pairs[idx][1], sev) }
+        end
+
+        # Azure signs what its bearer may do, by a version (`sv=…&sp=cw&se=…&sig=…`); a file that is put or deleted
+        # is answered with nothing as well.
+        private def grants?(ctx : Context, query : Query) : Bool
+          query.named?("sv") || !ctx.req.method.in?("GET", "POST")
         end
 
         # A field that names what a page DOES about a password holds no password.

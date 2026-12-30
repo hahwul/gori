@@ -159,7 +159,7 @@ module Gori
         # caller with no identity.
         private def self.served?(ctx : Context) : Bool
           return false unless (resp = ctx.response) && (200..299).includes?(resp.status)
-          return ctx.req.method == "GET" && ctx.anonymous? if ctx.json_answer?
+          return ctx.req.method == "GET" && ctx.anonymous? if ctx.json_answer? && !ctx.html?
           ctx.html? || ctx.js?
         end
 

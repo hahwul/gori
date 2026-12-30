@@ -341,7 +341,7 @@ module Gori
         getter attribute_json : String? { read_attribute_json }
 
         class_getter json_attribute : Regex { Utf8.tolerant(/="\{&quot;[^"]*+(?<=\})"|='\{"[^']*+(?<=\})'/) }
-        class_getter sample_attribute : Regex { Utf8.tolerant(/(?:copy|clipboard|code|snippet|example|sample|placeholder|title)[\w\-]*\s?\z/i) }
+        class_getter sample_attribute : Regex { Utf8.tolerant(/(?:copy|clipboard|code|snippet|example|sample|placeholder|title|request|response|body|data-content)[\w\-]*\s?\z/i) }
 
         private def read_attribute_json : String?
           return unless html? && sieve.may?(Context.json_attribute) && (text = client_body_text)
@@ -366,8 +366,18 @@ module Gori
         private def opens_json? : Bool
           return true if MediaType.json_document?(content_type)
           return false unless content_type.nil? || html? || MediaType.essence(content_type).in?("", "text/plain")
-          body_text.try { |text| Context.json_opening.matches?(text) } || false
+          return false unless (text = body_text) && Context.json_opening.matches?(text)
+          !html? || !page_behind?(text)
         end
+
+        # A page behind what a script printed in front of it (`[]<!DOCTYPE html>…`).
+        private def page_behind?(text : String) : Bool
+          return true if Context.page_opening.matches?(Utf8.text(text.to_slice[0, {PAGE_WINDOW, text.bytesize}.min]))
+          text.bytesize < BODY_CAP && !text.rstrip.ends_with?('}') && !text.rstrip.ends_with?(']')
+        end
+
+        PAGE_WINDOW = 4096
+        class_getter page_opening : Regex { Utf8.tolerant(/<(?:!doctype|html|head|body)\b/i) }
 
         class_getter json_opening : Regex { Utf8.tolerant(/\A\x{FEFF}?\s*+(?:\{\s*+["}]|\[\s*+(?:\{\s*+"|[\["\]]))/) }
 
