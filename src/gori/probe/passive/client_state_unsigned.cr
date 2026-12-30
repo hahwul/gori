@@ -124,17 +124,19 @@ module Gori
         end
 
         private def judge(ctx : Context, acc : Array(Detection), name : String, value : String, said : Set(String)) : Nil
-          return unless members = members(value)
-          return if any?(members, SEALS) { |member| filled?(member) }
+          return unless members = unsealed(value)
           named = named?(ctx, members)
           ids = members.select { |key, member| id?(bare(key), member) && (named || !visitor?(member)) }.keys
           rights = rights(members, !ids.empty?)
           return if (ids.empty? || rights.empty?) && ClientStateUnsigned.vague.matches?(name)
-          weak = any?(members, TOKENS) { |member| filled?(member) }
-          known = named || !ids.empty? || numbered?(members)
-          ids.clear if weak || any?(members, TRACKS) { true }
-          weak ||= !known && rights.all? { |key| hearsay?(members[key]) }
+          token = any?(members, TOKENS) { |member| filled?(member) }
+          weak = token || (!named && ids.empty? && hearsay?(members, rights))
+          ids.clear if token || any?(members, TRACKS) { true }
           report(ctx, acc, name, rights, ids, weak, said)
+        end
+
+        private def unsealed(value : String) : Hash(String, JSON::Any)?
+          members(value).try { |members| members unless any?(members, SEALS) { |member| filled?(member) } }
         end
 
         # Does a session or a name say that somebody signed in?
@@ -147,12 +149,10 @@ module Gori
           member.as_s?.try { |id| ClientStateUnsigned.opaque.matches?(id) } || false
         end
 
-        private def numbered?(members : Hash(String, JSON::Any)) : Bool
-          members["id"]?.try(&.raw).is_a?(Int64)
-        end
-
-        private def hearsay?(role : JSON::Any) : Bool
-          role.as_s?.try { |word| !ClientStateUnsigned.role_word.matches?(word) } || false
+        # Roles that nobody knows, and no number of a user beside them.
+        private def hearsay?(members : Hash(String, JSON::Any), rights : Array(String)) : Bool
+          return false if members["id"]?.try(&.raw).is_a?(Int64)
+          rights.all? { |key| members[key].as_s?.try { |word| !ClientStateUnsigned.role_word.matches?(word) } }
         end
 
         private def report(ctx : Context, acc : Array(Detection), name : String, rights : Array(String), ids : Array(String),

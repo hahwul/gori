@@ -197,8 +197,9 @@ describe Gori::Probe::Passive::SessionNotRotated do
           method: "POST", req_body: "email=a%40b.test&password=hunter22", req_headers: "Content-Type: application/x-www-form-urlencoded\r\nCookie: PHPSESSID=#{ID}\r\n")
       end
       found = ->(answer : String) { probe_check(Gori::Probe::Passive::SessionNotRotated.new, detail.call(answer)).size }
-      [%({"success":true}), %({"error":false,"user":{"id":7}}), %({"status":true})].each { |answer| {answer, found.call(answer)}.should eq({answer, 1}) }
-      [%({"success":false}), %({"error":true}), %({"error":false,"otp_required":true}), "<p>success</p>", %({"status":1})]
+      [%({"success":true}), %({"error":false,"user":{"id":7}}), %({"status":true}), %({"user":{"id":7,"email":"a@b.test"}}),
+       %({"message":"Logged in successfully"}), %({"statusCode":200,"message":"Login success"}), %({"result":"Y"})].each { |answer| {answer, found.call(answer)}.should eq({answer, 1}) }
+      [%({"success":false}), %({"error":true}), %({"error":false,"otp_required":true}), "<p>success</p>", %({"status":1}), %({"user":null}), %({"message":"Login"}), %({"result":"N"})]
         .each { |answer| {answer, found.call(answer)}.should eq({answer, 0}) }
     end
   end
