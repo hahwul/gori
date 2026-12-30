@@ -25,8 +25,9 @@ module Gori
 
         # A page that explains one of these names its files and its calls too, so a file counts where a tag
         # or an `import` loads it.
+        # The address of the page itself is no file it loads (`<link rel="canonical" href="/docs/graphiql">`).
         def self.loaded(file : Regex) : Regex
-          /<(?:script|link)\b[^<>]{0,400}?[\s"'](?:src|href)\s*+=\s*+["']?(?:[^"'<>\s]{0,300}?[^"'<>\s=])??#{file}|\b(?:from|import)\s*+\(?\s*+["'][^"'<>\s]{0,300}?#{file}/i
+          /<(?:script|link)\b(?![^<>]{0,400}?\brel\s*+=\s*+["']?(?:canonical|alternate|next|prev|bookmark|author)\b)[^<>]{0,400}?[\s"'](?:src|href)\s*+=\s*+["']?(?:[^"'<>\s]{0,300}?[^"'<>\s=])??#{file}|\b(?:from|import)\s*+\(?\s*+["'][^"'<>\s]{0,300}?#{file}/i
         end
 
         # {prefilter, pattern of the markup, call in a script, evidence label, severity}. The markup is an asset
@@ -50,7 +51,7 @@ module Gori
              "Apollo Sandbox (interactive)", Store::Severity::Medium},
             {/altairgraphql/i, nil, /AltairGraphQL\.init\s*\(/i,
              "Altair GraphQL (interactive)", Store::Severity::Medium},
-            {/wagger-?ui/i, /#{loaded(/swagger-ui[^"'<>\s\/]{0,40}\.(?:js|css)/i)}|<\w[^<>]{0,200}?\bid\s*+=\s*+["']?swagger-ui/i, /SwaggerUIBundle\s*\(/i,
+            {/wagger-?ui/i, /#{loaded(/swagger-ui[^"'<>\s\/]{0,40}\.(?:js|css)/i)}|<div\b[^<>]{0,200}?\bid\s*+=\s*+["']?swagger-ui(?:-container)?(?![\w\-.])[^<>]{0,200}+>(?!\s*+<h[1-6]\b)/i, /SwaggerUIBundle\s*\(/i,
              "Swagger UI", Store::Severity::Low},
             {/edoc/i, /<redoc[\s>]|#{loaded(/redoc(?:\.standalone)?(?:\.min)?\.js/i)}|\bplease\s++see\s++redoc\.standalone\.js\.LICENSE/i, /Redoc\.(?:init|hydrate)\s*\(/i,
              "ReDoc API reference", Store::Severity::Low},
@@ -92,6 +93,7 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response
+          return if OpsEndpoint.code_host?(ctx.host) || SourceMap.package_host?(ctx.host, ctx.req.target)
           return check_file(ctx, acc) if spec_file?(ctx)
           json = Gori::MediaType.json_document?(ctx.content_type)
           # Only an HTML document (a UI page) or a JSON body (a spec) can carry these markers.

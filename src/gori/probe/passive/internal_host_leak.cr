@@ -91,6 +91,7 @@ module Gori
                         InternalHostLeak.ec2_host.matches?(head) || InternalHostLeak.bigip.matches?(head) ||
                         InternalHostLeak.bare_host.matches?(head)
           reported = 0
+          sent = nil.as(String?)
           seen = Set(String).new
           # Skip the status line: it is the only line that is not a header, and a reason phrase
           # carries no host.
@@ -104,14 +105,20 @@ module Gori
             next if CLIENT_IP_HEADERS.includes?(name.downcase) || name.compare("Content-Disposition", case_insensitive: true) == 0
             value = line[(colon + 1)..].strip
             next if value.empty?
-            token = foreign_token(name, value, ctx.host) || bare_name(line, ctx.host) || next
+            token = foreign_token(name, unescaped(value), ctx.host) || bare_name(line, ctx.host) || next
             evidence = "#{safe(name)}: #{safe(token)}"
             next unless seen.add?(evidence)
+            next if BodyLeaks.names?(sent ||= BodyLeaks.sent(ctx, {"Origin", "Referer"}), token)
             acc << Detection.new("internal_host_leak", Category::INFOLEAK, ctx.host, ctx.url,
               "Internal host disclosed in a response header", Store::Severity::Low,
               evidence, ctx.fid)
             reported += 1
           end
+        end
+
+        # `?redirect_uri=https%3A%2F%2Fapp.corp.local%2Fcb`, whose escape is no part of the name.
+        private def unescaped(value : String) : String
+          value.includes?('%') ? value.gsub(/%3A/i, ":").gsub(/%2F/i, "/") : value
         end
 
         # gori writes its own `X-Gori-*` marker lines into a stored head (the h2 pseudo-header

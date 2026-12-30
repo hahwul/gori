@@ -847,4 +847,17 @@ describe Gori::Probe::Passive::BodyLeaks do
       Time.measure { leaks(store, body) }.should be < 400.milliseconds
     end
   end
+
+  it "reads the names of a version, and none in the name of a server" do
+    with_store do |store|
+      found = ->(body : String, target : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", body: body, target: target).select(&.code.==("private_ip_leak")).map(&.evidence) }
+      %w[app_ver appVer os_ver minVer latestVer verName version appVersion minVersionCode APP_VER verCd].each { |key| found.call(%({"#{key}":"10.4.2.1"}), "/").should be_empty, key }
+      %w[server driver cover receiver dbServer serverIp apiServer serverName DRIVER verdict nodeVerifier].each { |key| found.call(%({"#{key}":"10.4.2.1"}), "/").should eq(["10.4.2.1"]), key }
+      # The address that the request asked about is no news, and another one beside it is.
+      found.call(%({"up":"10.0.0.9"}), "/ping?host=10.0.0.9").should be_empty
+      found.call(%({"up":"http://10.0.0.9/x"}), "/ping?url=http%3A%2F%2F10.0.0.9%2Fx").should be_empty
+      found.call(%({"up":"10.0.0.9","via":"10.0.0.77"}), "/ping?host=10.0.0.9").should eq(["10.0.0.77"])
+      found.call(%({"up":"10.0.0.9"}), "/ping?host=10.0.0.99").should eq(["10.0.0.9"])
+    end
+  end
 end

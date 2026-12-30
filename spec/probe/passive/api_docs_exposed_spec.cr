@@ -141,4 +141,25 @@ describe Gori::Probe::Passive::ApiDocsExposed do
       [%("data":[],), %("id":1,)].each { |opening| {opening, found.call(opening)}.should eq({opening, false}) }
     end
   end
+
+  it "tells the console from a page that is about it" do
+    with_store do |store|
+      found = ->(body : String, host : String, type : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: body, host: host, target: "/docs/").count(&.code.==("api_docs_exposed")) }
+      [%(<div id="swagger-ui"></div>), %(<div id="swagger-ui-container" class="wrap"></div>), %(<script src="/static/swagger-ui-bundle.js"></script>),
+       %(<link rel="stylesheet" href="/graphiql/graphiql.min.css">), %(<link rel="modulepreload" href="/assets/graphiql.min.js">)].each do |body|
+        found.call(body, "acme.test", "text/html").should eq(1), body
+      end
+      [%(<h2 id="swagger-ui">Swagger UI</h2>), %(<section id="swagger-ui"><h1>Swagger UI</h1></section>), %(<div class="section" id="swagger-ui">\n<h1>Swagger UI</h1></div>),
+       %(<div id="swagger-ui-express-4.6.3">x</div>), %(<link rel="canonical" href="https://docs.acme.test/graphiql">),
+       %(<link rel=alternate hreflang=ko href="https://docs.acme.test/ko/graphiql">)].each do |body|
+        found.call(body, "acme.test", "text/html").should eq(0), body
+      end
+      spec = %({"openapi":"3.0.1","info":{"title":"x","version":"1"},"paths":{"/a":{"get":{}}}})
+      found.call(spec, "acme.test", "application/json").should eq(1)
+      found.call(spec, "raw.githubusercontent.com", "application/json").should eq(0)
+      schema = ->(host : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", host: host, body: %({"data":{"__schema":{"queryType":{"name":"Query"},"types":[]}}})).count(&.code.==("graphql_introspection")) }
+      schema.call("acme.test").should eq(1)
+      schema.call("raw.githubusercontent.com").should eq(0)
+    end
+  end
 end

@@ -66,8 +66,9 @@ module Gori
             {/\A\x{FEFF}?(?:(?:(?:#|(?![#\s\-|:])[^\n:]*+:(?!\s))[^\n]*+|[ \t\r]*+)\n){0,400}?[\w.\-@][\w.\-@ ]{0,63}:(?:\$(?:apr1|2[aby]|[1567]|g?y)\$[^\s:]{8,}|\{S?SHA\}[A-Za-z0-9+\/]{27,}={0,2}[ \t]*\r?$)/m,
              ".htpasswd credentials", Store::Severity::High},
             # wp-config.php served as source instead of executed: the DB password define().
-            # `wp-config-sample.php` ships with `password_here`.
-            {/define\s*\(\s*['"]DB_PASSWORD['"]\s*,(?!\s*['"]password_here['"])/,
+            # `wp-config-sample.php` ships with `password_here`, and one that asks the environment
+            # (`getenv('DB_PASSWORD')`) holds none.
+            {/define\s*\(\s*['"]DB_PASSWORD['"]\s*,\s*+['"](?!password_here['"])[^'"\r\n]/,
              WP_CONFIG, Store::Severity::High},
             # Spring Boot Actuator /env: the response envelope is distinctive.
             {/"propertySources"\s*:\s*\[/,
@@ -114,7 +115,7 @@ module Gori
             # The logs a framework writes under the web root, by the shape of the first line.
             {/\A\[\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d[^\]\n]{0,24}\] \w{1,32}\.(?:EMERGENCY|ALERT|CRITICAL|ERROR|WARNING|NOTICE|INFO|DEBUG): /, nil,
              "Laravel or Symfony log", Store::Severity::Medium},
-            {/\A\[\d\d-[A-Z][a-z]{2}-\d{4} \d\d:\d\d:\d\d [A-Za-z\/_]{2,40}\] PHP (?:Warning|Notice|Fatal error|Parse error|Deprecated|Stack trace)/, nil,
+            {/\A\[\d\d-[A-Z][a-z]{2}-\d{4} \d\d:\d\d:\d\d [A-Za-z\/_]{2,40}\] (?:PHP (?:Warning|Notice|Fatal error|Parse error|Deprecated|Stack trace|Strict Standards|Recoverable fatal error)|WordPress database error |Cron (?:un|re)schedule event error )/, nil,
              "PHP error log", Store::Severity::Medium},
             {/\A[DIWEF], \[\d{4}-\d\d-\d\dT[\d:.]{8,16} #\d+\]\s+(?:DEBUG|INFO|WARN|ERROR|FATAL) -- /, nil, "Rails log", Store::Severity::Medium},
             {/\A(?:\S{1,253} \S{1,64} \S{1,64} \[\d\d\/[A-Z][a-z]{2}\/\d{4}:\d\d:\d\d:\d\d [+\-]\d{4}\] "[^\n]{0,8000}\n){2}/, nil, "web server access log", Store::Severity::Medium},
@@ -220,6 +221,8 @@ module Gori
           # (".../.git/config") and a redirect body carries nothing — same gate as
           # directory_listing, and for the same reason.
           return unless (200..299).includes?(resp.status)
+          # What a repository shows is its own content, not the configuration of a server.
+          return if OpsEndpoint.code_host?(ctx.host)
           full = ctx.body_text
           return if full.nil? || full.empty?
           text = head_of(full)
@@ -248,7 +251,7 @@ module Gori
           found = ExposedConfig.files.find { |(rx, also, _, _)| rx.matches?(text) && (also.nil? || also.matches?(text)) }
           return unless found
           _, _, label, severity = found
-          return if OpsEndpoint.code_host?(ctx.host) || OpsEndpoint.user_file?(resp.headers)
+          return if OpsEndpoint.user_file?(resp.headers)
           acc << det(ctx, label, severity)
         end
 
@@ -258,7 +261,7 @@ module Gori
         # sends as a page (`download.php?file=../.env`) has no tag in front, which `check` asks first, and
         # must be nothing but assignments.
         private def check_dotenv(ctx : Context, acc : Array(Detection), text : String) : Nil
-          return if ctx.js? || !ExposedConfig.dotenv_open.matches?(text)
+          return if ctx.js? || ctx.ct_low.try(&.includes?("markdown")) || !ExposedConfig.dotenv_open.matches?(text)
           return if ctx.html? && !ExposedConfig.dotenv_lines?(text)
           # The example that a repository ships has `secret` and `root` for values.
           known = !ExposedConfig.example_path.matches?(Utf8.subject(ctx.req.target)) && ExposedConfig.dotenv.matches?(text)
