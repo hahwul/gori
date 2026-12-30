@@ -40,7 +40,7 @@ module Gori
       end
 
       # A page without the markup that a `<textarea>` or an `<xmp>` shows as text: the code to embed something.
-      # One that never closes is left as it is, since it may be a word in a script.
+      # One that never closes is left as it is.
       def self.without_shown(text : String) : String
         text = without(text, "<textarea".to_slice, "</textarea".to_slice) { nil }
         without(text, "<xmp".to_slice, "</xmp".to_slice) { nil }
@@ -52,17 +52,25 @@ module Gori
       end
 
       # `text` without what is between each `open` and the next `close`. The block says where one that has no
-      # `close` ends.
+      # `close` ends. A script is stepped over whole: jQuery makes a `$("<textarea>")` to copy from.
       private def self.without(text : String, open : Bytes, close : Bytes, & : -> Int32?) : String
         bytes = text.to_slice
         at = AsciiBytes.index_ci(bytes, open) || return text
+        script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN) unless open == SCRIPT_OPEN
         io = String::Builder.new(bytes.size)
         pos = 0
         while at
+          if script && script < at
+            stop = AsciiBytes.index_ci(bytes, SCRIPT_CLOSE, script) || bytes.size
+            at = AsciiBytes.index_ci(bytes, open, stop) if at < stop
+            script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN, stop)
+            next
+          end
           stop = AsciiBytes.index_ci(bytes, close, at) || yield || break
           io.write(bytes[pos, at - pos])
           pos = stop
           at = AsciiBytes.index_ci(bytes, open, pos)
+          script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN, pos) if script && script < pos
         end
         io.write(bytes[pos, bytes.size - pos])
         io.to_s

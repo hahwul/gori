@@ -54,6 +54,9 @@ describe Gori::Probe::Passive::NamedSecret do
   it "passes over the temporary keys of an upload" do
     with_store do |store|
       named(store, %({accessKeyId:"DO00F7UUMRX4",secretAccessKey:"#{PROBE_KEY_TAIL}",sessionToken:"FwoGZXIv"})).should be_empty
+      named(store, %({jwt:{accessTokenSecret:"#{PROBE_KEY_TAIL}"},sessionTokenTtl:3600})).should_not be_empty
+      # The inch mark is a part of its string.
+      named(store, %q({title:"55\u0022 TV"},cfg={signingSecret:") + PROBE_KEY_TAIL + %("})).should_not be_empty
     end
   end
 

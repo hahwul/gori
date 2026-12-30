@@ -143,9 +143,12 @@ describe Gori::Probe::Passive::BodyLeaks do
     with_store do |store|
       ip = ->(body : String) { probe_analyze_html(store, body).select(&.code.==("private_ip_leak")).map(&.evidence) }
       ["<dt>Version</dt><dd>10.2.4.1</dd>", "<b>Build number:</b>&nbsp;<span class=\"v\">10.2.4.1</span>", "버전: 10.2.4.1",
+       "player-10.2.4.1.min.js", "agent-10.0.1.2.zip", %({"ver":"10.2.4.1"}), "ver. 10.2.4.1",
        %(<script src="/libs/player/10.2.4.1/player.min.js">), %(<a href="https:\\/\\/cdn.test\\/app\\/10.2.4.1\\/setup.exe">)]
         .each { |body| {body, ip.call(body)}.should eq({body, [] of String?}) }
-      ["<dt>Version 2 runs on</dt><dd>10.2.4.1</dd>", %(<img src="http://10.2.4.1/logo.png">), "/api/nodes/10.2.4.1/metrics",
+      ["<dt>Version 2 runs on</dt><dd>10.2.4.1</dd>", "<tr><th>Host</th><th>Version</th></tr><tr><td>10.2.4.1</td></tr>",
+       "Echec de la connexion vers 10.2.4.1", "/unsafe/300x200/10.2.4.1/uploads/cat.jpg", "/proxy/10.2.4.1/static/app.js", "It runs on 10.2.4.1.",
+       %(<img src="http://10.2.4.1/logo.png">), "/api/nodes/10.2.4.1/metrics",
        %(<a href="http:\\/\\/10.2.4.1\\/setup.exe">)].each { |body| {body, ip.call(body)}.should eq({body, ["10.2.4.1"]}) }
     end
   end
@@ -160,6 +163,9 @@ describe Gori::Probe::Passive::BodyLeaks do
       codes.call(embed).sort!.should eq(["inline_js_uri", "mixed_content"])
       codes.call("<textarea readonly>#{embed}</textarea><xmp>#{embed}</xmp>").should be_empty
       codes.call("<textarea readonly>#{embed}").should_not be_empty
+      copy = %(<script>$("<textarea>").val(t).appendTo("body")</script>)
+      codes.call("#{copy}#{embed}<textarea></textarea>").should_not be_empty
+      codes.call("#{copy}<p>x</p><textarea>#{embed}</textarea>").should be_empty
       codes.call(%(<script>f.src="javascript:var d=document.open();"</script><!-- <a href="javascript:go()"> -->)).should be_empty
       codes.call(%(<form action="javascript:throw new Error(&#x27;React form unexpectedly submitted.&#x27;)">)).should be_empty
     end
@@ -396,6 +402,9 @@ describe Gori::Probe::Passive::BodyLeaks do
 
   it "does not report the key id that S3 repeats from a signature it refuses" do
     with_store do |store|
+      settings = "<cfg><AWSAccessKeyId>#{PROBE_AWS_KEY_ID}</AWSAccessKeyId>\n<AWSSecretKey>x</AWSSecretKey></cfg>"
+      probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\n\r\n",
+        content_type: "application/xml", body: settings)).should contain("secret_in_body")
       error = "<Error><Code>SignatureDoesNotMatch</Code><AWSAccessKeyId>#{PROBE_AWS_KEY_ID}</AWSAccessKeyId></Error>"
       probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 403 X\r\nContent-Type: application/xml\r\n\r\n",
         content_type: "application/xml", body: error, status: 403)).should_not contain("secret_in_body")

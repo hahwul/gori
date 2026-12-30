@@ -28,7 +28,7 @@ module Gori
         #
         # A letter of an escape may stand in front of one (`http:\u002F\u002F10.0.0.1`), and the full stop of a
         # sentence behind it.
-        class_getter private_ip : Regex { Utf8.tolerant(/(?:(?<![\w.])|(?<=\\u002[Ff7]|\\u0022|%2[Ff]|\\[nrt]))(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?!\w|\.\d)/) }
+        class_getter private_ip : Regex { Utf8.tolerant(/(?:(?<![\w.])|(?<=\\u002[Ff7]|\\u0022|%2[Ff]|\\[nrt]))(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?!\w|\.\w)/) }
 
         # Server-side error / stack-trace signatures, each tightened to a specific frame or
         # exception shape so a mere SYMBOL MENTION in documentation / tutorials / package
@@ -478,12 +478,15 @@ module Gori
         # `whole`, or a copy of it without such escapes, read for credentials; `client` is its front, when
         # that is shorter.
         private def check_values(ctx : Context, acc : Array(Detection), whole : String, client : String?, sieve : TextSieve::Sieve) : Nil
+          names = sieve.admits?(BodyLeaks.named_needs) ? NamedSecret.names(ctx, whole) : [] of String
           if sieve.may?(BodyLeaks.escaped_quote) && BodyLeaks.escaped_quote.matches?(whole)
             whole = BodyLeaks.unescaped(whole)
             sieve = TextSieve.read(whole)
+            # A quote put back into a string (`"55\u0022 TV"`) turns code and strings around behind it.
+            names |= NamedSecret.names(ctx, whole) if sieve.admits?(BodyLeaks.named_needs)
           end
           check_secrets(ctx, acc, whole, sieve)
-          check_named_secret(ctx, acc, whole) if sieve.admits?(BodyLeaks.named_needs)
+          flag_named_secrets(ctx, acc, names)
           check_public_tokens(ctx, acc, client || whole, sieve)
         end
 
@@ -526,8 +529,7 @@ module Gori
         end
 
         # Not `secret_in_body`: nobody but the name says what it opens, and it is dismissed on its own.
-        private def check_named_secret(ctx : Context, acc : Array(Detection), text : String) : Nil
-          names = NamedSecret.names(ctx, text)
+        private def flag_named_secrets(ctx : Context, acc : Array(Detection), names : Array(String)) : Nil
           return if names.empty?
           acc << leak(ctx, "named_secret_in_body", "Value named as a secret in a response body",
             ctx.html? && !ctx.anonymous? ? Store::Severity::Low : Store::Severity::Medium, names.join(", "))
@@ -601,10 +603,12 @@ module Gori
 
         # `/libs/player/10.2.4.1/player.min.js`: the directory of a release.
         class_getter dir_before : Regex { Utf8.tolerant(/(?<![\/:\\])\\?\/\z/) }
+        # An image server takes the host behind its size: `/unsafe/300x200/10.0.0.5/uploads/cat.jpg`.
+        class_getter proxied : Regex { Utf8.tolerant(/\/(?:proxy|unsafe|fetch|remote|\d{0,5}x\d{0,5})\\?\/\z/i) }
         class_getter dir_behind : Regex { Utf8.tolerant(/\A\\?\/[\w.\-\/\\]{1,90}\.(?:m?js|css|map|woff2?|png|svg|jpe?g|gif|webp|wasm|json|zip|exe|dmg|msi)\b/) }
 
         private def file_version?(before : String, bytes : Bytes, stop : Int32) : Bool
-          BodyLeaks.dir_before.matches?(before) &&
+          BodyLeaks.dir_before.matches?(before) && !BodyLeaks.proxied.matches?(before) &&
             BodyLeaks.dir_behind.matches?(Utf8.text(bytes[stop, {FILE_WINDOW, bytes.size - stop}.min]))
         end
 
@@ -751,9 +755,10 @@ module Gori
         # separators, as in `version: 10.0.1.2` or `{"version":"10.0.0.0"}`) — an incidental
         # earlier mention ("Our firmware serves 10.0.0.5") must NOT suppress a genuine IP leak.
         # A cache buster is a version too, `/style.css?ver=10.4.2.1`.
-        # Tags may stand between the two (`<dt>Version</dt><dd>10.2.4.1</dd>`), other words may not.
+        # Tags may stand between the two (`<dt>Version</dt><dd>10.2.4.1</dd>`), other words and the end of a
+        # table's row may not.
         class_getter version_context : Regex do
-          /(?:\bver(?:sion)?s?\.?|version|build|release|assembly|revision|firmware|[?&;]v|버전|バージョン|版本)(?:[ _\-]?(?:name|number|no|string|id)\.?)?(?:["'\s:=#]|&nbsp;|<\/?\w{1,10}[^<>]{0,60}>)*+\z/i
+          /(?:\bvers?(?=["'.:=_\-])\.?|versions?|build|release|assembly|revision|firmware|[?&;]v|버전|バージョン|版本)(?:[ _\-]?(?:name|number|no|string|id)\.?)?(?:["'\s:=#]|&nbsp;|<\/?(?!tr\b)\w{1,10}[^<>]{0,60}>)*+\z/i
         end
 
         VERSION_WINDOW = 80

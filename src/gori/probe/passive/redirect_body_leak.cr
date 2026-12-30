@@ -94,10 +94,12 @@ module Gori
         end
 
         private def sign_in_page?(text : String) : Bool
-          title = RedirectBodyLeak.sign_in_title.match(text)
+          boxed = false
+          text.scan(RedirectBodyLeak.sign_in_title) { |m| m[1]? ? (boxed = true) : return true }
+          one_password = SignIn.password_field.matches?(text) && !several_passwords?(text)
           # A box to sign in with, which a page of data may have as well.
-          return !data_table?(text) && !many_links?(text) if title && title[1]?
-          !title.nil? || (SignIn.password_field.matches?(text) && !several_passwords?(text) && !data_table?(text) && !many_links?(text))
+          return false if !(boxed || one_password) || data_table?(text)
+          (boxed && one_password) || !many_links?(text)
         end
 
         private def several_passwords?(text : String) : Bool

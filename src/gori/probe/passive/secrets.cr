@@ -82,10 +82,11 @@ module Gori
             # SigV2 upload form names it in a field instead, next to the `policy` it signed, in the
             # page or in the JSON the page builds the form from; one with the secret beside it is no form.
             # A session token between the two may be longer than what is looked through. S3 repeats the id of
-            # a signature it does not take in an element of its error.
+            # a signature it does not take in an element of its error, and a settings file has the secret in the next.
             {/\b(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE\b)[0-9A-Z]{16}\b
               (?!(?:\\?\/|%(?:25)?2[Ff]|\\u002[Ff]|&[#]x2[Ff];|&[#]47;)\d{8}(?!\d))
-              (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})(?<!<AWSAccessKeyId>.{20})
+              (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})
+              (?!(?<=<AWSAccessKeyId>.{20})(?![\s\S]{0,1024}?<\w{0,20}[Ss]ecret))
               (?!(?<=AWSAccessKeyId":".{20}|AWSAccessKeyId":[ ]".{20}|AWSAccessKeyId"[ ]value=".{20})["'](?![^{}]{0,1024}?[Ss]ecret)(?:[^{}]{0,1024}?["'][Pp]olicy["']|,?[^{}"']{0,40}["'][Xx]-[Aa]mz-[Ss]ecurity-[Tt]oken["']))/x, AWS_KEY_ID},
             # GitHub's documentation prints one token under every prefix.
             {/\bgh(?!._16C7e42F292c6912E7)(?:[pousr]_[0-9A-Za-z]{36}|r_[0-9A-Za-z]{76})\b/, "GitHub token"},

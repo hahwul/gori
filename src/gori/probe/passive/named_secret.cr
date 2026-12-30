@@ -40,7 +40,7 @@ module Gori
           text.scan(literal) do |m|
             break if (read += 1) > MAX_VALUES || found.size == MAX_NAMES
             next unless secret?(m[1]) && (name = named(text, code, m.byte_begin(0), m.byte_begin(1)))
-            next if name.matches?(/access/i) && temporary?(text, m.byte_begin(0))
+            next if name.matches?(/secret_?access|access_?key/i) && temporary?(text, m.byte_begin(0))
             found << name unless found.includes?(name)
           end
           found

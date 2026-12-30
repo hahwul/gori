@@ -135,7 +135,7 @@ module Gori
         class_getter payment_secret : Regex { /\A(?:pi|seti)_[A-Za-z0-9]+_secret_[A-Za-z0-9]+\z/ }
 
         # `token=USDT` names a coin.
-        class_getter ticker : Regex { /\A[A-Za-z]{2,6}\z/ }
+        class_getter ticker : Regex { /\A(?:[A-Z]{2,5}|(?i:btc|eth|bnb|sol|xrp|ada|trx|dai|usd[tce]|w?(?:st)?eth|wbtc|matic|busd))\z/ }
 
         # Whether it opens one file, page or payment and nothing else.
         private def one_file?(query : Query, name : String, value : String) : Bool
@@ -156,9 +156,11 @@ module Gori
 
         # The anti-CSRF token of a shop's cart (PrestaShop) or of Drupal's way out, worth the click it is for.
         class_getter hex_token : Regex { /\A[0-9a-f]{32}\z/ }
+        class_getter drupal_token : Regex { /\A[A-Za-z0-9_\-]{43}\z/ }
 
         private def form_token?(query : Query, value : String) : Bool
-          return query.path.ends_with?("/user/logout") unless SecretInUrl.hex_token.matches?(value)
+          return true if SecretInUrl.drupal_token.matches?(value) && query.path.ends_with?("/user/logout")
+          return false unless SecretInUrl.hex_token.matches?(value)
           query.named?("idproduct") && {"add", "delete", "update", "op", "action"}.any? { |name| query.named?(name) }
         end
 
@@ -545,7 +547,8 @@ module Gori
 
         class_getter slot : Regex do
           Utf8.tolerant(/\A(?:\$?\{[^{}]*\}|\{\{[^{}]*\}\}|\{%[^{}]*%\}|<[^<>]*>|\[[A-Za-z][\w \-]*\]|%[A-Za-z_]+%|none|nan|nil|n\/a|unknown|\[object Object\]
-            |demo_key|(?:your|my|insert)[_\-]?(?:api|access|auth|secret)?[_\-]?(?:key|token|secret|password)(?:[_\-]?here)?)\z/ix)
+            |demo_key|(?:your|insert)[_\-]?(?:api|access|auth|secret)?[_\-]?(?:key|token|secret|password)(?:[_\-]?here)?
+            |(?-i:MY_(?:[A-Z]{1,12}_)?(?:KEY|TOKEN|SECRET|PASSWORD)))\z/ix)
         end
 
         # What a page shows in place of a password it will not print.

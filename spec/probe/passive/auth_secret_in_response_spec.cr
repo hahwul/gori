@@ -181,6 +181,11 @@ describe Gori::Probe::Passive::AuthSecretInResponse do
       rated.call(%({"token":"#{hex}"}), "/api/password/reset", %({"email":"a@acme.test","code":"482913"})).should be_empty
       # A host with a placeholder's word in it.
       rated.call(%({"resetLink":"https://www.findyourhome.test/reset?token=#{hex}"}), "/api/password/forgot", mail).should eq([Gori::Store::Severity::High])
+      # The flow's token does not hide the one behind it, nor the user's id the token of the link.
+      rated.call(%({"token":"#{hex.reverse}","resetToken":"#{hex}"}), "/api/password/forgot", mail)
+        .should eq([Gori::Store::Severity::Medium, Gori::Store::Severity::High])
+      rated.call(%({"link":"https://acme.test/reset-password/64f0c2ab91d2e3f4a5b6c7d8/#{hex}"}), "/api/password/forgot", %({"id":"64f0c2ab91d2e3f4a5b6c7d8"}))
+        .should eq([Gori::Store::Severity::High])
     end
   end
 
@@ -191,6 +196,13 @@ describe Gori::Probe::Passive::AuthSecretInResponse do
       secrets_in(store, %({"result":"0000","authNo":"30012345"}), target: "/payment/approve").should be_empty
       secrets_in(store, %({"result":"0000","authNo":"30012345"}), target: "/mobile/payment").should be_empty
       secrets_in(store, %({"authNo":"482913"}), method: "GET", target: "/sms/1", req_body: nil).should be_empty
+      {"/api/certificates/search" => %({"certNo":"20231234"}), "/mobile/v1/transactions" => %({"authNo":"30012345"}),
+       "/mobile/sendInfo" => %({"authCode":"ROLE01"}), "/api/certificate/issue" => %({"certNo":"20231234"})}.each do |target, body|
+        secrets_in(store, body, target: target).should be_empty, target
+      end
+      {"/api/phone/request", "/member/requestMobileCert.do", "/api/auth-no"}.each do |target|
+        secrets_in(store, %({"authNo":"482913"}), target: target).size.should eq(1), target
+      end
     end
   end
 
@@ -199,6 +211,8 @@ describe Gori::Probe::Passive::AuthSecretInResponse do
       secrets_in(store, %({"id":91,"status":"assigned","otp":"4821"}), method: "GET", target: "/api/rides/91", req_body: nil).should be_empty
       secrets_in(store, %({"id":7,"name":"kim","otp":"4821"}), method: "GET", target: "/api/users/7", req_body: nil).size.should eq(1)
       secrets_in(store, %({"id":7,"name":"kim","otp":"4821"}), method: "GET", target: "/api/borders/7", req_body: nil).size.should eq(1)
+      secrets_in(store, %({"otp":"482913"}), method: "GET", target: "/api/bookings/send-otp?phone=1", req_body: nil).size.should eq(1)
+      secrets_in(store, %({"otp":"482913"}), method: "GET", target: "/delivery/login/otp?mobile=1", req_body: nil).size.should eq(1)
     end
   end
 

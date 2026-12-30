@@ -107,7 +107,9 @@ module Gori
         MAX_VALUES = 64
 
         LABELS = {:code => "one-time code", :message => "one-time code", :token => "password reset token", :link => "password reset link",
-                  :seed => "TOTP seed", :password => "plaintext password", :issued => "plaintext password"}
+                  :seed => "TOTP seed", :password => "plaintext password", :issued => "plaintext password", :proof_number => "one-time code"}
+
+        FLOW_TOKEN = "flow token"
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless text = answer(ctx)
@@ -134,10 +136,11 @@ module Gori
                           exchange : Exchange, seen : Set(String)) : Nil
           kind = KINDS[AuthSecretInResponse.bare(member.key)]? || return
           label = LABELS[kind]? || (AuthSecretInResponse.bare(member.key) == "token" ? "password reset token" : "password reset link")
-          return if seen.includes?(label) || !leaked?(kind, member, record, exchange)
-          seen << label
-          # A bare `token` may name the flow, whose code was mailed.
-          severity = kind == :step && label.ends_with?("token") ? Store::Severity::Medium : Store::Severity::High
+          # A bare `token` may name the flow, whose code was mailed, and the `resetToken` still follow.
+          unsure = kind == :step && label.ends_with?("token")
+          return if seen.includes?(label) || (unsure && seen.includes?(FLOW_TOKEN)) || !leaked?(kind, member, record, exchange)
+          seen << (unsure ? FLOW_TOKEN : label)
+          severity = unsure ? Store::Severity::Medium : Store::Severity::High
           acc << Detection.new("auth_secret_in_response", Category::INFOLEAK, ctx.host, ctx.url,
             "Authentication secret returned in a response", severity,
             "#{label} in \"#{evidence_text(member.key)}\"", ctx.fid)
@@ -159,7 +162,7 @@ module Gori
           when :token        then reset_token?(value, exchange)
           when :link         then reset_link?(value, exchange)
           when :step         then exchange.renews_password? && next_step?(member, exchange)
-          when :proof_number then exchange.sends_code? && one_time_code?(member, record, exchange)
+          when :proof_number then exchange.sends_code? && !!value.to_i? && one_time_code?(member, record, exchange)
           when :seed         then seed?(value, record, exchange)
           when :password     then password?(value, record, exchange)
           else                    exchange.asked_openly? && password?(value, record, exchange)
@@ -179,7 +182,7 @@ module Gori
         end
 
         private def reset_link?(value : String, exchange : Exchange) : Bool
-          !!link_token_of(value, exchange).try { |token| handed_out?(token, exchange) }
+          link_tokens(value, exchange).any? { |token| handed_out?(token, exchange) }
         end
 
         def self.bare(key : String) : String
@@ -215,35 +218,32 @@ module Gori
           code?(code) && !exchange.sent?(code)
         end
 
-        # The token that a link of the forgotten-password step carries.
-        private def link_token_of(value : String, exchange : Exchange) : String?
-          return if value.bytesize > 2048 || value.includes?(' ')
+        # What may be the token in a link of the forgotten-password step: `/reset/<user>/<token>` has two.
+        private def link_tokens(value : String, exchange : Exchange) : Array(String)
+          tokens = [] of String
+          return tokens if value.bytesize > 2048 || value.includes?(' ')
           after = value.lchop("https:").lchop("http:")
           after = after.byte_slice(after.byte_index('/', 2) || after.bytesize) if after.starts_with?("//")
-          return unless after.starts_with?('/')
+          return tokens unless after.starts_with?('/')
           after.split(/[?#]/) do |part|
-            if part.starts_with?('/')
-              token_segment(part, exchange).try { |token| return token }
-              next
-            end
+            next token_segments(part, exchange, tokens) if part.starts_with?('/')
             part.split('&') do |pair|
               name, _, token = pair.partition('=')
-              return token if AuthSecretInResponse.link_name.matches?(name) && AuthSecretInResponse.link_token.matches?(token)
+              tokens << token if AuthSecretInResponse.link_name.matches?(name) && AuthSecretInResponse.link_token.matches?(token)
             end
           end
-          nil
+          tokens
         end
 
         # `/account/reset/<token>`: the token stands behind the name of the step. A UUID there in the
         # settings of a page is the tenant's.
-        private def token_segment(path : String, exchange : Exchange) : String?
+        private def token_segments(path : String, exchange : Exchange, tokens : Array(String)) : Nil
           step = false
           path.split('/') do |segment|
-            return segment if step && AuthSecretInResponse.link_token.matches?(segment) &&
-                              (exchange.asks? || !AuthSecretInResponse.uuid.matches?(segment))
+            tokens << segment if step && AuthSecretInResponse.link_token.matches?(segment) &&
+                                 (exchange.asks? || !AuthSecretInResponse.uuid.matches?(segment))
             step ||= AuthSecretInResponse.link_step.matches?(segment)
           end
-          nil
         end
 
         private def password?(value : String, record : Record, exchange : Exchange) : Bool
@@ -279,8 +279,13 @@ module Gori
             asks? && AccountStep.of_path(@path)[0].takeover?
           end
 
-          # The step that sends a code to a telephone or an address.
-          class_getter code_path : Regex { /(?:sms|otp|cert|verif|phone|mobile|e?mail|auth[_\-]?(?:no|num|code|key))/i }
+          # The step that sends a code to a telephone or an address. Every path of an app may stand under
+          # `/mobile/`, and a certificate has a number of its own.
+          class_getter code_path : Regex do
+            to = %q((?:cert(?!ificat)|phone|mobile|e?mail))
+            asks = %q((?:send|req(?:uest)?|issue))
+            /sms|otp|verif|(?:auth|cert)[_\-]?(?:no|num|code|key)|#{to}[a-z_\-]{0,20}\/?#{asks}|#{asks}[a-z_\-]{0,20}\/?#{to}/i
+          end
           class_getter paid_path : Regex { /pay|order|card|approv|purchase|checkout|receipt|invoice/i }
 
           getter? sends_code : Bool do
@@ -289,7 +294,9 @@ module Gori
 
           # The number a passenger tells the driver, or a buyer the courier, stands in the app for that.
           class_getter handover_path : Regex { /\/(?:rides?|trips?|orders?|deliver(?:y|ies)|parcels?|shipments?|bookings?|pickups?|lockers?)(?:[\/_\-]|\z)/i }
-          getter? handover : Bool { Exchange.handover_path.matches?(@path) }
+          # A login of the courier's app sends a code all the same.
+          class_getter sent_path : Regex { /send|sms|verif|log-?in|sign-?(?:in|up)/i }
+          getter? handover : Bool { Exchange.handover_path.matches?(@path) && !Exchange.sent_path.matches?(@path) }
 
           # The password of a TURN server is made for one call.
           class_getter relay_path : Regex { /(?:\/|[_\-])(?:turn|stun|ice|webrtc|rtc)(?:[_\-]?(?:servers?|config|credentials?))?(?:\/|\z)/i }

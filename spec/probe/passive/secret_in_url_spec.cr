@@ -195,6 +195,10 @@ describe Gori::Probe::Passive::SecretInUrl do
       end
       {"482913", "USDT42", "yourtokenis1", "[1,2]", "{\"a\":1}x"}.each { |value| rate(store, "/v1/price?token=#{value}").should eq(Severity::High), value }
       rate(store, "/v1/price?password=winter").should eq(Severity::High)
+      {"password=mypassword", "pwd=my_password", "api_key=mysecret", "token=secret", "token=XKQPZV"}.each do |pair|
+        rate(store, "/login?#{pair}").should eq(Severity::High), pair
+      end
+      rate(store, "/login?api_key=MY_API_KEY").should be_nil
     end
   end
 
@@ -203,6 +207,7 @@ describe Gori::Probe::Passive::SecretInUrl do
       hex = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
       rate(store, "/cart?delete=1&id_product=3&token=#{hex}").should eq(Severity::Low)
       rate(store, "/user/logout?token=#{PROBE_KEY_TAIL}Zt4Rm9Q").should eq(Severity::Low)
+      rate(store, "/api/v1/user/logout?token=#{PROBE_KEY_TAIL}").should eq(Severity::High)
       rate(store, "/index.php?controller=AdminOrders&token=#{hex}").should eq(Severity::High)
     end
   end
