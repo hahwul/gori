@@ -159,7 +159,7 @@ module Gori::Tui
     # ONE tab may still ride past the ninth slot: the active tab when it is hidden
     # (`visible_tabs`' `force`). It is drawn at the far right WITHOUT a number, because it
     # is where the operator happens to be standing rather than a slot they arranged — see
-    # `append_forced` and `menu_layout`'s `slots`.
+    # `strip` and `menu_layout`'s `slots`.
     MAX_SLOTS = 9
 
     # The human sidebar label for a tab symbol (the catalog name), used off the render
@@ -192,6 +192,13 @@ module Gori::Tui
       screen.text(start_x, y, WORDMARK, fg, bg, attr)
     end
 
+    {% begin %}
+    private TAB_COUNT = {{ TABS.size }}
+    {% end %}
+    private INDEX_BY_ID = TABS.map_with_index { |(sym, _), i| {sym.to_s, i} }.to_h
+
+    private DEFAULT_TABS = TABS.map { |sym, label| {sym, label, !DEFAULT_HIDDEN.includes?(sym)} }
+
     # Reconcile stored prefs against the canonical catalog → full ordered
     # {symbol, label, visible?}. Removed/unknown ids are dropped, duplicates collapse to
     # first occurrence, and catalog tabs absent from prefs are INSERTED at their
@@ -206,29 +213,7 @@ module Gori::Tui
     # that simply want "the current layout" do not each have to remember to ask.
     def self.reconcile(prefs : Array({String, Bool}),
                        capped : Bool = Settings.tab_slots?) : Array({Symbol, String, Bool})
-      label_of = {} of Symbol => String
-      by_str = {} of String => Symbol
-      cat_idx = {} of Symbol => Int32
-      TABS.each_with_index { |(sym, label), i| label_of[sym] = label; by_str[sym.to_s] = sym; cat_idx[sym] = i }
-
-      out = [] of {Symbol, String, Bool}
-      seen = [] of Symbol # ≤catalog-size elems; avoids requiring "set"
-      prefs.each do |(id, vis)|
-        next unless sym = by_str[id]? # removed/unknown id → drop
-        next if seen.includes?(sym)   # duplicate → first wins
-        seen << sym
-        out << {sym, label_of[sym], vis}
-      end
-      # forward-compat: slot each missing catalog tab after the last present tab that
-      # precedes it in the catalog (walking TABS in catalog order keeps inserts stable).
-      TABS.each do |(sym, label)|
-        next if seen.includes?(sym)
-        seen << sym
-        ci = cat_idx[sym]
-        pos = 0
-        out.each_with_index { |(s, _, _), i| pos = i + 1 if cat_idx[s] < ci }
-        out.insert(pos, {sym, label, !DEFAULT_HIDDEN.includes?(sym)})
-      end
+      out = prefs.empty? ? DEFAULT_TABS.dup : merge_tabs(prefs)
       if out.none? { |(_, _, v)| v } # all-hidden (hand-edited json) → reveal #1
         f = out.first
         out[0] = {f[0], f[1], true}
@@ -251,6 +236,33 @@ module Gori::Tui
       out
     end
 
+    private def self.merge_tabs(prefs : Array({String, Bool})) : Array({Symbol, String, Bool})
+      out = Array({Symbol, String, Bool}).new(TABS.size)
+      # Remember the saved position of the first occurrence of each catalog tab.
+      positions = StaticArray(Int32, TAB_COUNT).new(-1)
+      prefs.each do |id, vis|
+        next unless i = INDEX_BY_ID[id]?
+        next unless positions[i] == -1
+        positions[i] = out.size
+        sym, label = TABS[i]
+        out << {sym, label, vis}
+      end
+
+      # Missing tabs go after the rightmost saved predecessor. As we walk the
+      # catalog every tab inserted so far also precedes the next missing tab.
+      saved_prefix = inserted = 0
+      DEFAULT_TABS.each_with_index do |tab, i|
+        pos = positions[i]
+        if pos >= 0
+          saved_prefix = {saved_prefix, pos + 1}.max
+        else
+          out.insert(saved_prefix + inserted, tab)
+          inserted += 1
+        end
+      end
+      out
+    end
+
     # A layout as the TAB EDITOR reads it: every tab on the bar first, in bar order, then
     # everything off it. `reconcile` keeps the operator's stored order, in which an off-bar tab
     # can sit between two slots (the factory layout has six of them between Fuzzer and Probe);
@@ -261,8 +273,10 @@ module Gori::Tui
     # `0` reaches, and moving a row across the seam is the only thing "show this tab" can mean.
     # Stable, so neither group's internal order moves.
     def self.bar_partition(annotated : Array({Symbol, String, Bool})) : Array({Symbol, String, Bool})
-      on, off = annotated.partition { |(_, _, vis)| vis }
-      on + off
+      out = Array({Symbol, String, Bool}).new(annotated.size)
+      annotated.each { |tab| out << tab if tab[2] }
+      annotated.each { |tab| out << tab unless tab[2] }
+      out
     end
 
     # What to persist for a tab-editor working copy `prefs` (`TabsOverlay#to_prefs`), against
@@ -337,23 +351,27 @@ module Gori::Tui
     # without a number (see MAX_SLOTS). A caller that paints or resolves a digit wants this
     # pair, never the strip length — the appended tab is not `nav.pos10`, it is nowhere.
     def self.visible_slots(prefs : Array({String, Bool}), force : Symbol? = nil) : {Array({Symbol, String}), Int32}
-      ann = reconcile(prefs)
-      vis = ann.select { |(_, _, v)| v }.map { |(s, l, _)| {s, l} }
-      slots = vis.size
-      append_forced(ann, vis, force)
-      {vis, slots}
+      strip(reconcile(prefs), force)
     end
 
-    # Append the force-shown active tab (a hidden tab jumped to) to the far right of the
-    # visible strip — right next to the `0:Tabs` stop — so opening a hidden tab reveals it at
-    # the end of the bar rather than splicing it into the middle at its catalog position. A
-    # no-op when `force` is absent or the tab is already on the bar. Shared by visible_tabs
-    # and split_tabs so the render strip and the nav strip can never drift.
-    private def self.append_forced(ann : Array({Symbol, String, Bool}), vis : Array({Symbol, String}), force : Symbol?) : Nil
-      return unless force && vis.none? { |(s, _)| s == force }
-      if idx = ann.index { |(s, _, _)| s == force }
-        vis << {ann[idx][0], ann[idx][1]}
+    # Keep the numbered strip in catalog preference order. A forced hidden
+    # tab goes after the last numbered slot and is omitted from the hidden list.
+    private def self.strip(ann : Array({Symbol, String, Bool}), force : Symbol?,
+                           hidden : Array({Symbol, String})? = nil) : {Array({Symbol, String}), Int32}
+      visible = Array({Symbol, String}).new(ann.size)
+      extra = nil
+      ann.each do |sym, label, shown|
+        if shown
+          visible << {sym, label}
+        elsif sym == force
+          extra = {sym, label}
+        else
+          hidden.try &.push({sym, label})
+        end
       end
+      slots = visible.size
+      visible << extra if extra
+      {visible, slots}
     end
 
     # The visible strip, the hidden list AND the slot count from ONE reconcile pass —
@@ -361,12 +379,9 @@ module Gori::Tui
     # is the tabs NOT on the bar, minus the force-SHOWN active tab (it would otherwise appear
     # both on the bar and in the `0` picker's tail). The render path needs
     # both every frame (the menu strip + the off-bar count); calling visible_tabs and
-    # a hidden-only pass separately rebuilt reconcile's catalog hashes twice per frame for the same
-    # output. Pure function of prefs, so folding the two into one pass is byte-identical.
+    # a hidden-only pass separately would rebuild the same tab lists twice.
     #
-    # Memoized on its two inputs: this runs once per FRAME (`Runner#render`), and `reconcile`
-    # is three catalog Hashes, a quadratic insert walk and four array passes for an answer
-    # that changes only when the operator edits the tab layout or switches tab. A tuple
+    # The common frame keeps the same preferences, active tab and slot cap. A tuple
     # equality over ≤25 small entries is what the hit costs; the prefs are copied into the
     # memo so a later in-place edit of the live array cannot make a stale hit look fresh.
     def self.split_tabs(prefs : Array({String, Bool}), force : Symbol? = nil) : Split
@@ -375,10 +390,8 @@ module Gori::Tui
         return memo[2]
       end
       ann = reconcile(prefs, capped)
-      vis = ann.select { |(_, _, v)| v }.map { |(s, l, _)| {s, l} }
-      slots = vis.size
-      append_forced(ann, vis, force)
-      hidden = ann.reject { |(s, _, v)| v || s == force }.map { |(s, l, _)| {s, l} }
+      hidden = Array({Symbol, String}).new(ann.size)
+      vis, slots = strip(ann, force, hidden)
       out = {vis, hidden, slots}
       @@split_memo = {prefs.dup, force, out, capped}
       out
@@ -401,6 +414,10 @@ module Gori::Tui
     # the pill vanish at zero, which left a working key with nothing on screen pointing at it.
     MORE_LABEL    = "0:Tabs"
     private MENU_PREFIXES = Array.new(MAX_SLOTS) { |i| "#{i + 1}:" }
+
+    def self.slot_prefix(slot : Int32) : String
+      1 <= slot <= MAX_SLOTS ? MENU_PREFIXES[slot - 1] : "#{slot}:"
+    end
 
     # The gap between the last tab and the `0` stop: one column wider than the gap between two
     # tabs. The stop is not a tenth slot, and on a row where everything else is spaced by one

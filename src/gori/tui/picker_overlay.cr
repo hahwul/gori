@@ -1,3 +1,4 @@
+require "../ascii_bytes"
 require "./screen"
 require "./empty_guidance"
 require "./text_field"
@@ -153,7 +154,7 @@ module Gori::Tui
         break if ci >= entry_count
         ry = box.y + 1 + i
         active = ci == @selected
-        bg = Frame.row_band(screen, box, ry, active)
+        bg = Frame.row_band(screen, box, ry, active, prefilled: true)
         draw_row(screen, box, ry, ci, active, bg)
       end
     end
@@ -163,6 +164,16 @@ module Gori::Tui
   # above a `tee_divider`, an in-memory substring match over precomputed haystacks, and
   # live IME composition on the query. Every printable key that isn't a nav key filters.
   abstract class FilterPickerOverlay < PickerOverlay
+    # A literal term must start with its first byte. Avoid rolling a
+    # string hash across every row when the character is absent.
+    protected def contains_term?(text : String, term : String) : Bool
+      first = text.byte_index(term.byte_at(0)) || return false
+      return true if term.bytesize == 1
+      return false if first > text.bytesize - term.bytesize
+      return true if AsciiBytes.at?(text.to_slice, first, term.to_slice)
+      !text.byte_index(term, first + 1).nil?
+    end
+
     # The row the list starts on, measured from the card's top — the filter bar takes
     # row +1 and the divider row +2.
     LIST_OFFSET = 3

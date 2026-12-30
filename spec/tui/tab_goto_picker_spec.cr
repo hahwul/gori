@@ -192,3 +192,78 @@ describe TabGotoPicker, "pinning" do
     calls.should eq([:history])
   end
 end
+
+describe TabGotoPicker do
+  it "keeps name, summary and alias ranks stable through repeated edits" do
+    entries = [
+      TabGotoPicker::Row.new(:notes, "Notes", nil),
+      TabGotoPicker::Row.new(:project, "Project", 1, "Organizer"),
+      TabGotoPicker::Row.new(:theme, "Organizer", 2, "Preview"),
+      TabGotoPicker::Row.new(:help, "Organize help", nil),
+    ]
+    original = entries.dup
+    picker = TabGotoPicker.new(entries)
+    2.times do
+      " ORG ".each_char { |ch| picker.query_char(ch) }
+      picker.entry_count.should eq(4)
+      [:theme, :help, :project, :notes].each_with_index do |sym, index|
+        picker.set_selected(index)
+        picker.selected_sym.should eq(sym)
+      end
+      5.times { picker.backspace }
+      picker.selected_sym.should eq(:notes)
+    end
+    entries.should eq(original)
+  end
+
+  it "matches slots and literal numbers without losing the text ranking" do
+    entries = [
+      TabGotoPicker::Row.new(:help, "Help", nil, "메모 3:"),
+      TabGotoPicker::Row.new(:notes, "메모", 3),
+      TabGotoPicker::Row.new(:files, "Files", 12, "Page ３"),
+    ]
+    picker = TabGotoPicker.new(entries)
+    " 3:  메모 ".each_char { |ch| picker.query_char(ch) }
+    picker.entry_count.should eq(2)
+    picker.selected_sym.should eq(:notes)
+    ["12", "03", "3::", "٣"].each do |query|
+      other = TabGotoPicker.new(entries)
+      query.each_char { |ch| other.query_char(ch) }
+      other.entry_count.should eq(0)
+    end
+    literal = TabGotoPicker.new(entries)
+    literal.query_char('３')
+    literal.selected_sym.should eq(:files)
+  end
+
+  it "ranks a lowercased Unicode label before the same text in a summary" do
+    picker = TabGotoPicker.new([
+      TabGotoPicker::Row.new(:project, "Other", 1, "İ 한글"),
+      TabGotoPicker::Row.new(:help, "İ 한글", 2),
+    ])
+    "i\u0307 한글".each_char { |ch| picker.query_char(ch) }
+    picker.selected_sym.should eq(:help)
+    picker.entry_count.should eq(2)
+  end
+
+  it "clears the previous highlight and number when redrawing on the same screen" do
+    picker = TabGotoPicker.new([
+      TabGotoPicker::Row.new(:help, "Help", 9),
+      TabGotoPicker::Row.new(:notes, "Notes", 1),
+    ])
+    area = Rect.new(0, 0, 70, 16)
+    box = picker.overlay_box(area).not_nil!
+    backend = MemoryBackend.new(area.w, area.h)
+    screen = Screen.new(backend)
+    y = box.y + FilterPickerOverlay::LIST_OFFSET
+    picker.render(screen, area)
+    backend.row(y).should contain("9:")
+    picker.refresh_rows([TabGotoPicker::Row.new(:help, "Help", nil),
+                         TabGotoPicker::Row.new(:notes, "Notes", 1)])
+    picker.set_selected(1)
+    picker.render(screen, area)
+    backend.row(y).should_not contain("9:")
+    backend.bg_at(box.x + 2, y).should eq(Theme.panel)
+    backend.bg_at(box.x + 2, y + 1).should eq(Theme.accent_bg)
+  end
+end

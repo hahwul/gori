@@ -49,7 +49,13 @@ module Gori::Tui
     WIDE_W        = 58
     MIN_SUMMARY_W = 18
 
-    @indexed : Array({Row, String, String}) # each row with its filter haystack + its slot digit
+    @indexed : Array({Row, String, String})
+
+    # The unfiltered list belongs to the caller. Keep search results in
+    # separate buffers so refresh_rows can replace the source at any time.
+    @matches = [] of Row
+    @described = [] of Row
+    @aliased = [] of Row
 
     def initialize(@rows : Array(Row), *, @recent = false)
       # Precompute each row's haystack ONCE (not per keystroke), as SubtabPicker does. The
@@ -61,7 +67,11 @@ module Gori::Tui
     end
 
     private def index_rows(rows : Array(Row))
-      rows.map { |row| {row, "#{row.label} #{row.sym} #{row.summary}".downcase, row.slot.try(&.to_s) || ""} }
+      rows.map do |row|
+        # A whitespace-delimited term cannot span the space separating the
+        # name from the summary. Fold each part once, including Unicode.
+        {row, "#{row.label} #{row.sym}".downcase, row.summary.downcase}
+      end
     end
 
     def refresh_rows(rows : Array(Row)) : Nil
@@ -129,12 +139,19 @@ module Gori::Tui
     # Discover's names too: Discover is its sub-tab and has no row here.
     def self.alias?(sym : Symbol, query : String) : Bool
       return false if query.size < 2
-      names = Chrome.tab_keywords(sym)
-      names += Chrome.tab_keywords(:discover) if sym == :target
-      names.any?(&.starts_with?(query))
+      return true if Chrome::TAB_KEYWORDS[sym]?.try(&.any?(&.starts_with?(query)))
+      sym == :target && Chrome::TAB_KEYWORDS[:discover].any?(&.starts_with?(query))
     end
 
-    # Every whitespace-separated term must appear (case-insensitive); an all-digit term also
+    # The bar spells a shortcut as one ASCII digit followed by a colon.
+    # A numeric term can still match ordinary text in any other row.
+    private def slot_number(term : String) : Int32?
+      return unless term.bytesize == 1 || (term.bytesize == 2 && term.byte_at(1) == ':'.ord)
+      digit = term.byte_at(0).to_i - '0'.ord
+      digit if 0 <= digit <= 9
+    end
+
+    # Every whitespace-separated term must appear (case-insensitive); a single digit also
     # matches the row whose SLOT it is, so `0` then `3` is the long way round to `3` rather
     # than a query that finds nothing. Resets the cursor to the top.
     #
@@ -146,24 +163,31 @@ module Gori::Tui
     # about one tool will keep naming each other's tabs. Last come the rows that show NO
     # matching text at all, found only by `alias?`.
     protected def refilter : Nil
-      terms = query.downcase.split.map { |t| {t, (m = t.match(/\A(\d):?\z/)) ? m[1] : nil} }
+      lowered = query.downcase
+      terms = [] of {String, Int32?}
+      lowered.split { |term| terms << {term, slot_number(term)} }
+      @matches.clear
+      @described.clear
+      @aliased.clear
       if terms.empty?
         @filtered = @rows
       else
-        named = [] of Row
-        described = [] of Row
-        aliased = [] of Row
-        q = query.downcase.strip
-        @indexed.each do |(row, hay, slot)|
-          unless terms.all? { |(t, n)| hay.includes?(t) || (n && n == slot) }
-            aliased << row if TabGotoPicker.alias?(row.sym, q)
-            next
+        q = lowered.strip
+        @indexed.each do |(row, name, summary)|
+          by_name = true
+          matched = terms.all? do |(term, slot)|
+            next true if slot && slot == row.slot
+            next true if contains_term?(name, term)
+            by_name = false
+            contains_term?(summary, term)
           end
-          # The name half of the haystack is everything before the summary — `label sym`.
-          by_name = terms.all? { |(t, n)| "#{row.label} #{row.sym}".downcase.includes?(t) || (n && n == slot) }
-          (by_name ? named : described) << row
+          if matched
+            (by_name ? @matches : @described) << row
+          elsif TabGotoPicker.alias?(row.sym, q)
+            @aliased << row
+          end
         end
-        @filtered = named + described + aliased
+        @filtered = @matches.concat(@described).concat(@aliased)
       end
       @selected = 0
       @scroll = 0
@@ -205,10 +229,8 @@ module Gori::Tui
     end
 
     private def draw_row(screen : Screen, box : Rect, ry : Int32, row : Row, active : Bool) : Nil
-      bg = active ? Theme.accent_bg : Theme.panel
+      bg = Frame.row_band(screen, box, ry, active, prefilled: true)
       fg = active ? Theme.text_bright : Theme.text
-      screen.fill(Rect.new(box.x + 1, ry, box.w - 2, 1), bg)
-      screen.cell(box.x + 1, ry, active ? '▎' : ' ', Theme.accent, bg)
 
       num_x = box.x + 3
       label_x = num_x + 3
@@ -216,7 +238,7 @@ module Gori::Tui
       # No placeholder glyph: `0` opens this card whatever the row is, so "no digit" is the
       # whole of what there is to say, and a marker would be saying more than that.
       if slot = row.slot
-        screen.text(num_x, ry, "#{slot}:", Theme.accent, bg, width: 2)
+        screen.text(num_x, ry, Chrome.slot_prefix(slot), Theme.accent, bg, width: 2)
       end
 
       sw = summary_w(box)
