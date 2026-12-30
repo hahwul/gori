@@ -141,7 +141,7 @@ module Gori
 
         # Does a session or a name say that somebody signed in?
         private def named?(ctx : Context, members : Hash(String, JSON::Any)) : Bool
-          ctx.session_sent? || any?(members, NAMES) { |member| !member.as_s?.presence.nil? }
+          any?(members, NAMES) { |member| !member.as_s?.presence.nil? } || ctx.session_sent?
         end
 
         # An id that nobody could guess says somebody signed in only beside a name or a session.

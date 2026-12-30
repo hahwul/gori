@@ -47,13 +47,14 @@ module Gori
         # accounts may join.
         class_getter host_name : Regex { /\A(?:(?:front(?:end)?|app|base|site|client|portal|web|reset|redirect|callback)(?:host(?:name)?|domain|origin)|host|origin)\z/ }
         class_getter host : Regex { /\A(?=[^\/]{0,253}[a-z])[a-z0-9\-]{1,63}(?:\.[a-z0-9\-]{1,63}){1,8}(?::\d{1,5})?\/?\z/i }
-        class_getter gate : Regex { Utf8.tolerant(/https?(?::|%3a)(?:\\?\/|%2f){2}|(?:host(?:_?name)?|domain|origin)["']?\s{0,4}[:=]\s{0,4}["']?[\w\-]{1,63}\.[\w\-]/i) }
+        class_getter gate : Regex { Utf8.tolerant(/https?(?::|%3a)(?:\\?\/|%2f){2}/i) }
+        class_getter host_gate : Regex { Utf8.tolerant(/(?:host(?:_?name)?|domain|origin)["']?\s{0,4}[:=]\s{0,4}["']?[\w\-]{1,63}\.[\w\-]/i) }
 
         CHECKED = "googleapis.com"
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (app = ctx.app) && app.req.method.in?("POST", "PUT", "PATCH") && Sent.taken?(app)
-          return unless (text = app.input_text) && ResetLinkFromClient.gate.matches?(text)
+          return unless (text = app.input_text) && (ResetLinkFromClient.gate.matches?(text) || ResetLinkFromClient.host_gate.matches?(text))
           return if ctx.host.downcase.ends_with?(CHECKED)
           return unless (link = link(app)) && asked?(app, link)
           acc << Detection.new("reset_link_from_client", Category::INFOLEAK, ctx.host, ctx.url,

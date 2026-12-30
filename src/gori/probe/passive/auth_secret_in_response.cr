@@ -70,7 +70,7 @@ module Gori
         # Nearly every JSON answer holds none of these, and each opens on a byte pair PCRE can skip to.
         # `code` needs a letter in front: a bare one is the status member of half the APIs there are.
         class_getter gates : Array(Regex) do
-          [/[Oo][Tt][Pp]/, /ass[wW](?:or)?d/, /[Pp]wd/, /[rn]_?P[wW]"/, /[rn]_pw"/, /ASSWORD/, /(?:[Rr]eset|[Ff]orgot|RESET)[A-Za-z_\-]{0,16}\\?"\s*:\s*\\?"/,
+          [/[Oo][Tt][Pp]/, /ass[wW](?:or)?d/, /[Pp][wW](?:d|(?<=[rn]P[wW]|[rn]_[pP][wW])")/, /ASSWORD/, /(?:[Rr]eset|[Ff]orgot|RESET)[A-Za-z_\-]{0,16}\\?"\s*:\s*\\?"/,
            /[a-zA-Z_\-][Cc]ode"\s*:\s*"?(?:\d{4,8}|[A-Z0-9]{6,8})[",}\s]/, /(?:[Mm]fa|2fa|[Ff]actor|uthenticator|[Aa]uth|ga)_?(?:[Ss]ecret|[Kk]ey)"/,
            /ne[_\- ]?[Tt]ime[_\- ]?(?:[Pp]ass|[Pp]in|[Cc]ode)/, /(?:erification|ecurity|ogin) [Cc]ode/,
            /(?:auth|cert)_?(?:[Nn]o|[Nn]um(?:ber)?)"/, /인증 ?번호|验证码|驗證碼|認証コード|digo de verifica/].map { |rx| Utf8.tolerant(rx) }
@@ -172,8 +172,11 @@ module Gori
         # password of a user.
         private def unlabelled_json?(ctx : Context, text : String) : Bool
           return false unless ctx.content_type.nil? || ctx.html? || MediaType.essence(ctx.content_type || "") == "text/plain"
-          text = text.lchop('\u{feff}').strip
-          (text.starts_with?('{') && text.ends_with?('}')) || (text.starts_with?('[') && text.ends_with?(']'))
+          bytes = text.to_slice
+          bytes += 3 if text.starts_with?('\u{feff}')
+          bytes = AsciiBytes.trim(bytes)
+          return false if bytes.size < 2
+          {bytes[0], bytes[-1]}.in?({'{'.ord, '}'.ord}, {'['.ord, ']'.ord})
         end
 
         private def leaked?(kind : Symbol, member : JsonObjects::Member, record : Record, exchange : Exchange) : Bool
