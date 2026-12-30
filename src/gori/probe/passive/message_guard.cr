@@ -73,7 +73,7 @@ module Gori
         # A function that is given the event itself, `isTrusted(e)`, `(0,r.isFromParent)(e)`, and is named for the
         # sender. The groups are the function and what it is given. Not one that answers with a word, `kind(e)==="nav"`.
         class_getter event_given : Regex { Utf8.tolerant(/(?|(?<![\w$.])([\w$.]++)|\(\s*0\s*,\s*([\w$.]++)\s*\))\s*+\((?:[^()]*,)?\s*+([\w$]++)(?=\s*+[,)])(?!\s*+\)\s*+[!=]==?+\s*+["'`])/) }
-        class_getter judge_name : Regex { /\A(?!(?:.*\.)?(?:log|set|push|add|track|emit)(?![a-z])|(?-i:(?:.*\.)?(?:log|set|push|add|track|emit)[A-Z])).*(?:origin|sender|(?<!re|data)source[^.]*\z|(?<!un)trust|verif|allow(?!\w*(?:type|event))|(?:from|is)_?parent|(?<!in)valid(?!\w*(?:message|event|type|payload|data|msg)))/i }
+        class_getter judge_name : Regex { /\A(?!(?:.*\.)?(?:log|set|push|add|track|emit)(?![a-z])|(?-i:(?:.*\.)?(?:log|set|push|add|track|emit)[A-Z]))(?:.*(?:origin(?!al)|sender|(?<!re|data)source[^.]*\z|(?<!un)trust|verif|(?:from|is)_?parent)|(?!(?:.*\.)?[^.]*(?:message|event|type|payload|data|msg|command|action|request|json|schema|input)[^.]*\z).*(?:allow|(?<!in)valid))/i }
 
         # What makes `known?` read a check the wrong way round: `ALLOWED[e.origin]===undefined`,
         # `A.filter(o=>o===e.origin).length===0`.
