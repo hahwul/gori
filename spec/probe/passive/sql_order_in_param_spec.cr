@@ -71,7 +71,7 @@ describe Gori::Probe::Passive::SqlOrderInParam do
       orders(store, "order=published_at%20desc", target: "/ghost/api/content/posts/").should be_empty
       orders(store, "sort=created_in%20DESC", target: "/api/dataentities/CL/search").should be_empty
       orders(store, "page_size=10&order_by=create_time%20desc").should be_empty
-      orders(store, "page_size=10&page=2&order_by=create_time%20desc").size.should eq(1)
+      {"page=2", "p=1", "pn=1", "start=0", "last_id=4"}.each { |pair| orders(store, "page_size=10&#{pair}&order_by=create_time%20desc").size.should eq(1), pair }
     end
   end
 end

@@ -1258,4 +1258,29 @@ describe Gori::Probe::Passive::DomXss do
       end
     end
   end
+
+  it "reads no member of a parameter object that something else went into" do
+    with_store do |store|
+      found = ->(code : String) { probe_codes_of(dom(store, body: html_script(code))).includes?("dom_xss") }
+      all = "const p=qs.parse(location.search);"
+      {"p.page=parseInt(p.page,10)||1;el.innerHTML=`Page ${p.page}`" => false, "p.q=escapeHtml(p.q);el.innerHTML=p.q" => false, "p.next=\"/home\";location.href=p.next" => false,
+       "for(const k in p){p[k]=escapeHtml(p[k])}el.innerHTML=p.name" => false, "if(!isValidParams(p))return;location.href=p.next" => false,
+       "p.page=parseInt(p.page)||1;el.innerHTML=p.name" => true, "if(!p.next)p.next=\"/home\";location.href=p.next" => true, "p.next=p.next||\"/home\";location.href=p.next" => true, "if(p)location.href=p.next" => true}
+        .each { |code, is| {code, found.call(all + code)}.should eq({code, is}) }
+    end
+  end
+
+  it "knows the parsers of parameters from others" do
+    with_store do |store|
+      found = ->(code : String) { probe_codes_of(dom(store, body: html_script(code))).includes?("dom_xss") }
+      {"const v=semver.parse(new URLSearchParams(location.search).get(\"v\"));el.innerHTML=v.major" => false, "const r=UrlPattern.parse(location.hash);el.innerHTML=r.view" => false,
+       "const ids=JSON.parse(decodeURIComponent(location.hash.slice(1)));el.innerHTML=ids.length+\" items\"" => false, "const v=n.parse(new URLSearchParams(location.search).get(\"v\"));el.innerHTML=v.major" => false,
+       "const s=JSON.parse(decodeURIComponent(location.hash.slice(1)));el.innerHTML=s.name" => true, "var t=r.parse(window.location.search);el.innerHTML=t.name" => true,
+       "const t=n.default.parse(location.search.slice(1));el.innerHTML=t.name" => true, "const t=queryString.parse(location.hash);el.innerHTML=t.name" => true}
+        .each { |code, is| {code, found.call(code)}.should eq({code, is}) }
+      # Many names taken apart leave the rest of the page its share.
+      taken = (0...8).join { |i| "function f#{i}(){const{page:a,size:b,sort:c,q:d,from:e,to:t,tab:n,lang:r}=qs.parse(location.search);return a+b+c+d+e+t+n+r}" }
+      found.call("#{taken}function g(){const z=new URLSearchParams(location.search).get(\"next\");if(z)location.href=z}").should be_true
+    end
+  end
 end

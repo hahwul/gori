@@ -62,7 +62,7 @@ module Gori
 
         class_getter staff : Regex { /(?:\A|[\/._-])(?:admin(?:istration|istrator)?|back-?office|staff|cms|manager?|moderation)(?:[\/._-]|\z)/i }
         # The short names of a console, which tell only where an account is made: `/mng/member/join.do`.
-        class_getter console : Regex { /\/(?:mng|adm|mgmt|sys(?:tem|admin)?|bos?|superadmin|admin\d+|settings|kanri)(?:\/|\z)|\A(?:mng|adm|mgmt|bos?|sysadmin|superadmin|admin\d+)[.\-]/ }
+        class_getter console : Regex { /\/(?:mng|adm|mgmt|sys(?!\/user\/register)(?:tem|admin)?|bos?|superadmin|admin\d+|settings|kanri)(?:\/|\z)|\A(?:mng|adm|mgmt|bos?|sysadmin|superadmin|admin\d+)[.\-]/ }
         # A page on which one person looks after others.
         class_getter others : Regex { /(?:\A|\/)(?:users?|members?|teams?|employees?|staff|people|customers?|accounts|org(?:s|anizations?)?|permissions?|roles?|access(?:-control)?|iam|console)(?:\/|\z)/ }
         # The page of a new visitor: the front page, or where one signs up or in.
@@ -149,11 +149,12 @@ module Gori
         end
 
         # A client's own name and password (`Basic`), and a key of the application, are nobody's login. A JWT in
-        # a cookie is one, unless it guards against forgery or numbers a visitor.
+        # a cookie is one, unless it guards against forgery, is a sign-in on its way or numbers a visitor. Any JSON in
+        # base64 opens on `eyJ`: Laravel's sealed cookies do, and so do those of analytics.
         private def logged_in?(app : Context) : Bool
           return true if app.req.headers.get_all("Cookie").any?(&.split(';').any? do |pair|
                            name, _, value = Utf8.subject(pair).partition('=')
-                           value.starts_with?("eyJ") && !name.matches?(/csrf|xsrf|state|nonce|guest|anon|visitor|consent|cart/i)
+                           value.lstrip.matches?(/\AeyJ[\w\-]+\.(?:eyJ|\.)/) && !name.matches?(/csrf|xsrf|state|nonce|pkce|verifier|callback|guest|anon|visitor|consent|cart|_vercel_jwt|cf_authorization/i)
                          end)
           CacheableApi::AUTH_HEADERS.any? do |name|
             CacheableApi.caller_header?(app, name) && !app.req.headers.get?(name).try(&.lstrip.downcase.starts_with?("basic "))

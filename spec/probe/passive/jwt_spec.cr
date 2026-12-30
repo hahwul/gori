@@ -275,7 +275,11 @@ describe Gori::Probe::Passive::JwtWeaknesses do
 
   it "expects no end of an anti-forgery token or of a sign-in on its way" do
     with_store do |store|
-      {"session" => 1, "app_estate" => 1, "XSRF-TOKEN" => 0, "csrf_token" => 0, "oauth_state" => 0, "state" => 0, String.new(Bytes[0x61, 0xED, 0xA0, 0x80]) => 1}.each do |name, count|
+      way = "eyJhbGciOiJIUzI1NiJ9.#{Base64.urlsafe_encode(%({"redirect":"/a","n":"x1"}), padding: false)}.kJ8s9dKq2lPzXc4vBn7mQw1eRt6yUi3o"
+      state = ->(name : String, token : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", req_headers: "Cookie: #{name}=#{token}\r\n", body: "x").count(&.code.==("jwt_no_expiry")) }
+      {"oauth_state" => 0, "state" => 0, "auth_state" => 0, "session" => 1}.each { |name, count| state.call(name, way).should eq(count), name }
+      # One that says who the user is keeps them signed in.
+      {"session" => 1, "app_estate" => 1, "XSRF-TOKEN" => 0, "csrf_token" => 0, "auth_state" => 1, String.new(Bytes[0x61, 0xED, 0xA0, 0x80]) => 1}.each do |name, count|
         probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", req_headers: "Cookie: #{name}=#{PROBE_JWT}\r\n", body: "x").count(&.code.==("jwt_no_expiry")).should eq(count), name
       end
     end

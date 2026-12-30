@@ -51,7 +51,7 @@ module Gori
              "Apollo Sandbox (interactive)", Store::Severity::Medium},
             {/altairgraphql/i, nil, /AltairGraphQL\.init\s*\(/i,
              "Altair GraphQL (interactive)", Store::Severity::Medium},
-            {/wagger-?ui/i, /#{loaded(/swagger-ui[^"'<>\s\/]{0,40}\.(?:js|css)/i)}|<div\b[^<>]{0,200}?\bid\s*+=\s*+["']?swagger-ui(?:-container)?(?![\w\-.])[^<>]{0,200}+>(?!\s*+<h[1-6]\b)/i, /SwaggerUIBundle\s*\(/i,
+            {/wagger-?ui/i, /#{loaded(/swagger-ui[^"'<>\s\/]{0,40}\.(?:js|css)/i)}|<(?:div|section|main)\b[^<>]{0,200}?\bid\s*+=\s*+["']?swagger-ui(?:-(?:container|root|app))?(?![\w\-.])[^<>]{0,200}+>(?!\s*+<h[1-6]\b)/i, /SwaggerUIBundle\s*\(/i,
              "Swagger UI", Store::Severity::Low},
             {/edoc/i, /<redoc[\s>]|#{loaded(/redoc(?:\.standalone)?(?:\.min)?\.js/i)}|\bplease\s++see\s++redoc\.standalone\.js\.LICENSE/i, /Redoc\.(?:init|hydrate)\s*\(/i,
              "ReDoc API reference", Store::Severity::Low},

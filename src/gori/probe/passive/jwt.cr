@@ -249,13 +249,20 @@ module Gori
         # `"premium":false` is the one to change.
         class_getter about_token : Regex { /\A(?:anon(?:ymous)?|sub|iss|aud|exp|iat|nbf|nbt|jti|typ|kid|nonce|svc|bld|ffh|build|ts?|v|ver|version|lang|locale|country|campaign|magic|created_at|expires_in)\z/i }
 
-        # The cookie of a form's anti-forgery token, or of a sign-in on its way.
-        class_getter short_use : Regex { /\A(?:Set-)?Cookie (?:.*[cx]srf|(?:.*(?:oauth|oidc|sso|auth)[_\-.]?)?state\z)/i }
+        # The cookie of a form's anti-forgery token, or of a sign-in on its way, which knows no user yet.
+        class_getter forgery : Regex { /\A(?:Set-)?Cookie .*[cx]srf/i }
+        class_getter state : Regex { /\A(?:Set-)?Cookie (?:.*(?:oauth|oidc|sso|auth)[_\-.]?)?state\z/i }
+        USER_CLAIMS = {"sub", "role", "roles", "email", "username", "user_id", "userId"}
+
+        private def short_use?(location : String, claims : Hash(String, JSON::Any)) : Bool
+          location = Utf8.subject(location)
+          JwtWeaknesses.forgery.matches?(location) || (JwtWeaknesses.state.matches?(location) && USER_CLAIMS.none? { |name| claims.has_key?(name) })
+        end
 
         private def check_claims(ctx : Context, acc : Array(Detection), location : String, token : String) : Nil
           return unless claims = payload_object(token)
           # Keycloak's own login state, which its cookie bounds. Adobe's tokens say how long they live.
-          unless expires?(claims) || JwtWeaknesses.short_use.matches?(Utf8.subject(location)) || location.ends_with?(" KC_RESTART") || (claims.has_key?("created_at") && claims.has_key?("expires_in"))
+          unless expires?(claims) || short_use?(location, claims) || location.ends_with?(" KC_RESTART") || (claims.has_key?("created_at") && claims.has_key?("expires_in"))
             acc << det(ctx, "jwt_no_expiry", Category::HEADERS,
               "JWT without an exp claim (never expires)", Store::Severity::Low, location)
           end

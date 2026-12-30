@@ -232,4 +232,13 @@ describe Gori::Probe::Passive::ClientDecides do
       decided(store, "/api/order", %({"items":[{"productId":1,"salePrc":12000}]})).should eq([{INFO, "salePrc (JSON)"}])
     end
   end
+
+  it "tells a wish to be asked for a code, a share and a kitchen from the result of a check or a payment" do
+    with_store do |store|
+      form = "application/x-www-form-urlencoded"
+      { {"/mypage/security/update.do", "smsAuthYn=Y"} => 0, {"/api/vote/create", "phoneAuthYn=Y"} => 0, {"/member/join.do", "smsAuthYn=Y"} => 1, {"/api/order/update", "orderStatus=completed"} => 0,
+       {"/api/checkout/complete", "orderStatus=COMPLETED"} => 1, {"/api/order", "orderStatus=APPROVED&payerID=X1"} => 1, {"/api/order", "prdCd=005930&ordPrc=71000&ordQty=10&bnsTp=2"} => 0,
+       {"/api/checkout", "amount=5000&currency=usd&prod=true"} => 0, {"/api/order", "prodCd=A1&ordAmt=71000"} => 1 }.each { |(path, body), count| decided(store, path, body, type: form).size.should eq(count), "#{path} #{body}" }
+    end
+  end
 end

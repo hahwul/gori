@@ -119,4 +119,14 @@ describe Gori::Probe::Passive::ErrorListsFields do
       end
     end
   end
+
+  it "names no framework for a list without quotes, and leaves out one about a header" do
+    with_store do |store|
+      {"gender must be one of [MALE, FEMALE]" => ["validator: MALE/FEMALE"], %("gender" must be one of [MALE, FEMALE]) => ["Joi: MALE/FEMALE"], "Content-Type must be one of [application/json, text/plain]" => [] of String,
+       "Origin must be one of [https://a.acme.test, https://b.acme.test]" => [] of String, "Sorry, but gender must be one of [MALE, FEMALE]" => [] of String}.each do |message, evidence|
+        probe_analyze(store, resp_head: "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n", status: 400, content_type: "application/json", body: {message: message}.to_json)
+          .select(&.code.==("error_lists_fields")).map(&.evidence).should eq(evidence), message
+      end
+    end
+  end
 end

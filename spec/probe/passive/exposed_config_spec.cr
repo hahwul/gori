@@ -262,4 +262,16 @@ describe Gori::Probe::Passive::ExposedConfig do
       end
     end
   end
+
+  it "finds the password wp-config.php falls back to, and the keys that sign its cookies" do
+    with_store do |store|
+      found = ->(lines : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n", content_type: "text/plain", target: "/wp-config.php.bak", body: "<?php\n#{lines}\n").count(&.code.==("exposed_config")) }
+      key = "k8!fj2)sdK3#lqp0Zx7vN1mR5tY9uW4e"
+      {"define('DB_PASSWORD', getenv('DB_PASSWORD') ?: 's3cr3tPw');" => 1, "define('DB_PASSWORD', $_ENV['DB_PW'] ?? 's3cr3tPw');" => 1, "define('DB_PASSWORD', base64_decode('czNjcjN0'));" => 1,
+       %q(define('DB_PASSWORD', '"abc12');) => 1, "define('DB_PASSWORD', '');\ndefine('AUTH_KEY', '#{key}');" => 1, "define('DB_PASSWORD', $pw);\ndefine( 'SECURE_AUTH_KEY',  '#{key}' );" => 1,
+       "define('DB_PASSWORD', getenv('X') ?: 'password_here');" => 0, "define( 'DB_PASSWORD', 'password_here' );\ndefine( 'AUTH_KEY',         'put your unique phrase here' );" => 0,
+       "define( 'DB_PASSWORD', getenv_docker('WORDPRESS_DB_PASSWORD', 'example password') );\ndefine( 'AUTH_KEY', getenv_docker('WORDPRESS_AUTH_KEY', 'put your unique phrase here') );" => 0}
+        .each { |lines, count| found.call(lines).should eq(count), lines }
+    end
+  end
 end

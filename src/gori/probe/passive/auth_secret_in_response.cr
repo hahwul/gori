@@ -60,10 +60,13 @@ module Gori
         USER_KEYS = Set{"username", "loginid", "loginname", "accountname", "user", "login", "nickname"}
         # What Korean sites call the name somebody signs in with, and others a number of theirs.
         USER_ID_KEYS = Set{"userid", "memberid", "memid", "mbid"}
-        class_getter login_id : Regex { /\A(?=.{4,20}\z)[a-z][a-z_]{1,15}\d{0,8}\z/ }
-        MAIL_KEYS = Set{"email", "emailaddress", "mail", "useremail", "loginemail"}
-        ROW_KEYS = Set{"id", "uuid", "userid"}
-        MESSAGE_KEYS = Set{"message", "msg", "detail", "details", "description", "info", "text", "status", "result", "data", "response"}
+        class_getter login_id : Regex { /\A(?=.{4,20}\z)(?!.*_(?:id|no|num|name|key)\z)[a-z][a-z_]{1,15}\d{0,8}\z/ }
+        # What has a password of its own beside the number of who made it: a meeting, a shared file, a locker, a call.
+        class_getter own_thing : Regex { /\A(?:title|topic|subject|url|link|ttl|ssid|expir[a-z]*|(?:meeting|room|share|file|doc|document|locker|door|reservation|booking|webinar|conference|event|device)(?:id|no|num|number|code|name|url)?)\z/ }
+        BARE_PASSWORD_KEYS = Set{"password", "passwd", "pwd"}
+        MAIL_KEYS          = Set{"email", "emailaddress", "mail", "useremail", "loginemail"}
+        ROW_KEYS           = Set{"id", "uuid", "userid"}
+        MESSAGE_KEYS       = Set{"message", "msg", "detail", "details", "description", "info", "text", "status", "result", "data", "response"}
 
         KINDS = {OTP_KEYS => :code, RESET_TOKEN_KEYS => :token, RESET_LINK_KEYS => :link, SEED_KEYS => :seed,
                  PASSWORD_KEYS => :password, ISSUED_KEYS => :issued, MESSAGE_KEYS => :message,
@@ -192,7 +195,7 @@ module Gori
           when :step         then exchange.renews_password? && next_step?(member, exchange)
           when :proof_number then proof_number?(member, record, exchange)
           when :seed         then seed?(value, record, exchange)
-          when :password     then password?(value, record, exchange)
+          when :password     then password?(value, record, exchange) && !(record.lent? && BARE_PASSWORD_KEYS.includes?(AuthSecretInResponse.bare(member.key)))
           else                    exchange.asked_openly? && password?(value, record, exchange)
           end
         end
@@ -226,7 +229,7 @@ module Gori
           return false unless code?(value) && (exchange.asks? || (value.to_i? && !exchange.handover?))
           return false if member.number? && counted?(member, record)
           # `{"loginCode":"1003","message":"…"}`: the number of a result.
-          return false if value.matches?(/\A\d00\d{1,2}\z/) && member.key.downcase.ends_with?("code")
+          return false if value.matches?(/\A\d00\d{1,2}\z/) && member.key.downcase.ends_with?("code") && record.told?
           !exchange.sent?(value)
         end
 
@@ -436,10 +439,19 @@ module Gori
             @members.any? { |m| MAIL_KEYS.includes?(AuthSecretInResponse.bare(m.key)) && AuthSecretInResponse.mail.matches?(m.value) }
           end
 
-          # A row of a table of users: a number or a UUID, and a real address or a name no label has.
+          # Is the password somebody's only by a `userId`, and beside something that has one of its own?
+          getter? lent : Bool do
+            !mail? && @members.none? { |m| USER_KEYS.includes?(AuthSecretInResponse.bare(m.key)) && user_name?(m) } &&
+              @members.any? { |m| AuthSecretInResponse.own_thing.matches?(AuthSecretInResponse.bare(m.key)) }
+          end
+
+          # Does the answer say something in words?
+          getter? told : Bool { @members.any? { |m| m.key.matches?(/\A(?:result_?)?(?:message|msg)\z/i) } }
+
+          # A row of a table of users: a number or a UUID, not the name itself, and a real address or a name no label has.
           getter? stored : Bool do
             (mail? || (!user.empty? && user == user.downcase && !PlainPassword::WORDS.includes?(user))) &&
-              @members.any? { |m| ROW_KEYS.includes?(AuthSecretInResponse.bare(m.key)) && m.value.each_char.any?(&.ascii_number?) }
+              @members.any? { |m| ROW_KEYS.includes?(AuthSecretInResponse.bare(m.key)) && m.value.each_char.any?(&.ascii_number?) && !user_name?(m) }
           end
 
           # What an answer says about itself. `{"status":200,"otp":4821}` counts nothing.
@@ -488,11 +500,11 @@ module Gori
           # Not a password at all: a path (`pwd` is the working directory too), a validation rule, a
           # column type, an error code, a selector, a reference to another text (vue-i18n's `@:`,
           # i18next's `$t(`, Symfony's `%name%`), a note that the value was left out.
-          class_getter other : Regex { /\A(?:\w+:\/\/|arn:|\/|[A-Za-z]:\\|\[|@:|@\.|\$t?\(|%[\w.\-]+%\z|[#.][a-z][a-z_\-]*\z|\w+\(\d+\)\z|[A-Z]{2,}[_\-]\d+\z|(?:required|nullable|string|min|max)\b)|redacted|filtered|hidden|masked|placeholder|\*{3}|•{3}/i }
+          class_getter other : Regex { /\A(?:\w+:\/\/|arn:|\/|[A-Za-z]:\\|\[|@:|@\.|\$t?\(|%[\w.\-]+%\z|[#.][a-z][a-z_\-]*\z|\w+\(\d+\)\z|[A-Z]{2,}[_\-]\d+\z|\d+ ?days?\z|(?:required|nullable|string|min|max)\b)|redacted|filtered|hidden|masked|placeholder|\*{3}|•{3}/i }
 
           # Stored in a form of its own: a crypt hash, an LDAP or framework prefix, a bare digest, a
           # ciphertext in base64. `password_hash_exposed` reads the hashes.
-          class_getter stored_form : Regex { /\A(?:\$[\w.\-]{1,24}\$|\{[\w\-]+\}|[0-9a-fA-F]{32,}(?:\z|:)|[0-9a-f]{16}\z|\*[0-9A-F]{40}\z|(?i:pbkdf2|bcrypt|scrypt|argon2|sha\d+|md5|hmac|enc|vault|aes)[\w\-]*[:$(]|eyJ|AQICAH|(?:[A-Za-z0-9+\/]{4}){5,}(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)\z|[A-Za-z0-9+\/]{43,}\z)/ }
+          class_getter stored_form : Regex { /\A(?:\$[\w.\-]{1,24}\$|\{[\w\-]+\}|[0-9a-fA-F]{32,}(?:\z|:)|(?:[0-9a-f]{16}|[0-9A-F]{16}|[0-9a-fA-F]{24})\z|\*[0-9A-F]{40}\z|(?i:pbkdf2|bcrypt|scrypt|argon2|sha\d+|md5|hmac|enc|vault|aes)[\w\-]*[:$(]|eyJ|AQICAH|(?:[A-Za-z0-9+\/]{4}){5,}(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)\z|[A-Za-z0-9+\/]{43,}\z)/ }
           class_getter field_word : Regex { /user_?name|user|login|e?mail|password|passwd|pwd|pass|name/i }
 
           def self.like?(value : String, record : Record) : Bool

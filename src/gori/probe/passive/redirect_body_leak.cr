@@ -56,9 +56,11 @@ module Gori
         # `Last login: …` and `Login history` head the page of a user who is in.
         class_getter sign_in_title : Regex do
           own = %q(\b(?<!last |recent |failed )(?:log|sign)[\s\-]?(?:in|on)\b(?!\s*+(?:history|attempts?|activity|logs?|records?|sessions?|settings|methods?|options)\b))
-          latin = %q((?<!dernière |letzte |последний )\b(?:connexion|anmelden|anmeldung|iniciar sesión|entrar|accedi|inloggen|zaloguj|giriş|вход|войти|đăng nhập|masuk|logga in)\b)
+          latin = %q((?<!lịch sử |nhật ký )\b(?:anmelden|iniciar sesión|accedi|inloggen|zaloguj|войти|đăng nhập|logga in)\b(?!\s*+(?:geschiedenis|historie)))
+          # Also what comes in (`Data Barang Masuk`), an entry or a connection of any kind, so it has to be the whole name.
+          alone = %q((?<=[>|\-–—:·»]|[>|\-–—:·»]\s|page de |silakan |halaman )(?:masuk(?:\s++(?:ke|untuk)\b[^<]*+)?|giriş(?:\s++yap\w*+)?|entrar(?:\s++(?:no sistema|na [^<]{0,20}conta))?|connexion(?:\s++(?:à|au|a)\b[^<]*+)?|anmeldung|вход(?:\s++(?:в|для|на)\b[^<]*+)?)(?=\s*+(?:[<|\-–—:·«]|\z)))
           cjk = %q((?<!최근 |마지막 )로그인(?!\s*+(?:기록|이력|내역|로그|현황|횟수|시도|실패))|ログイン(?!\s*+(?:履歴|記録))|登[录錄入](?!\s*+(?:日志|日誌|记录|記錄|历史|歷史)))
-          Utf8.tolerant(/<(?:title|h1|(h2))\b[^<>]{0,200}>[^<]{0,100}?(?:#{own}|#{latin}|#{cjk})/i)
+          Utf8.tolerant(/<(?:title|h1|(h2))\b[^<>]{0,200}>[^<]{0,100}?(?:#{own}|#{latin}|#{alone}|#{cjk})/i)
         end
         # `index.php?page=login`: the page is a parameter of a front controller.
         class_getter sign_in_query : Regex { /[?&](?:page|action|view|route|path|r|p|do|op|mod|module|controller)=[^&#]{0,100}(?:log|sign)[\-_]?(?:in|on)\b/i }

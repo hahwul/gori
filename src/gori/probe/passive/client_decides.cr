@@ -28,12 +28,17 @@ module Gori
         # How far an order is, its kitchen, its courier and its buyer say as well: `orderStatus=completed`.
         class_getter progress : Regex { /\A(?:is)?order/ }
         class_getter carried_out : Regex { /\A(?:completed?|approved)\z/i }
+        # PayPal says so of an order when it is paid.
+        class_getter pays : Regex { /pay|checkout|capture/i }
+        class_getter payer : Regex { /\A(?:payer|payment)(?:id|method|type)\z/ }
+        # `smsAuthYn=Y` there is a wish to be asked for a code, or what a poll asks of its voters.
+        class_getter wish : Regex { /security|2fa|mfa|two-?_?factor|alarm|notif|marketing|config|setting|preference|vote|poll|survey/i }
         # Beside a bare `status`: whose result it is.
         class_getter transaction : Regex { /\A(?:impuid|merchantuid|reference|trxref|txref|paymentkey|paymentintent(?:id)?|(?:transaction|payment|txn|trx|tx|capture)(?:id|ref|reference))\z/ }
         class_getter paying : Regex { /\/(?:pay|paid|capture)\/?\z/i }
         class_getter price : Regex { /\A(?:(?:(?:unit|item|product|total|final|sale|net|gross|sub|order|cart|plan|discounted|original|paid)?price|(?:unit)?amount|total)(?:incents|cents)|(?:unit|item|product|total|final|sale|net|gross|sub|order|cart|plan|discounted|original|paid)price|price|unitamount|totalcost|(?:ord(?:er)?|pay|goods|tot(?:al)?|sale|prod(?:uct)?|settle)amt|(?:sell|tot|goods)price|(?:sale|sell|tot|goods|ord|unit|item|prd)prc|(?:order|cart|grand|sub|item)?total(?:amount|price)?|discount(?:amount|percent(?:age)?|rate|value)?|(?:shipping|delivery)(?:fee|cost|price)|taxamount|(?:order|pay|paid|payment|payable|final)?amount|cost|goodsprice)\z/ }
         # Something is bought: an amount alone is what the client decides in a transfer or a donation.
-        class_getter goods : Regex { /\A(?:prdcd|(?:product|prod|prd|item|sku|variant|plan|package|course|ticket|room|listing|offer|goods)s?(?:id|code|no)?|(?:line|cart|order|basket)?items|seats|quantity|qty|cart(?:id)?)\z/ }
+        class_getter goods : Regex { /\A(?:prdcd|(?:prod|prd)(?:id|code|no|cd)|(?:product|item|sku|variant|plan|package|course|ticket|room|listing|offer|goods)s?(?:id|code|no)?|(?:line|cart|order|basket)?items|seats|quantity|qty|cart(?:id)?)\z/ }
         class_getter checkout : Regex { /(?:checkout|(?<!re|b|c|work|work[-_]|purchase|purchase[-_])order|payment|purchase(?![-_]?order)|cart(?!oon|ogr)|basket(?!ball)|billing|subscri(?:be|ption)|booking|reservation|buy)/i }
 
         class_getter yes : Regex { /\A(?:true|1|y|yes|ok|done|pass(?:ed)?|success(?:ful)?|verified|approved|confirmed|valid(?:ated)?)\z/i }
@@ -59,6 +64,7 @@ module Gori
         class_getter settings : Regex { /(?:\A|[\/._\-\[])(?:[a-z\-]*(?:notification|preference|setting)s?|columns?)(?:[\/._\-\[\]]|\z)/i }
         # An order at an exchange or a broker, whose price is the client's to say.
         class_getter trade : Regex { /\A(?:order_side_)?(?:buy|sell|bid|ask|long|short)(?:_to_(?:open|close|cover))?\z/i }
+        class_getter trade_code : Regex { /\A(?:bns(?:tp|type|gb|cd|code)|sll?buy|buysell|sellbuy)/ }
         class_getter trade_name : Regex { /(?:side|type|action|direction|instruction)\z/ }
         # A picture of a signature, a hash of a coin's network, the address of a network card.
         class_getter no_signature : Regex { /\A(?:data:|0x|(?:[0-9a-f]{2}[:\-]){5}[0-9a-f]{2}\z)/i }
@@ -105,9 +111,11 @@ module Gori
           bill = bought || ClientDecides.bill.matches?(path) || inputs.any? { |input| ClientDecides.bill.matches?(input.name) && !input.name.matches?(/paid/i) }
           priced = bill || inputs.any? { |input| ClientDecides.price.matches?(Sent.bare(input.name)) }
           return if ClientDecides.settings.matches?(path)
+          wish = ClientDecides.wish.matches?(path)
+          pays = status || (bought && (ClientDecides.pays.matches?(path) || inputs.any? { |input| ClientDecides.payer.matches?(Sent.bare(input.name)) }))
           found = inputs.select do |input|
             next if ClientDecides.settings.matches?(input.path) || ClientDecides.traits.matches?(input.path)
-            verified?(input) || settled?(input, status, bill, priced)
+            (verified?(input) && !(wish && Sent.bare(input.name).ends_with?("yn"))) || (settled?(input, status, bill, priced) && (pays || !underway?(input)))
           end
           report(ctx, acc, "Client sends the result of a check or a payment", Store::Severity::Low, found, value: true)
         end
@@ -122,8 +130,12 @@ module Gori
         private def settled?(input : Context::Input, status : Bool, bill : Bool, priced : Bool) : Bool
           name = Sent.bare(input.name)
           return false unless ClientDecides.paid.matches?(name) || (status && name == "status") || (bill && name == "paid")
-          return false if !status && ClientDecides.progress.matches?(name) && (ClientDecides.carried_out.matches?(input.value) || name.matches?(/(?:completed|approved)\z/))
           (priced || !name.in?("ispaid", "haspaid")) && ClientDecides.settled.matches?(input.value)
+        end
+
+        private def underway?(input : Context::Input) : Bool
+          name = Sent.bare(input.name)
+          ClientDecides.progress.matches?(name) && (ClientDecides.carried_out.matches?(input.value) || name.matches?(/(?:completed|approved)\z/))
         end
 
         class_getter bill : Regex { /pay(?!roll|load|_?period)|order|invoice|bill|purchase|checkout|transaction|subscri/i }
@@ -136,6 +148,7 @@ module Gori
         private def prices(ctx : Context, acc : Array(Detection), inputs : Array(Context::Input)) : Nil
           found = inputs.select { |input| price?(input) && ClientDecides.amount.matches?(input.value) }
           return if found.empty? || inputs.none? { |input| goods?(input) }
+          return if inputs.any? { |input| ClientDecides.trade_code.matches?(Sent.bare(input.name)) }
           return if inputs.any? { |input| ClientDecides.trade.matches?(input.value) && ClientDecides.trade_name.matches?(Sent.bare(input.name)) }
           report(ctx, acc, "Client sends the price of an order", Store::Severity::Info, found)
         end

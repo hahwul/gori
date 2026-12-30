@@ -237,4 +237,26 @@ describe Gori::Probe::Passive::SessionNotRotated do
       end
     end
   end
+
+  it "knows many ways to say yes, and takes what it does not know for a no" do
+    with_store do |store|
+      said = ->(answer : String) { login(store, status: 200, headers: "", answer: answer) }
+      ["Login succeeded", "LOGGED_IN", "loginOk", "Done", "Authorized", "Redirecting...", "No error", "NORMAL SERVICE.", "로그인이 되었습니다", "인증되었습니다", "안녕하세요 앤님", "메인 페이지로 이동합니다", "오류 없음",
+       "正常終了", "ログイン完了", "おかえりなさい", "已登录", "验证通过", "您好", "Vous êtes connecté", "Bonjour Ann", "Eingeloggt", "Sesión iniciada", "Login efetuado", "Accesso effettuato", "Zalogowano",
+       "Вход выполнен", "Giriş yapıldı", "Selamat datang", "S0000"].each { |message| said.call({success: true, message: message}.to_json).should eq(FOUND), message }
+      ["Outside of working hours", "Session timed out", "Email unverified", "Logged in elsewhere", "OK, but your password has expired", "You are not yet logged in", "Welcome! Please activate your account",
+       "퇴사한 직원입니다", "접근 권한 없음", "다른 곳에서 로그인됨", "이메일 인증 완료 후 이용해 주세요", "휴면 처리되었습니다", "IDが間違っています", "ログインに成功しませんでした", "未登录成功", "账号异常", "Compte désactivé",
+       "Sie sind nicht angemeldet", "Giriş başarısız", "Доступ запрещен"].each { |message| said.call({success: true, message: message}.to_json).should be_empty, message }
+    end
+  end
+
+  it "reads the message of the envelope, its codes and who was let in" do
+    with_store do |store|
+      { %({"success":true,"notice":{"message":"Maintenance at 2"}}) => 1, %({"success":true,"data":{"id":1,"popup":[{"message":"New year sale"}]}}) => 1, %({"success":true,"message":"Go","redirectUrl":"/main"}) => 1,
+       %({"success":true,"message":"Go","redirectUrl":"/login"}) => 0, %({"success":true,"message":"Go","data":{"userId":"ann"}}) => 1, %({"success":true,"result":{"message":"휴면 계정입니다"}}) => 0,
+       %({"success":true,"errorCode":200,"message":"success"}) => 1, %({"success":true,"errorCode":"NO_ERROR"}) => 1, %({"success":true,"errCode":"S0000"}) => 1, %({"success":true,"errorCode":"E1001"}) => 0,
+       %({"success":true,"data":{"name":"Ann","paymentStatus":"failed"}}) => 1, %({"success":true,"data":false,"message":"login success"}) => 1, %({"success":true,"data":false}) => 0,
+      }.each { |answer, count| login(store, status: 200, headers: "", answer: answer).size.should eq(count), answer }
+    end
+  end
 end

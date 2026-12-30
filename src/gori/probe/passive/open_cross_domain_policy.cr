@@ -29,7 +29,7 @@ module Gori
         class_getter root : Regex { Utf8.tolerant(/-policy\b(?<=<cross-domain-policy|<access-policy)/i) }
 
         # The policy is the whole body, where an article or a script quotes one.
-        class_getter opening : Regex { Utf8.tolerant(/\A\x{FEFF}?\s*+(?:<\?xml\b[^>]{0,200}+>\s*+|<!DOCTYPE\b[^>]{0,400}+>\s*+|<!--(?:[^\-]++|-(?!->))*+-->\s*+)*+<(?:cross-domain|access)-policy\b/i) }
+        class_getter opening : Regex { Utf8.tolerant(/\A\x{FEFF}?\s*+(?:<\?[\w\-]++[^>]{0,200}+>\s*+|<!DOCTYPE\b[^>\[]{0,400}+(?:\[[^\]]{0,4000}+\]\s*+)?+>\s*+|<!--(?:[^\-]++|-(?!->))*+-->\s*+)*+<(?:cross-domain|access)-policy\b/i) }
 
         # A wildcard grant in either dialect: Flash `<allow-access-from domain="*">` /
         # `<allow-http-request-headers-from domain="*">`, or Silverlight `<domain uri="*">`. The

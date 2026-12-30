@@ -67,8 +67,8 @@ module Gori
              ".htpasswd credentials", Store::Severity::High},
             # wp-config.php served as source instead of executed: the DB password define().
             # `wp-config-sample.php` ships with `password_here`, and one that asks the environment
-            # (`getenv('DB_PASSWORD')`) holds none.
-            {/define\s*\(\s*['"]DB_PASSWORD['"]\s*,\s*+['"](?!password_here['"])[^'"\r\n]/,
+            # (`getenv('DB_PASSWORD')`) holds none, unless it falls back to one. The keys that sign the cookies are as good.
+            {/define\s*\(\s*['"](?:DB_PASSWORD['"]\s*,\s*+(?:base64_decode\s*\(\s*|getenv\s*\([^()\r\n]{1,80}\)\s*\?[:?]\s*|\$_(?:ENV|SERVER)\s*\[[^\[\]\r\n]{1,80}\]\s*\?[:?]\s*)?+(['"])(?!\1|password_here\1)[^\r\n]|(?:SECURE_)?AUTH_KEY['"]\s*,\s*+(['"])(?!\2|put your unique phrase)[^\r\n]{20})/,
              WP_CONFIG, Store::Severity::High},
             # Spring Boot Actuator /env: the response envelope is distinctive.
             {/"propertySources"\s*:\s*\[/,

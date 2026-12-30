@@ -38,7 +38,7 @@ module Gori
         class_getter named : Regex { /\/[^\/]|\.[A-Za-z][A-Za-z0-9]{0,7}\z/ }
         # A UUID, a digest, an id of random letters and digits: `IMG20261230123456` and a time are none. What
         # `Math.random()` gives is one: `jc83dyntv9n`, `9f3ac21b`, `0.7715302941` and the few letters behind a time.
-        class_getter random : Regex { /[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}|(?<![A-Za-z0-9])(?=[A-Za-z0-9]{16})(?:\d*+(?:[A-Za-z]++\d++){2}[A-Za-z]|[A-Za-z]*+(?:\d++[A-Za-z]++){2}\d)|(?<![A-Za-z0-9])(?=[A-Za-z0-9]{10})(?![A-Za-z0-9]{0,64}[a-z]{4})(?:\d*+(?:[A-Za-z]++\d++){3}[A-Za-z]|[A-Za-z]*+(?:\d++[A-Za-z]++){3}\d)|(?<![A-Za-z0-9])(?=[a-z0-9]{7})(?:[a-z]++\d++[a-z]++\d|\d++[a-z]++\d++[a-z])|(?<!\d)1\d{12}[_\-.]?(?=[a-z0-9]{5})(?:[a-z]++\d++[a-z]|\d*[a-z]++\d++[a-z])|(?<!\d)0\.\d{10}/ }
+        class_getter random : Regex { /[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}|(?<![A-Za-z0-9])(?=[A-Za-z0-9]{16})(?:\d*+(?:[A-Za-z]++\d++){2}[A-Za-z]|[A-Za-z]*+(?:\d++[A-Za-z]++){2}\d)|(?<![A-Za-z0-9])(?=[A-Za-z0-9]{10})(?![A-Za-z0-9]{0,64}[a-z]{4})(?:\d*+(?:[A-Za-z]++\d++){3}[A-Za-z]|[A-Za-z]*+(?:\d++[A-Za-z]++){3}\d)|(?<![A-Za-z0-9])(?=[a-z0-9]{7})(?:(?:[a-z]++\d++){2}[a-z]|(?:\d++[a-z]++){2}\d)|(?<!\d)1\d{12}[_\-.]?(?=[a-z0-9]{5})(?![a-z0-9]{0,64}[a-z]{4})(?:[a-z]++\d++[a-z]|\d*[a-z]++\d++[a-z])|(?<!\d)0\.\d{10}/ }
 
         # What a name is made of when it is written by a person: a word, a number, letters in a row.
         class_getter part : Regex { /[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+/ }
@@ -79,14 +79,16 @@ module Gori
         # `{"url":"https://b.s3.amazonaws.com/","fields":{"key":"cv/ann.pdf","Policy":"…","X-Amz-Signature":"…"}}`
         private def signed_forms(ctx : Context, app : Context) : Array(String)
           found = [] of String
+          seen = 0
           JsonObjects.each(ctx.body_text || "") do |members|
             if members.any? { |member| SignedUrlClientKey.form_mark.matches?(member.key) } && (key = members.find(&.key.compare("key", case_insensitive: true).zero?))
+              seen += 1
               keys = [key.value.lchop('/')]
               app.inputs.find { |sent| named?(sent.value, keys) }.try do |input|
                 found << "#{evidence_text(input.name, 32)} (#{input.where}): #{evidence_text(keys[0], 80)} in an upload form"
               end
             end
-            found.size < 3
+            found.size < 3 && seen < MAX_ADDRESSES
           end
           found
         end

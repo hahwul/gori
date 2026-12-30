@@ -111,4 +111,11 @@ describe Gori::Probe::Passive::CloudBucketListing do
       {"/" => 1, "/?OSSAccessKeyId=a&Signature=b" => 0, "/?x-oss-signature=b" => 0, "/?q-ak=a&q-signature=b" => 0}.each { |target, count| listed.call("acme.test", target, "application/xml", xml).should eq(count), target }
     end
   end
+
+  it "takes a list of folders for Firebase's at its own address only" do
+    with_store do |store|
+      listed = ->(target : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", target: target, body: %({"prefixes":["docs/","img/"],"items":[]})).count(&.code.==("cloud_bucket_listing")) }
+      {"/api/files?prefix=" => 0, "/v0/b/acme.appspot.com/o?delimiter=%2F" => 1, "/v0/b/acme.appspot.com/o" => 1, "/v0/b/acme/orders" => 0}.each { |target, count| listed.call(target).should eq(count), target }
+    end
+  end
 end

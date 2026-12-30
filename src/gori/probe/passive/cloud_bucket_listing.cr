@@ -40,8 +40,12 @@ module Gori
         class_getter azure_entry : Regex { Utf8.tolerant(/<Blobs>\s*<Blob(?:Prefix)?>/) }
         # Firebase Storage's own listing, whose rules leave `list` open.
         class_getter firebase : Regex do
-          Utf8.tolerant(/\A\s*\{\s*"prefixes"\s*:\s*\[[^\]]{0,4096}\]\s*,\s*"items"\s*:\s*\[\s*\{\s*"name"\s*:\s*"(?:[^"\\]|\\.){1,1024}"\s*,\s*"bucket"\s*:|\A\s*\{\s*"prefixes"\s*:\s*\[\s*"[^"\\]{1,1024}\/"[^\]]{0,4096}\]\s*,\s*"items"\s*:\s*\[\s*\]/)
+          Utf8.tolerant(/\A\s*\{\s*"prefixes"\s*:\s*\[[^\]]{0,4096}\]\s*,\s*"items"\s*:\s*\[\s*\{\s*"name"\s*:\s*"(?:[^"\\]|\\.){1,1024}"\s*,\s*"bucket"\s*:/)
         end
+        # A bucket with nothing but folders in it, which any interface answers with that hands a listing on. So the
+        # address has to be the service's.
+        class_getter firebase_folders : Regex { Utf8.tolerant(/\A\s*\{\s*"prefixes"\s*:\s*\[\s*"[^"\\]{1,1024}\/"[^\]]{0,4096}\]\s*,\s*"items"\s*:\s*\[\s*\]/) }
+        class_getter firebase_target : Regex { /\A(?:https?:\/\/[^\/?#]++)?\/v0\/b\/[^\/?]++\/o\/?(?:\?|\z)/ }
         class_getter gcs_entry : Regex { Utf8.tolerant(/"items"\s*:\s*\[\s*\{|"prefixes"\s*:\s*\[\s*"/) }
 
         # SigV4 / GCS V4 names, then the V2 access-key names MinIO, Ceph, Spaces and GCS still accept, then
@@ -53,16 +57,18 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && resp.status == 200
-          return unless (text = ctx.body_text) && (label = CloudBucketListing.listing(text))
+          return unless (text = ctx.body_text) && (label = CloudBucketListing.listing(text, ctx.req.target))
           return if signed?(ctx)
           acc << Detection.new("cloud_bucket_listing", Category::INFOLEAK, ctx.host, ctx.url,
             "Cloud storage bucket lists its objects anonymously", Store::Severity::Medium, label, ctx.fid)
         end
 
         # Which provider's listing a body is, with at least one entry. Shared with `cloud_bucket_listing_active`.
-        def self.listing(text : String) : String?
+        # `target` is what was asked for.
+        def self.listing(text : String, target : String) : String?
           unless m = root.match(text)
-            return firebase.matches?(text) ? "Firebase Storage list" : nil
+            return "Firebase Storage list" if firebase.matches?(text) || (firebase_folders.matches?(text) && firebase_target.matches?(Utf8.subject(target)))
+            return
           end
           case m[1]?
           when "ListBucketResult"   then "S3-compatible ListBucketResult" if s3_entry.matches?(text)

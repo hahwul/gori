@@ -49,7 +49,7 @@ module Gori
                  "unbxd.io", "unbxdapi.com", "dxpapi.com", "brsrvr.com", "socrata.com"}
 
         # Google's have a `pageToken` in place of these.
-        class_getter numbered : Regex { /\A(?:page(?:num|no|number|index)?|current(?:page)?|offset)\z/ }
+        class_getter numbered : Regex { /\A(?:p|pn|page(?:num|no|number|index)?|current(?:page)?|offset|skip|start|cursor|lastid)\z/ }
 
         LONGEST = 512
 

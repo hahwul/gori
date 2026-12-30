@@ -170,7 +170,13 @@ module Gori
         class Budget
           property kept = 128
           property returns = 128
-          property steps = 2_000_000
+          property steps : Int32
+
+          def initialize(@steps = 2_000_000)
+          end
+
+          # What the names of patterns may cost, `const{page:a,size:b}=…`, which are many at once and mostly numbers.
+          getter patterns : Budget { Budget.new(1_000_000) }
 
           def spent? : Bool
             kept <= 0 || steps <= 0
@@ -188,9 +194,11 @@ module Gori
 
         private def self.follow(bytes : Bytes, twin : Twin, left : Array(Trace), budget : Budget, found : Hash(String, Array({Int32, Int32}))) : Nil
           while (trace = left.shift?) && !budget.spent?
-            kept_under(bytes, twin, trace, budget).try &.each do |keeper|
-              budget.kept -= 1
-              each_reader(bytes, twin, keeper, budget) do |use|
+            keepers = kept_under(bytes, twin, trace, budget) || next
+            own = keepers.size > 1 ? budget.patterns : budget
+            keepers.each do |keeper|
+              own.kept -= 1
+              each_reader(bytes, twin, keeper, own) do |use|
                 (found[use.value.tag] ||= [] of {Int32, Int32}) << {use.b, use.e} if use.value.text?
                 left << use
               end
@@ -401,7 +409,7 @@ module Gori
         # `url.searchParams`, `url.hash`, of a kept `document.location` what is not its host, and any of the
         # parameters that are an object.
         private def self.property(name : Bytes, stop : Int32, value : Value) : {Int32, Value}?
-          return {stop, value.piece} if value.held.table?
+          return (name == LENGTH ? nil : {stop, value.piece}) if value.held.table?
           return unless value.held.link? || value.label == DOCUMENT_LOCATION
           case name
           when HASH          then {stop, Value.new(Held::Whole, "location.hash")}
@@ -465,6 +473,7 @@ module Gori
           close = close_of(bytes, open, hi)
           if first < stop && bytes[first, stop - first] != RETURN
             return unless leads || word_before?(bytes, open, start, NEW)
+            return if bytes[first, stop - first] == PARSE && !parser?(bytes, lo, first, start, k, value)
             made_of(bytes[first, stop - first], value).try { |made| {call_start(bytes, first, lo), close, value.copy_with(held: made)} }
           elsif leads && fallback_end(bytes, k, hi) == close - 1 && (first < stop || !closes?(bytes, lo, stop))
             {open, close, value}
@@ -489,6 +498,19 @@ module Gori
           first = path_start(bytes, first, lo)
           before = skip_space_back(bytes, first, lo)
           word_before?(bytes, lo, before, NEW) ? word_start(bytes, before, lo) : first
+        end
+
+        # Is it a parser of parameters or of JSON whose `parse` starts at `first`, and not `semver.parse(…)`? The names that a
+        # minifier leaves count for the query as it is, or without its `?`.
+        class_getter parser : Regex { Utf8.tolerant(/(?<![\w$])(?:JSON|_?qs|query_?-?string\w*)(?:\.default)?\.\z/i) }
+        class_getter short_parser : Regex { Utf8.tolerant(/(?<![\w$.])[\w$]{1,3}(?:\(\))?(?:\.default|\.[a-zA-Z])?\.\z/) }
+        class_getter cut_there : Regex { Utf8.tolerant(/\.(?:slice|substr(?:ing)?|replace)\s*\([^()]*+\)\s*\z/) }
+
+        private def self.parser?(bytes : Bytes, lo : Int32, first : Int32, start : Int32, k : Int32, value : Value) : Bool
+          front = Utf8.text(bytes[{first - HEAD_WINDOW, lo}.max...first])
+          return true if JsScan.parser.matches?(front)
+          return false unless value.label == "location.search" && JsScan.short_parser.matches?(front)
+          value.held.whole? || JsScan.cut_there.matches?(Utf8.text(bytes[start...k]))
         end
 
         # What the function `name` makes of a value. `qs.parse(location.search)` is an object of its parameters.
@@ -585,10 +607,48 @@ module Gori
           asked = Set(String).new
           each_use(bytes, kept, budget, hi) do |b, e|
             use = read_as(bytes, twin, b, e, hi, kept) || next
+            if kept.value.held.table?
+              return if checked_whole?(bytes, use)
+              if given?(bytes, use.e, hi)
+                name = member_given(bytes, twin, use, kept) || return # `q[k]=…`, any of them
+                asked << name unless defaulted?(bytes, twin, use, kept, name, hi)
+                next
+              end
+            end
             seen = settled?(bytes, twin, use, asked)
             return if seen && kept.text?
             yield use unless seen || requested?(bytes, use)
           end
+        end
+
+        # Does something else go into what ends at `e`? `params.page=parseInt(params.page,10)||1`
+        private def self.given?(bytes : Bytes, e : Int32, hi : Int32) : Bool
+          k = skip_space(bytes, e, hi)
+          k < hi && bytes[k] == '='.ord && !bytes[k + 1]?.in?('='.ord, '>'.ord)
+        end
+
+        # The member of an object that is given something, as the script writes it. Nil when its name is a variable's.
+        private def self.member_given(bytes : Bytes, twin : Twin, use : Trace, kept : Keeper) : String?
+          open = member_at(bytes, use.b + kept.name.size, use.e) || return
+          return if bytes[open] == '['.ord && !bytes[skip_space(bytes, open + 1, use.e)]?.in?(QUOTES)
+          twin.text_at(use.b, use.e - use.b)
+        end
+
+        # `if(!p.next)p.next="/home"` and `p.next=p.next||"/home"` leave the visitor's own in it.
+        private def self.defaulted?(bytes : Bytes, twin : Twin, use : Trace, kept : Keeper, name : String, hi : Int32) : Bool
+          return true if missing?(bytes, name.to_slice, kept.from, use.b)
+          k = skip_space(bytes, skip_space(bytes, use.e, hi) + 1, hi)
+          return false unless twin.text_at(k, name.bytesize) == name
+          k = skip_space(bytes, k + name.bytesize, hi)
+          k + 1 < hi && bytes[k] == bytes[k + 1] && bytes[k].in?('|'.ord, '?'.ord)
+        end
+
+        # `if(!isValid(params))return`: the object itself is looked at, and all that is in it.
+        private def self.checked_whole?(bytes : Bytes, use : Trace) : Bool
+          return false unless use.value.held.table?
+          lo, hi = statement_bounds(bytes, use.b, use.e)
+          around = calls_in(bytes, lo, hi).select(&.holds?(use.b))
+          around.any?(&.kind.condition?) && around.any? { |call| JsScan.checker.matches?(Utf8.text(call_name(bytes, lo, call.open))) }
         end
 
         # Yields where the variable `kept` stands in the code up to `hi`, until something else is given to it.
@@ -646,7 +706,7 @@ module Gori
         end
 
         # Is the variable `name` given something at `b` only when it has no value?
-        class_getter missing : Regex { Utf8.tolerant(/(?:\bif\s*\(\s*(?:!\s*([\w$]++)|([\w$]++)\s*===?\s*(?:null|undefined|""|'')|(?:null|undefined|""|'')\s*===?\s*([\w$]++))\s*\)\s*\{?|([\w$]++)\s*\|\|\s*\()\s*\z/) }
+        class_getter missing : Regex { Utf8.tolerant(/(?:\bif\s*\(\s*(?:!\s*([\w$.]++)|([\w$.]++)\s*===?\s*(?:null|undefined|""|'')|(?:null|undefined|""|'')\s*===?\s*([\w$.]++))\s*\)\s*\{?|([\w$.]++)\s*\|\|\s*\()\s*\z/) }
 
         private def self.missing?(bytes : Bytes, name : Bytes, from : Int32, b : Int32) : Bool
           m = JsScan.missing.match(Utf8.text(bytes[{b - HEAD_WINDOW, from}.max...b])) || return false

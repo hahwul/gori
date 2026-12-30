@@ -554,4 +554,15 @@ describe Gori::Probe::Passive::JsonObjects do
        %("userId":"kZ3xPq9TRmW","password":"x9Lkq1") => 0 }.each { |members, count| secrets_in(store, "{#{members}}", method: "GET", req_body: nil).size.should eq(count), members }
     end
   end
+
+  it "wants a row beside the name somebody signs in with, and nothing that has a password of its own" do
+    with_store do |store|
+      { %("userId":"ann4821","password":"mismatch") => 0, %("id":7,"userId":"ann4821","password":"sunshine") => 1, %("roomNo":12,"title":"talk","userId":"ann4821","password":"free") => 0,
+       %("meetingId":"M20261230","topic":"Weekly","userId":"ann4821","password":"k3J9d2") => 0, %("url":"https://acme.test/s/k3","userId":"ann4821","password":"x7k2pq") => 0,
+       %("title":"Lead","userId":"ann4821","userPw":"x7k2pq") => 1, %("title":"Dr","email":"ann@acme.test","password":"x7k2pq") => 1, %("userId":"mb_id","password":"mb_password1") => 0,
+       %("userId":"ann4821","pwd":"90days") => 0, %("userId":"ann4821","password":"8A3F09C1D2E4B576") => 0 }.each { |members, count| secrets_in(store, "{#{members}}", method: "GET", req_body: nil).size.should eq(count), members }
+      # One code in a hundred looks like the number of a result, which comes with a message.
+      secrets_in(store, %({"smsCode":"1003"})).size.should eq(1)
+    end
+  end
 end

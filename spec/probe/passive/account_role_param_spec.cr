@@ -120,6 +120,13 @@ describe Gori::Probe::Passive::AccountRoleParam do
       roles(store, "/api/auth/register", %({"invitee":#{sign_up}})).should be_empty
       roles(store, "/signup", "[#{sign_up}]", headers: "Next-Action: 7f3a9c\r\n").map(&.evidence).should eq(["role=user (JSON)"])
       roles(store, "/signup", "[#{sign_up}]").should be_empty
+      roles(store, "/sys/user/register", sign_up).size.should eq(1)
+      roles(store, "/sys/member/join", sign_up).should be_empty
+      # JSON in base64 opens like a JWT does.
+      sealed = Base64.urlsafe_encode(%({"iv":"abcdef","value":"0123456789"}), padding: false)
+      {"XSRF-TOKEN=#{sealed}; laravel_session=#{sealed}" => 1, "_hjSessionUser_1=#{sealed}" => 1, "pkce.code_verifier=#{PROBE_JWT}" => 1, "token=#{PROBE_JWT}" => 0, "session-token=#{sealed}..#{sealed}.x.y" => 0}.each do |cookie, count|
+        roles(store, "/signup", sign_up, headers: "Cookie: #{cookie}\r\n").size.should eq(count), cookie
+      end
     end
   end
 end

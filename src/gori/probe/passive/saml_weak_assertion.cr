@@ -106,7 +106,8 @@ module Gori
         private def signs_in_at?(path : String, location : String) : Bool
           return true if SignIn.page?(path) && !path.matches?(/\/(?:complete|success|done|finish)(?:ed)?\/?\z/i)
           route = location.partition('#')[2].lchop('!')
-          route.starts_with?('/') && SignIn.page?(route.partition('?')[0])
+          route = route.partition('?')[0]
+          route.starts_with?('/') && SignIn.page?(route) && !route.matches?(/\/(?:callback|redirect|complete|success|done|finish)(?:ed)?\/?\z/i)
         end
 
         private def led_to(ctx : Context) : String?

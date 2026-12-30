@@ -101,4 +101,15 @@ describe Gori::Probe::Passive::SignedUrlClientKey do
       Time.measure { signed(store, "file=a.pdf", "https://a.test/?" * 4_000 + "&X-Amz-Signature=a") }.should be < 200.milliseconds
     end
   end
+
+  it "tells a name with numbers in it from a random one" do
+    with_store do |store|
+      {"reports/report2026q4.pdf", "docs/invoice1042v2.pdf", "a/part1of3.zip", "icons/icon16x16.png", "v/1080p60fps.mp4", "schemas/v1beta1/user.json", "up/1735600000000-resume2026final.pdf"}.each do |key|
+        signed(store, "file=#{key}", "https://acme.s3.amazonaws.com/#{key}?#{SIGNED}").size.should eq(1), key
+      end
+      {"uploads/jc83dyntv9n.png", "uploads/9f3ac21b.png", "up/1735540033696-k3j9x.png"}.each do |key|
+        signed(store, "file=#{key}", "https://acme.s3.amazonaws.com/#{key}?#{SIGNED}").should be_empty, key
+      end
+    end
+  end
 end

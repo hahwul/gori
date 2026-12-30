@@ -190,4 +190,19 @@ describe Gori::Probe::Passive::InternalHostLeak do
         .select(&.code.==("internal_host_leak")).should be_empty
     end
   end
+
+  it "asks for a name without a dot as a host, and goes on behind one that the request named" do
+    with_store do |store|
+      found = ->(target : String, sent : String, line : String) { probe_analyze(store, resp_head: "HTTP/1.1 301 Moved\r\n#{line}\r\n\r\n", status: 301, target: target, req_headers: sent, body: "").select(&.code.==("internal_host_leak")).map(&.evidence) }
+      found.call("/api/v1/users", "", "Location: http://api:3000/api/v1/users/").should eq(["Location: api"])
+      found.call("/orders", "Referer: https://acme.test/backend/orders\r\n", "Location: http://backend:8080/x").should eq(["Location: backend"])
+      found.call("/go?u=http%3A%2F%2Fbackend%3A8080%2Fx", "", "Location: http://backend:8080/x").should be_empty
+      policy = "Content-Security-Policy: frame-ancestors https://portal.corp.local"
+      found.call("/w", "Referer: https://portal.corp.local/x\r\n", policy).should be_empty
+      found.call("/w", "Referer: https://portal.corp.local/x\r\n", "#{policy} https://admin.corp.local").should eq(["Content-Security-Policy: admin.corp.local"])
+      # Thousands of them are not looked up one by one.
+      many = (0...3_000).join(' ') { |i| "h#{i}.corp.local" }
+      Time.measure { found.call("/?q=#{many.gsub(' ', '+')}", "", "X-Hosts: #{many}") }.should be < 200.milliseconds
+    end
+  end
 end

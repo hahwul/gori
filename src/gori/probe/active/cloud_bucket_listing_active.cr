@@ -46,12 +46,12 @@ module Gori
         end
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          !listed(results.last).nil?
+          !listed(plan, results.size - 1, results.last).nil?
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           results.each_with_index do |result, leg|
-            label = listed(result) || next
+            label = listed(plan, leg, result) || next
             return [Detection.new("cloud_bucket_listing", Category::INFOLEAK, detail.row.host, origin_url(detail.row.url) + plan.params[leg].name,
               "Cloud storage bucket lists its objects anonymously", Store::Severity::Medium, label, detail.row.id, leg: leg)]
           end
@@ -62,8 +62,8 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        private def listed(result : Repeater::Result) : String?
-          Passive::CloudBucketListing.listing(decoded_text(result)) if Evidence.complete?(result) && probe_status(result) == 200
+        private def listed(plan : Plan, leg : Int32, result : Repeater::Result) : String?
+          Passive::CloudBucketListing.listing(decoded_text(result), plan.params[leg].name) if Evidence.complete?(result) && probe_status(result) == 200
         end
 
         # Hosts whose first directory is the bucket (an endpoint of the provider, with or without a region), and

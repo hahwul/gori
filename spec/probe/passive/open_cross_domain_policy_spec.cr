@@ -53,6 +53,7 @@ describe Gori::Probe::Passive::OpenCrossDomainPolicy do
       silverlight = ->(uri : String) { %(<?xml version="1.0"?><access-policy><cross-domain-access><policy><allow-from><domain uri="#{uri}"/></allow-from></policy></cross-domain-access></access-policy>) }
       found.call("/crossdomain.xml", "text/xml", %(<?xml version="1.0"?>\n<!DOCTYPE cross-domain-policy SYSTEM "http://www.adobe.test/a.dtd">\n<!-- a -->\n#{flash})).should eq(1)
       found.call("/crossdomain.xml", "text/x-cross-domain-policy", flash).should eq(1)
+      found.call("/crossdomain.xml", "text/xml", %(<?xml version="1.0"?><?xml-stylesheet href="a.xsl"?>\n<!DOCTYPE cross-domain-policy [ <!ELEMENT cross-domain-policy (allow-access-from*)> ]>\n#{flash})).should eq(1)
       found.call("/api/post", "application/json", {body: flash}.to_json).should eq(0)
       found.call("/a.js", "application/javascript", "var policy='#{flash}'").should eq(0)
       {"http://*" => 1, "*" => 1, "http://*.acme.test" => 0}.each { |uri, count| found.call("/clientaccesspolicy.xml", "text/xml", silverlight.call(uri)).should eq(count), uri }

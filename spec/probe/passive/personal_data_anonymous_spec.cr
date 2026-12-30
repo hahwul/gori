@@ -136,6 +136,7 @@ describe Gori::Probe::Passive::PersonalDataAnonymous do
       body = list { |i| %("birthDate":"199#{i}-02-03") }
       people(store, "/api/users", body, headers: "X-JWT: #{PROBE_JWT}\r\n").should be_empty
       people(store, "/api/users?t=#{PROBE_JWT}", body).should be_empty
+      people(store, "/api/users?cursor=#{Base64.urlsafe_encode(%({"users.id":15,"_pointsToNextItems":true}), padding: false)}", body).size.should eq(1)
       {"/demodata/users", "/mock-api/users", "/fake/users", "/testdata/users", "/api/councillors", "/api/lawmakers"}.each { |path| people(store, path, body).should be_empty, path }
       {"/api/persons", "/api/latest/users", "/api/attestation/users"}.each { |path| people(store, path, body).size.should eq(1), path }
       people(store, "/api/users", body, headers: "jwt: null\r\n").size.should eq(1)

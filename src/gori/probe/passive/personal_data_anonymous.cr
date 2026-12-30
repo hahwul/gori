@@ -72,6 +72,8 @@ module Gori
         # A request that says who may read it, in its address: not `keyword`, `sort_key`, `author`, `design`,
         # `hashtag`, `postal_code` or `preferences`.
         class_getter key_name : Regex { /token|(?<!sort|order|search|filter|group|sort_|order_|search_|filter_|group_)key(?!word)|sig\z|(?<!de)sign\z|(?<!as)signed\z|signature|auth(?!or(?!i[sz]))|session|sid\z|secret|passw|hash(?!tag)|invite|share|ticket|(?<!country|postal|zip|area|language|currency|country_|postal_|zip_|area_|language_|currency_)code|pnr|confirm|(?<!p)reference|booking|last_?name|surname|mail|phone/i }
+        # Not the cursor or the filter of a list, which is JSON in base64 as well.
+        class_getter jwt : Regex { /\AeyJ[\w\-]+\.(?:eyJ|\.)/ }
         class_getter random : Regex { /\/(?=[A-Za-z_\-]{0,63}\d)(?=[\d_\-]{0,63}[A-Za-z])(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[A-Za-z0-9_]{16,})(?=[\/.?]|\z)/i }
         # Made-up people that anybody may read, and pages that show a component with some.
         class_getter demo : Regex { /(?:\A|[\/.\-])(?:jsonplaceholder|fakerapi|reqres|dummyjson|randomuser|mockapi|fakestoreapi|mocky|beeceptor|demos?|docs?|examples?|samples?|storybook|playground|mocks?|(?:demo|mock|fake|dummy|sample)[_\-]?(?:data|api|db)?\d*|test[_\-]?data|councill?ors?|lawmakers?|legislators?|politicians?|fixtures?|tutorials?|openapi|swagger|api-?docs|schemas?)(?:[\/.\-]|\z)/i }
@@ -117,7 +119,7 @@ module Gori
         private def named?(ctx : Context) : Bool
           path = Utf8.subject(ctx.req.target).partition('?')[0]
           return true if PersonalDataAnonymous.random.matches?(path) || path.matches?(/;\w{0,24}(?:session|sid)\w{0,24}=/i)
-          return true if ctx.query_pairs.any? { |(name, value)| value.starts_with?("eyJ") || (value.size >= 6 && PersonalDataAnonymous.key_name.matches?(name)) }
+          return true if ctx.query_pairs.any? { |(name, value)| PersonalDataAnonymous.jwt.matches?(value) || (value.size >= 6 && PersonalDataAnonymous.key_name.matches?(name)) }
           ctx.inputs.any? { |input| input.where != "query" && input.value.size >= 6 && input.path.matches?(/token|passw|secret|signature|otp|pnr|confirm|(?<!p)reference|booking_?(?:no|id|code|ref)|last_?name|surname/i) }
         end
 
