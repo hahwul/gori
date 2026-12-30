@@ -13,7 +13,7 @@ module Gori
       # Two body shapes are read, each matched on a STRUCTURAL marker (a bootstrap global, an asset
       # filename, a DOM id / custom element), never a bare product name, so a page that merely
       # mentions these tools in prose is not flagged:
-      #   * HTML documents (ctx.html?) carrying a UI/IDE bootstrap marker;
+      #   * HTML documents (ctx.html?) that load or start a UI or an IDE;
       #   * JSON or YAML documents (content-type gated) whose top carries the version key next to "paths".
       class ApiDocsExposed < Rule
         def info : RuleInfo
@@ -23,47 +23,43 @@ module Gori
             Category::INFOLEAK)
         end
 
-        # {prefilter, confirming pattern, evidence label, severity}. Each pattern is a STRUCTURAL marker — a JS
-        # global/init call, an asset filename, or a DOM id / custom element — not the bare product
-        # name, so prose that names the tool ("we disabled GraphiQL in prod") does not match.
+        # A page that explains one of these names its files and its calls too, so a file counts where a tag
+        # or an `import` loads it.
+        def self.loaded(file : Regex) : Regex
+          /<(?:script|link)\b[^<>]{0,400}?\b(?:src|href)\s*+=\s*+["']?[^"'<>\s]{0,300}?#{file}|\b(?:from|import)\s*+\(?\s*+["'][^"'<>\s]{0,300}?#{file}/i
+        end
+
+        # {prefilter, pattern of the markup, call in a script, evidence label, severity}. The markup is an asset
+        # that is loaded, a DOM id or a custom element, not the bare product name, so prose that names the
+        # tool ("we disabled GraphiQL in prod") does not match.
         # Interactive IDEs are Medium (they run live queries from the browser); a static UI is Low.
         #
-        # The prefilter is the literal every alternative of its pattern holds. Alone it is one
+        # The prefilter is the literal every alternative of its patterns holds. Alone it is one
         # anchored pass, where the alternation gives PCRE nothing to skip on: over an 18 KB page
-        # the four patterns cost 45µs and the four literals 3µs. Two leave out their first letters
+        # four patterns cost 45µs and their literals 3µs. Two leave out their first letters
         # on purpose. Under `/i`, `s` also matches U+017F, and a literal opening on it is scanned
         # byte by byte (14µs for `swagger`).
-        class_getter html_signatures : Array({Regex, Regex, String, Store::Severity}) do
+        class_getter html_signatures : Array({Regex, Regex?, Regex?, String, Store::Severity}) do
           ([
-            {/graphql-?playground/i,
-             /GraphQLPlayground|react-graphql-playground|graphql-playground-react/i,
+            {/graphql-?playground/i, loaded(/graphql-playground/i), /GraphQLPlayground\s*\.\s*init\s*\(/i,
              "GraphQL Playground (interactive)", Store::Severity::Medium},
-            {/graphiql/i,
-             /graphiql(?:\.min)?\.(?:js|css)|renderGraphiQL|GraphiQL\.createFetcher|createGraphiQLFetcher|renderYogaGraphiQL/i,
+            {/graphiql/i, loaded(/(?:graphiql(?:\.min)?\.(?:js|css)|@graphiql\/|\/graphiql["'@])/i),
+             /(?:renderGraphiQL|GraphiQL\.createFetcher|createGraphiQLFetcher|renderYogaGraphiQL)\s*\(/i,
              "GraphiQL (interactive)", Store::Severity::Medium},
-            {/embeddable-sandbox/i,
-             /embeddable-sandbox\.umd/i,
+            {/embeddable-sandbox/i, loaded(/embeddable-sandbox\.umd/i), nil,
              "Apollo Sandbox (interactive)", Store::Severity::Medium},
-            {/altairgraphql/i,
-             /AltairGraphQL\.init\s*\(/i,
+            {/altairgraphql/i, nil, /AltairGraphQL\.init\s*\(/i,
              "Altair GraphQL (interactive)", Store::Severity::Medium},
-            {/wagger-?ui/i,
-             /SwaggerUIBundle|swagger-ui(?:-bundle)?(?:\.min)?\.(?:js|css)|id\s*=\s*["']swagger-ui/i,
+            {/wagger-?ui/i, /#{loaded(/swagger-ui[^"'<>\s\/]{0,40}\.(?:js|css)/i)}|<\w[^<>]{0,200}?\bid\s*+=\s*+["']?swagger-ui/i, /SwaggerUIBundle\s*\(/i,
              "Swagger UI", Store::Severity::Low},
-            {/edoc/i,
-             /<redoc[\s>]|redoc(?:\.standalone)?(?:\.min)?\.js|Redoc\.init/i,
+            {/edoc/i, /<redoc[\s>]|#{loaded(/redoc(?:\.standalone)?(?:\.min)?\.js/i)}/i, /Redoc\.init\s*\(/i,
              "ReDoc API reference", Store::Severity::Low},
-            {/api-?reference/i,
-             /@scalar\/api-reference|Scalar\.createApiReference/i,
+            {/api-?reference/i, loaded(/@scalar\/api-reference/i), /Scalar\.createApiReference\s*\(/i,
              "Scalar API reference", Store::Severity::Low},
-            {/<rapi-doc/i,
-             /<rapi-doc[\s>]/i,
-             "RapiDoc API reference", Store::Severity::Low},
-            {/<elements-api/i,
-             /<elements-api[\s>]/i,
-             "Stoplight Elements API reference", Store::Severity::Low},
-          ] of {Regex, Regex, String, Store::Severity}).map do |(prefilter, pattern, label, severity)|
-            {Utf8.tolerant(prefilter), Utf8.tolerant(pattern), label, severity}
+            {/<rapi-doc/i, /<rapi-doc[\s>]/i, nil, "RapiDoc API reference", Store::Severity::Low},
+            {/<elements-api/i, /<elements-api[\s>]/i, nil, "Stoplight Elements API reference", Store::Severity::Low},
+          ] of {Regex, Regex?, Regex?, String, Store::Severity}).map do |(prefilter, markup, call, label, severity)|
+            {Utf8.tolerant(prefilter), Utf8.tolerant(markup), Utf8.tolerant(call), label, severity}
           end
         end
 
@@ -81,11 +77,13 @@ module Gori
           Utf8.tolerant(/\A\x{FEFF}?\s*+\{\s*+"(?:openapi|swagger|info|paths|components|servers|security|tags|webhooks|externalDocs|definitions|parameters|responses|securityDefinitions|basePath|host|schemes|consumes|produces|jsonSchemaDialect|x-[^"\\]{1,64})"/)
         end
 
-        # The same document in YAML, which no server agrees on a type for: its version key opens the
-        # file, behind comments, and `paths` is a key of the first level.
-        class_getter yaml_version : Regex do
-          Utf8.tolerant(/\A\x{FEFF}?(?:[ \t]*+(?:#[^\n]*+|---[ \t]*+)?\r?\n)*+["']?(?:openapi["']?[ \t]*:[ \t]*["']?3|swagger["']?[ \t]*:[ \t]*["']?2)\./)
+        # The same document in YAML, which no server agrees on a type for: a key of the first level opens the
+        # file, behind comments, and the version and `paths` are two more. A writer that sorts its keys puts
+        # `components` first.
+        class_getter yaml_opening : Regex do
+          Utf8.tolerant(/\A\x{FEFF}?(?:[ \t]*+(?:#[^\n]*+|---[ \t]*+)?\r?\n)*+["']?(?:openapi|swagger|info|paths|components|servers|security|tags|webhooks|externalDocs|definitions|parameters|responses|securityDefinitions|basePath|host|schemes|consumes|produces|jsonSchemaDialect|x-[\w\-]{1,64}+)["']?[ \t]*:/)
         end
+        class_getter yaml_version : Regex { Utf8.tolerant(/^["']?(?:openapi["']?[ \t]*:[ \t]*["']?3|swagger["']?[ \t]*:[ \t]*["']?2)\./m) }
         class_getter yaml_paths : Regex { Utf8.tolerant(/^["']?paths["']?[ \t]*:/m) }
 
         # Types a server sends a specification under besides JSON's own.
@@ -104,8 +102,9 @@ module Gori
           return if text.nil? || text.empty?
 
           if ctx.html?
-            ApiDocsExposed.html_signatures.each do |(prefilter, pattern, label, severity)|
-              next unless prefilter.matches?(text) && pattern.matches?(text)
+            ApiDocsExposed.html_signatures.each do |(prefilter, markup, call, label, severity)|
+              next unless prefilter.matches?(text)
+              next unless markup.try(&.matches?(text)) || (call && ctx.client_code.any? { |code| call.matches?(code) })
               return emit(acc, ctx, label, severity)
             end
           elsif json
@@ -123,7 +122,7 @@ module Gori
           return unless text = ctx.text_file_body
           if text.lstrip.starts_with?('{')
             check_json(ctx, acc, text)
-          elsif ApiDocsExposed.yaml_version.matches?(text) && ApiDocsExposed.yaml_paths.matches?(text)
+          elsif ApiDocsExposed.yaml_opening.matches?(text) && ApiDocsExposed.yaml_version.matches?(text) && ApiDocsExposed.yaml_paths.matches?(text)
             emit(acc, ctx, "OpenAPI/Swagger specification", Store::Severity::Low)
           end
         end

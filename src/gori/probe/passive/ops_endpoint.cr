@@ -135,10 +135,10 @@ module Gori
             TITLE, kind.severity, kind.label, ctx.fid)
         end
 
-        # An exporter that writes the format itself and sends it as mere text, at the path a scraper
-        # asks for by default.
+        # An exporter that writes the format itself and sends it as mere text or names no type, at the path a
+        # scraper asks for by default.
         private def plain_metrics(ctx : Context, text : String) : Kind?
-          return nil unless Gori::MediaType.essence(ctx.ct_low) == "text/plain"
+          return nil unless ctx.ct_low.nil? || Gori::MediaType.essence(ctx.ct_low).in?("text/plain", "application/octet-stream")
           PROMETHEUS if ctx.req.target.partition('?')[0].ends_with?("/metrics") && OpsEndpoint.prometheus?(text)
         end
 

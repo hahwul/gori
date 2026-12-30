@@ -52,10 +52,10 @@ describe "Passive body-scan prefilters" do
   end
 
   it "still reports each API-docs marker, in any case" do
-    ["GraphQLPlayground.init(", "react-graphql-playground", "graphql-playground-react",
-     "<script src=/graphiql.min.js>", "graphiql.css", "renderGraphiQL(", "GraphiQL.createFetcher(",
-     "SwaggerUIBundle({", "swagger-ui-bundle.js", "swagger-ui.min.css", "<div id=\"swagger-ui\">",
-     "<redoc spec-url='x'>", "redoc.standalone.js", "Redoc.init("].each do |marker|
+    ["<script>GraphQLPlayground.init(</script>", "<script src=//cdn.test/graphql-playground-react/middleware.js>",
+     "<script src=/graphiql.min.js>", "<link href='graphiql.css'>", "<script>renderGraphiQL(</script>", "<script>GraphiQL.createFetcher(</script>",
+     "<script>SwaggerUIBundle({</script>", "<script src=\"swagger-ui-bundle.js\">", "<link href=./swagger-ui.min.css>", "<div id=\"swagger-ui\">",
+     "<redoc spec-url='x'>", "<script src=redoc.standalone.js>", "<script>Redoc.init(</script>"].each do |marker|
       forms(marker).each do |page|
         body_codes(page).map(&.[0]).should contain("api_docs_exposed"), page
       end
