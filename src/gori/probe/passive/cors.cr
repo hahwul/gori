@@ -140,6 +140,8 @@ module Gori
           return false unless said == ["same-site"] || (said.empty? && ctx.scheme == "http" && m[1] == "http")
           host, own = {m[2], ctx.host.downcase}.map(&.lchop('[').rchop(']'))
           return true if host == own
+          # A page that really asked, under a suffix (`gov.kr`) that names of three parts say nothing about.
+          return true if said.size == 1 && ctx.req.headers.get?("Referer").try { |referer| under?(referer.strip, origin.strip) }
           return false if Socket::IPAddress.valid?(host) || Socket::IPAddress.valid?(own)
           Active::LookAlike.base_domain(host) == Active::LookAlike.base_domain(own)
         end
@@ -151,15 +153,35 @@ module Gori
           credentials.size == 1 && credentials.first.strip == "true"
         end
 
-        # An empty response exposes nothing unless it explicitly makes a custom response header
-        # readable. Cookie headers remain forbidden to browser scripts even when listed here.
+        # The answer to a preflight is the browser's own to read, and a redirect's is no one's. An empty
+        # response exposes nothing unless it explicitly makes a custom response header readable, nor does the
+        # `ok` that a page of the site gets for a beacon.
         private def readable_data?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          return true if ctx.detail.response_body.try { |body| !body.empty? } && !pixel?(ctx)
-          safe = Set{"cache-control", "content-language", "content-length", "content-type",
-                     "expires", "last-modified", "pragma", "set-cookie", "set-cookie2"}
-          resp.headers.get_all("Access-Control-Expose-Headers").any? do |value|
-            value.split(',').any? { |name| n = name.strip.downcase; !n.empty? && n != "*" && !safe.includes?(n) }
-          end
+          return false if ctx.req.method == "OPTIONS" || resp.status.in?(300..399)
+          return true if exposes_header?(resp)
+          return false if ctx.detail.response_body.try(&.empty?) != false || pixel?(ctx)
+          !(acknowledged?(ctx) && ctx.request_origin.try { |origin| sibling_origin?(origin, ctx) || page_asked?(origin, ctx) })
+        end
+
+        # Every script may read these, or they say how the answer was made and nothing of what is in it. A
+        # script never gets the cookie headers, even when they are listed.
+        class_getter plain_header : Regex do
+          /\A(?:\*|age|cache-control|cf-cache-status|cf-ray|content-(?:disposition|encoding|language|length|range|type)|date|etag|expires|last-modified|pragma|retry-after|server|server-timing|set-cookie2?|vary|via|x-cache(?:-\w+)*|x-served-by|x-response-time|(?:x-)?rate-?limit-[\w\-]+|[\w\-]*(?:request-?id|trace-?id|correlation-?id|cf-id))\z/i
+        end
+
+        private def exposes_header?(resp : Proxy::Codec::RawResponse) : Bool
+          names = resp.headers.get_all("Access-Control-Expose-Headers").flat_map { |value| Utf8.subject(value).split(',').map(&.strip) }
+          names.any? { |name| !name.empty? && !Cors.plain_header.matches?(name) && resp.headers.has?(name) }
+        end
+
+        # `ok`, `{}`, `{"success":true}` and nothing else.
+        class_getter acknowledgement : Regex do
+          Utf8.tolerant(/\A\s*+(?:"?(?:ok|success|true|done|accepted|received|1|0)"?|\{\s*+\}|\[\s*+\]|\{\s*+"(?:success|ok|status|result|error|code|message|msg)"\s*+:\s*+(?:true|false|null|\d{1,3}|"(?:ok|success|true|accepted|received|done)?")\s*+\})\.?\s*+\z/i)
+        end
+        ACKNOWLEDGEMENT = 64
+
+        private def acknowledged?(ctx : Context) : Bool
+          ctx.body_text.try { |text| text.bytesize <= ACKNOWLEDGEMENT && Cors.acknowledgement.matches?(text) } || false
         end
 
         # The transparent dot a beacon is answered with.

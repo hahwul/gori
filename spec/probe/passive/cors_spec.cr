@@ -25,7 +25,7 @@ describe Gori::Probe::Passive::Cors do
     with_store do |store|
       severity = ->(origin : String, fetch_site : String) {
         site = fetch_site.empty? ? "" : "Sec-Fetch-Site: #{fetch_site}\r\n"
-        probe_analyze(store, host: "api.acme.test", content_type: "application/json", body: "{}",
+        probe_analyze(store, host: "api.acme.test", content_type: "application/json", body: %({"id":7}),
           req_headers: "Origin: #{origin}\r\n#{site}",
           resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{origin}\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
           .select(&.code.==("cors_reflected_origin")).map(&.severity)
@@ -46,7 +46,7 @@ describe Gori::Probe::Passive::Cors do
   it "goes by the names where both sides are plain http" do
     with_store do |store|
       severity = ->(host : String, origin : String, extra : String) {
-        probe_analyze(store, scheme: "http", host: host, content_type: "application/json", body: "{}",
+        probe_analyze(store, scheme: "http", host: host, content_type: "application/json", body: %({"id":7}),
           req_headers: "Origin: #{origin}\r\n#{extra}",
           resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{origin}\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
           .select(&.code.==("cors_reflected_origin")).map(&.severity)
@@ -66,7 +66,7 @@ describe Gori::Probe::Passive::Cors do
   it "reports another site's page that really asked as Medium, and an edited Origin as High" do
     with_store do |store|
       severity = ->(headers : String) do
-        probe_analyze(store, host: "api.hub.test", content_type: "application/json", body: "{}",
+        probe_analyze(store, host: "api.hub.test", content_type: "application/json", body: %({"id":7}),
           req_headers: "Origin: https://app.site.test\r\n#{headers}",
           resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://app.site.test\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
           .find!(&.code.==("cors_reflected_origin")).severity
@@ -135,6 +135,43 @@ describe Gori::Probe::Passive::Cors do
       severity.call("/img/a.png", "max-age=31536000, no-cache", "").should eq(high)
       severity.call("/img/a.png", "max-age=60", "").should eq(high)
       severity.call("/avatar", "max-age=31536000", "").should eq(high)
+    end
+  end
+
+  it "says nothing of an answer with nothing in it to read" do
+    with_store do |store|
+      policy = "Access-Control-Allow-Origin: https://app.site.test\r\nAccess-Control-Allow-Credentials: true\r\n"
+      found = ->(status : Int32, body : String, headers : String, method : String) do
+        probe_analyze(store, host: "api.hub.test", method: method, status: status, content_type: "application/json", body: body,
+          req_headers: "Origin: https://app.site.test\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\n",
+          resp_head: "HTTP/1.1 #{status} OK\r\n#{policy}#{headers}\r\n").count(&.code.==("cors_reflected_origin"))
+      end
+      {"ok", "OK", "{}", "[]", "1", " { } ", %({"success":true}), %({"status":"ok"}), %({"code": 0})}.each do |body|
+        found.call(200, body, "", "POST").should eq(0), body
+      end
+      ["okay then", "[1]", %({"id":7}), %({"success":true,"id":7}), %({"code":4821}), %({"message":"kim"})].each do |body|
+        found.call(200, body, "", "POST").should eq(1), body
+      end
+      found.call(200, %({"id":7}), "", "OPTIONS").should eq(0)
+      found.call(302, "<a href=/next>Found</a>", "Location: /next\r\n", "GET").should eq(0)
+      # A header counts when it is there, and says something.
+      exposed = "Access-Control-Expose-Headers: Date, X-Request-Id, X-Auth-Token\r\nX-Request-Id: 71f0\r\n"
+      found.call(204, "", exposed, "GET").should eq(0)
+      found.call(204, "", exposed + "X-Auth-Token: 5f2b9c7e1a4d8036\r\n", "GET").should eq(1)
+      found.call(200, "ok", exposed + "X-Auth-Token: 5f2b9c7e1a4d8036\r\n", "GET").should eq(1)
+    end
+  end
+
+  it "takes the browser's word for the site of names under a suffix, unless the Origin was edited" do
+    with_store do |store|
+      severity = ->(referer : String) do
+        probe_analyze(store, host: "macro.gov.kr", content_type: "application/json", body: %({"id":7}),
+          req_headers: "Origin: https://plus.gov.kr\r\nReferer: #{referer}\r\nSec-Fetch-Site: same-site\r\nSec-Fetch-Mode: cors\r\n",
+          resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://plus.gov.kr\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
+          .find!(&.code.==("cors_reflected_origin")).severity
+      end
+      severity.call("https://plus.gov.kr/").should eq(Gori::Store::Severity::Low)
+      severity.call("https://www.gov.kr/").should eq(Gori::Store::Severity::High)
     end
   end
 end
