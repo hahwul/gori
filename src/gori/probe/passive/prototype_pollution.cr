@@ -48,9 +48,9 @@ module Gori
         # or of `new.target`, and Babel's `_inheritsLoose` written in place
         # (`(s=c).prototype=…,s.prototype.constructor=s,s.__proto__=u`) or shortened by Terser
         # (`(t.prototype.constructor=t).__proto__=e`), or asks whether the browser can
-        # (Closure's `try{return b.__proto__=a,b.a}`).
+        # (Closure's `try{return b.__proto__=a,b.a}`, a shim's `"__proto__"in c?c.__proto__=b:…`).
         class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:(?:[\w$]+(?:\.[\w$]+)*\.prototype|(?:(?:window\.)?(?:[\w$]|jQuery|Zepto)|angular\.element)\.fn)\b(?!\s*[.\[(])|new\s+[\w$]|[\w$]+\s*(?:\.bind|\[\s*["'`]bind["'`]\s*\])\(|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*(?:__proto__\s*:|["']?[\w$]+["']?\s*:\s*\d+\s*\}))/) }
-        class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*(?:[,;]\s*[\w$]+|\))\z|\.prototype\s*=\s*[\w$]+\.prototype\s*[,;]\s*[\w$]+\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
+        class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*(?:[,;]\s*[\w$]+|\))\z|\.prototype\s*=\s*[\w$]+\.prototype\s*[,;]\s*[\w$]+\z|\btry\s*\{\s*return\s+[\w$]+\z|["'`]__proto__["'`]\s*in\s+([\w$]++)\s*(?:\?|\)\s*\{?)\s*\1\z/) }
         FALLBACK_WINDOW = 200
         # A link made when there is one to make (`e&&(t.__proto__=e)`, `if(e)t.__proto__=e`), or when a
         # flag says the browser can (Vue's `if(hasProto)value.__proto__=arrayMethods`).
@@ -64,8 +64,9 @@ module Gori
         # What a link stands beside that is made for one object and one prototype: the `prototype` of the
         # same class (`F.__proto__=C;F.prototype=C.prototype`), the function that does it where
         # `__proto__` does not (core-js's `o?e.__proto__=r:n(e,r)`), and regenerator's
-        # `e.__proto__=h,s(e,t,"GeneratorFunction")`.
-        class_getter paired_link : Regex { Utf8.tolerant(/\A([\w$]++)\s*\.__proto__\s*=\s*([\w$]++)\s*(?:[;,]\s*\1\.prototype\s*=\s*\2\.prototype\b|(?::|;?\s*else\b)\s*[\w$.]++\(\s*\1\s*,\s*\2\s*\)|,\s*[^;{}]{0,60}["'`]GeneratorFunction["'`])/) }
+        # `e.__proto__=h,s(e,t,"GeneratorFunction")`. Or the object itself, which a function links and gives
+        # back (RSVP's `return n.__proto__=e,n}`).
+        class_getter paired_link : Regex { Utf8.tolerant(/\A([\w$]++)\s*\.__proto__\s*=\s*([\w$]++)\s*(?:[;,]\s*\1\.prototype\s*=\s*\2\.prototype\b|(?::|;?\s*else\b)\s*[\w$.]++\(\s*\1\s*,\s*\2\s*\)|,\s*[^;{}]{0,60}["'`]GeneratorFunction["'`])|\A([\w$]++)\s*\.__proto__\s*=\s*[\w$]++\s*,\s*\3\s*(?:[;}]|\z)/) }
         PAIR_WINDOW = 160
 
         # A prototype put back where it was read (`a=t.__proto__,t.__proto__=e,…,t.__proto__=a`, how the
@@ -236,12 +237,14 @@ module Gori
             {/\[\s*["'`]__proto__["'`]\s*\]\s*\[(?!\s*["'`])(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){1,80}\]\s*=(?!=)(?!\s*(?:async\b\s*)?(?:function\b|\([^()]{0,200}\)\s*=>|[\w$]+\s*=>))/, "write through __proto__", key_end},
             {/\bconstructor\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "constructor.prototype[] write", /prototype\s*\[/},
             {/\bObject\s*\.\s*prototype\s*\[(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "Object.prototype[] write", nil},
-            {/\$\s*\.\s*extend\s*\(\s*true\b/, "$.extend(true) deep merge", nil},
+            # Not the copy jQuery UI's date picker makes of its own texts.
+            {/\$\s*\.\s*extend\s*\(\s*true\b(?!\s*,\s*\{\s*\}\s*,\s*this\.regional(?:\.[\w$]{1,40}|\[[^\[\]]{0,40}\])?\s*\))/, "$.extend(true) deep merge", nil},
             # `set` with its path spelled out (`_.set(o, "a.b", v)`) takes no key from outside, and one
             # of two arguments is a Map's or a header list's.
-            # A single argument is another object's `set` or `merge` (`_.set(!0)` of a signal), and a
+            # A path is never an object (`_.set(e,{secure:!0})` of a store). A single argument is another
+            # object's `set` or `merge` (`_.set(!0)` of a signal), and a
             # name in front that of a header list or a cookie jar (`_.set("User-Agent",v,!1)`).
-            {/_\.(?<=[^\w$.#]_\.|^_\.|\bwindow\._\.|\bself\._\.|\bglobalThis\._\.)(?:(?:merge|mergeWith|defaultsDeep)\s*\((?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+\)(?!\s*+\())|(?:set|setWith)\s*\((?!\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`\\]{0,200}`)\s*,)(?![^,()"'`]{0,120}+,\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,)(?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+(?:,(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+)?+\)(?!\s*+\()))/, LODASH, nil},
+            {/(?=_\.merge|_\.defaultsDeep|_\.set)_\.(?<=[^\w$.#]_\.|^_\.|\bwindow\._\.|\bself\._\.|\bglobalThis\._\.)(?:(?:merge|mergeWith|defaultsDeep)\s*\((?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+\)(?!\s*+\())|(?:set|setWith)\s*\((?!\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`\\]{0,200}`)\s*,)(?![^,()"'`]{0,120}+,\s*(?:\{|(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,))(?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+(?:,(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+)?+\)(?!\s*+\()))/, LODASH, nil},
             {/(?<![\w$.#])_\s+\.\s*(?:merge|mergeWith|defaultsDeep)\s*\(/, LODASH, nil}, # `_` and its chain on lines of their own
           ] of {Regex, String, Regex?}).map { |(re, label, gate)| {Utf8.tolerant(re), label, gate.try { |g| Utf8.tolerant(g) }} }
         end

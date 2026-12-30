@@ -194,6 +194,76 @@ describe Gori::Probe::Passive::Secrets do
     }.each { |value, label| hits.call(value).should eq([label]), value }
   end
 
+  it "knows the keys that carry a mark of their vendor's own" do
+    hits = ->(value : String) do
+      Gori::Probe::Passive::Secrets.patterns.select { |pat, _, gate| Gori::Probe::Passive::Secrets.leaked?(pat, gate, value) }.map(&.[1])
+    end
+    uuid = "a1b2c3d4-a1b2-c3d4-a1b2-#{"a1" * 6}"
+    {
+      "#{"a1" * 26}JQQJ99#{"B2" * 13}"                                                                 => "Azure API key",
+      "#{"a1" * 22}AzFu#{"b2" * 2}cQ=="                                                                => "Azure Functions key",
+      "key: #{"a1" * 38}+ASt#{"b2" * 2}cQ=="                                                           => "Azure Storage account key",
+      "a1B8Q~#{"a1" * 17}"                                                                             => "Microsoft Entra client secret",
+      "ABSK#{"a1" * 64}="                                                                              => "Amazon Bedrock API key",
+      "v1.0-#{"a1" * 12}-#{"b2" * 73}"                                                                 => "Cloudflare origin CA key",
+      "cfut_#{"Zk1" * 13}Q#{"a1" * 4}"                                                                 => "Cloudflare API token",
+      "tskey-auth-#{"k1" * 6}CNTRL-#{"b2" * 16}"                                                       => "Tailscale key",
+      "FlyV1 fm2_#{"lJ1" * 40}"                                                                        => "Fly.io access token",
+      "dp.pt.#{"a1" * 21}b"                                                                            => "Doppler token",
+      "dp.st.prd.#{"a1" * 21}b"                                                                        => "Doppler token",
+      "ops_eyJ#{"a1" * 130}"                                                                           => "1Password service account token",
+      "AGE-SECRET-KEY-1#{"QP" * 29}"                                                                   => "age secret key",
+      "pscale_tkn_#{"a1" * 21}b"                                                                       => "PlanetScale token",
+      "pscale_pw_#{"a1" * 21}b"                                                                        => "PlanetScale token",
+      "mdb_sa_sk_#{"a1" * 20}"                                                                         => "MongoDB Atlas service account secret",
+      "glc_eyJ#{"a1" * 40}"                                                                            => "Grafana Cloud token",
+      "dt0c01.#{"A1" * 12}.#{"B2" * 32}"                                                               => "Dynatrace token",
+      "bkua_#{"a1" * 20}"                                                                              => "Buildkite token",
+      "CCIPAT_#{"a1" * 11}_#{"b2" * 20}"                                                               => "CircleCI token",
+      "pul-#{"a1" * 20}"                                                                               => "Pulumi access token",
+      "rubygems_#{"a1" * 24}"                                                                          => "RubyGems API key",
+      "AKCp#{"a1" * 34}b"                                                                              => "JFrog API key",
+      "squ_#{"a1" * 20}"                                                                               => "SonarQube token",
+      "figd_#{"a1" * 20}"                                                                              => "Figma token",
+      "CFPAT-#{"a1" * 21}b"                                                                            => "Contentful management token",
+      "vercel_blob_rw_#{"a1" * 8}_#{"b2" * 15}"                                                        => "Vercel Blob token",
+      "pplx-#{"a1" * 24}"                                                                              => "Perplexity API key",
+      "tvly-dev-#{"a1" * 16}"                                                                          => "Tavily API key",
+      "e2b_#{"a1" * 20}"                                                                               => "E2B API key",
+      "napi_#{"a1" * 32}"                                                                              => "Neon API key",
+      "nfp_#{"a1" * 18}"                                                                               => "Netlify token",
+      "EZAK#{"a1" * 27}"                                                                               => "EasyPost API key",
+      "FLWSECK-#{"a1" * 16}-X"                                                                         => "Flutterwave secret key",
+      "secret_#{"a1" * 21}b"                                                                           => "Notion token",
+      "sk-lf-#{uuid}"                                                                                  => "Langfuse secret key",
+      "sk_#{"a1" * 24}"                                                                                => "ElevenLabs API key",
+      "phx_#{"a1" * 22}"                                                                               => "PostHog personal API key",
+      "access_token$production$#{"a1" * 8}$#{"b2" * 16}"                                               => "Braintree access token",
+      "#{"a1" * 16}-us14"                                                                              => "Mailchimp API key",
+      "hvb.#{"a1" * 70}"                                                                               => "HashiCorp Vault token",
+      "https://acme.webhook.office.com/webhookb2/#{uuid}@#{uuid}/IncomingWebhook/#{"a1" * 16}/#{uuid}" => "Microsoft Teams webhook url",
+      "jdbc:postgresql://db1.acme.test:5432/app?user=app&password=#{PROBE_KEY_TAIL[0, 14]}"            => "database URI with inline credentials",
+      "jdbc:sqlserver://db1:1433;databaseName=app;user=sa;password=#{PROBE_KEY_TAIL[0, 14]};"          => "database URI with inline credentials",
+    }.each { |value, label| hits.call(value).should eq([label]), value }
+    ["#{"a1" * 26}JQQJ99#{"B2" * 12}", "#{"a1" * 60}JQQJ99#{"B2" * 13}", "#{"a1" * 60}+ASt#{"b2" * 40}", "#{"a1" * 60}AzFu#{"b2" * 2}cQ==",
+     "a1B8Q~short", "v1.0-#{"a1" * 12}-#{"b2" * 40}", "cfut_#{"a1" * 10}", "tskey-auth-your-key-here", "dp.pt.#{"x" * 43}", "phc_#{"a1" * 22}",
+     "pk-lf-#{uuid}", "pul-#{"a1" * 21}", "#{"a1" * 16}-us-east-1", "#{"a1" * 20}-us14", "sk_#{"a1" * 32}", "pplx-7b-online", "napi_create_reference_and_more", "pi_3Mt_secret_#{"a1" * 21}b", "FLWSECK_TEST-#{"a1" * 16}-X",
+     "/img/#{"a1" * 16}-us1.png", "/i18n/#{"a1" * 16}-us1", "#{"0" * 32}-us1", "#{"0123456789abcdef" * 2}-us6",
+     "jdbc:postgresql://db1:5432/app?user=app&password=[password]", "jdbc:postgresql://db1:5432/app?user=app&password=Password123",
+     "jdbc:postgresql://db1:5432/app?user=app&password=password", "jdbc:postgresql://db1:5432/app?user=app&password=${DB_PASSWORD}",
+     "jdbc:postgresql://localhost:5432/app?user=app&password=#{PROBE_KEY_TAIL[0, 14]}", "jdbc:postgresql://db1:5432/app?ssl=true",
+     # A README's compose file, its words and its hosts.
+     "jdbc:postgresql://postgres:5432/keycloak?user=keycloak&amp;password=keycloak", "jdbc:postgresql://db:5432/app?user=app&password=mysecretpassword",
+     "jdbc:mysql://host:3306/db?user=foo&password=foobar1", "jdbc:mysql://db.example.com:3306/app?user=app&password=Hunter2024x",
+     "jdbc:mysql://your-db.acme.test/app?user=app&password=Hunter2024x", "jdbc:mysql://db.acme.test/app?user=app&password=:dbPassword",
+     "postgres://app:mysecretpassword1@db/app"].each { |value| hits.call(value).should be_empty, value }
+    # On a real host a weak one counts, whatever it opens on.
+    ["Admin2024", "Corp12345678", ".Qm7vT2xLp9", "[Qm7vT2x"].each do |password|
+      value = "jdbc:postgresql://db1.acme.test:5432/app?user=app&password=#{password}"
+      hits.call(value).should eq(["database URI with inline credentials"]), value
+    end
+  end
+
   # A longer or shorter run of the same characters is something else, and so are the tokens and ids
   # that GitLab and Sentry put in their own clients' pages, the CSS classes and the docs' examples.
   it "does not take what only begins like one of those for a key" do

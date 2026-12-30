@@ -17,12 +17,14 @@ module Gori
       # such verification — the sources are embedded in the very response we captured — so that
       # one is Low.
       #
+      # The map itself, when it is what was captured, is proof and Low as well.
+      #
       # JS responses only. A CSS `sourceMappingURL` is the same class of exposure but a much
       # smaller one (a preprocessor's stylesheet), and is left out to keep the rule's signal high.
       class SourceMap < Rule
         def info : RuleInfo
           RuleInfo.new("sourcemap", "Source map exposure",
-            "Flags production JavaScript that points at its source map, from which the original sources can be reconstructed.",
+            "Flags production JavaScript that points at its source map, from which the original sources can be reconstructed, and the map itself when that is what was served.",
             Category::INFOLEAK)
         end
 
@@ -81,9 +83,32 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return if SourceMap.public_library?(ctx.req.target) || SourceMap.package_host?(ctx.host, ctx.req.target)
+          return check_served(ctx, acc) if SourceMap.map_path.matches?(Utf8.subject(ctx.req.target))
           if (ref = SourceMap.reference(ctx)) && !empty_map?(ref)
             emit(ctx, acc, ref)
           end
+        end
+
+        # The map itself, which leaves nothing to verify: every member may come first behind the version, and
+        # a server may put `)]}'` in front of it. A stylesheet's is left out here too.
+        class_getter map_path : Regex { /\A[^?#]{1,1000}(?<!\.css)\.map(?:[?#]|\z)/i }
+        class_getter map_open : Regex { Utf8.tolerant(/\A(?:\)\]\}'?[^\n]{0,40}\n)?\s*+\{\s*+"version"\s*+:\s*+"?3"?\s*+,\s*+"(?:file|sources|sourcesContent|sourceRoot|names|mappings|sections|debugId)"\s*+:/) }
+        # A list of sources, and one that names more than stylesheets. An indexed map has a list in each of its
+        # sections, and may open with an empty one.
+        class_getter sources : Regex { Utf8.tolerant(/"sources"\s*+:\s*+\[/) }
+        class_getter script_sources : Regex do
+          sheet = /[^"?]{1,1000}\.(?:s?css|less|sass|styl)(?:\?[^"]{0,200})?"/
+          Utf8.tolerant(/"sources"\s*+:\s*+\[\s*+(?:"#{sheet}\s*+,\s*+){0,100}+"(?!#{sheet})[^"]/)
+        end
+
+        private def check_served(ctx : Context, acc : Array(Detection)) : Nil
+          return unless ctx.response.try { |resp| (200..299).includes?(resp.status) } && (text = ctx.body_text)
+          return unless SourceMap.map_open.matches?(text)
+          return if SourceMap.sources.matches?(text) && !SourceMap.script_sources.matches?(text)
+          name = Utf8.subject(ctx.req.target).partition('?')[0].rpartition('/')[2]
+          return if SourceMap.public_library?(name.sub(/(?:\.m?js)?\.map\z/i, ".js"))
+          acc << Detection.new("sourcemap_exposed", Category::INFOLEAK, ctx.host, ctx.url,
+            "Source map served with a production script", Store::Severity::Low, SourceMap.safe_ref(name), ctx.fid)
         end
 
         # An inline map of no source (`{"version":3,"sources":[],"names":[],"mappings":""}`), which a loader

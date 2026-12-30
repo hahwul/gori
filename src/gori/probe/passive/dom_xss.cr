@@ -9,8 +9,9 @@ module Gori
       # stripped of comments and string literals by JsScan, so noise inside strings/comments is
       # gone) it correlates a DOM taint SOURCE (location.hash, document.URL, postMessage data, …)
       # with an HTML/JS execution SINK (innerHTML, document.write, eval, …) that occur in the
-      # SAME statement. This is a heuristic — not sound taint tracking — so it deliberately does
-      # NOT flag a bare sink, and it can't follow a source through an intermediate variable.
+      # SAME statement, the source as it is or in a variable that a statement before gave it to
+      # (js_names.cr). This is a heuristic — not sound taint tracking — so it deliberately does
+      # NOT flag a bare sink, and it follows no variable that the script checks on the way.
       #
       # `e.data` counts only in a script that listens for messages (Cspt's gate): without a
       # listener it is an AJAX response or an event payload. A source wrapped in
@@ -20,7 +21,7 @@ module Gori
       class DomXss < Rule
         def info : RuleInfo
           RuleInfo.new("dom_xss", "DOM-based XSS (suspected)",
-            "Flags a DOM taint source (location.hash, document.URL, postMessage data, …) flowing into an execution sink (innerHTML, document.write, eval, …) in the same statement of a page/bundle script.",
+            "Flags a DOM taint source (location.hash, document.URL, postMessage data, …) flowing into an execution sink (innerHTML, document.write, eval, …) of a page/bundle script, in one statement or through a variable it is kept in.",
             Category::CLIENT)
         end
 

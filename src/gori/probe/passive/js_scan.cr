@@ -1,6 +1,7 @@
 require "../../ascii_bytes"
 require "../../utf8"
 require "./js_flow"
+require "./js_names"
 require "./markup"
 require "./text_sieve"
 
@@ -366,22 +367,45 @@ module Gori
         # A nil side is one this call is not building (`strip` builds only `code`,
         # `strip_comments` only `kept`); `strip_both` builds both.
         #
-        # Each side starts as a COPY of the source, and the lexer can only blank a byte range of
+        # Each side is a COPY of the source, and the lexer can only blank a byte range of
         # it: `blank` on both sides, `blank_code` on the code side alone. So "every BYTE offset in
         # either view is the source's offset", the invariant this file and `JsRefs` rest on, is
         # the shape rather than an argument, and a code char costs nothing at all. Writing every
         # char into two `String::Builder`s instead was most of the lex on a 1 MiB bundle.
         private struct Sink
-          def initialize(@code : Bytes?, @kept : Bytes?)
+          def initialize(@code : Bytes?, @kept : KeptCopy?)
           end
 
           def blank(from : Int32, to : Int32) : Nil
             blank_code(from, to)
-            @kept.try(&.[from, to - from].fill(0x20_u8))
+            @kept.try(&.blank(from, to))
           end
 
           def blank_code(from : Int32, to : Int32) : Nil
             @code.try(&.[from, to - from].fill(0x20_u8))
+          end
+        end
+
+        # The side that keeps the strings: the script itself up to the first comment that has to go. Four
+        # scripts in ten have none.
+        private class KeptCopy
+          getter text : String
+          @bytes : Bytes?
+
+          def initialize(@text : String)
+          end
+
+          def blank(from : Int32, to : Int32) : Nil
+            (@bytes ||= copy)[from, to - from].fill(0x20_u8)
+          end
+
+          private def copy : Bytes
+            source = @text
+            @text = String.new(source.bytesize) do |buf|
+              buf.copy_from(source.to_unsafe, source.bytesize)
+              {source.bytesize, source.ascii_only? ? source.bytesize : 0}
+            end
+            Bytes.new(@text.to_unsafe, @text.bytesize)
           end
         end
 
@@ -435,31 +459,28 @@ module Gori
         # sides asked for ("" for a side it was not asked for).
         private def self.lex(js : String, *, code : Bool, kept : Bool) : {String, String}
           src = js.to_slice
-          chars = js.ascii_only? ? src.size : 0
-          kept_s = ""
-          code_s = blanked_copy(src, chars, code) do |code_buf|
-            kept_s = blanked_copy(src, chars, kept) do |kept_buf|
-              lex(ByteChars.new(src), src.size, Sink.new(code_buf, kept_buf))
-            end
+          kept_side = KeptCopy.new(js) if kept
+          code_s = blanked_copy(js, code) do |code_buf|
+            lex(ByteChars.new(src), src.size, Sink.new(code_buf, kept_side))
           end
-          {code_s, kept_s}
+          {code_s, kept_side.try(&.text) || ""}
         end
 
-        # A copy of `src` that the block blanks in place, as the String it becomes (or "" and a nil
+        # A copy of `js` that the block blanks in place, as the String it becomes (or "" and a nil
         # side when `want` is false). The lexer writes straight into the String's own buffer: a
         # `Bytes` side then `String.new(bytes)` copied every script twice per view, 1 MiB per
-        # 256 KiB bundle for the pair (bench/probe_passive_bench, `JS bundle flow`). `chars` is the
-        # result's length when it is known, 0 when it is not: blanking writes only spaces, so an
-        # ASCII script stays one, while each blanked multi-byte character becomes several.
-        private def self.blanked_copy(src : Bytes, chars : Int32, want : Bool, & : Bytes? -> Nil) : String
+        # 256 KiB bundle for the pair (bench/probe_passive_bench, `JS bundle flow`). An ASCII script stays
+        # one, for blanking writes only spaces. In another each blanked multi-byte character has become
+        # several, and the first scan would count them one at a time.
+        private def self.blanked_copy(js : String, want : Bool, & : Bytes? -> Nil) : String
           unless want
             yield nil
             return ""
           end
-          String.new(src.size) do |buf|
-            buf.copy_from(src.to_unsafe, src.size)
-            yield Bytes.new(buf, src.size)
-            {src.size, chars}
+          String.new(js.bytesize) do |buf|
+            buf.copy_from(js.to_unsafe, js.bytesize)
+            yield Bytes.new(buf, js.bytesize)
+            {js.bytesize, js.ascii_only? ? js.bytesize : Utf8.char_count(Bytes.new(buf, js.bytesize))}
           end
         end
 
@@ -811,7 +832,8 @@ module Gori
         # The source that the sink `m` matched at [from, to) takes, when it does anything with it.
         private def self.source_taken(code : String, twin : Twin?, live : LiveSources, from : Int32, to : Int32,
                                       sink : String, m : Regex::MatchData) : String?
-          live.find { |index| source_reaching(code, twin, index, from, to, sink) } if takes_effect?(code, twin, sink, m)
+          return unless takes_effect?(code, twin, sink, m)
+          live.find { |index| source_reaching(code, twin, index, from, to, sink) }.try { |label| source_name(label) }
         end
 
         # Is the `location` at `from` the browser's? A variable of that name is not, nor is a
@@ -873,7 +895,7 @@ module Gori
             {/\bfetch\s*\((?:(?<!\)\.fetch\()|(?<=window\)\.fetch\(|self\)\.fetch\())/, "fetch", 0},
             {/(?<!window)\.open\s*\(/, "XMLHttpRequest.open", 1},
             {/\baxios(?:\.(?:get|post|put|patch|delete|request))?\s*\(/, "axios", 0},
-            {/(?:\$|\bjQuery)\.(?:get|post)\s*\(/, JQUERY_AJAX, 0},
+            {/(?:\$|\bjQuery)(?:\.get|\.post)\s*\(/, JQUERY_AJAX, 0},
             # jQuery is `e` or `i()` in a bundle, and these two names are its own.
             {/ajax(?<=\.ajax)\s*\(/, JQUERY_AJAX, 0},
             {/getJSON(?<=\.getJSON)\s*\(/, JQUERY_AJAX, 0},
@@ -949,7 +971,7 @@ module Gori
               next if other_load?(sink_label, code.to_slice, m.byte_begin(0))
               # Router sources are scanned on the first sink hit, so a script with no request
               # sink pays nothing for them, and one with no source at all returns here.
-              all ||= LiveSources.new(code, sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
+              all ||= LiveSources.new(code, sources.reject { |(_, label)| no_path?(label) || (!messages && label == MESSAGE_DATA) } +
                                             router_spans(code, sieve), trusted)
               return pairs if all.index.empty?
               lo, hi = argument_span(code, m.byte_end(0), arg)
@@ -957,7 +979,7 @@ module Gori
               past = hi if lo < hi
               parts = path_parts(code, twin, lo, hi)
               next unless label = all.find { |index| first_of(parts) { |part| url_source(code, index, lo, part) } }
-              pair = {label, sink_label}
+              pair = {source_name(label), sink_label}
               next if pairs.includes?(pair)
               pairs << pair
               break if (found += 1) == all.index.size # every label already paired with this sink
@@ -969,6 +991,11 @@ module Gori
         JQUERY_AJAX = "jQuery.ajax"
         JQUERY_LOAD = "jQuery.load"
         JQUERY      = "jQuery".to_slice
+
+        # Is what a place with this label reads nothing that a link sets, or a text that is no path?
+        private def self.no_path?(label : String) : Bool
+          NOT_URL.includes?(label) || label.ends_with?(MIXED)
+        end
 
         # The second argument is that of `.open(`, which is a request only next to XMLHttpRequest.
         private def self.no_sink?(code : String, sink : Regex, arg : Int32, sieve : TextSieve::Sieve?) : Bool
@@ -1149,12 +1176,24 @@ module Gori
 
           def kept_at(off : Int32) : Int32
             return off if @code.size == @kept.size # no multi-byte literal char: same offsets
-            @c = @k = 0 if off < @c
+            @c = @k = 0 if off < @c // 2
+            while @c > off
+              @c = char_before(@code, @c)
+              @k = char_before(@kept, @k)
+            end
             while @c < off && @k < @kept.size
               @c += char_len(@code[@c])
               @k += char_len(@kept[@k])
             end
             @k
+          end
+
+          private def char_before(bytes : Bytes, i : Int32) : Int32
+            i -= 1
+            while i > 0 && bytes[i] & 0xC0 == 0x80
+              i -= 1
+            end
+            i
           end
 
           # Byte length of the UTF-8 sequence led by `b` (both sides are valid UTF-8).
