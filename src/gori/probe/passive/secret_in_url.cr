@@ -72,6 +72,8 @@ module Gori
           getter values : Hash(String, String) do
             norms.each_with_index.with_object({} of String => String) { |(name, i), acc| acc[name] ||= @pairs[i][1] }
           end
+          # What each segment of the path names, without an extension.
+          getter files : Set(String) { @path.split('/').map(&.partition('.')[0]).to_set }
           getter? login : Bool { values.each_key.any? { |name| LOGIN_NAMES.includes?(name) } }
           getter? login_id : Bool { login? || values.each_key.any? { |name| LOGIN_IDS.includes?(name) } }
 
@@ -181,7 +183,7 @@ module Gori
             return true if query.path.ends_with?("/#{m[1].delete('\\')}")
           end
           return false unless id = SecretInUrl.signed_id.match(claims).try(&.[1])
-          query.path.split('/').any? { |segment| segment.partition('.')[0] == id }
+          query.files.includes?(id)
         end
 
         # FullStory's recording and an embedded post of X, which number the visit they are part of.
@@ -350,7 +352,7 @@ module Gori
         # login. One in the address of another site's script stands in the page, and one that comes with a
         # login of its own (a chat's `session_id`) is no login.
         private def session_sent_by(ctx : Context, value : String, severity : Store::Severity) : Store::Severity
-          return severity if value.size >= 8 && ctx.req.headers.get_all("Cookie").any?(&.includes?(value))
+          return severity if value.size >= 8 && ctx.cookie_holds?(value)
           return {severity, Store::Severity::Info}.min if beacon?(ctx) || other_sites_script?(ctx)
           return severity unless SecretInUrl.uuid.matches?(value) &&
                                  (CacheableApi.caller_header?(ctx, "Authorization") || CacheableApi.session_sent?(ctx))

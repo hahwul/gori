@@ -165,7 +165,7 @@ module Gori
             {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.(?:cs|vb|fs|cshtml|razor):line \d+/, ".NET stack frame", Shown::OnError, /\.(?:cs|vb|fs|cshtml|razor):line \d+/},
             # Without a .pdb no frame has a position: the trace in a member of its own, or two in a row, whose
             # arguments have no `:` as those of Java and Node do.
-            {/"\w{0,20}[Ss]tack_?[Tt]race(?<=[Ss]tack[Tt]race|[Ss]tack_[Tt]race)\w{0,10}"\s*:\s*"(?:\\[rn]| )*at [\w.`+<>\[\],]{3,200}\((?!\w{1,80}\.(?:java|kt|scala|groovy):|Native Method|Unknown Source)/, ".NET stack frame", Shown::OnError, /race(?<=[Ss]tack[Tt]race|[Ss]tack_[Tt]race)/},
+            {/"\w{0,20}[Ss]tack_?[Tt]race(?<=[Ss]tack[Tt]race|[Ss]tack_[Tt]race)\w{0,10}"\s*:\s*"(?:\\[rn]| )*+at [\w.`+<>\[\],]{3,200}\((?!\w{1,80}\.(?:java|kt|scala|groovy):|Native Method|Unknown Source)/, ".NET stack frame", Shown::OnError, /race(?<=[Ss]tack[Tt]race|[Ss]tack_[Tt]race)/},
             {/^[ \t]+at [\w.`<>+]{3,200}\((?!Native Method|Unknown Source)[^():\r\n]*\)\r?\n[ \t]+at [\w.`<>+]{3,200}\([^():\r\n]*\)/m, ".NET stack frame", Shown::OnError, /\)\r?\n[ \t]+at /},
             # Rails: any ActiveRecord class, but only when error-shaped (`: message` / newline-
             # `at`), so a real error (RecordNotFound, Rollback, StatementInvalid, …) is caught
@@ -333,7 +333,7 @@ module Gori
           Utf8.tolerant(/(?<![-\w])(?:href|src|action|formaction)\s*=\s*["']?javascript:
             (?!(?:\s|%20)*+(?:\(?void|;|"|'
               |(?:(?:return\s+)?(?:true|false)|undefined|null|0|\{\}|\/\*\*\/|\#
-                |(?:(?:window|self|top|parent|document)\.)?(?:history\.(?:back|forward|go)|print|close|(?:location|history)\.reload)\(\s*-?\d?\s*\))?\s*;?\s*["'>]
+                |(?:(?:window|self|top|parent|document)\.)?(?:history\.(?:back|forward|go)|print|close|(?:location|history)\.reload)\(\s*+-?+\d?+\s*+\))?\s*+;?+\s*+["'>]
               |throw\s+new\s+Error\(
               |\/\/[^"'%<>\r\n]{0,1000}+["'>]
               |__doPostBack\((?:'|&\#39;)[^"'&<>]*(?:'|&\#39;)\s*,|WebForm_DoPostBackWithOptions\())/xi)
@@ -715,7 +715,7 @@ module Gori
         end
 
         # The address of a link, without its scheme when it has a host of its own.
-        class_getter link_href : Regex { Utf8.tolerant(/(?<![-\w])href\s*=\s*["']?\s*(?:(?:https?:)?\/\/([^\/"'\s>?#]*)|[{<$%])/i) }
+        class_getter link_href : Regex { Utf8.tolerant(/(?<![-\w])href\s*+=\s*+["']?+\s*+(?:(?:https?:)?\/\/([^\/"'\s>?#]*)|[{<$%])/i) }
 
         # A link that may go to a page of someone else: not one of the site's own, to an address or to nothing.
         private def opens_other_site?(ctx : Context, text : String) : Bool

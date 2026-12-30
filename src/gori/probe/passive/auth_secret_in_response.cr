@@ -162,11 +162,15 @@ module Gori
           when :token        then reset_token?(value, exchange)
           when :link         then reset_link?(value, exchange)
           when :step         then exchange.renews_password? && next_step?(member, exchange)
-          when :proof_number then exchange.sends_code? && !!value.to_i? && one_time_code?(member, record, exchange)
+          when :proof_number then proof_number?(member, record, exchange)
           when :seed         then seed?(value, record, exchange)
           when :password     then password?(value, record, exchange)
           else                    exchange.asked_openly? && password?(value, record, exchange)
           end
+        end
+
+        private def proof_number?(member : JsonObjects::Member, record : Record, exchange : Exchange) : Bool
+          exchange.sends_code? && !member.value.to_i?.nil? && one_time_code?(member, record, exchange)
         end
 
         private def seed?(value : String, record : Record, exchange : Exchange) : Bool

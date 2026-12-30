@@ -268,7 +268,8 @@ module Gori
 
         # Asked for by its name, it needs no more than an account in it, or a secret of any shape.
         private def named_dotenv?(ctx : Context, text : String) : Bool
-          return false unless ExposedConfig.dotenv_path.matches?(path = Utf8.subject(ctx.req.target)) && !ExposedConfig.example_path.matches?(path)
+          path = Utf8.subject(ctx.req.target)
+          return false unless ExposedConfig.dotenv_path.matches?(path) && !ExposedConfig.example_path.matches?(path)
           ExposedConfig.account.matches?(text) || ExposedConfig.dotenv_lines?(text)
         end
 

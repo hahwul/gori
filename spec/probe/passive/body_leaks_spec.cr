@@ -358,6 +358,11 @@ describe Gori::Probe::Passive::BodyLeaks do
       end
       slow = "<p>#{"href=javascript://" * 13_900}>" # each of them read up to the one `>`
       Time.measure { probe_analyze_html(store, slow) }.should be < 250.milliseconds
+      # Runs of blanks: read again from each of them (0.4 s), or given up on with the rest of the rule.
+      blanks = " " * 20_000
+      Time.measure { flagged.call("history.back(#{blanks}x").should be_true }.should be < 200.milliseconds
+      link = %(<a target="_blank" href=#{blanks}//other.test/a>x</a>)
+      probe_codes_of(probe_analyze_html(store, link)).should contain("reverse_tabnabbing")
     end
   end
 

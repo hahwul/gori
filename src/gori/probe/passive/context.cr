@@ -303,6 +303,21 @@ module Gori
           req.headers.any? { |h| Context.credential_header.matches?(Utf8.subject(h.name)) && !Context.no_credential.matches?(Utf8.subject(h.value)) }
         end
 
+        # Did the browser send a cookie that is somebody's login? Asked for every credential in a URL.
+        getter? session_sent : Bool do
+          req.headers.get_all("Cookie").any?(&.split(';').any? { |pair| CacheableApi.session_cookie?(pair) })
+        end
+
+        # Does a cookie of the request hold `value` too? The first few are looked for: the cookies are read
+        # again for each.
+        def cookie_holds?(value : String) : Bool
+          return false if (@cookies_read += 1) > MAX_COOKIE_READS
+          req.headers.get_all("Cookie").any?(&.includes?(value))
+        end
+
+        @cookies_read = 0
+        MAX_COOKIE_READS = 64
+
         # Nothing in the request names a caller: no credential header, and no cookie but those every
         # visitor gets. The query is the rule's to read.
         getter? anonymous : Bool do

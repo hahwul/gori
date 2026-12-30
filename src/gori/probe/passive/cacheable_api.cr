@@ -92,7 +92,7 @@ module Gori
         end
 
         def self.session_sent?(ctx : Context) : Bool
-          ctx.req.headers.get_all("Cookie").any?(&.split(';').any? { |pair| session_cookie?(pair) })
+          ctx.session_sent?
         end
 
         def self.session_cookie?(pair : String) : Bool
@@ -214,13 +214,17 @@ module Gori
           path = ctx.req.target.partition('?')[0]
           return true if public_path?(path) || CacheableApi.key_set?(ctx.body_text)
           parts = ctx.cache_control
-          return true if parts.includes?("immutable") && !CacheControl.directive?(parts, "private") &&
-                         (parts.includes?("public") || path.rpartition('/')[2].includes?('.'))
+          return true if named_by_content?(parts, path)
           return false unless STATIC_JSON.any? { |ext| path.ends_with?(ext) }
           return true if path.starts_with?("/_next/data/") && CacheControl.int(parts, "s-maxage").try(&.>(0))
           return false unless modified = resp.headers.get?("Last-Modified")
           resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" || resp.headers.get?("Server").try(&.strip) == "AmazonS3" ||
             nginx_file_tag?(resp.headers.get?("ETag"), modified)
+        end
+
+        private def named_by_content?(parts : Array(String), path : String) : Bool
+          parts.includes?("immutable") && !CacheControl.directive?(parts, "private") &&
+            (parts.includes?("public") || path.rpartition('/')[2].includes?('.'))
         end
 
         # The site's metadata, and a web app's manifest.

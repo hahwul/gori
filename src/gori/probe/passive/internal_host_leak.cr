@@ -48,7 +48,7 @@ module Gori
 
         # The host a redirect leads to, or a front-end server of Exchange, by a name without a dot, which
         # only the network behind it knows (`Location: http://backend:8080/login`).
-        class_getter bare_host : Regex { /^(?:(?:Content-)?Location:|Refresh:[ \t]*\d{0,5}[ \t]*;[ \t]*url=)[ \t]*["']?https?:\/\/([a-z][a-z0-9_-]{0,62})(?::\d{1,5})?(?=[\/?#\r\n]|\z)|^X-(?:FE|BE)Server:[ \t]*([a-z][a-z0-9-]{0,62})(?=[ \t]*(?:[\r\n]|\z))/im }
+        class_getter bare_host : Regex { /^(?:(?:Content-)?Location:|Refresh:[ \t]*+\d{0,5}+[ \t]*+;[ \t]*+url=)[ \t]*["']?https?:\/\/([a-z][a-z0-9_-]{0,62})(?::\d{1,5})?(?=[\/?#\r\n]|\z)|^X-(?:FE|BE)Server:[ \t]*([a-z][a-z0-9-]{0,62})(?=[ \t]*(?:[\r\n]|\z))/im }
 
         # Distinct (header, value) leaks reported per response. A proxy chain can stamp the same
         # address into half a dozen headers; the group accumulates evidence across flows anyway, so
