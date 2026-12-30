@@ -51,6 +51,18 @@ module Gori
           parts || [] of String
         end
 
+        # The headers meant for the CDN alone (RFC 9213), which goes by them and not by `Cache-Control`; its own
+        # name before the common one.
+        TARGETED = {"Cloudflare-CDN-Cache-Control", "Vercel-CDN-Cache-Control", "Netlify-CDN-Cache-Control",
+                    "CDN-Cache-Control", "Surrogate-Control"}
+
+        # What is said to it, with the lifetime as the shared cache's that it is; nil when nothing is.
+        def targeted(headers : Proxy::Codec::HeaderList) : Array(String)?
+          name = TARGETED.find { |field| headers.has?(field) } || return
+          parts = headers.get_all(name).flat_map { |value| parse(value) }
+          parts.map { |part| directive_named?(part, "max-age") ? part.sub("max-age", "s-maxage") : part } unless parts.empty?
+        end
+
         # Token present as a WHOLE directive — `parts` are already stripped and downcased, so the
         # name is whatever precedes the first `=`.
         def directive?(parts : Array(String), name : String) : Bool

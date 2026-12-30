@@ -46,13 +46,26 @@ module Gori
             return
           end
           return unless private_answer?(ctx, resp)
+          return if kept_by_cdn(ctx, resp, acc)
           parts = ctx.cache_control
           return if CacheControl.directive?(parts, "no-store")
 
           if reason = cacheable_reason(ctx, parts, resp.headers.get?("Expires"), resp.headers.get?("Pragma"))
-            emit(ctx, acc, "cacheable_json", "JSON response may be cached (#{reason})", evidence_for(parts, reason),
-              shared_cache?(ctx, resp, parts) && CacheableApi.signed_in?(ctx, resp) ? Store::Severity::Medium : Store::Severity::Low)
+            report(ctx, resp, acc, reason, evidence_for(parts, reason), CacheControl.targeted(resp.headers).nil? && shared_cache?(ctx, resp, parts))
           end
+        end
+
+        # Is the CDN told to keep it, by a header of its own that goes before `Cache-Control: private`?
+        private def kept_by_cdn(ctx : Context, resp : Proxy::Codec::RawResponse, acc : Array(Detection)) : Bool
+          return false unless (told = CacheControl.targeted(resp.headers)) && CacheControl.shared_storeable?(told)
+          report(ctx, resp, acc, "by the CDN", told.join(", "), true)
+          true
+        end
+
+        private def report(ctx : Context, resp : Proxy::Codec::RawResponse, acc : Array(Detection), reason : String, evidence : String,
+                           shared : Bool) : Nil
+          emit(ctx, acc, "cacheable_json", "JSON response may be cached (#{reason})", evidence,
+            shared && CacheableApi.signed_in?(ctx, resp) ? Store::Severity::Medium : Store::Severity::Low)
         end
 
         # Only an answer to GET or HEAD is reused without the server naming both a lifetime and the
@@ -166,13 +179,14 @@ module Gori
                             "ai_session", "ai_user", "didomi_token", "ttcsid", "tasessionid", "tltsid", "analytics_session_id",
                             "quantummetricsessionid", "quantummetricuserid", "rl_session", "rl_anonymous_id", "rl_user_id",
                             "_gd_session", "_gd_visitor", "_gd_svisitor", "_parsely_session", "_parsely_visitor", "s_sess",
-                            "s_pers", "s_ecid", "mbox", "utag_main", "__kla_id", "_cb", "fccdcf", "_pubcid", "_sp_su",
+                            "s_pers", "s_ecid", "mbox", "_twsid", "gpp_sid", "fpgsid", "fpau", "fplc", "optimizelysession",
+                            "aatsession", "_cq_session", "signals-sdk-session-id", "trwsa.sid", "sessiontimer", "utag_main", "__kla_id", "_cb", "fccdcf", "_pubcid", "_sp_su",
                             "lotame_domain_check", "wcs_bt", "_fwb", "_shopify_analytics", "_shopify_marketing",
                             "dtcookie", "dtsa", "dtpc", "dtlatc", "rxvisitor", "rxvt", ".aspnet.consent", ".aspnetcore.culture"}.map(&.to_slice)
         TRACKING_PREFIXES = {"_ga_", "_gat_", "_gac_", "_gcl_", "_dc_gtm_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm",
                              "_pk_id", "_pk_ses", "_ym_", "amp_", "ph_phc_", "sbjs_", "ttcsid_",
                              "analytics_session_id.", "crisp-client", "kndctr_", "_evga_", "_sfid_", "_sp_id.", "_sp_ses.",
-                             "_cs_", "hm_lvt_", "hm_lpvt_", "adrum_"}.map(&.to_slice)
+                             "_cs_", "hm_lvt_", "hm_lpvt_", "adrum_", "ab.storage."}.map(&.to_slice)
         MIXPANEL_PREFIX = "mp_".to_slice
         MIXPANEL_SUFFIX = "_mixpanel".to_slice
 

@@ -201,6 +201,11 @@ module Gori
           @cache_control = resp ? CacheControl.parse(resp.headers) : [] of String
         end
 
+        # What a shared cache in front of the site goes by.
+        getter shared_cache_control : Array(String) do
+          response.try { |resp| CacheControl.targeted(resp.headers) } || cache_control
+        end
+
         # When the response was sent: its own `Date`, or the time of the capture. A date in one of its
         # headers is judged by this and not by the clock, which has moved on when a HAR is imported or a
         # project scanned again. The clock is all there is for a saved Repeater tab (`dated?`).
