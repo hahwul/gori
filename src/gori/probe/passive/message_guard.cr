@@ -71,9 +71,9 @@ module Gori
         class_getter no_judge : Regex { /(?:\A|\.)(?:if|while|for|switch|URL|String|Boolean|RegExp|typeof|is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|is(?:Valid|Absolute|WellFormed|Secure)?(?:Ur[il]|Https?)|(?:starts|ends)With|includes|indexOf|lastIndexOf|search|match|test|has|concat|log|debug|info|warn|error|trace|\w*(?:decode|encode)\w*)\z/i }
 
         # A function that is given the event itself, `isTrusted(e)`, `(0,r.isFromParent)(e)`, and is named for the
-        # sender. The groups are the function and what it is given.
-        class_getter event_given : Regex { Utf8.tolerant(/(?|(?<![\w$.])([\w$.]++)|\(\s*0\s*,\s*([\w$.]++)\s*\))\s*+\((?:[^()]*,)?\s*+([\w$]++)(?=\s*+[,)])/) }
-        class_getter judge_name : Regex { /origin|sender|source|trust|verif|allow|(?:from|is)_?parent|valid(?!\w*(?:message|event|type|payload|data|msg))/i }
+        # sender. The groups are the function and what it is given. Not one that answers with a word, `kind(e)==="nav"`.
+        class_getter event_given : Regex { Utf8.tolerant(/(?|(?<![\w$.])([\w$.]++)|\(\s*0\s*,\s*([\w$.]++)\s*\))\s*+\((?:[^()]*,)?\s*+([\w$]++)(?=\s*+[,)])(?!\s*+\)\s*+[!=]==?+\s*+["'`])/) }
+        class_getter judge_name : Regex { /origin|sender|source[^.]*\z|trust|verif|allow|(?:from|is)_?parent|(?<!in)valid(?!\w*(?:message|event|type|payload|data|msg))/i }
 
         # What makes `known?` read a check the wrong way round: `ALLOWED[e.origin]===undefined`,
         # `A.filter(o=>o===e.origin).length===0`.

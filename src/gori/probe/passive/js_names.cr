@@ -91,7 +91,8 @@ module Gori
         end
 
         # `location` where a script keeps it, whole or taken apart: `var l=location`, `const{search:q}=window.location`.
-        class_getter location_kept : Regex { Utf8.tolerant(/(?<![\w$])location(?=\s*+(?:[;,\n}]|\z))/) }
+        # The one before is asked for first: every script says `location`, and few keep it.
+        class_getter location_kept : Regex { Utf8.tolerant(/(?<==|= |window\.|document\.|self\.|globalThis\.)location(?=\s*+(?:[;,\n}]|\z))/) }
         # What stands in front of it. The groups are the names, or the name.
         class_getter location_keeper : Regex { Utf8.tolerant(/(?:(\{[^{}=]{1,120}\})|(?<![\w$.])([\w$]{1,40}))\s*=\s*(?:(?<![\w$.])(?:window|self|document|globalThis)\s*\.\s*)?\z/) }
         class_getter location_member : Regex { Utf8.tolerant(/(?<![\w$])(search|hash|href)\s*(?::\s*([\w$]+)\s*)?(?=[,}])/) }
@@ -135,17 +136,31 @@ module Gori
         private def self.location_reads(bytes : Bytes, twin : Twin, name : String, start : Int32, from : Int32, budget : Budget,
                                         found : Hash(String, Array({Int32, Int32}))) : Nil
           budget.steps -= NAME_SPAN
-          near = Utf8.text(bytes[from, {NAME_SPAN, bytes.size - from}.min])
           uses = 0
-          near.scan(Utf8.tolerant(/(?<![\w$.])(?<!\bvar |\blet |\bconst )#{Regex.escape(name)}\s*(?:\.\s*(search|hash|href)\b(?!\s*=(?!=))|=(?![=>]))/)) do |m|
+          each_word(bytes[0, {from + NAME_SPAN, bytes.size}.min], name.to_slice, from) do |b, stop|
+            next unless m = location_read.match(Utf8.text(bytes[stop, {READ_SPAN, bytes.size - stop}.min]))
+            next if m[1]?.nil? && DECLARES.any? { |word| word_before?(bytes, from, b, word) }
             break if (uses += 1) > MAX_USES || budget.spent?
-            b = from + m.byte_begin(0)
             next unless in_scope?(bytes, start, b) && declared_at(bytes, start, b, name) == start
             break unless m[1]? # another value
-            e = from + m.byte_end(0)
+            e = stop + m.byte_end(0)
             label = "location.#{m[1]}"
             (found[label] ||= [] of {Int32, Int32}) << {b, e}
             follow(bytes, twin, Trace.new(b, e, Value.new(Held::Whole, label)), budget, found)
+          end
+        end
+
+        # What reads a part of the location behind its name, or gives the name something else.
+        class_getter location_read : Regex { Utf8.tolerant(/\A\s*+(?:\.\s*+(search|hash|href)\b(?!\s*+=(?!=))|=(?![=>]))/) }
+        READ_SPAN = 40
+        DECLARES  = {"var", "let", "const"}.map(&.to_slice)
+
+        # Yields where the name `word` stands from `i` on, no member of anything, and where it ends.
+        private def self.each_word(bytes : Bytes, word : Bytes, i : Int32, & : Int32, Int32 ->) : Nil
+          while b = AsciiBytes.index(bytes, word, i)
+            i = b + word.size
+            next if (b > 0 && (bytes[b - 1] == '.'.ord || ident_char?(bytes[b - 1].unsafe_chr))) || word_end(bytes, i, {i + 1, bytes.size}.min) > i
+            yield b, i
           end
         end
 

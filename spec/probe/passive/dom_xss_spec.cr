@@ -835,6 +835,10 @@ describe Gori::Probe::Passive::DomXss do
         # Any frame may send a consent call.
         %q(window.addEventListener("message",e=>{if(e.data.__tcfapiReturn&&e.origin!==T){}el.innerHTML=e.data});),
         %q($(window).on("message",function(e){$("#x").html(e.originalEvent.data)});),
+        # What kind of message it is, and no judge of the sender.
+        %q(window.addEventListener("message",e=>{if(dataSource.kind(e)==="nav")el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(validate(e)==="nav")el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(invalidate(e))el.innerHTML=e.data});),
         %q(eventer(messageEvent,function(t){el.innerHTML=t.data},false);),
       }.each { |code| js.call(code).map(&.[1]).should eq([medium]), code }
     end
