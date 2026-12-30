@@ -373,7 +373,11 @@ module Gori
         # the shape rather than an argument, and a code char costs nothing at all. Writing every
         # char into two `String::Builder`s instead was most of the lex on a 1 MiB bundle.
         private struct Sink
-          def initialize(@code : Bytes?, @kept : KeptCopy?)
+          def initialize(@code : Bytes?, @kept : KeptCopy?, @literals : Array(Literal)? = nil)
+          end
+
+          def literal(from : Int32, to : Int32, quote : Char) : Nil
+            @literals.try(&.<<(Literal.new(from, to, quote)))
           end
 
           def blank(from : Int32, to : Int32) : Nil
@@ -449,6 +453,18 @@ module Gori
           lex(js, code: true, kept: true)
         end
 
+        # A string, a template or a regex: its opening delimiter is at `from` and `to` is just behind it.
+        # `quote` is that delimiter, a `/` for a regex.
+        record Literal, from : Int32, to : Int32, quote : Char
+
+        # `strip_both` and every literal, in the order in which they open.
+        def self.literals(js : String) : {String, String, Array(Literal)}
+          found = [] of Literal
+          return {js, js, found} if js.empty?
+          code, kept = lex(js, code: true, kept: true, literals: found)
+          {code, kept, found.sort_by!(&.from)}
+        end
+
         # Opens a string / template literal. `ByteChars#token_at` stops on the same three, so a
         # quote added here and not there would never open a string in top-level code.
         private def self.quote?(ch : Char) : Bool
@@ -457,11 +473,11 @@ module Gori
 
         # The single left-to-right lexer behind all three entry points above, building the
         # sides asked for ("" for a side it was not asked for).
-        private def self.lex(js : String, *, code : Bool, kept : Bool) : {String, String}
+        private def self.lex(js : String, *, code : Bool, kept : Bool, literals : Array(Literal)? = nil) : {String, String}
           src = js.to_slice
           kept_side = KeptCopy.new(js) if kept
           code_s = blanked_copy(js, code) do |code_buf|
-            lex(ByteChars.new(src), src.size, Sink.new(code_buf, kept_side))
+            lex(ByteChars.new(src), src.size, Sink.new(code_buf, kept_side, literals))
           end
           {code_s, kept_side.try(&.text) || ""}
         end
@@ -734,10 +750,12 @@ module Gori
         # opened a string and blanked the rest of the script (Vue's production build has one).
         private def self.lex_literal_at(chars : ByteChars, i : Int32, n : Int32, out_to : Sink, depth : Int32, last : Int32) : Int32?
           if quote?(chars[i])
-            lex_string(chars, i, n, out_to, depth + 1)
+            stop = lex_string(chars, i, n, out_to, depth + 1)
           elsif chars[i] == '/' && regex_start?(chars, last)
-            lex_regex(chars, i, n)
+            stop = lex_regex(chars, i, n)
           end
+          out_to.literal(i, stop, chars[i]) if stop
+          stop
         end
 
         # Blank a // comment through end-of-line (the terminating newline is left to the caller).

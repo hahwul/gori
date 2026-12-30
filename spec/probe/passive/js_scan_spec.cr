@@ -140,6 +140,27 @@ describe Gori::Probe::Passive::JsScan do
       JsScan.strip_both("").should eq({"", ""})
     end
 
+    it "tells where each literal starts and ends" do
+      spelled = ->(js : String) { JsScan.literals(js)[2].map { |one| js.byte_slice(one.from, one.to - one.from) } }
+      spelled.call(%q(a='x\'y';b="z"/2/1;/* 'no' */c=/"[/]"/g;// "no")).should eq([%q('x\'y'), %q("z"), %q(/"[/]"/)])
+      # One inside another, in the order in which they open.
+      spelled.call(%q(`a ${f('b', `c ${"d"}`)} e`)).should eq([%q(`a ${f('b', `c ${"d"}`)} e`), "'b'", %q(`c ${"d"}`), %q("d")])
+      spelled.call("한='글'").should eq(["'글'"])
+      JsScan.literals("").should eq({"", "", [] of JsScan::Literal})
+    end
+
+    it "ends no literal behind the script, and gives the views of `strip_both`" do
+      alphabet = ['a', '/', '*', '\'', '"', '`', '$', '{', '}', '\\', '\n', ';', 'é']
+      rng = Random.new(20_261_230)
+      2_000.times do
+        src = String.build { |io| (rng.rand(1..40)).times { io << alphabet[rng.rand(alphabet.size)] } }
+        code, kept, literals = JsScan.literals(src)
+        {code, kept}.should eq(JsScan.strip_both(src))
+        literals.each_cons_pair { |a, b| (a.from < b.from && (b.from >= a.to || b.to <= a.to)).should be_true, src }
+        literals.each { |one| (one.from < one.to <= src.bytesize && src.byte_at(one.from) == one.quote.ord).should be_true, src }
+      end
+    end
+
     # The lexer stopped writing every char into two builders and now only blanks bytes in copies
     # of the source. Pinned to the digest the char-by-char lexer produced over a 1 MiB
     # bundle-sized soup, so the two views are byte-identical to before. The digest has since
