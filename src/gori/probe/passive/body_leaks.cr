@@ -548,7 +548,7 @@ module Gori
 
         private def check_secrets(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve) : Nil
           Secrets.patterns.each do |(pat, label, gate, needs)|
-            next unless sieve.admits?(needs) && (Secrets.leaked?(pat, gate, text) || Secrets.leaked_after_escape?(pat, gate, text))
+            next unless sieve.admits?(needs) && Secrets.disclosed?(pat, gate, text)
             severity = Store::Severity::High
             if label == Secrets::AWS_KEY_ID && issues_credentials?(ctx.host) && !BodyLeaks.long_term_key.matches?(text)
               severity, label = Store::Severity::Low, "temporary AWS credentials"

@@ -39,7 +39,7 @@ module Gori
             sieve = TextSieve.read(text)
             Secrets.patterns.each do |(pat, label, gate, needs)|
               next if seen.includes?(label)
-              next unless sieve.admits?(needs) && (Secrets.leaked?(pat, gate, text) || Secrets.leaked_after_escape?(pat, gate, text))
+              next unless sieve.admits?(needs) && Secrets.disclosed?(pat, gate, text)
               seen << label
               acc << Detection.new("secret_in_ws", Category::INFOLEAK, ctx.host, ctx.url,
                 "Credential/secret disclosed in WebSocket message", Store::Severity::High,

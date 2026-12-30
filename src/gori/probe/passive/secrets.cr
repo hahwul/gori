@@ -47,18 +47,21 @@ module Gori
         # Behind the last letter of an escape (`"key:\nghp_…"`, `\u003dAKIA…`, `%3Dsk_live_…`) no word starts, and
         # that is where a log or a URL inside of JSON has its keys. Only asked of a text that has the prefix.
         ESCAPE = %q((?<=\\[nrtbf]|\\u00[0-9A-Fa-f]{2}|\\x[0-9A-Fa-f]{2}|%[0-9A-F]{2}|\[\dm|\[\d\dm|\[\d;\d\dm))
-        # The pattern where any letter may stand in front, and where an escape must. The first is as fast as the
-        # pattern itself, and hardly ever matches.
+        # The pattern where any letter may stand in front, and where an escape must.
         @@behind_escape = Hash(Regex, {Regex, Regex}?).new.compare_by_identity
 
-        def self.leaked_after_escape?(pattern : Regex, prefilter : Regex?, text : String) : Bool
+        # `leaked?` of a body, where a key may stand behind such an escape too. Whichever it is, it matches with any
+        # letter in front: nearly every body is done after that one question.
+        def self.disclosed?(pattern : Regex, prefilter : Regex?, text : String) : Bool
           behind = @@behind_escape.fetch(pattern) do
-            source = pattern.source
-            bare = source.lchop?("\\b")
+            bare = pattern.source.lchop?("\\b")
             @@behind_escape[pattern] = bare ? {Regex.new(bare, pattern.options), Regex.new(ESCAPE + bare, pattern.options)} : nil
           end
-          return false if behind.nil? || (prefilter && !prefilter.source.starts_with?("\\b") && !prefilter.matches?(text))
-          behind[0].matches?(text) && leaked?(behind[1], nil, text)
+          return leaked?(pattern, prefilter, text) if behind.nil?
+          # A gate that asks for the start of a word itself says nothing about a key behind an escape.
+          gated = prefilter.nil? || prefilter.matches?(text)
+          return false unless (gated || prefilter.try(&.source.starts_with?("\\b"))) && behind[0].matches?(text)
+          (gated && leaked?(pattern, nil, text)) || leaked?(behind[1], nil, text)
         end
 
         # The same written another way: the digits, the alphabet, one letter over and over, or words
