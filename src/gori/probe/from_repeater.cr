@@ -124,7 +124,8 @@ module Gori
         # The REQUEST's type too, like a captured row carries since V14 — `Proto.classify`
         # reads it, and a synthetic row that left it nil would classify a gRPC repeater send
         # as plain HTTP whenever the response came back without the type (an error, a proxy).
-        request_content_type: MediaType.of(req_head_bytes))
+        request_content_type: MediaType.of(req_head_bytes),
+        source: FlowSource::Kind::Repeater)
 
       Store::FlowDetail.new(
         row,

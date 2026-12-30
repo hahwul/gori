@@ -267,8 +267,8 @@ module Gori
         return pull.skip if depth >= JSON_MAX_DEPTH
         pull.read_begin_object
         until pull.kind.end_object?
-          child = member_path(path, json_key(pull.read_object_key))
-          acc.size >= JSON_MAX_LEAVES ? pull.skip : walk_json(pull, child, depth + 1, acc)
+          key = pull.read_object_key
+          acc.size >= JSON_MAX_LEAVES ? pull.skip : walk_json(pull, member_path(path, json_key(key)), depth + 1, acc)
         end
         pull.read_end_object
       when .begin_array?

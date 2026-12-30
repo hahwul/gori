@@ -454,6 +454,9 @@ module Gori
       property? sign_in_form : Bool? = nil
       # And the start of that body, decoded, with the size of all of it.
       property response_start : {Bytes, Int32}? = nil
+      # The request's head and body (nil: the stored one) before a Match&Replace rule changed them.
+      # Read for a Probe scan only (`Store#get_flow_for_scan`), and nil when no rule did.
+      property client_request : {Bytes, Bytes?}? = nil
 
       def initialize(@row, @http_version, @request_head, @request_body,
                      @response_head, @response_body, @h2_conn_id = nil, @h2_stream_id = nil,
@@ -467,6 +470,14 @@ module Gori
           @h2_conn_id, @h2_stream_id, @request_body_truncated, true, @error, @sni)
         lean.event_times = @event_times
         lean
+      end
+
+      # This flow with the request its client sent, before a rule changed it.
+      def with_client_request : FlowDetail
+        return self unless original = @client_request
+        head, body = original
+        FlowDetail.new(@row, @http_version, head, body || @request_body, @response_head, @response_body,
+          @h2_conn_id, @h2_stream_id, @request_body_truncated, @response_body_truncated, @error, @sni)
       end
 
       # Whether the capture cap cut the body on one side — `:request`, or anything else for
