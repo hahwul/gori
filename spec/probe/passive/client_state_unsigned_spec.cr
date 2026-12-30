@@ -145,4 +145,36 @@ describe Gori::Probe::Passive::ClientStateUnsigned do
       end
     end
   end
+
+  it "finds the user in a store that the page keeps whole" do
+    with_store do |store|
+      user = %({"id":7,"email":"ann@acme.test","role":"member"})
+      {
+        "auth-storage" => %({"state":{"user":#{user},"isAuthenticated":true},"version":0}), "vuex" => %({"auth":{"user":#{user}}}),
+        "persist" => %({"state":{"auth":{"user":#{user}}}}),
+      }.each { |name, json| state(store, "#{name}=#{enc(json)}").should eq([{MEDIUM, "#{name} (role/email)"}]), name }
+      # Somebody else, as deep.
+      state(store, "vuex=#{enc(%({"page":{"seller":{"id":7,"role":"member"}}}))}").should be_empty
+    end
+  end
+
+  it "reads a role that is an object" do
+    with_store do |store|
+      state(store, "user=#{enc(%({"id":7,"name":"Ann","role":{"id":2,"name":"member"}}))}").should eq([{MEDIUM, "user (role)"}])
+      state(store, "user=#{enc(%({"id":7,"name":"Ann","role":{"id":2,"aria":"button"}}))}").should be_empty
+    end
+  end
+
+  it "asks who has the role, and does not take a visitor's id for a user's" do
+    with_store do |store|
+      [%({"role":"Marketing","companySize":"11-50"}), %({"role":"engineer","location":"seoul"})]
+        .each { |json| state(store, "hint=#{enc(json)}").should eq([{LOW, "hint (role)"}]), json }
+      state(store, "hint=#{enc(%({"id":7,"role":"engineer"}))}").should eq([{MEDIUM, "hint (role)"}])
+      [%({"role":"guest","id":null}), %({"userType":"guest","loggedIn":false})].each { |json| state(store, "dl=#{enc(json)}").should be_empty, json }
+      visitor = enc(%({"user_id":"18f1a2b3-c4d5-6e7f-8a9b-0c1d2e3f4a5b","created":"2026-12-01T10:00:00Z"}))
+      state(store, "sdk=#{visitor}").should be_empty
+      state(store, "sdk=#{visitor}; PHPSESSID=8d1f0c2b7a6e5d4c3b2a19").should eq([{LOW, "sdk (user_id)"}])
+      state(store, "sdk=#{enc(%({"user_id":"18f1a2b3-c4d5-6e7f-8a9b-0c1d2e3f4a5b","name":"Ann"}))}").should eq([{LOW, "sdk (user_id)"}])
+    end
+  end
 end

@@ -90,4 +90,17 @@ describe Gori::Probe::Passive::ClientIdentityParam do
       }.each { |headers, evidence| named(store, headers).should eq([evidence]), headers }
     end
   end
+
+  it "reads a list of roles, a flag of staff and the number of a user in a cookie" do
+    with_store do |store|
+      {
+        "userType=ADMIN" => "userType cookie: ADMIN", "user_type=2" => "user_type cookie: 2", "is_staff=0" => "is_staff cookie: 0", "isSuperAdmin=0" => "isSuperAdmin cookie: 0",
+        "roles=%5B%22ROLE_USER%22%5D" => "roles cookie: ROLE_USER", %(roles=["member","editor"]) => "roles cookie: member editor", "userRole=%22ADMIN%22" => "userRole cookie: ADMIN",
+        "user_id=48213" => "user_id cookie", "memberNo=77" => "memberNo cookie",
+      }.each { |cookie, evidence| named(store, "Cookie: #{cookie}; a=1\r\n").should eq([evidence]), cookie }
+      {"user_type=member", "user_id=0", "uid=48213", "user_id=1735533300123", "is_user=1a2b3c4d5e6f7a8b9c", "roles=%5B%5D"}.each do |cookie|
+        named(store, "Cookie: #{cookie}\r\n").should be_empty, cookie
+      end
+    end
+  end
 end
