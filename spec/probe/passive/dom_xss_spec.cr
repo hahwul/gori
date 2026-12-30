@@ -916,6 +916,31 @@ describe Gori::Probe::Passive::DomXss do
       ].each { |body| js.call(listen.call(body)).map(&.[1]).should eq([medium]), body }
     end
 
+    it "knows the check of a sender however a compiler or a list writes it" do
+      listen = ->(body : String) { js.call("window.addEventListener(\"message\",function(e){#{body}});") }
+      sink = "n.innerHTML=e.data.html"
+      ["if(-1!==t.indexOf(e.origin)){#{sink}}", "if(-1===t.indexOf(e.origin))return;#{sink}", "if(0>t.indexOf(e.origin))return;#{sink}", "-1<t.indexOf(e.origin)&&(#{sink})",
+       "var origin=e.origin||e.originalEvent.origin;if(origin!==\"https://widget.example.net\")return;#{sink}",
+       "const {origin:o,data:d}=e;if(o!==A)return;#{sink}", "const h=new URL(e.origin).hostname;if(!HOSTS.includes(h))return;#{sink}",
+       "var s=e.source;if(s!==frame.contentWindow)return;#{sink}",
+       "(0,r.isTrustedOrigin)(e.origin)&&(#{sink})",
+       "var t;e.source===(null===(t=r.current)||void 0===t?void 0:t.contentWindow)&&(#{sink})",
+       "var t;if(e.source!==((t=r.current)===null||t===void 0?void 0:t.contentWindow))return;#{sink}",
+       "e.origin!==t?console.warn(\"x\"):#{sink}", "e.origin===t?#{sink}:console.warn(\"x\")", "if(e.origin!==t){log()}else{#{sink}}", "if(e.origin!==t)log();else #{sink}",
+       "e.origin===`https://search.example.net`&&(#{sink})"].each { |body| listen.call(body).should be_empty, body }
+    end
+
+    it "does not take what only looks like one for a check" do
+      listen = ->(body : String) { js.call("window.addEventListener(\"message\",function(e){#{body}});") }
+      sink = "n.innerHTML=e.data.html"
+      ["if(-1===t.indexOf(e.origin)){#{sink}}", "if(-1!==t.indexOf(e.origin))return;#{sink}",
+       "var o=e.origin;console.log(o);#{sink}", "var o=e.data.origin;if(o!==A)return;#{sink}", "var o=e.origin;o=e.data.o;if(o!==A)return;#{sink}",
+       "var o=e.origin;if(o.indexOf(\"acme.test\")<0)return;#{sink}", "var o=e.origin;list.forEach(function(o){if(o!==A)return});#{sink}",
+       "var s=e.source;if(s!==window.parent)return;#{sink}", "e.source===(null===(t=window.opener)||void 0===t?void 0:t)&&(#{sink})",
+       "if(e.source===null){#{sink}}", "e.origin===t?log():#{sink}", "e.origin!==t?#{sink}:log()", "if(e.origin!==t)log();#{sink}",
+       "e.origin===`https://${e.data.host}`&&(#{sink})", "x?log(e.origin):#{sink}"].each { |body| listen.call(body).should_not be_empty, body }
+    end
+
     it "takes messageEvent for a window's only in the snippet's own call" do
       js.call(%q(eventer(messageEvent,function(t){el.innerHTML=t.data},false);)).should_not be_empty
       js.call(%q(this.socket.on(messageEvent,function(t){el.innerHTML=t.data});)).should be_empty
