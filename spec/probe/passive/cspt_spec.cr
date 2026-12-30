@@ -38,6 +38,8 @@ describe Gori::Probe::Passive::Cspt do
       cspt_dets(store, %(fetch(a?"/y?p=1":"/x/"+location.hash.slice(1));)).size.should eq(1)
       cspt_dets(store, %(fetch(`/y?p=${a?b:c}&q=${location.hash.slice(1)}`);)).should be_empty
       cspt_dets(store, %(fetch(a?"/x":"/y?p="+(b?c:d)+location.hash.slice(1));)).should be_empty
+      cspt_dets(store, %(fetch(a?"/y?p="+location.hash.slice(1):"/y");)).should be_empty
+      cspt_dets(store, %(fetch("/y"+(a?"?p="+location.hash.slice(1):""));)).should be_empty
       # An app-chosen prefix before the whole URL still counts.
       cspt_dets(store, %(fetch("/proxy/" + location.href);)).map(&.evidence).should eq(["location.href → fetch"])
     end

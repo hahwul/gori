@@ -229,9 +229,10 @@ module Gori
           return false unless consent_call_id.matches?(handler.body)
           from = {handler.at - ANSWER_WINDOW, 0}.max
           near = Utf8.text(names.code.to_slice[from, {handler.to + ANSWER_WINDOW, names.code.bytesize}.min - from])
-          answer?(near) && (near.includes?("callbackArgs") || consent_name.matches?(near))
+          answer?(near) && (prebid_answer.matches?(near) || consent_name.matches?(near))
         end
 
+        class_getter prebid_answer : Regex { Utf8.tolerant(/\bcallbackArgs\b[^;()]{0,60}["'`]returnValue["'`]/) }
         class_getter consent_call_id : Regex { Utf8.tolerant(/\bcallId\b/) }
         ANSWER_WINDOW = 1_000
 
@@ -240,19 +241,9 @@ module Gori
         # the message. `relayed` is the function that the one written there gives the event to.
         record Handler, body : String, at : Int32, from : Int32, to : Int32, param : String?, receiver : String?,
           named : Bool, destructured : Bool, relayed : Bool do
-          # Not of an address the handler takes apart after its check: `u=new URL(href);u.origin.includes(h)`.
           def weak? : Bool
-            asked = 0
-            body.scan(PostMessage.weak_origin) do |m|
-              return true if (asked += 1) > MAX_WEAK
-              name = JsScan.receiver_before(body.to_slice, m.byte_begin(0))
-              return true if name.nil? || name.empty? || name == param
-              return true unless body.matches?(/(?<![\w$.])#{Regex.escape(name)}\s*=\s*(?:new\s+URL\b|document\b)(?![^;,]*\.origin\b)/)
-            end
-            false
+            PostMessage.weak_origin.matches?(PostMessage.without_addresses(body))
           end
-
-          MAX_WEAK = 8
 
           def unchecked? : Bool
             return false if destructured || PostMessage.checks_sender?(body) || PostMessage.event_judged?(body, param)
@@ -342,7 +333,7 @@ module Gori
             name = @receiver = JsScan.receiver_before(@bytes, at)
             return true if JsScan.window?(name)
             return false if name.nil? || name.empty? || (@lookups += 1) > MAX_LOOKUPS || !@budget.lookup?
-            JsScan.window_named?(@live, at, name)
+            JsScan.window_named?(@live, at, JsScan.receiver_path(@bytes, at) || name)
           end
         end
 
@@ -441,6 +432,25 @@ module Gori
         # An origin that is only written to the log is not checked.
         class_getter logged : Regex { Utf8.tolerant(/\bconsole\s*\.\s*\w+\s*\([^()]*\)/) }
 
+        # `body` without the origins of addresses that the message names, which say nothing of its sender:
+        # `var {href:h}=e.data,u=new URL(h);u.origin.includes(HOST)`.
+        def self.without_addresses(body : String) : String
+          return body unless address.matches?(body)
+          given = nil
+          names = [] of String
+          body.scan(address) do |m|
+            break if names.size >= MAX_ADDRESSES
+            given ||= body.scan(from_data).flat_map(&.[1].scan(/[\w$]+/).map(&.[0]))
+            names << m[1] if m[2].matches?(/\bdata\b/) || given.includes?(m[2])
+          end
+          return body if names.empty?
+          body.gsub(/(?<![\w$.])(?:#{names.uniq!.join('|') { |name| Regex.escape(name) }})\s*\??\.\s*origin\b/, "0")
+        end
+
+        class_getter address : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]{1,40}+)\s*+=\s*+new\s++URL\(\s*+([\w$.?]{1,80}+)/) }
+        class_getter from_data : Regex { Utf8.tolerant(/((?<![\w$.])[\w$]{1,40}+|\{[^{}]{0,200}+\})\s*+=\s*+[\w$.?]{1,60}(?<=\.)data\b/) }
+        MAX_ADDRESSES = 8
+
         # The origin that an answer is sent to, `e.source.postMessage(x,e.origin)`: whoever asked gets it.
         # Group 1 is what it says.
         class_getter answered : Regex { Utf8.tolerant(/\.\s*postMessage\s*(?:\?\.\s*)?\(((?:[^()]|\([^()]*+\))*?),\s*(?:[\w$]+\s*\??\.\s*origin|\{\s*targetOrigin\s*:\s*[\w$]+\s*\??\.\s*origin\s*\})\s*(?:,[^()]{0,100})?\)/) }
@@ -448,6 +458,7 @@ module Gori
         class_getter only_answers : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:if\s*+\((?:[^(){};]|\([^(){};]*+\))*+\)\s*+\{?|(?:[^(){};=&]*+(?:===?[^(){};=&]*+)?&&)++)?\s*+(?:return\b\s*+)?\(?\s*+[\w$.?]*+\s*+\)?\s*+;?[\s}]*+\z/) }
 
         def self.checks_origin?(body : String) : Bool
+          body = without_addresses(body)
           body = body.gsub(logged, "") if logged.matches?(body)
           return true if source_named.matches?(body)
           return false unless sender_check.matches?(body)

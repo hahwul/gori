@@ -1091,6 +1091,8 @@ describe Gori::Probe::Passive::DomXss do
           %q(box.innerHTML=new URLSearchParams(location.search).get("q").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")),
           %q(box.innerHTML="<b>"+(p.get(location.hash)||"").replace(/[&<>"']/g,esc)+"</b>"), %q(box.innerHTML=location.hash.replace(/[^\w-]/g,"")),
           %q(box.innerHTML="<a title='"+location.hash.replace(/[<>"']/g,"")+"'>"), %q(box.innerHTML=location.hash.replaceAll("<","&lt;")),
+          %q(box.innerHTML='<a href="/search?q='+location.hash.replace(/[<>"']/g,"")+'">'), %q(box.innerHTML='<p data-src="'+location.hash.replace(/[<>"']/g,"")+'">'),
+          %q(box.innerHTML=`<a href="/search?q=${location.hash.replace(/[<>"']/g,"")}">`), %q(box.innerHTML="<p>"+location.hash.replace(/</g,"&lt;")+"</p>"+atob(T)),
         }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
         {
           "box.innerHTML=(0,i.default)(location.hash.slice(1))", "box.innerHTML=(1,r.sanitize)(location.hash.slice(1))",
@@ -1101,6 +1103,8 @@ describe Gori::Probe::Passive::DomXss do
           # Only the first of them goes, or the value needs none where it stands.
           %q(box.innerHTML=location.hash.slice(1).replace("<","&lt;").replace(">","&gt;")),
           %q(document.write('<iframe src="'+location.search.replace(/[<>"']/g,"")+'">')), %q(box.innerHTML="<input value="+location.hash.replace(/[<>"']/g,"")+">"),
+          %q(box.innerHTML='<a onclick="go('+location.hash.replace(/[<>"']/g,"")+')">'), %q(box.innerHTML="<input value=".concat(location.hash.replace(/[<>"']/g,""),">")),
+          %q(document.write('<script>var a='+location.search.replace(/[<>"']/g,"")+'<\/script>')), %q(box.innerHTML="<"+location.hash.replace(/[<>"']/g,"")+">"),
           # A quote leaves the attribute that a name takes the value to, and the `>` in front is code.
           %q(q=location.hash.slice(1).replace(/</g,"&lt;"),box.innerHTML='<a title="'+q+'">'),
           %q(box.innerHTML='<a title="'+(a>b?location.hash.replace(/</g,"&lt;"):"")+'">'),
@@ -1125,7 +1129,11 @@ describe Gori::Probe::Passive::DomXss do
 
     it "takes an awaited request for the page itself for a refresh" do
       with_store do |store|
-        {"box.innerHTML=await(await fetch(location.href)).text()", "$.get(location.href,t=>{box.innerHTML=t})"}.each do |code|
+        {
+          "box.innerHTML=await(await fetch(location.href)).text()", "$.get(location.href,t=>{box.innerHTML=t})",
+          %q($.get(updateParam(location.href,"page",n),d=>$("#list").html(d))), %q($.post(location.href,"refresh",d=>$("#list").html(d))),
+          %q($.get(location.href,d=>($("#n").off("click","a",go),$("#list").html(d)))),
+        }.each do |code|
           dom(store, body: html_script(code)).should be_empty, code
         end
         {
@@ -1133,6 +1141,7 @@ describe Gori::Probe::Passive::DomXss do
           "box.innerHTML=await(await fetch(new URL(location.href).searchParams.get('u'))).text()",
           # The script's own `get`, which takes a value out of the URL.
           %q($("#a").html(get(location.href,"msg"))), %q(location.href=get(location.href,"next")), %q(box.innerHTML=(0,r.get)(location.href,"msg")),
+          %q(box.innerHTML=get(location.href,k)), %q(box.innerHTML=_.get(url.parse(location.href,true),"query.name")),
         }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
       end
     end
@@ -1158,7 +1167,7 @@ describe Gori::Probe::Passive::DomXss do
       with_store do |store|
         {
           %q(location=$.param.querystring(location.href,"lang=en")), %q(location.href=URL_add_parameter(location.href,"sort","asc")),
-          %q(location.href=getUrlWithParam(location.href,"a","b")),
+          %q(location.href=getUrlWithParam(location.href,"a","b")), %q(location.href=getUrlWithoutParam(location.href,"a")),
         }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
         {
           %q(location.href=getParam(location.href,"next")), %q(location.href=$.url(location.href).param("next")), %q(location.href=getParamWithDefault(location.href,"next")),

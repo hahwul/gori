@@ -94,29 +94,41 @@ module Gori
         # Is what the calls make of the source at [b, e) no markup of the visitor's?
         private def self.no_markup?(bytes : Bytes, twin : Twin?, calls : Array(Call), label : String,
                                     lo : Int32, b : Int32, e : Int32, hi : Int32, carried : Bool) : Bool
-          calls.any? { |call| refreshes?(bytes, twin, calls, call, label, b, e) } ||
+          calls.any? { |call| refreshes?(bytes, twin, calls, call, label, b, e, carried) } ||
             (!twin.nil? && unmarked?(bytes, twin, calls, lo, b, e, hi, carried))
         end
 
         # Does the request `call` ask for the page's own URL, the source at [b, e)? What comes back is the page (a
         # PJAX refresh). A part taken out of that URL is another matter, by the script's own `get(url,"next")` too.
-        private def self.refreshes?(bytes : Bytes, twin : Twin?, calls : Array(Call), call : Call, label : String, b : Int32, e : Int32) : Bool
+        private def self.refreshes?(bytes : Bytes, twin : Twin?, calls : Array(Call), call : Call, label : String, b : Int32, e : Int32, carried : Bool) : Bool
           return false unless call.kind.request? && call.holds?(b) && WHOLE_URL.includes?(label)
-          return false if twin && call.comma && JsScan.names_part.matches?(twin.text_at(call.open + 1, {call.close - call.open - 1, ARGUMENTS}.min))
+          return false if twin && call.comma && takes_value?(bytes, twin, call, carried)
           !steers?(bytes, calls.select { |inner| inner.open > call.open }, label, call.open + 1, b, e, call.close)
         end
 
-        class_getter names_part : Regex { Utf8.tolerant(/(?:\A|,)\s*+["'`](?!(?:html|json|text|xml|script)["'`])[\w\-]++["'`]\s*+(?:,|\z)/) }
-        ARGUMENTS = 300
+        # Is the `get(` of `call`, which has a second argument, the script's own reader of a URL? jQuery's takes
+        # data there, and what asks a server is waited for or `carried` on to a callback, unless the argument is a name.
+        private def self.takes_value?(bytes : Bytes, twin : Twin, call : Call, carried : Bool) : Bool
+          stop = skip_space_back(bytes, call.open, 0)
+          stop = indirect_name(bytes, 0, stop) || return false if stop > 0 && bytes[stop - 1] == ')'.ord # `(0,r.get)(…)`
+          start = word_start(bytes, stop, 0)
+          return false unless bytes[start, stop - start] == GET
+          first = path_start(bytes, start, 0)
+          return false if bytes[first, start - first].in?(JQUERY_GET[0], JQUERY_GET[1]) || WAITS.any? { |word| word_before?(bytes, 0, first, word) }
+          !carried || {call.open, call.comma || call.open}.any? { |at| JsScan.names_part.matches?(twin.text_at(at + 1, ARGUMENT)) }
+        end
+
+        class_getter names_part : Regex { Utf8.tolerant(/\A\s*+["'`](?!(?:html|json|text|xml|script)["'`])[\w\-.\[\]]++["'`]\s*+[,)]/) }
+        ARGUMENT   = 80
+        GET        = "get".to_slice
+        JQUERY_GET = {"$.", "jQuery."}.map(&.to_slice)
+        WAITS      = {"await", "yield"}.map(&.to_slice)
 
         # Is the source at `b` in what a unary `+` makes a number of: `+new URLSearchParams(location.search).get("page")`?
         private def self.numbered?(bytes : Bytes, twin : Twin?, lo : Int32, b : Int32) : Bool
           i = b
           loop do
-            while i > lo && (bytes[i - 1] == '.'.ord || ident_char?(bytes[i - 1].unsafe_chr))
-              i -= 1
-            end
-            i = skip_space_back(bytes, i, lo)
+            i = skip_space_back(bytes, path_start(bytes, i, lo), lo)
             i = skip_space_back(bytes, word_start(bytes, i, lo), lo) if word_before?(bytes, lo, i, NEW)
             return false unless i > lo
             return unary?(bytes, twin, lo, i - 1) if bytes[i - 1] == '+'.ord
@@ -147,10 +159,22 @@ module Gori
         private def self.unmarked?(bytes : Bytes, twin : Twin, calls : Array(Call), lo : Int32, b : Int32, e : Int32, hi : Int32,
                                    carried : Bool) : Bool
           marks = Marks.new(twin, lo, b, carried)
+          gone = nil
+          each_link(bytes, e, hi) do |name, open, close|
+            if gone
+              return false if JsScan.decodes_again.matches?(twin.text_at(open, {close - open, LINK_WINDOW}.min))
+            elsif name.in?(SEARCHES[0], SEARCHES[1]) && marks.gone?(open + 1, all: name == SEARCHES[1])
+              gone = close
+            end
+          end
+          return false unless gone
+          calls.none? { |call| call.holds?(b) && call.close >= gone && decodes?(bytes, lo, call) }
+        end
+
+        # Yields the calls chained to the value that ends at `e`, as the name, the `(` and what follows the `)`.
+        private def self.each_link(bytes : Bytes, e : Int32, hi : Int32, & : Bytes, Int32, Int32 ->) : Nil
           k = e
-          loop do
-            k = link_at(bytes, k, hi)
-            return false unless k < hi
+          while (k = link_at(bytes, k, hi)) < hi
             case bytes[k]
             when ')'.ord then k += 1
             when '['.ord then k = close_of(bytes, k, hi)
@@ -160,11 +184,8 @@ module Gori
               open = skip_space(bytes, stop, hi)
               next k = stop unless open < hi && bytes[open] == '('.ord
               k = close_of(bytes, open, hi)
-              name = bytes[start, stop - start]
-              next unless name.in?(SEARCHES[0], SEARCHES[1]) && marks.gone?(open + 1, all: name == SEARCHES[1])
-              return !JsScan.decodes_again.matches?(twin.text_at(k, {hi - k, REST_WINDOW}.min)) &&
-                calls.none? { |call| call.holds?(b) && call.close >= k && decodes?(bytes, lo, call) }
-            else return false
+              yield bytes[start, stop - start], open, k
+            else return
             end
           end
         end
@@ -172,7 +193,7 @@ module Gori
         # What gives back, behind a replacement, the tag it took apart: `.map(decodeURIComponent)`,
         # `.replace(/&lt;/g,"<")` (whose `;` ends the statement here).
         class_getter decodes_again : Regex { Utf8.tolerant(/\b(?:decodeURI|unescape|fromCharCode|atob)|,\s*+["'`]<["'`]|\/&lt/) }
-        REST_WINDOW = 400
+        LINK_WINDOW = 200
         DECODERS    = {"atob", "parse"}.map(&.to_slice)
 
         # `atob(…)` and `JSON.parse(…)` too, what they take was no markup yet.
@@ -212,19 +233,35 @@ module Gori
           end
 
           private def look_in_front : Bool
-            from = {@b - TAG_WINDOW, @lo}.max
             return true if @carried
-            return false unless JsScan.tag_open.matches?(@twin.strings_in(from, @b))
-            @bare = JsScan.bare_value.matches?(@twin.text_at(from, @b - from))
+            from = {@b - TAG_WINDOW, @lo}.max
+            text = @twin.strings_in(from, @b).rstrip.rchop("${")
+            return @bare = true if JsScan.in_script.matches?(text)
+            return false unless tag = JsScan.tag_open.match(text)
+            @bare = bare?(tag[0])
             true
+          end
+
+          # Does the open tag `tag` end where a value needs no quote to do harm: in none, at the start of a
+          # URL, or in an event handler?
+          private def bare?(tag : String) : Bool
+            opened = quote = nil
+            tag.each_char_with_index do |char, i|
+              next unless char.in?('"', '\'') && (quote.nil? || quote == char)
+              quote, opened = quote ? {nil, nil} : {char, i}
+            end
+            return true unless opened
+            name = JsScan.attribute.match(tag[0, opened]).try(&.[1].downcase) || return true
+            name.starts_with?("on") || name == "srcdoc" || (URL_ATTRIBUTES.includes?(name) && tag[opened + 1..].blank?)
           end
         end
 
         TAG_WINDOW     = 300
         PATTERN_WINDOW =  80
-        class_getter tag_open : Regex { Utf8.tolerant(/<[A-Za-z][^<>]*\z/) }
-        # `'<iframe src="'+`, `"<input value="+`, `<a href=${`
-        class_getter bare_value : Regex { Utf8.tolerant(/(?:\b(?:src|href|action|formaction|data)\s*=\s*\\?["']?|=\s*)(?:["'`]\s*(?:\+|,)|\$\{)[\s\w$.(]*\z/i) }
+        URL_ATTRIBUTES = {"src", "href", "action", "formaction", "data"}
+        class_getter tag_open : Regex { Utf8.tolerant(/<(?:[A-Za-z][^<>]*)?\z/) }
+        class_getter in_script : Regex { Utf8.tolerant(/<script\b[^<>]*>(?!.*<\\?\/script)/mi) }
+        class_getter attribute : Regex { Utf8.tolerant(/([\w:\-]+)\s*=\s*\\?\z/) }
 
         # Does a `.replace(` with these arguments leave no `char`: `/[&<>]/g`, `/</g`, `"<"` of `.replaceAll(`, or
         # `/[^\w-]/g`, which leaves nothing but what it names?
@@ -385,34 +422,40 @@ module Gori
 
         # Does the code around `at` call the window `name`: `$window`, `w=window`, or the parameter of a function
         # that is called with it, `!function(w,d){…}(window,document)`? A socket or a worker has a short name
-        # as well, so any other name is none.
+        # as well, so any other name is none. A member is told by all of its name, `this.win`.
         def self.window_named?(live : Bytes, at : Int32, name : String) : Bool
-          return true if name == "$window"
+          return true if name == "$window" || name.ends_with?(".$window")
           from = {at - NAMED_BEFORE, 0}.max
-          owner = declared_at(live, from, at, name)
+          owner = name.includes?('.') ? from : declared_at(live, from, at, name)
           return given_window?(live, owner, name) if owner > from
           given_last(live, from, at, name).try { |value| JsScan.window_kept.matches?(Utf8.text(live[value, {WINDOW_KEPT, live.size - value}.min])) } || false
         end
 
-        class_getter window_kept : Regex { Utf8.tolerant(/\A\s*+window\s*+[,;)}\n]/) }
+        class_getter window_kept : Regex { Utf8.tolerant(/\A\s*+window(?:\s*+[,;)}]|[ \t]*+\r?\n(?!\s*+[.(\[]))/) }
         WINDOW_KEPT = 40
 
         # Where the value starts that `name` was given last in front of `at`, in a block still open there. In
-        # another function the same name is another object.
+        # another function the same name is another object, but `this.win` is what the constructor made it.
         private def self.given_last(live : Bytes, from : Int32, at : Int32, name : String) : Int32?
           depth = 0
+          member = name.starts_with?("this.")
           i = at
           while (i -= 1) > from
             case live[i]
-            when '}'.ord then depth += 1
+            when '}'.ord then depth += 1 unless member
             when '{'.ord then depth -= 1 if depth > 0
             when '='.ord
-              next if depth > 0 || live[i + 1]?.in?('='.ord, '>'.ord) || live[i - 1].in?('='.ord, '!'.ord, '<'.ord, '>'.ord)
-              stop = skip_space_back(live, i, from)
-              start = word_start(live, stop, from)
-              return i + 1 if live[start, stop - start] == name.to_slice && !(start > from && live[start - 1] == '.'.ord)
+              return i + 1 if depth == 0 && assigns_to?(live, from, i, name)
             end
           end
+        end
+
+        # Is the `=` at `at` an assignment to `name`, all of it?
+        private def self.assigns_to?(live : Bytes, from : Int32, at : Int32, name : String) : Bool
+          return false if live[at + 1]?.in?('='.ord, '>'.ord) || live[at - 1].in?('='.ord, '!'.ord, '<'.ord, '>'.ord)
+          stop = skip_space_back(live, at, from)
+          start = path_start(live, stop, from)
+          live[start, stop - start] == name.to_slice
         end
 
         NAMED_BEFORE =  8_000
@@ -561,11 +604,7 @@ module Gori
 
         private def self.path_cut?(bytes : Bytes, lo : Int32, b : Int32, e : Int32, k : Int32, hi : Int32) : Bool
           return false unless word_before?(bytes, b, e, PATHNAME)
-          i = b
-          while i > lo && (bytes[i - 1] == '.'.ord || ident_char?(bytes[i - 1].unsafe_chr))
-            i -= 1
-          end
-          leads?(bytes, lo, skip_space_back(bytes, i, lo)) && JsScan.short_cut.matches?(Utf8.text(bytes[k, {hi - k, URL_PART_WINDOW}.min]))
+          leads?(bytes, lo, skip_space_back(bytes, path_start(bytes, b, lo), lo)) && JsScan.short_cut.matches?(Utf8.text(bytes[k, {hi - k, URL_PART_WINDOW}.min]))
         end
 
         # Is what starts at `i` the front of the value that starts at `lo`?
@@ -587,7 +626,7 @@ module Gori
         # A function named for the value it finds in a URL, not for what it does to the URL.
         class_getter value_getter : Regex { /param|quer|extract|\bexec\b|\bmatch\b|(?:url|query)vars?|\Aget\z|\Agup\z|\Aqs\z|\Aget\w*(?:redirect|return|next|dest|target|goto|callback|key|value|qs|arg)/i }
         # `URL_add_parameter`, `getUrlWithParam`.
-        class_getter url_editor : Regex { /(?-i:(?:[Uu]rl|URL|[Uu]ri|URI|[Hh]ref|[Ll]ink)_?(?:[Ww]ith|[Aa]dd|[Ss]et|[Uu]pdate|[Rr]eplace|[Rr]emove|[Aa]ppend)(?![a-z]))|\A_*(?:set|update|upsert|replace|add|remove|delete|clear|change|strip|clean|toggle|append|insert|build|make|create|with|merge|edit|modify|stringify|serialize)/i }
+        class_getter url_editor : Regex { /(?-i:(?:[Uu]rl|URL|[Uu]ri|URI|[Hh]ref|[Ll]ink)_?(?:[Ww]ith(?:out)?|[Aa]dd|[Ss]et|[Uu]pdate|[Rr]eplace|[Rr]emove|[Aa]ppend)(?![a-z]))|\A_*(?:set|update|upsert|replace|add|remove|delete|clear|change|strip|clean|toggle|append|insert|build|make|create|with|merge|edit|modify|stringify|serialize)/i }
 
         private def self.takes_out?(bytes : Bytes, lo : Int32, b : Int32, call : Call, hi : Int32) : Bool
           stop = skip_space_back(bytes, call.open, lo)
@@ -709,10 +748,8 @@ module Gori
         # Where the name ends in the `(0,r.sanitize)` that ends at `stop`, as a bundler calls what a module imports.
         private def self.indirect_name(bytes : Bytes, lo : Int32, stop : Int32) : Int32?
           return unless bytes[stop - 1] == ')'.ord
-          name = i = skip_space_back(bytes, stop - 1, lo)
-          while i > lo && (bytes[i - 1] == '.'.ord || ident_char?(bytes[i - 1].unsafe_chr))
-            i -= 1
-          end
+          name = skip_space_back(bytes, stop - 1, lo)
+          i = path_start(bytes, name, lo)
           front = skip_space_back(bytes, i, lo)
           name if i < name && front - 3 >= lo && bytes[front - 3, 3] == INDIRECT
         end
@@ -856,7 +893,7 @@ module Gori
                                    b : Int32, e : Int32, from : Int32, hi : Int32, fixed : Bool) : Bool
           return !fixed && carried?(bytes, lo, b, e, hi) if calls.any? { |call| call.kind.condition? && call.holds?(b) }
           if request = calls.find { |call| call.kind.request? && call.holds?(b) }
-            return false if refreshes?(bytes, twin, calls, request, label, b, e)
+            return false if refreshes?(bytes, twin, calls, request, label, b, e, true)
             return true if request.close >= from # `$.get(url,t=>el.innerHTML=t)`
           end
           joined?(bytes, e, from) || (!fixed && carried?(bytes, lo, b, e, hi))
@@ -1096,6 +1133,14 @@ module Gori
         # Where the identifier that ends at `stop` starts; `stop` when there is none.
         private def self.word_start(bytes : Bytes, stop : Int32, lo : Int32) : Int32
           while stop > lo && ident_char?(bytes[stop - 1].unsafe_chr)
+            stop -= 1
+          end
+          stop
+        end
+
+        # The same with what it is a member of: `this.win`.
+        private def self.path_start(bytes : Bytes, stop : Int32, lo : Int32) : Int32
+          while stop > lo && (bytes[stop - 1] == '.'.ord || ident_char?(bytes[stop - 1].unsafe_chr))
             stop -= 1
           end
           stop

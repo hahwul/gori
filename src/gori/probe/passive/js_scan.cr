@@ -955,9 +955,9 @@ module Gori
               lo, hi = argument_span(code, m.byte_end(0), arg)
               lo, hi = config_url_span(code, twin, lo, hi)
               past = hi if lo < hi
-              template = value_template(code, twin, lo, hi) # before `path_end`: the twin walks forward
-              stop = path_end(code, twin, lo, hi)
-              next unless label = all.find { |index| url_source(code, index, lo, stop, template) }
+              template = value_template(code, twin, lo, hi) # before `path_parts`: the twin walks forward
+              parts = path_parts(code, twin, lo, hi)
+              next unless label = all.find { |index| first_of(parts) { |(from, stop)| url_source(code, index, lo, from, stop, template) } }
               pair = {label, sink_label}
               next if pairs.includes?(pair)
               pairs << pair
@@ -1008,15 +1008,19 @@ module Gori
           false
         end
 
-        # The first source (in `all`'s order) whose value lands unencoded in the path the URL span
-        # [lo, hi) builds, or nil. `template` is where the value sits that a template opens with.
-        private def self.url_source(code : String, all : SourceIndex, lo : Int32, hi : Int32, template : Int32?) : String?
+        private def self.first_of(parts : Array({Int32, Int32}), & : {Int32, Int32} -> String?) : String?
+          parts.each { |part| yield(part).try { |found| return found } }
+        end
+
+        # The first source (in `all`'s order) whose value lands unencoded in [from, hi), a part of the path that
+        # the URL starting at `lo` builds, or nil. `template` is where the value sits that a template opens with.
+        private def self.url_source(code : String, all : SourceIndex, lo : Int32, from : Int32, hi : Int32, template : Int32?) : String?
           bytes = code.to_slice
           calls = nil
           all.each do |(spans, label)|
             whole_url = WHOLE_URL.includes?(label)
             query = label.in?("location.search", "location.hash")
-            each_span_in(spans, lo, hi) do |b, e|
+            each_span_in(spans, from, hi) do |b, e|
               calls ||= calls_in(bytes, lo, hi)
               own = template.try { |t| names_only?(bytes, t, b) } || !prefixed?(bytes, calls, lo, b)
               next if whole_url && own && !own_part_taken?(bytes, lo, b, e, skip_space(bytes, e, hi), hi)
@@ -1035,22 +1039,26 @@ module Gori
           skip_space(code.to_slice, i + 1, hi)
         end
 
-        # Where the path part of the URL span [lo, hi) ends: at the first `?` inside a string or
-        # template literal (blank in `code`, kept in `kept`), or `hi`. A `&page=` says that the `?` is in what
-        # stands in front of it. Neither says anything of the other side of a `?:`.
-        private def self.path_end(code : String, twin : Twin?, lo : Int32, hi : Int32) : Int32
-          return hi unless twin
+        # What of the URL span [lo, hi) builds the path: all in front of the first `?` inside a string or
+        # template literal (blank in `code`, kept in `kept`). A `&page=` says that the `?` is in what
+        # stands in front of it. Neither says anything of the other side of a `?:`, where the path goes on.
+        private def self.path_parts(code : String, twin : Twin?, lo : Int32, hi : Int32) : Array({Int32, Int32})
+          return [{lo, hi}] unless twin
+          parts = [] of {Int32, Int32}
           c = code.to_slice
           i = lo
-          while i < hi
+          while i < hi && parts.size < MAX_PARTS
             # A blank is ASCII, so it starts a char and `kept_at` lands on its twin exactly.
             if c[i] == ' '.ord && in_query?(twin.kept, twin.kept_at(i))
-              i = other_side(c, i, hi) || return i
+              parts << {lo, i}
+              i = lo = other_side(c, i, hi) || return parts
             end
             i += 1
           end
-          hi
+          parts << {lo, hi}
         end
+
+        MAX_PARTS = 8
 
         # Where the `:` stands behind `i` that ends the side of a `?:` that `i` is in.
         private def self.other_side(c : Bytes, i : Int32, hi : Int32) : Int32?
@@ -1379,16 +1387,27 @@ module Gori
         # `messageEvent` is an argument: of the snippet's bare `eventer(messageEvent, …)`, or of any emitter
         # (`socket.on(messageEvent, …)`), whose own receiver counts.
         def self.receiver_before(bytes : Bytes, pos : Int32) : String?
+          receiver_span(bytes, pos).try { |(start, stop)| String.new(bytes[start, stop - start]) }
+        end
+
+        # The same with what it is a member of, `this.win`.
+        def self.receiver_path(bytes : Bytes, pos : Int32) : String?
+          receiver_span(bytes, pos).try do |(first, stop)|
+            start = path_start(bytes, first, 0)
+            String.new(bytes[start, stop - start])
+          end
+        end
+
+        private def self.receiver_span(bytes : Bytes, pos : Int32) : {Int32, Int32}?
           i = skip_space_back(bytes, pos, 0)
           if bytes[pos, {MESSAGE_EVENT.size, bytes.size - pos}.min] == MESSAGE_EVENT
-            return "" unless i > 0 && bytes[i - 1] == '('.ord
+            return {i, i} unless i > 0 && bytes[i - 1] == '('.ord
             i = skip_space_back(bytes, word_start(bytes, skip_space_back(bytes, i - 1, 0), 0), 0)
           end
           return nil unless i > 0 && bytes[i - 1] == '.'.ord
           stop = skip_space_back(bytes, i - 1, 0)
           stop -= 1 if stop > 0 && bytes[stop - 1] == '?'.ord # `window?.addEventListener`
-          start = word_start(bytes, stop, 0)
-          String.new(bytes[start, stop - start])
+          {word_start(bytes, stop, 0), stop}
         end
 
         private MESSAGE_EVENT = "messageEvent".to_slice

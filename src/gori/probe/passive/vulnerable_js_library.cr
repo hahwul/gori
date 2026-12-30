@@ -245,8 +245,8 @@ module Gori
         private def variable_version(text : String, at : Int32, name : String) : String?
           bytes = text.to_slice
           from = {at - VARIABLE_WINDOW, 0}.max
-          # A parameter of that name is no version the script says.
-          return if JsScan.declared_at(bytes, from, at, name) > from
+          # Not in front of a function that has a parameter of that name.
+          from = JsScan.declared_at(bytes, from, at, name)
           found = nil
           Utf8.text(bytes[from, at - from]).scan(VulnerableJsLibrary.version_variable) { |m| found = m[2] if m[1] == name }
           found

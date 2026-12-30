@@ -241,6 +241,8 @@ describe Gori::Probe::Passive::PostMessage do
         %q(((w)=>{w.onmessage=e=>{run(e.data)}})(window);),
         %q(var w=window,d=document;w.addEventListener("message",function(e){run(e.data)});),
         %q($window.addEventListener("message",function(e){run(e.data)});),
+        %q(class A{constructor(){this.win=window}start(){this.win.addEventListener("message",e=>{run(e.data)})}}),
+        "var w = window\nw.addEventListener('message',function(e){run(e.data)})",
       }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
       {
         %q(!function(d,w){w.addEventListener("message",function(e){run(e.data)},!1)}(window,socket);),
@@ -248,6 +250,7 @@ describe Gori::Probe::Passive::PostMessage do
         %q(function listen(w){w.addEventListener("message",function(e){run(e.data)})}listen(port);),
         %q(var w=window.port;w.addEventListener("message",function(e){run(e.data)});),
         %q(function a(){var w=window;w.focus()}),
+        %q(var e=window,c={e:s};c.e.addEventListener("message",function(e){run(e.data)});),
         # The name is a window in another function, or was one before.
         %q(function a(){var e=window;e.focus()}function b(){let e=new WebSocket(u);e.addEventListener("message",function(t){run(t.data)})}),
         %q(var w=window;w.focus();w=new Worker(u);w.addEventListener("message",function(e){run(e.data)});),
@@ -278,7 +281,12 @@ describe Gori::Probe::Passive::PostMessage do
     with_store do |store|
       # Behind the check, of an address the message names.
       js(store, %q(window.addEventListener("message",e=>{if(e.origin!==o)return;var u=new URL(e.data.href);u.origin.includes(h)&&run(u)});)).should_not contain("postmessage_weak_origin")
-      js(store, %q(window.addEventListener("message",e=>{var u=new URL(e.origin);u.origin.includes(h)&&run(e.data)});)).should contain("postmessage_weak_origin")
+      {"u=new URL(e.origin)", "o=e.origin,u=new URL(o)", %q(u=document.createElement("a");u.href=e.origin)}.each do |set|
+        js(store, %(window.addEventListener("message",e=>{var #{set};u.origin.includes(h)&&run(e.data)});)).should contain("postmessage_weak_origin"), set
+      end
+      {"u=new URL(e.data.href)", "{href:t}=e.data,u=new URL(t)"}.each do |set|
+        js(store, %(window.addEventListener("message",e=>{var #{set};u.origin.includes(h)&&run(e.data)});)).should contain("postmessage_no_origin"), set
+      end
       {"e.origin.indexOf(location.hostname)<0", "!e.origin.includes(window.location.host)", "!e.origin.endsWith(document.domain)", "e.origin.indexOf(cfg.domain)<0"}.each do |check|
         js(store, %(window.addEventListener("message",e=>{if(#{check})return;run(e.data)});)).should contain("postmessage_weak_origin"), check
       end
