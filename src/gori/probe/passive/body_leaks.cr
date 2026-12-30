@@ -709,12 +709,12 @@ module Gori
         # has passed, so a page with no cleartext URL at all pays one literal PCRE pass (56.9µs
         # on a 200 KiB page) instead of five structural ones.
         private def check_mixed_content(ctx : Context, acc : Array(Detection), text : String) : Nil
-          return if cleartext_targets(text).none?
+          return if cleartext_targets(ctx, text).none?
           # A conditional comment for old IE is where many themes still name an `http://` script.
           # Taken out only after a hit, so a clean page is not copied.
           text = Passive.without_shown(Passive.without_comments(text))
           return if upgrades_requests?(ctx, text)
-          active, passive, form = cleartext_targets(text)
+          active, passive, form = cleartext_targets(ctx, text)
           if active
             acc << Detection.new("mixed_content", Category::HEADERS, ctx.host, ctx.url,
               "Active mixed content (http:// sub-resource on an HTTPS page)", Store::Severity::Low, nil, ctx.fid)
@@ -730,11 +730,13 @@ module Gori
         end
 
         # {active sub-resource, image or media, form} that name an `http://` URL.
-        private def cleartext_targets(text : String) : {Bool, Bool, Bool}
+        private def cleartext_targets(ctx : Context, text : String) : {Bool, Bool, Bool}
           src = BodyLeaks.src_gate.matches?(text)
           active = (src && BodyLeaks.mixed_active.matches?(text)) || BodyLeaks.mixed_active_link.matches?(text) ||
                    BodyLeaks.mixed_active_object.matches?(text)
-          {active, src && BodyLeaks.mixed_passive.matches?(text), BodyLeaks.insecure_form.matches?(text) || BodyLeaks.insecure_formaction.matches?(text)}
+          form = BodyLeaks.insecure_form.matches?(text) ||
+                 (ctx.sieve.may?(BodyLeaks.insecure_formaction) && BodyLeaks.insecure_formaction.matches?(text))
+          {active, src && BodyLeaks.mixed_passive.matches?(text), form}
         end
 
         # A target="_blank" anchor with no rel=noopener/noreferrer lets the opened page repoint
