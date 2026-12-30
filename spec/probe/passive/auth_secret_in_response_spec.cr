@@ -152,6 +152,55 @@ describe Gori::Probe::Passive::AuthSecretInResponse do
     end
   end
 
+  # `echo json_encode(…)` without a header, the way PHP sends it.
+  it "reads the JSON a request got under the type of a page, and no page" do
+    with_store do |store|
+      found = ->(type : String?, body : String) do
+        probe_check(Gori::Probe::Passive::AuthSecretInResponse.new, probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n",
+          content_type: type, body: body, method: "POST", target: "/api/send_otp.php", req_body: "phone=01012345678")).size
+      end
+      ["text/html; charset=UTF-8", "text/plain", nil].each { |type| found.call(type, %(\n{"status":"success","otp":"482913"}\n)).should eq(1), type }
+      found.call("text/html", %(<pre>{"status":"success","otp":"482913"}</pre>)).should eq(0)
+      found.call("application/javascript", %({"status":"success","otp":"482913"})).should eq(0)
+    end
+  end
+
+  it "reads the token and the link of a forgotten-password step under a plain name" do
+    with_store do |store|
+      hex = "9f2c7e41b0d84a6fa1c35e7d"
+      rated = ->(body : String, target : String, sent : String) do
+        probe_check(Gori::Probe::Passive::AuthSecretInResponse.new, json_flow(store, body, target: target, req_body: sent)).map(&.severity)
+      end
+      mail = %({"email":"a@acme.test"})
+      rated.call(%({"message":"sent","token":"#{hex}"}), "/api/auth/forgot-password", mail).should eq([Gori::Store::Severity::Medium])
+      rated.call(%({"url":"https://acme.test/reset?token=#{hex}"}), "/api/password/forgot", mail).should eq([Gori::Store::Severity::High])
+      # A login's token, a page of the site, the next step of a flow that asked for the mailed code.
+      rated.call(%({"token":"#{hex}"}), "/api/login", mail).should be_empty
+      rated.call(%({"url":"https://acme.test/check-your-mail"}), "/api/password/forgot", mail).should be_empty
+      rated.call(%({"token":"#{hex}"}), "/api/password/reset", %({"email":"a@acme.test","code":"482913"})).should be_empty
+      # A host with a placeholder's word in it.
+      rated.call(%({"resetLink":"https://www.findyourhome.test/reset?token=#{hex}"}), "/api/password/forgot", mail).should eq([Gori::Store::Severity::High])
+    end
+  end
+
+  it "knows a code by its debugging names and its Korean ones, but not a card's approval" do
+    with_store do |store|
+      secrets_in(store, %({"success":true,"debugOtp":"482913"})).size.should eq(1)
+      secrets_in(store, %({"result":"0000","authNo":"482913"}), target: "/member/sendSms.do").size.should eq(1)
+      secrets_in(store, %({"result":"0000","authNo":"30012345"}), target: "/payment/approve").should be_empty
+      secrets_in(store, %({"result":"0000","authNo":"30012345"}), target: "/mobile/payment").should be_empty
+      secrets_in(store, %({"authNo":"482913"}), method: "GET", target: "/sms/1", req_body: nil).should be_empty
+    end
+  end
+
+  it "leaves the number a passenger tells the driver" do
+    with_store do |store|
+      secrets_in(store, %({"id":91,"status":"assigned","otp":"4821"}), method: "GET", target: "/api/rides/91", req_body: nil).should be_empty
+      secrets_in(store, %({"id":7,"name":"kim","otp":"4821"}), method: "GET", target: "/api/users/7", req_body: nil).size.should eq(1)
+      secrets_in(store, %({"id":7,"name":"kim","otp":"4821"}), method: "GET", target: "/api/borders/7", req_body: nil).size.should eq(1)
+    end
+  end
+
   it "reads a record the body cap cut short" do
     with_store do |store|
       secrets_in(store, %({"otp":"482913","blob":") + "x" * 70_000 + %("})).should eq([%(one-time code in "otp")])
@@ -164,6 +213,13 @@ describe Gori::Probe::Passive::AuthSecretInResponse do
         secrets_in(store, %({"message":"#{text}"})).should eq([%(one-time code in "message")]), text
       end
       {"OTP sent to ****4829", "OTP has been sent to 15550100", "Error code 10012", "Your OTP is valid for 3000 seconds", "Your OTP is 123456"}.each do |text|
+        secrets_in(store, %({"message":"#{text}"})).should be_empty, text
+      end
+      {"OTP sent successfully: 482913", "OTP has been sent (482913)", "인증번호는 [482913] 입니다", "인증번호 482913", "您的验证码为482913", "認証コード：482913",
+       "Su código de verificación es 482913"}.each do |text|
+        secrets_in(store, %({"message":"#{text}"})).should eq([%(one-time code in "message")]), text
+      end
+      {"OTP sent successfully to 15550100", "인증번호는 1800초 동안 유효합니다", "인증번호 오류: 4003", "인증번호를 010-1234-5678로 보냈습니다"}.each do |text|
         secrets_in(store, %({"message":"#{text}"})).should be_empty, text
       end
       # Somebody reading their own messages.
