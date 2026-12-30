@@ -148,7 +148,7 @@ module Gori
           # `private` bars shared caches even when `max-age` is set; a per-user browser copy of
           # one origin's ACAO cannot be served to another origin.
           return unless CacheControl.storeable?(parts)
-          return if CacheControl.directive?(parts, "private")
+          return if CacheControl.directive?(parts, "private") || always_revalidated?(parts)
           return if varies_on_origin?(resp)
           acc << Detection.new("cors_no_vary_origin", Category::CORS, ctx.host, ctx.url,
             "Reflected CORS origin on a cacheable response without Vary: Origin",

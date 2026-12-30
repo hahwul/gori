@@ -216,6 +216,15 @@ describe Gori::Probe::Passive::SharedCache do
       end
     end
 
+    it "stays silent when a cache asks the origin before each reuse" do
+      with_store do |store|
+        {"public, max-age=0, must-revalidate", "no-cache, max-age=600"}.each do |cc|
+          dets(store, "cors_no_vary_origin", origin: "https://evil.test",
+            resp_headers: "Access-Control-Allow-Origin: https://evil.test\r\nCache-Control: #{cc}\r\n").should be_empty, cc
+        end
+      end
+    end
+
     it "still fires on max-age without public (a shared cache may honour it)" do
       with_store do |store|
         dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",

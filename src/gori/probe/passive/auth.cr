@@ -153,7 +153,7 @@ module Gori
         end
 
         # `:`, `undefined:undefined` and `null:null`, no name and no password.
-        private EMPTY_BASIC = {":", "undefined:undefined", "null:null"}.map { |pair| Base64.strict_encode(pair) }
+        EMPTY_BASIC = {":", "undefined:undefined", "null:null"}.map { |pair| Base64.strict_encode(pair) }
 
         private def loopback?(host : String) : Bool
           h = host.downcase

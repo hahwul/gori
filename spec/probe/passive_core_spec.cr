@@ -1053,6 +1053,23 @@ describe "Gori::Probe::Passive (new patterns)" do
       end
     end
 
+    it "asks whether a header names its caller" do
+      with_store do |store|
+        head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: public, max-age=300\r\n\r\n"
+        severity = ->(line : String) {
+          probe_analyze(store, resp_head: head, content_type: "application/json", body: %({"id":17}), req_headers: "#{line}\r\n")
+            .find(&.code.==("cacheable_json")).try(&.severity)
+        }
+        anon = ["eyJhbGciOiJIUzI1NiJ9", Base64.urlsafe_encode(%({"iss":"supabase","ref":"abcdefgh","role":"anon"}), padding: false), "c2lnbmF0dXJl"].join('.')
+        {"Authorization: Bearer undefined", "Authorization: Bearer null", "Authorization: Bearer ", "Authorization: Basic Og==",
+         "Authorization: Bearer [object Object]", "X-Access-Token: null", "Authorization: Bearer #{anon}"}.each { |line| severity.call(line).should be_nil, line }
+        {"Authorization: Bearer abc", "x-access-token: 9f8e7d6c5b4a3928", "X-Authorization: Bearer abc", "PRIVATE-TOKEN: abcdef",
+         "Authorization: Bearer null\r\nAuthorization: Bearer abc"}.each { |line| severity.call(line).should eq(Gori::Store::Severity::Medium), line }
+        # A key that may be every visitor's.
+        severity.call("X-API-Key: 9f8e7d6c5b4a3928").should be_nil
+      end
+    end
+
     it "does not flag a JSON file read from disk or a discovery document" do
       with_store do |store|
         code = ->(target : String, extra : String, req : String) do
@@ -1073,6 +1090,9 @@ describe "Gori::Probe::Passive (new patterns)" do
         code.call("/api/me.json", "Last-Modified: Thu, 31 Feb 2026 00:00:00 GMT\r\nETag: \"5f-1f\"\r\n", authed).should be_true
         # A file whose name changes with its content, and a page Next.js rendered ahead of time.
         code.call("/chunks/a1b2.json", "Cache-Control: public, max-age=31536000, immutable\r\n", authed).should be_false
+        code.call("/chunks/a1b2.json", "Cache-Control: max-age=31536000, immutable\r\n", authed).should be_false
+        code.call("/api/me.json", "Cache-Control: private, max-age=31536000, immutable\r\n", authed).should be_true
+        code.call("/locales/de.json", "#{dated}Server: AmazonS3\r\nCache-Control: max-age=60\r\n", authed).should be_false
         code.call("/_next/data/b1/en.json", "Cache-Control: s-maxage=600, stale-while-revalidate\r\n", authed).should be_false
         code.call("/_next/data/b1/me.json", "Cache-Control: public, max-age=60\r\n", authed).should be_true
         code.call("/api/me", file, authed).should be_true

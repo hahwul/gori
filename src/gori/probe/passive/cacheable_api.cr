@@ -1,3 +1,4 @@
+require "./auth"
 require "./rule"
 require "../../ascii_bytes"
 require "./cache_control"
@@ -67,7 +68,7 @@ module Gori
         def self.signed_in?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           # Kept under the header or the cookie it came with, the answer is nobody else's (a CDN may not
           # ask, so Low).
-          return true if AUTH_HEADERS.any? { |name| ctx.req.headers.get?(name) && !kept_under?(resp, name) }
+          return true if AUTH_HEADERS.any? { |name| caller_header?(ctx, name) && !kept_under?(resp, name) }
           return true if resp.headers.get_all("Set-Cookie").any? { |line| session_cookie?(line.partition(';')[0]) }
           !kept_under?(resp, "Cookie") && session_sent?(ctx)
         end
@@ -76,7 +77,19 @@ module Gori
           resp.headers.get_all("Vary").any? { |v| v.split(',').any?(&.strip.compare(name, case_insensitive: true).==(0)) }
         end
 
-        AUTH_HEADERS = {"Authorization", "X-Auth-Token", "X-Access-Token"}
+        # A user's token. An API key is as often the one key of all visitors.
+        AUTH_HEADERS = {"Authorization", "X-Auth-Token", "X-Access-Token", "X-Authorization", "X-Session-Token",
+                        "X-JWT-Token", "Private-Token", "Access-Token", "Auth-Token"}
+
+        # Does the header `name` of the request say who is asking? A script sends `Bearer undefined` before
+        # anyone signed in, and a Supabase page its project's public key.
+        def self.caller_header?(ctx : Context, name : String) : Bool
+          ctx.req.headers.get_all(name).any? do |value|
+            value = Utf8.subject(value)
+            credentials = value.strip.rpartition(' ')[2]
+            !Context.no_credential.matches?(value) && !credentials.in?(Auth::EMPTY_BASIC) && !SecretInUrl.supabase_anon?(credentials)
+          end
+        end
 
         def self.session_sent?(ctx : Context) : Bool
           ctx.req.headers.get_all("Cookie").any?(&.split(';').any? { |pair| session_cookie?(pair) })
@@ -117,7 +130,7 @@ module Gori
         end
 
         # The response is tied to a particular caller: the request authenticated with a Cookie or
-        # an Authorization header, or the response hands back a Set-Cookie (so it is establishing
+        # a header of its own, or the response hands back a Set-Cookie (so it is establishing
         # or refreshing a session). Any of those means a shared cache serving this body to the
         # next visitor is a real disclosure; without them it is public data.
         #
@@ -128,7 +141,7 @@ module Gori
         # outside that set (any session, CSRF or app cookie) makes the response one user's.
         def self.authenticated?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           req = ctx.req.headers
-          return true if req.get?("Authorization").try { |v| !v.strip.empty? }
+          return true if AUTH_HEADERS.any? { |name| caller_header?(ctx, name) }
           return true if resp.headers.get_all("Set-Cookie").any? { |line| app_cookie?(line.to_slice, first_only: true) }
           req.get_all("Cookie").any? { |line| app_cookie?(line.to_slice) }
         end
@@ -187,24 +200,24 @@ module Gori
         end
 
         # The same bytes for everyone, whatever cookie came along: the discovery documents of
-        # RFC 8615; a build artifact, whose name changes with its content (`public, immutable`); the
+        # RFC 8615; a build artifact, whose name changes with its content (`immutable`); the
         # data of a page Next.js rendered ahead of any request (`/_next/data/` with a shared
         # lifetime); and a `.json` FILE a web server read from disk (a translation bundle), which
         # says so with `Last-Modified` and byte ranges, or with nginx's ETag where its gzip filter
-        # took the ranges away. A request that sent `Authorization` keeps the finding, since the
+        # took the ranges away, or stands in an S3 bucket. A request that sent `Authorization` keeps the finding, since the
         # server may have checked it before opening the file.
         private STATIC_JSON = {".json", ".map"}
 
         private def public_document?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          return false if ctx.req.headers.get?("Authorization")
+          return false if CacheableApi.caller_header?(ctx, "Authorization")
           path = ctx.req.target.partition('?')[0]
           return true if public_path?(path) || CacheableApi.key_set?(ctx.body_text)
           parts = ctx.cache_control
-          return true if parts.includes?("public") && parts.includes?("immutable")
+          return true if parts.includes?("immutable") && !CacheControl.directive?(parts, "private")
           return false unless STATIC_JSON.any? { |ext| path.ends_with?(ext) }
           return true if path.starts_with?("/_next/data/") && CacheControl.int(parts, "s-maxage").try(&.>(0))
           return false unless modified = resp.headers.get?("Last-Modified")
-          resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" ||
+          resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" || resp.headers.get?("Server").try(&.strip) == "AmazonS3" ||
             nginx_file_tag?(resp.headers.get?("ETag"), modified)
         end
 
