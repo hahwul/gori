@@ -1027,6 +1027,15 @@ describe "Highlight.draw with a column offset" do
 end
 
 describe Gori::Tui::Highlight do
+  it "trims only trailing CRs in lazy lines, even beside an invalid byte" do
+    raw = "한\r\r\n\r\r\n\xff\r\nz\r!\r"
+    [true, false].each do |verbatim|
+      lines = Highlight::BodyLines.from_bytes(raw.to_slice, verbatim: verbatim)
+      Array.new(lines.size) { |i| lines[i] }.should eq(["한", "", verbatim ? "\xff" : "�", "z\r!"])
+      lines.bytes.should eq(raw.to_slice)
+    end
+  end
+
   it "cuts plain and styled lines at the same cells, keeping the original suffix" do
     ["ab\u{301}한👩‍💻xyz", "a"*80 + "e\u{301}b\xff", "한\t\u202eend", "a\r\nb", "x\u0600\xffz"].each do |text|
       span = Highlight::Span.new(text, Theme.text, Attribute::Bold)

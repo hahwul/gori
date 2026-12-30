@@ -57,3 +57,12 @@ describe Gori::Tui::HexView do
     backend.contains?("00000000").should be_false                        # row 0 scrolled off
   end
 end
+
+describe Gori::Tui::HexView do
+  it "keeps the offset and partial-row gutter aligned after scrolling" do
+    b = MemoryBackend.new(82, 1)
+    HexView.render(Screen.new(b), Rect.new(0, 0, 82, 1), Bytes.new(17, 0x0a_u8), 1)
+    b.row(0).should start_with("00000010  0a ")
+    b.row(0)[60, 3].should eq("|.|")
+  end
+end

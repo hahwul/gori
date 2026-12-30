@@ -142,3 +142,19 @@ describe Gori::Tui::HexEdit do
     backend.contains?("||").should be_true # opening + closing bar adjacent
   end
 end
+
+describe Gori::Tui::HexEdit do
+  it "owns its output snapshots across edits and undo" do
+    src = Bytes[0x00, 0xff, 0x7f]
+    editor = HexEdit.new(src)
+    snapshot = editor.to_bytes
+    snapshot[1] = 0x01
+    editor.holds?(src).should be_true
+    editor.insert_byte
+    editor.holds?(src).should be_false
+    editor.undo
+    editor.holds?(src).should be_true
+    snapshot.should eq(Bytes[0x00, 0x01, 0x7f])
+    HexEdit.new(Bytes.empty).holds?(Bytes.empty).should be_true
+  end
+end

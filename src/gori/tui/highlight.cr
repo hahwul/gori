@@ -145,11 +145,15 @@ module Gori::Tui
         end
         start = @starts[i]
         finish = (i + 1 < @starts.size) ? (@starts[i + 1] - 1) : @bytes.size
+        return @memo.line if @memo.i == i
+        # CR cannot be part of a multibyte character. Trim the view before
+        # materializing it so a CRLF row only needs one string.
+        while finish > start && @bytes[finish - 1] == 0x0d
+          finish -= 1
+        end
         len = finish - start
         return "" if len <= 0
-        return @memo.line if @memo.i == i
         line = @verbatim ? String.new(@bytes[start, len]) : Utf8.text(@bytes[start, len])
-        line = line.rstrip('\r')
         @memo.i = i
         @memo.line = line
       end
@@ -388,26 +392,32 @@ module Gori::Tui
     end
 
     def self.with_env_tokens(line : Line, literal : Set(String)? = nil) : Line
-      out = [] of Span
-      line.each { |span| env_spans_in(span.text, span.fg, span.attr, literal).each { |s| out << s } }
-      out
+      # Check once per line. Keep an independent array, even when every
+      # span passes through unchanged, for callers that edit the result.
+      prefix = Settings.env_prefix
+      return line.dup if prefix.empty? || line.none?(&.text.includes?(prefix))
+      spans = Line.new(line.size)
+      line.each do |span|
+        if span.text.includes?(prefix)
+          append_env_spans(spans, span, prefix, literal)
+        else
+          spans << span
+        end
+      end
+      spans
     end
 
-    private def self.env_spans_in(text : String, base_fg : Color, attr : Attribute = Attribute::None,
-                                  literal : Set(String)? = nil) : Line
-      # Fast path: no prefix configured, or the line has no prefix char at all (most
-      # URLs/values carry no $TOKEN). token_regions returns [] in that case anyway, but
-      # its default `vars = Env.effective_vars` rebuilds a merged Hash on EVERY call
-      # first — wasted per-frame allocation on the TARGET rows that redraw each frame.
-      prefix = Settings.env_prefix
-      return [Span.new(text, base_fg, attr)] if prefix.empty? || !text.includes?(prefix)
+    private def self.append_env_spans(spans : Line, span : Span, prefix : String, literal : Set(String)?) : Nil
+      text, base_fg, attr = span.text, span.fg, span.attr
       # `regions` and not `token_regions`: the NAMESPACE is what decides which table answered
       # `known`, and it is also the half the literal set has to be asked about. The 3-tuple
       # projection drops it, so this read the name out of the painted text with a `plen` slice
       # — which under the namespaced grammar sliced `ENV.HOST` and matched nothing.
       regions = Env.regions(text, prefix)
-      return [Span.new(text, base_fg, attr)] if regions.empty?
-      spans = [] of Span
+      if regions.empty?
+        spans << span
+        return
+      end
       pos = 0
       cur = Wrap::Offsets.new(text) # one forward walk for every cut — see `emphasize`
       regions.each do |r|
@@ -425,7 +435,6 @@ module Gori::Tui
         pos = r.stop
       end
       spans << Span.new(cur.slice(text, pos, text.size), base_fg, attr) if pos < text.size
-      spans
     end
 
     # Windowed variant of `from_lines` for a combined-text message (Intercept's

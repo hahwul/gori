@@ -38,26 +38,31 @@ module Gori::Tui
 
     private def self.draw_row(screen : Screen, x : Int32, y : Int32, data : Bytes, row : Int32, width : Int32, cols : Int32) : Nil
       off = row * cols
-      hex = String.build do |s|
-        (0...cols).each do |j|
-          idx = off + j
-          s << (idx < data.size ? "%02x " % data[idx] : "   ") # pad trailing gap in the last row
-          s << ' ' if j == 7                                   # split into two 8-byte groups
+      screen.text(x, y, off.to_s(16, precision: 8), Theme.muted, width: width)
+      return if width <= 10
+
+      count = Math.min(data.size - off, cols)
+      hex = String.build(cols * 3 + 1) do |s|
+        cols.times do |j|
+          if j < count
+            data[off + j].to_s(s, 16, precision: 2)
+            s << ' '
+          else
+            s << "   "
+          end
+          s << ' ' if j == 7
         end
       end
-      ascii = String.build do |s|
-        (0...cols).each do |j|
-          idx = off + j
-          break if idx >= data.size
-          b = data[idx]
-          s << (b >= 0x20_u8 && b <= 0x7e_u8 ? b.unsafe_chr : '.')
-        end
+      screen.text(x + 10, y, hex, Theme.text, width: width - 10)
+      start = 11 + hex.bytesize
+      return if start >= width
+
+      ascii = String.build(count + 2) do |s|
+        s << '|'
+        data[off, count].each { |b| s << (0x20 <= b <= 0x7e ? b.unsafe_chr : '.') }
+        s << '|'
       end
-      screen.text(x, y, "%08x" % off, Theme.muted, width: width) # offset column
-      hx = x + 10
-      screen.text(hx, y, hex, Theme.text, width: {width - 10, 0}.max) if width > 10
-      ax = hx + hex.size + 1
-      screen.text(ax, y, "|#{ascii}|", Theme.muted, width: {x + width - ax, 0}.max) if ax < x + width
+      screen.text(x + start, y, ascii, Theme.muted, width: width - start)
     end
   end
 end

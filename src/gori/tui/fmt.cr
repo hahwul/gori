@@ -25,8 +25,15 @@ module Gori::Tui
     # pane puts the whole token back (`expand_tokens`), so two tokens that would draw alike are
     # drawn whole: the preview alone must say which one it stands for.
     def self.token_previews(tokens : Array(String)) : Array({String, String})
-      owners = tokens.uniq.group_by { |t| token_preview(t) }
-      tokens.map { |t| {owners[token_preview(t)].size > 1 ? t : token_preview(t), t} }
+      # A nil owner marks a collision. Repeated copies of the same
+      # token can still share one unambiguous preview.
+      owners = Hash(String, String?).new
+      pairs = tokens.map do |token|
+        shown = token_preview(token)
+        owners[shown] = owners.fetch(shown, token) == token ? token : nil
+        {shown, token}
+      end
+      pairs.map! { |(shown, token)| owners[shown] ? {shown, token} : {token, token} }
     end
 
     # `text` with every whole preview in it replaced by its token: `eyJ…abc` is what fits on a
