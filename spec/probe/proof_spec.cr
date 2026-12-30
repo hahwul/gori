@@ -121,8 +121,8 @@ describe Gori::Probe::Proof do
       limited = probe_capture_flow(store, "HTTP/1.1 429 X\r\n\r\n", target: "/otp", status: 429)
       rate = Active::RateLimitBypass.new
       plan = rate.plan(limited, opts).not_nil!
-      # Control, the first claimed IP, the second (unsent), control, the first again.
-      results = [429, 200, 429, 429, 200].map { |status| reply.call(status, "") }
+      # Control, the first claimed IP, the second (unsent), control twice, the first twice again.
+      results = [429, 200, 429, 429, 429, 200, 200].map { |status| reply.call(status, "") }
       rate.detections_all(plan, results, limited).map(&.leg).should eq([1])
 
       rule = Active::InsecureHttpMethods.new

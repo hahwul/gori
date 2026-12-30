@@ -106,7 +106,7 @@ module Gori
           values = bare ? [PROBE_HOST, alike, "#{bare}%40#{PROBE_HOST}"] : url_values(raw, alike)
           kind = bare ? "query host" : "query"
           if !bare && decode(raw).starts_with?('/')
-            kind = to == detail.row.host.downcase ? "query own path" : "query path"
+            kind = to && !decode(raw).starts_with?("//") ? "query own path" : "query path"
             values << path_value(literal?(raw), kind)
           end
           requests = values.map { |value| rebuild_query(detail.request_head, detail.request_body, path, with_replaced(pairs, idx, value)) }
@@ -127,12 +127,12 @@ module Gori
           [literal ? PROBE_LITERAL : PROBE_VALUE, literal ? RELATIVE_LITERAL : RELATIVE_VALUE, lookalike(raw, alike, literal)]
         end
 
-        # `example.com`, when that is all the value holds.
+        # `example.com`, of a value that holds no more than that or a port and a path behind it.
         private def bare_host(value : String) : String?
-          value.downcase if BARE_HOST_NAME.matches?(value)
+          BARE_HOST_NAME.match(value).try(&.[1].downcase)
         end
 
-        BARE_HOST_NAME = Utf8.tolerant(/\A(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}\z/i)
+        BARE_HOST_NAME = Utf8.tolerant(/\A((?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24})(?::\d{1,5})?(?:\/[^\s]*)?\z/i)
 
         # The third leg's value: a host that looks like the captured absolute URL's (`alike`), else
         # ours behind `/\`.
@@ -270,7 +270,7 @@ module Gori
           return nil if query.empty? || (status < 300 && !ADDRESS.matches?(query))
           loc = destination(status, rhead, detail.response_body).try(&.url) || return nil
           pairs = query.split('&')
-          found = first_driving_param(pairs, loc, detail.row.host) || return nil
+          found = first_driving_param(pairs, loc, detail.row.host, path) || return nil
           {method_up, path, pairs, found[0], found[1], Active.url_authority(loc).try(&.[0])}
         end
 
@@ -293,10 +293,10 @@ module Gori
         # Widening this widens only WHAT IS PROBED, never what is reported: `detections` still
         # fires solely when the probe response's `Location` parses to PROBE_HOST as its own
         # authority. So a wrong guess here costs one request, not a false finding.
-        private def first_driving_param(pairs : Array(String), loc : String, own_host : String) : {Int32, String}?
+        private def first_driving_param(pairs : Array(String), loc : String, own_host : String, own : String) : {Int32, String}?
           loc = loc.strip
           host = Active.url_authority(loc).try(&.[0])
-          local = host ? own_path(loc, host, own_host) : loc
+          local = host ? own_path(loc, host, own_host, own) : loc
           best = nil
           said = Claim::None
           pairs.each_with_index do |pair, i|
@@ -312,18 +312,30 @@ module Gori
         # How sure a parameter is to have driven the redirect.
         private enum Claim
           None
-          Home   # `/`, where the name says it is one (`navigation?`)
-          Word   # a word or a bare host
-          Target # a URL or a path
+          Home    # `/`, where the name says it is one (`navigation?`)
+          Word    # a word or a bare host
+          Address # a host and a path
+          Target  # a URL or a path
         end
 
         private def claim(raw_name : String, raw_value : String, loc : String, host : String?, local : String?) : Claim
           value = decode(raw_value)
           # The raw value too: an app that does not decode puts `/a%20b` in `Location` as sent.
           path = local && {value, raw_value}.any? { |v| relative_driver?(local, v) }
-          return Claim::Target if (host && Active.url_authority(value).try(&.[0]) == host) || (path && PATH_LIKE.matches?(value))
-          return Claim::Word if path || (host && bare_host(value) == host)
+          by_host = host_claim(value, host, loc)
+          return by_host if by_host.target?
+          return PATH_LIKE.matches?(value) ? Claim::Target : Claim::Word if path
+          return by_host unless by_host.none?
           value == "/" && loc == "/" && navigation?(decode(raw_name)) ? Claim::Home : Claim::None
+        end
+
+        # The same of a value that names the host of the redirect. `shop.test/` may stand for the site alone,
+        # where another parameter holds the address.
+        private def host_claim(value : String, host : String?, loc : String) : Claim
+          return Claim::None unless host
+          return Claim::Target if Active.url_authority(value).try(&.[0]) == host
+          return Claim::None unless bare_host(value) == host
+          value.includes?('/') && relative_driver?(loc.partition("//")[2], value) ? Claim::Address : Claim::Word
         end
 
         # `next=/`, what a login page is given for the home page. It says nothing by itself, since `/`
@@ -337,12 +349,15 @@ module Gori
         # counts when no other parameter does.
         PATH_LIKE = Utf8.tolerant(/[.\/]/)
 
-        # The path and query of an absolute `Location` on the request's own host, else nil.
-        private def own_path(loc : String, host : String, own_host : String) : String?
-          return nil unless host.compare(own_host, case_insensitive: true) == 0
+        # The path and query of an absolute `Location` on the request's own host, or on another one of its
+        # site (a login host sends back to `www`), else nil. There the path `own` of the request itself
+        # says that the page moved.
+        private def own_path(loc : String, host : String, own_host : String, own : String) : String?
+          same = host.compare(own_host, case_insensitive: true) == 0
+          return nil unless same || LookAlike.base_domain(host) == LookAlike.base_domain(own_host.downcase)
           from = loc.index("//") || return nil
           slash = loc.index('/', from + 2) || return nil
-          loc[slash..]
+          loc[slash..] if same || path_only(loc[slash..]) != own
         end
 
         # Does this DECODED parameter value account for a RELATIVE `Location`? Only a path-shaped
@@ -367,7 +382,7 @@ module Gori
         end
 
         private def key_string(detail : Store::FlowDetail, method_upcase : String, path : String, name : String) : String
-          endpoint_key(detail, method_upcase, path, tag: "#{name.bytesize}:#{name}")
+          endpoint_key(detail, method_upcase, Route.key(detail, path), tag: "#{name.bytesize}:#{name}")
         end
 
         private def decode(s : String) : String

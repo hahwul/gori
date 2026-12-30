@@ -23,6 +23,9 @@ describe A::OpenRedirect do
        {"/login?client=app.example.com&to=https://app.example.com/cb", "https://app.example.com/cb", "to"},
        {"/login?shop=acme.test&next=/cart", "https://acme.test/cart", "next"},
        {"/login?tab=home&x=1", "/home", "tab"},
+       {"/sso?site=shop.example.org/&redirect=https://shop.example.org/cb", "https://shop.example.org/cb", "redirect"},
+       {"/go?ref=shop.example.org/deals&url=https://shop.example.org/deals", "https://shop.example.org/deals", "url"},
+       {"/go?ref=shop.example.org&url=shop.example.org/deals", "https://shop.example.org/deals", "url"},
       }.each do |target, location, name|
         A::OpenRedirect.new.plan(go_flow(store, target, location)).not_nil!.params.map(&.name).should eq([name]), target
       end
@@ -203,6 +206,29 @@ describe A::OpenRedirect do
        "<meta http-equiv=refresh#{" content='" * 3000}>", %(<meta http-equiv=refresh content="0#{gap}">), %(<meta http-equiv=refresh content="#{"1" * 30_000}">), "<meta#{" http-equiv=" * 2500}>"].each do |body|
         flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", target: "/p?next=a.b", body: "refresh#{body}")
         Time.measure { A::OpenRedirect.new.dedup_key(flow).should be_nil }.should be < 100.milliseconds, body[0, 30]
+      end
+    end
+  end
+
+  # A login host sends its visitor back to the site it belongs to.
+  it "knows the parameter behind a Location on another host of the site" do
+    with_store do |store|
+      flow = probe_capture_flow(store, "HTTP/1.1 302 Found\r\nLocation: https://www.acme.test/cart\r\n\r\n", host: "login.acme.test",
+        target: "/signin?next=/cart", status: 302)
+      A::OpenRedirect.new.plan(flow).not_nil!.params.map(&.name).should eq(["next"])
+      # The page moved, and names no parameter.
+      moved = probe_capture_flow(store, "HTTP/1.1 301 Moved\r\nLocation: https://www.acme.test/cart\r\n\r\n", host: "acme.test",
+        target: "/cart?next=/cart", status: 301)
+      A::OpenRedirect.new.plan(moved).should be_nil
+    end
+  end
+
+  it "takes a host with a port or a path and no scheme for one" do
+    with_store do |store|
+      {"app.example.com:8443", "app.example.com/cb", "app.example.com:8443/cb"}.each do |to|
+        flow = go_flow(store, "/out?to=#{to}", "https://#{to}")
+        origin = redirecting("to") { |v| "https://#{v}" }
+        probe_run_only("open_redirect", flow, origin).size.should eq(1), to
       end
     end
   end

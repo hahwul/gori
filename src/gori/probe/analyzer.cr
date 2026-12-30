@@ -545,6 +545,7 @@ module Gori
                          notify : Miner::NotifyMode = Miner::NotifyMode::WhenFound) : Bool
         return false if @stopped
         return false if active_degraded?
+        Active.forget_origins
         opts = Active::Options.new(allow_unsafe: allow_unsafe, oob: @oob)
         spawn(name: "gori-probe-active-manual") do
           # `rule.plan` runs hostile captured bytes through every rule's parser, so a rule bug
@@ -1027,7 +1028,7 @@ module Gori
 
       private def maybe_enqueue_active(detail : Store::FlowDetail) : Bool
         id = detail.row.id
-        if @stopped || !active_eligible?(detail.row)
+        if @stopped || !active_eligible?(detail.row) || Active.refused_flow?(detail)
           @active_retry.delete(id)
           return false
         end
@@ -1099,7 +1100,8 @@ module Gori
         return unless @mode.probes_actively?
         @active_considered.clear
         forget_owed_keys
-        @breaker.clear         # the operator just asked for probes: do not sit out a hold
+        @breaker.clear # the operator just asked for probes: do not sit out a hold
+        Active.forget_origins
         return unless @running # queue consumer must be up (start) or about to be (set_mode mid-session)
         spawn(name: "gori-probe-active-backfill") { supervise("active backfill") { active_backfill } }
       end
@@ -1228,6 +1230,7 @@ module Gori
             ::Log.debug(exception: ex) { "probe: #{rule.info.id} active task raised" }
           end
         end
+        answers.give_back(processed, turn)
         if turn.paused?
           emit(ErrorEvent.new("Probe active scan on #{detail.row.host} paused: no answer, trying again in 1 min"))
         end
@@ -1299,6 +1302,7 @@ module Gori
         # only ONCE per host: a flapping origin with many distinct param sets would
         # otherwise flood the notification tray (one event per unique plan.dedup_key).
         unless result.ok?
+          answers.unanswered(rule, plan)
           coverage.try &.judged(rule, detail, [result], found: false)
           emit_active_error(row.host, result.error || "send failed")
           return nil
@@ -1335,7 +1339,7 @@ module Gori
         # notifications; may be dropped when the channel is full.
         # Notification wording is rule-agnostic: the detection's own title + evidence (so a CORS
         # probe reads "CORS reflects an arbitrary origin…", not a hardcoded "reflected param").
-        first = detections.first
+        first = batch.first
         msg = "#{first.title} on #{row.host}"
         msg = "#{msg}: #{first.evidence}" if first.evidence
         emit(IssueEvent.new(row.host, notify.off? ? nil : msg))

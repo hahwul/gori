@@ -3,6 +3,7 @@ require "../../raw_json"
 require "../../utf8"
 require "./types"
 require "./evidence"
+require "./cross_site"
 require "../../ascii_bytes"
 require "../../miner/inject"
 require "../../fuzz/content_length"
@@ -147,7 +148,7 @@ module Gori
         # the PROBE method folds a HEAD and a GET graphql endpoint into one GET probe while keeping a
         # POST endpoint distinct.
         private def key_string(detail : Store::FlowDetail, probe_method : String, path : String) : String
-          "graphql_introspection|#{detail.row.host}:#{detail.row.port}|#{probe_method}|#{path}"
+          "graphql_introspection|#{detail.row.host}:#{detail.row.port}|#{probe_method}|#{path}#{"|user" if CrossSite.signed_in?(detail)}"
         end
 
         # A GraphQL endpoint: a `/graphql` or `/gql` path, or a captured request body that is a

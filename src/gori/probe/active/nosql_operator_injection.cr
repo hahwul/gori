@@ -1,6 +1,7 @@
 require "./types"
 require "./insertion_points"
 require "./paired_rule"
+require "./boolean_sqli"
 require "./forbidden_method_bypass"
 require "../../utf8"
 
@@ -37,7 +38,9 @@ module Gori
       # The operator names are spelled encoded (`%24` on the wire, `$` in JSON), so no `$NAME`
       # token appears in this file or the probe bytes (see the verbatim note in active.cr).
       class NosqlOperatorInjection < PairedRule
-        MAX_PROBE_PARAMS            =  3
+        include QuotedFirst
+
+        MAX_PROBE_PARAMS            =  6
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
 
         # Status codes that mean "blocked or broken", never "a different set of documents". 400 is
@@ -58,7 +61,7 @@ module Gori
         # One request for the captured page and one per param that reaches no query (≤3 params by
         # default); `PairedRule` has what a candidate adds.
         def requests_per_flow : Range(Int32, Int32)
-          2..PairedRule.most(MAX_PROBE_PARAMS)
+          2..PairedRule.most(MAX_PROBE_PARAMS, gates: MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -79,13 +82,14 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = asked(detail, opts) || return nil
           pair = ->(slot : InsertionPoints::Slot, brackets : {String, String}) do
-            {"ne", "eq"}.map { |op| with_operator(detail, s.path, slot, op, brackets) }
+            {"ne", "eq"}.map { |op| with_operator(detail, s.path, [slot], op, brackets) }
           end
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           Plan.new(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), params,
             InsertionPoints.dedup_key(info.id, detail, s.method, s.path, slots),
             paired_followups(detail, slots.map { |slot| pair.call(slot, BRACKETS[0]) },
-              slots.flat_map { |slot| BRACKETS[1..].map { |brackets| pair.call(slot, brackets) } }), shared: 1)
+              slots.flat_map { |slot| BRACKETS[1..].map { |brackets| pair.call(slot, brackets) } }, ErrorBasedSqli.quotes(detail, slots)),
+            shared: 1 + slots.size, again: 1 + slots.size)
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
@@ -127,7 +131,7 @@ module Gori
         end
 
         private def page(plan : Plan, result : Repeater::Result) : Differential::Page
-          Differential.answer(probe_status(result), result.head, decoded_text(result).gsub(ECHO, ""))
+          Differential.answer(probe_status(result), result.head, BooleanBlindSqli.without_quotes(decoded_text(result)).gsub(ECHO, ""))
         end
 
         # The operator in a link that repeats the query string (`?user[$ne]=x&page=2`).
@@ -136,16 +140,16 @@ module Gori
         # The brackets around the operator as each round spells them, so that no cache answers a repeat.
         BRACKETS = [{"%5B%24", "%5D"}, {"%5b%24", "%5D"}, {"%5B%24", "%5d"}]
 
-        # The request with `slot` turned into `name[$op]=value` (query/form) or
+        # The request with `slots`, all JSON or none, turned into `name[$op]=value` (query/form) or
         # `"name":{"$op":value}` (JSON), every other byte the captured one.
-        private def with_operator(detail : Store::FlowDetail, path : String, slot : InsertionPoints::Slot,
+        private def with_operator(detail : Store::FlowDetail, path : String, slots : Array(InsertionPoints::Slot),
                                   op : String, brackets : {String, String}) : Bytes
-          if slot.loc.json?
+          if slots.first.loc.json?
             before = %({"\\u0024#{op}":)
             change = InsertionPoints::Change.new(wrap: {before, "}"})
-            return Fuzz::ContentLength.sync(InsertionPoints.build(detail, [{slot, change}]), true)
+            return Fuzz::ContentLength.sync(InsertionPoints.build(detail, slots.map { |slot| {slot, change} }), true)
           end
-          reshaped(detail, path, [slot], "#{brackets[0]}#{op}#{brackets[1]}", "", "") { false }
+          reshaped(detail, path, slots, "#{brackets[0]}#{op}#{brackets[1]}", "", "") { false }
         end
       end
     end

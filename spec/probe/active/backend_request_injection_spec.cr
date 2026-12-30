@@ -70,28 +70,45 @@ describe A::BackendRequestInjection do
       d.code.should eq(ID)
       d.severity.should eq(Gori::Store::Severity::Medium)
       d.evidence.should eq("query param `id` (& adds a parameter)")
-      d.leg.should eq(1)
+      d.leg.should eq(3)
       String.new(d.proof.not_nil!.request).should match(/\?id=7%26gq[0-9a-f]{8}%3D1 HTTP/)
-      # Captured, then `&` and `!`, `x` and `&`, `&` and `-`, and the captured request three times.
-      origin.wire.size.should eq(10)
-      origin.wire.uniq.size.should eq(10)
+      # Captured and its quotes, then `&` and `!`, `x` and `&`, `&` and `-`, and the captured request three times.
+      origin.wire.size.should eq(11)
+      origin.wire.uniq.size.should eq(11)
     end
 
     it "a value pasted into the path of one" do
       origin = app { |r| service("/users/#{r.id}") }
       d = run(origin).first
       d.evidence.should eq("query param `id` (# and ? end the path)")
-      d.leg.should eq(7)
-      origin.wire.size.should eq(11)
+      d.leg.should eq(9)
+      origin.wire.size.should eq(12)
     end
 
     it "a value pasted inside the path of one" do
       origin = app { |r| service("/users/#{r.id}/orders") }
       d = run(origin).first
       d.evidence.should eq("query param `id` (/. is resolved as a path)")
-      d.leg.should eq(13)
+      d.leg.should eq(15)
       String.new(d.proof.not_nil!.request).should start_with("GET /api/user?id=7%2F. HTTP")
-      origin.wire.size.should eq(12)
+      origin.wire.size.should eq(13)
+    end
+
+    # The quotes say that nothing reads the value, and the inert text says that something does.
+    it "one whose quotes are taken out" do
+      {->(id : String) { service("/lookup?id=#{id}&full=1") } => {"& adds a parameter", 11},
+       ->(id : String) { service("/users/#{id}") }            => {"# and ? end the path", 12},
+       ->(id : String) { service("/users/#{id}/orders") }     => {"/. is resolved as a path", 14}}.each do |backend, (context, sent)|
+        origin = app { |r| backend.call(r.id.delete(%('"))) }
+        run(origin).first.evidence.should eq("query param `id` (#{context})")
+        origin.wire.size.should eq(sent)
+      end
+    end
+
+    it "one whose first inert text got no answer of the application" do
+      n = 0
+      origin = app { |r| (n += 1) == 3 ? {"503 Service Unavailable", "", "busy"} : service("/lookup?id=#{r.id.delete(%('"))}&full=1") }
+      run(origin).size.should eq(1)
     end
 
     it "one behind a gateway that answers 502, or that names the value it did not find" do
@@ -186,11 +203,15 @@ describe A::BackendRequestInjection do
         fail(what) unless run(origin).empty? && run(origin, "/api/users/7").empty?
         sent << origin.wire.size
       end
-      # Four for the value of one parameter that is looked up, more where one delimiter is no part of it.
-      sent.max.should be <= 14
+      # Five for the value of one parameter that is looked up, more where one delimiter is no part of it.
+      sent.max.should be <= 15
       app = app { |r| user(r.id) }
       run(app)
-      app.wire.size.should eq(4)
+      app.wire.size.should eq(5)
+      # Three where nothing reads it.
+      app = app { |_| user("7") }
+      run(app)
+      app.wire.size.should eq(3)
     end
 
     it "a page that prints the value and does nothing else with it" do
@@ -276,15 +297,17 @@ describe A::BackendRequestInjection do
       end
       rule.dedup_key(flow(store, "/users/me"), A::Options.new(aggressive: true)).should_not be_nil
     end
-    rule.requests_per_flow.should eq(2..43)
+    rule.requests_per_flow.should eq(2..88)
   end
 
   it "keeps the bytes of the request it does not change" do
     with_store do |store|
       plan = rule.plan(flow(store, "/a/7?x=%41+b&flag&y=%ff")).not_nil!
       plan.params.map(&.name).should eq(["x", "y", "7"])
-      String.new(plan.followups[0]).should match(/\AGET \/a\/7\?x=%41\+b%26gq\w+%3D1&flag&y=%ff HTTP/)
-      String.new(plan.followups[2 * 21 + 6]).should match(/\AGET \/a\/7%23gq\w+%3D1\?x=%41\+b&flag&y=%ff HTTP/)
+      # The quotes of both, then 22 requests for each target.
+      String.new(plan.followups[2]).should match(/\AGET \/a\/7\?x=%41\+b%21gq\w+%3D1&flag&y=%ff HTTP/)
+      String.new(plan.followups[3]).should match(/\AGET \/a\/7\?x=%41\+b%26gq\w+%3D1&flag&y=%ff HTTP/)
+      String.new(plan.followups[2 + 2 * 22 + 7]).should match(/\AGET \/a\/7%23gq\w+%3D1\?x=%41\+b&flag&y=%ff HTTP/)
     end
   end
 

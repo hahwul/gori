@@ -342,7 +342,7 @@ describe "Probe::Analyzer active retry" do
   it "puts off the flows of an origin that stopped answering, and keeps what they are owed" do
     with_store do |store|
       a = active_analyzer(store)
-      flows = (1..4).map { |i| probe_capture_flow(store, HTML, target: "/#{i}?q=mug", body: "x") }
+      flows = %w[a b c d].map { |page| probe_capture_flow(store, HTML, target: "/#{page}?q=mug", body: "x") }
       flows.each { |f| a.backlog_offer(f).should be_true }
       silent = SilentSender.new(Gori::Fuzz::Origin.new("https", "acme.test", 443), ungated_outbound, false, false)
       a.backlog_sender(flows[0], silent)

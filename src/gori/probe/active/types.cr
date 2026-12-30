@@ -11,6 +11,7 @@ require "../../miner/inject"
 require "../../fuzz/content_length"
 require "./insertion_points"
 require "./recent"
+require "./route"
 require "../../json_spans"
 require "../../utf8"
 
@@ -97,7 +98,8 @@ module Gori
       # request (`Evidence.refused?`), each with the index of that one's result, see `Rule#marked`.
       #
       # `shared` counts the requests from the first on that another check of the same flow may have
-      # asked already (`Answers`).
+      # asked already (`Answers`), and `again` is the index of the captured request where it goes out only
+      # to be compared with the first time.
       #
       # `timed`: the rule reads how long an answer took (`Breaker::Turn#send`).
       record Plan, request : Bytes, params : Array(Param), dedup_key : String,
@@ -107,6 +109,7 @@ module Gori
         oob : Array(OutOfBand::Candidate) = [] of OutOfBand::Candidate,
         standby : Hash(Int32, Int32) = {} of Int32 => Int32,
         shared : Int32 = 0,
+        again : Int32? = nil,
         timed : Bool = false
 
       # Strip a scheme://authority prefix so an absolute-form (forward-proxy) target becomes
@@ -432,27 +435,43 @@ module Gori
           qi ? origin_target[0...qi] : origin_target
         end
 
-        # `path` with each segment that is an id (a number, a UUID, 12 or more hex digits, a date) as
-        # its kind, for the key of a rule that asks how the route is guarded, not what one record
-        # holds: `/users/1` and `/users/2` reach the same check, and a list page puts hundreds of them
-        # in History.
+        # `path` with each segment that is an id as its kind, for the key of a rule that asks how the
+        # route is guarded, not what its handler does with a parameter: `Route.key` for that.
         protected def fold_ids(path : String) : String
-          path.split('/').join('/') do |seg|
-            next "{n}" if !seg.empty? && seg.each_char.all?(&.ascii_number?)
-            Sitemap.template_class(seg) || seg
-          end
+          Route.fold(path)
         end
 
         # `result`'s page without the paths that were asked for, as sent and as the server decoded them:
         # a not-found page prints its own, so on a short one no two requests would get the same page.
         # The longest first, since it may hold another.
         protected def page_without(result : Repeater::Result, paths : Enumerable(String)) : Differential::Page
-          paths = paths.flat_map { |path| [path, URI.decode(path)] }.uniq!.sort_by! { |path| -path.bytesize }
+          paths = spelled(paths)
           page_of(result, paths) do |body|
             text = String.new(Differential.steady(body))
             paths.each { |path| text = Differential.without_path(text, path) }
             text.to_slice
           end
+        end
+
+        private def spelled(paths : Enumerable(String)) : Array(String)
+          paths.flat_map { |path| [path, URI.decode(path)] }.uniq!.sort_by! { |path| -path.bytesize }
+        end
+
+        # Whether `other` is other data than `result` by a word or a number, which a page's shape leaves out:
+        # `{"views":912}` beside `{"views":0}`. Only of JSON, since an HTML page for every path says something
+        # about each (its length, a queue number), and only where `again`, the answer to the same request, is
+        # that of `result` to the word. Nil where it is not, or where one is too long.
+        protected def reworded?(other : Repeater::Result, result : Repeater::Result, again : Repeater::Result,
+                                paths : Enumerable(String)) : Bool?
+          answers = {other, result, again}
+          return nil unless answers.all? { |answer| decoded_text(answer).lstrip.starts_with?(/[{\[]/) }
+          paths = spelled(paths)
+          other, result, again = answers.map do |answer|
+            text = paths.reduce(decoded_text(answer)) { |rest, path| Differential.without_path(rest, path) }
+            CsrfAnswer.new(probe_status(answer), answer.head, text)
+          end
+          return nil unless result.same_words?(again, CsrfAnswer::LONG)
+          other.same_words?(result, CsrfAnswer::LONG).try { |same| !same }
         end
 
         # `result`'s page, of what the block makes of its decoded body. A rule reads one answer again at
@@ -469,6 +488,11 @@ module Gori
         end
 
         private PAGES = Recent({Pointer(UInt8), Pointer(UInt8), Int32, Array(String)}, Differential::Page).new(16)
+
+        # Whether an answer says itself that it served nothing (`CsrfAnswer#failed?`).
+        private def failed?(result : Repeater::Result, empty : Bool = false) : Bool
+          CsrfAnswer.new(probe_status(result), result.head, decoded_text(result)).failed?(empty)
+        end
 
         # The path in a request's first line.
         protected def path_of(request : Bytes) : String
@@ -805,6 +829,12 @@ module Gori
         # Static identity for the Rules sub-tab (list + per-rule enable/disable). One RuleInfo
         # per class; the analyzer skips a rule when its `info.id` is in the project disabled set.
         abstract def info : RuleInfo
+
+        # Whether what it asks is about the origin and not about the captured request: every flow of the
+        # origin asks the same.
+        def origin_wide? : Bool
+          false
+        end
 
         # How many probe requests this rule sends for ONE qualifying flow — drives the manual
         # "Run active scan" estimate and the Rules sub-tab annotation. Every rule today sends

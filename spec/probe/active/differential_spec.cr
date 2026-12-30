@@ -67,4 +67,39 @@ describe D do
       D.without_path(%(<a href="/login?next=%2Fadmin">), "/admin", "/").should eq(%(<a href="/login?next=%2F">))
     end
   end
+
+  describe D::Baseline do
+    list = "<ul>" + (1..12).map { |i| "<li>lamp number #{i} in steel" }.join
+    page = ->(text : String, status : Int32) { D.answer(status, "HTTP/1.1 #{status} X\r\n\r\n".to_slice, text) }
+    full = page.call(list, 200)
+    empty = page.call("<p>nothing found", 200)
+
+    it "is exact and steady for a page that does not change" do
+      base = D.baseline(full, page.call(list, 200)).not_nil!
+      {base.exact, base.steady, base.coarse}.should eq({true, true, false})
+      base.oracle?(full, empty).should be_true
+      base.oracle?(full, full).should be_false
+      base.oracle?(empty, full).should be_false
+    end
+
+    it "is none for one that gets another status the second time" do
+      D.baseline(full, page.call(list, 500)).should be_nil
+    end
+
+    # The shape is what holds on a short page with a token in it.
+    it "tells by the shape alone on a page of one shape whose words jump" do
+      base = D::Baseline.new(full, exact: true, steady: false)
+      base.oracle?(full, empty).should be_true
+      base.unlike?(full).should be_false
+      base.coarse.should be_false
+      base.oracle?(full, page.call("oops", 500)).should be_true
+    end
+
+    it "tells by the status alone on a page of which nothing holds" do
+      base = D::Baseline.new(full, exact: false, steady: false)
+      base.coarse.should be_true
+      base.oracle?(full, empty).should be_false
+      base.oracle?(empty, page.call(list, 500)).should be_true
+    end
+  end
 end

@@ -61,7 +61,8 @@ module Gori
         # Request headers other than `Authorization` that applications send their token in, lower case
         # (`x-access-token` is the one most Node tutorials use).
         TOKEN_HEADERS = {"x-access-token", "x-auth-token", "x-jwt-token", "x-session-token",
-                         "x-id-token", "x-token", "x-jwt", "jwt", "token"}
+                         "x-id-token", "x-token", "x-jwt", "jwt", "token",
+                         "x-authorization", "x-auth", "x-user-token", "x-api-token"}
 
         # The name of the header in TOKEN_HEADERS that `name` is, or nil.
         def self.token_header(name : String) : String?
@@ -69,8 +70,7 @@ module Gori
         end
 
         # Less common ones. Only read here: the active rules send a request for each header they know.
-        MORE_TOKEN_HEADERS = {"x-authorization", "auth-token", "access-token", "authtoken", "accesstoken", "x-user-token",
-                              "x-api-token", "x-auth", "authentication"}
+        MORE_TOKEN_HEADERS = {"auth-token", "access-token", "authtoken", "accesstoken", "authentication"}
 
         # The name of the header, `Authorization` aside, that a token was seen in.
         def self.carrier(name : String) : String?

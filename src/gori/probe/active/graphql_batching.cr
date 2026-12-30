@@ -2,6 +2,7 @@ require "json"
 require "../../utf8"
 require "./types"
 require "./graphql_introspection"
+require "./cross_site"
 require "../../proxy/codec/http1"
 
 module Gori
@@ -34,7 +35,7 @@ module Gori
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          gate(detail).try { |path| endpoint_key(detail, "POST", path) }
+          gate(detail).try { |path| endpoint_key(detail, "POST", path, tag: CrossSite.signed_in?(detail) ? "user" : nil) }
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
@@ -42,7 +43,7 @@ module Gori
           a, b = GraphqlBatching.alias_canary, GraphqlBatching.alias_canary
           body = %([{"query":"{#{a}:__typename}"},{"query":"{#{b}:__typename}"}])
           Plan.new(GraphqlIntrospection.post(detail.request_head, path, body),
-            [Param.new("body", path, a), Param.new("body", path, b)], endpoint_key(detail, "POST", path))
+            [Param.new("body", path, a), Param.new("body", path, b)], endpoint_key(detail, "POST", path, tag: CrossSite.signed_in?(detail) ? "user" : nil))
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)

@@ -35,6 +35,24 @@ describe Gori::Probe::Active::PairedRule do
     end
   end
 
+  # A short reference is folded when it has a digit in it, which one in four has not. Half of these
+  # were found while such a page needed one measure alone to tell two answers apart.
+  it "finds most of what it would on a page that carries a short mixed-case word of its own" do
+    with_store do |store|
+      rng = Random.new(5)
+      letters = ('a'..'z').to_a + ('A'..'Z').to_a + ('0'..'9').to_a
+      rows = "<ul>#{(1..6).map { |i| "<li>desk lamp in brushed steel, model #{i}</li>" }.join}</ul>"
+      found = (1..40).count do
+        evidence("sqli_boolean_based", store, "/s?name=alice") do |req|
+          value = query(req, "name")
+          page = value == "alice" || value.matches?(/'(\d)'='\1\z/) ? rows : "<p>Nothing was found for that name.</p>"
+          {"200 OK", "Content-Type: text/html\r\n", "<h1>Items</h1>#{page}<p>Ref: #{Array.new(8) { letters.sample(rng) }.join}</p>"}
+        end.present?
+      end
+      found.should be >= 26
+    end
+  end
+
   # Neither exact nor another page each time: the few words that vary put a render outside the
   # SimHash radius now and then, which says nothing about a 500.
   it "reads a status that changes on a page that varies a little" do

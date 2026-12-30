@@ -31,24 +31,25 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?id=42")
       plan = rule.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["id"])
-      plan.followups.size.should eq(7)
+      plan.followups.size.should eq(11)
       String.new(plan.request).should contain("/s?id=42 ")         # baseline: value unchanged
       String.new(plan.followups[0]).should contain("id=42%27%22 ") # probe: id=42'"
       # Only when the probe leaked something: the baseline again, and the quotes the other way round.
       String.new(plan.followups[1]).should contain("/s?id=42 ")
       String.new(plan.followups[2]).should contain("id=42%22%27 ")
-      # Only when the probe crashed the handler: two quotes, one, three, and a double one.
-      plan.followups.last(4).map { |r| String.new(r).lines.first.scan("%27").size }.should eq([2, 1, 3, 0])
+      # Only when the probe crashed the handler: two quotes, one, three, and a double one, then four more
+      # for a server that fails now and then.
+      plan.followups.last(8).map { |r| String.new(r).lines.first.scan("%27").size }.should eq([2, 1, 3, 0, 4, 5, 6, 7])
     end
   end
 
   it "caps probed params at MAX_PROBE_PARAMS (in query order); aggressive raises it" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2&c=3&d=4")
-      rule.plan(detail).not_nil!.params.map(&.name).should eq(["a", "b", "c"])
-      wide = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?" + (0...6).map { |i| "p#{i}=v" }.join("&"))
-      rule.plan(wide).not_nil!.params.size.should eq(P::Active::ErrorBasedSqli::MAX_PROBE_PARAMS)
-      rule.plan(wide, P::Active::Options.new(aggressive: true)).not_nil!.params.size.should eq(6)
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2&c=3&d=4&e=5&f=6&g=7")
+      rule.plan(detail).not_nil!.params.map(&.name).should eq(["a", "b", "c", "d", "e", "f"])
+      wide = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?" + (0...12).map { |i| "p#{i}=v" }.join("&"))
+      rule.plan(wide).not_nil!.params.size.should eq(6)
+      rule.plan(wide, P::Active::Options.new(aggressive: true)).not_nil!.params.size.should eq(10)
     end
   end
 
@@ -174,7 +175,7 @@ describe "Gori::Probe::Active::ErrorBasedSqli" do
       dets = probe_run_only("sqli_error_based", detail, silent)
       dets.map { |d| {d.code, d.severity} }.should eq([{"sqli_error_based", Gori::Store::Severity::High}])
       dets.first.evidence.not_nil!.should start_with("param `name`: ")
-      silent.wire.size.should eq(7) # the captured request, two probes and four of `name`
+      silent.wire.size.should eq(11) # the captured request, two probes and eight of `name`
       {
         "any quote"           => ->(n : Int32) { n > 0 ? "500 X" : "200 OK" },
         "one quote only"      => ->(n : Int32) { n == 1 ? "500 X" : "200 OK" },
@@ -247,8 +248,8 @@ describe "Gori::Probe::Active::ErrorBasedSqli (XPath, judged on the same respons
   it "adds no request to the SQL rule's" do
     with_store do |store|
       plan = rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2")).not_nil!
-      plan.followups.size.should eq(13)
-      rule.requests_per_flow.should eq(2..20)
+      plan.followups.size.should eq(21)
+      rule.requests_per_flow.should eq(2..62)
     end
   end
 
@@ -314,6 +315,21 @@ describe "Gori::Probe::Active::ErrorBasedSqli (further engines)" do
         "Dynamic SQL Error SQL error code = -104",
         "Syntax error (missing operator) in query expression 'id = 42'",
       }.each { |err| rule.detections_all(plan, asked(resp("ok"), resp("ok"), resp(err)), detail).size.should eq(1), err }
+    end
+  end
+
+  # Each wrong password counts, and the captured one was right.
+  it "does not count quotes on a login that let the captured request in" do
+    with_store do |store|
+      login = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/login", body: "welcome",
+        req_headers: "Content-Type: application/x-www-form-urlencoded\r\n", req_body: "user=ann&password=x")
+      origin = ProbeSimOrigin.new(->(req : String) {
+        form = URI::Params.parse(req.partition("\r\n\r\n")[2])
+        next_page = form["user"] == "ann" && form["password"] == "x" ? {"200 OK", "", "welcome"} : {"401 Unauthorized", "", "wrong"}
+        form["user"].count('\'').odd? ? {"500 Internal Server Error", "", "oops"} : next_page
+      })
+      probe_run_only("sqli_error_based", login, origin, opts: Gori::Probe::Active::Options.new(allow_unsafe: true)).should be_empty
+      origin.wire.size.should be <= 5
     end
   end
 

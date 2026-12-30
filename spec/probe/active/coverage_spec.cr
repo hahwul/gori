@@ -81,8 +81,8 @@ describe Coverage do
       rule.limits(numeric, Active::Options::DEFAULT).should be_nil
       rule.limits(numeric, Active::Options.new(aggressive: true)).should be_nil
       rule.limits(probe_capture_flow(store, HTML, target: "/p?q=mug", body: "x"), Active::Options::DEFAULT).should be_nil
-      many = probe_capture_flow(store, HTML, target: "/p?a=x&b=x&c=x&d=x", body: "x")
-      rule.limits(many, Active::Options::DEFAULT).not_nil!.should contain("only the first 3 parameters")
+      many = probe_capture_flow(store, HTML, target: "/p?a=x&b=x&c=x&d=x&e=x&f=x&g=x", body: "x")
+      rule.limits(many, Active::Options::DEFAULT).not_nil!.should contain("only the first 6 parameters")
     end
   end
 

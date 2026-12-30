@@ -1,6 +1,8 @@
 require "digest/sha256"
 require "./types"
 require "./evidence"
+require "./breaker"
+require "./recent"
 require "../../ascii_bytes"
 require "../../miner/inject"
 require "../../media_type"
@@ -99,10 +101,9 @@ module Gori
           dirs = directory_targets(targets)
           sent = targets + dirs + [control_target(targets.last), "#{dirs.last.rchop("..")}#{CONTROL_SUFFIX}"]
           primary, *followups = sent.map { |t| rebuild_target(detail.request_head, detail.request_body, t) }
-          # The Param carries the captured body's digest, so `stop_after?` (which sees no detail)
+          # The Param carries what the captured body looks like, so `stop_after?` (which sees no detail)
           # can tell whether a fold matched.
-          base = decoded_body(detail.response_head, detail.response_body)
-          Plan.new(primary, [Param.new("path", "body", base ? digest(base) : "")],
+          Plan.new(primary, [Param.new("path", "body", likeness(detail) || "")],
             endpoint_key(detail, method_up, path_key), followups: followups)
         end
 
@@ -115,7 +116,21 @@ module Gori
           base = plan.params.first?.try(&.canary) || ""
           redirected = (folds...legs).any? { |i| nginx_redirect?(results[i]) }
           return !redirected if results.size > legs
-          !redirected && results.first(folds).none? { |r| served_digest(r) == base }
+          !redirected && results.first(folds).none? { |r| serves?(r, base) }
+        end
+
+        # A directory this origin has no `location` for, asked behind another file of it.
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          folds = (plan.followups.size - 1) // 2
+          results.size.in?(folds...folds * 2) && REFUSED.includes?(directory(detail, results.size - folds))
+        end
+
+        # Origin and directory.
+        REFUSED = Remembered({String, String}).new
+
+        private def directory(detail : Store::FlowDetail, at : Int32) : {String, String}
+          _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
+          {Breaker.origin(detail.row), directory_targets(traversal_targets(Active.origin_form(target)))[at]}
         end
 
         # One probe per candidate boundary, interpreted independently: the FIRST leg whose body is
@@ -130,8 +145,10 @@ module Gori
           _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           origin_target = Active.origin_form(target)
           targets = traversal_targets(origin_target)
-          base = decoded_body(detail.response_head, detail.response_body)
-          return [] of Detection if base.nil? || base.empty?
+          targets.each_index do |i|
+            REFUSED << directory(detail, i) if results[targets.size + i]?.try { |r| Evidence.answered?(r) && probe_status(r) == 404 }
+          end
+          base = likeness(detail) || return [] of Detection
           if i = folded_leg(results, targets.size, base)
             return [finding(detail, i,
               "#{path_only(origin_target)} also served via #{targets[i]} (byte-identical) — `location` prefix lacks a trailing slash")]
@@ -156,11 +173,11 @@ module Gori
         # answer means the match could be a host that serves this to any path. Another page (an app
         # shell, a redirect home) is as good a refusal as a 404, since the match was byte for byte;
         # an error is not.
-        private def folded_leg(results : Array(Repeater::Result), folds : Int32, base : Bytes) : Int32?
+        private def folded_leg(results : Array(Repeater::Result), folds : Int32, base : String) : Int32?
           control = results[folds * 2]?
           return nil unless control && Evidence.answered?(control) && probe_status(control) < 500
-          return nil if confirmed?(control, base)
-          (0...folds).find { |i| confirmed?(results[i], base) }
+          return nil if serves?(control, base)
+          (0...folds).find { |i| serves?(results[i], base) }
         end
 
         # The first directory nginx redirected to itself, unless it does that to any name.
@@ -188,16 +205,28 @@ module Gori
         # One probe leg's verdict: a 2xx whose decoded body is byte-identical to the captured one.
         # A normal server answers the folded path with 404 (literal `static..` segment) or a
         # redirect, so neither can match. A catch-all can, which is what the control is for.
-        private def confirmed?(result : Repeater::Result, base : Bytes) : Bool
-          served_digest(result) == digest(base)
+        private def serves?(result : Repeater::Result, base : String) : Bool
+          return false unless result.ok? && (200..299).includes?(probe_status(result))
+          digest, _, sizes = base.partition(':')
+          if sizes.empty?
+            body = decoded_body(result.head, result.body)
+            return !!body && !body.empty? && digest(body) == digest
+          end
+          kept, whole = sizes.split(':').map(&.to_i)
+          body = result.body
+          !!body && body.size == whole && digest(body[0, kept]) == digest
         end
 
-        # The digest of a 2xx leg's decoded body; nil for a failed, refused or empty one.
-        private def served_digest(result : Repeater::Result) : String?
-          return nil unless result.ok?
-          return nil unless (200..299).includes?(probe_status(result))
-          body = decoded_body(result.head, result.body)
-          body && !body.empty? ? digest(body) : nil
+        # The digest of the captured body, nil without one. A scan reads a large image or font only in part
+        # (`Store#get_flow_for_scan`): then of that part, with its size and that of the whole.
+        private def likeness(detail : Store::FlowDetail) : String?
+          head = detail.response_head || return nil
+          body = decoded_body(head, detail.response_body)
+          return nil if body.nil? || body.empty?
+          raw = detail.response_body || return nil
+          whole = Proxy::Codec::Http1.parse_response_head(head).headers.get?("Content-Length").try(&.to_i?)
+          return digest(body) if whole.nil? || whole <= raw.size || Proxy::Codec::ContentDecode.head_has_encoding?(head)
+          "#{digest(raw)}:#{raw.size}:#{whole}"
         end
 
         private def digest(body : Bytes) : String

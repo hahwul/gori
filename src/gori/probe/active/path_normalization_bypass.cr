@@ -1,4 +1,5 @@
 require "./types"
+require "./csrf_answer"
 require "../../miner/inject"
 require "../../proxy/codec/http1"
 require "./differential"
@@ -226,7 +227,9 @@ module Gori
         # or the ACTIVE↔AGGRESSIVE backfill re-arm would skip an already-seen surface and never send the
         # extra variant. Stays byte-identical to plan's key for the SAME opts (equivalence invariant).
         private def key_string(detail : Store::FlowDetail, method_upcase : String, path : String, opts : Options) : String
-          endpoint_key(detail, method_upcase, fold_ids(path), tag: opts.aggressive ? "aggr" : nil)
+          # What sends a visitor off to sign in says nothing of the gate that a user meets there.
+          tags = {"aggr" => opts.aggressive, "401" => detail.row.status == 401}.select { |_, set| set }.keys
+          endpoint_key(detail, method_upcase, fold_ids(path), tag: tags.empty? ? nil : tags.join('|'))
         end
 
         # Indexes of the variants that answered 2xx with a page that no unknown path got.
@@ -271,7 +274,7 @@ module Gori
         end
 
         private def served?(result : Repeater::Result) : Bool
-          Evidence.complete?(result) && (200..299).includes?(probe_status(result))
+          Evidence.complete?(result) && (200..299).includes?(probe_status(result)) && !failed?(result)
         end
 
         private def denied?(plan : Plan, control : Repeater::Result) : Bool

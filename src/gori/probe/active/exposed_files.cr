@@ -45,6 +45,10 @@ module Gori
           Target.new("/phpinfo.php", "phpinfo() output"),
         ]
 
+        def origin_wide? : Bool
+          true
+        end
+
         # The paths one plan asks for after its control, in order.
         def targets : Array(Target)
           TARGETS

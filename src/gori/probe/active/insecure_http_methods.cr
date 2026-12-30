@@ -12,10 +12,10 @@ module Gori
       #   * TRACE enabled — the classic Cross-Site Tracing (XST) primitive: TRACE echoes the request
       #     (headers, cookies) back in the response body, so script that can force a TRACE reads
       #     headers a victim's browser would otherwise keep from it.
-      #   * OPTIONS advertising write / otherwise-dangerous verbs (PUT, DELETE, CONNECT, PATCH,
-      #     TRACE) in its Allow list — a signpost for an unlocked WebDAV / upload surface. A REST
-      #     resource lists PUT, PATCH and DELETE by design, so those alone are Info; next to a
-      #     WebDAV verb, or with CONNECT or TRACE, the list is Low.
+      #   * OPTIONS advertising write / otherwise-dangerous verbs (PUT, DELETE, CONNECT, PATCH) in
+      #     its Allow list — a signpost for an unlocked WebDAV / upload surface. A REST resource
+      #     lists PUT, PATCH and DELETE by design, so those alone are Info; next to a WebDAV verb,
+      #     or with CONNECT, the list is Low.
       #
       # The rule sends ONLY OPTIONS and TRACE — both safe, idempotent, body-less — so it never
       # mutates state regardless of the captured method, and runs by default. It self-attributes the
@@ -33,7 +33,9 @@ module Gori
         TRACE_ECHO = /^TRACE \S+ HTTP\/\d/m
 
         # Methods whose presence in an Allow / Public list is worth reporting.
-        DANGEROUS = %w[PUT DELETE CONNECT PATCH TRACE]
+        # TRACE is not one: servlet containers list it while their connector refuses it, and the other leg
+        # asks for it.
+        DANGEROUS = %w[PUT DELETE CONNECT PATCH]
         # The ones a REST resource supports by design.
         REST = %w[PUT DELETE PATCH]
         # A file server open to writes lists these too; a REST resource never does.
@@ -89,9 +91,6 @@ module Gori
           if (opt = results[0]?) && opt.ok?
             listed = advertised(opt)
             dangerous = DANGEROUS & listed
-            # The other leg asked: a complete answer that does not echo says TRACE is off.
-            dangerous.delete("TRACE") if (tr = results[1]?) && Evidence.answered?(tr) &&
-                                         !trace_reflected?(tr, plan.params.first?.try(&.canary))
             unless dangerous.empty?
               acc << methods_detection(dangerous, rest: (dangerous - REST).empty? && (listed & WEBDAV).empty?, detail: detail)
             end

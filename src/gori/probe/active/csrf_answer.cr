@@ -18,6 +18,9 @@ module Gori
         # Longer than this, a page has numbers of its own, and texts it only shows when needed.
         SHORT = 8192
 
+        # As much as is compared by the word of a page that repeats itself.
+        LONG = 256 * 1024
+
         # A short answer that turns the request down for its token or its session, whatever its status.
         REFUSAL = begin
           token = "(?:csrf|xsrf|forgery|token|nonce|session)"
@@ -73,6 +76,61 @@ module Gori
           REFUSAL.matches?(@text) || (json.try(&.as_h?).try(&.any? { |name, value| failure?(name.downcase, value) }) || false)
         end
 
+        # A short answer that served nothing whatever its status: `{"success":false}`, `{"code":403}`,
+        # and with `empty` a `null` or an empty list. One that says anything besides is an object that has
+        # such a member: `{"requests":912,"errors":3}`.
+        def failed?(empty : Bool = false) : Bool
+          return false if @text.bytesize > SHORT
+          return true if empty && BLANK.includes?(@text.strip)
+          members = json.try(&.as_h?) || return false
+          said, besides = members.partition { |name, value| failure?(name.downcase, value) || refusal_code?(name.downcase, value) }
+          return false if said.empty? || said.any? { |_, value| records?(value) }
+          plain = said.any? { |name, _| WORKED.includes?(name.downcase) }
+          besides.all? { |name, value| envelope?(name, value) || (plain && KINDS.includes?(name.downcase)) }
+        end
+
+        # A list of what went wrong elsewhere, which an administrator reads: `{"errors":[{"id":1,"stack":"…"}]}`.
+        private def records?(value : JSON::Any) : Bool
+          list = value.as_a? || return false
+          list.any? { |item| item.as_h?.try(&.any? { |name, held| !(envelope?(name, held) || DETAILS.includes?(name.downcase.delete("-_"))) }) || false }
+        end
+
+        # RFC 9457 has a `type` that is a URL.
+        private def envelope?(name : String, value : JSON::Any) : Bool
+          return true if BLANK.includes?(value.to_json)
+          key = name.downcase.delete("-_")
+          return value.as_s?.try(&.matches?(/:|error|exception/i)) || false if key == "type"
+          ENVELOPE.includes?(key)
+        end
+
+        # Whether an answer is `other` to the word, but for times and generated values. Nil where one of them
+        # is longer than `within`. A page has numbers of its own then, so more than `SHORT` is for one that
+        # was the same twice.
+        def same_words?(other : CsrfAnswer, within : Int32 = SHORT) : Bool?
+          mine, theirs = words(within), other.words(within)
+          status == other.status && mine == theirs if mine && theirs
+        end
+
+        BLANK = Set{"null", "false", "[]", "{}", "\"\""}
+
+        # What an answer about a failure holds besides, without `-` and `_`.
+        ENVELOPE = Set{"code", "status", "statuscode", "statustext", "errcode", "errorcode", "errno", "ret", "retcode", "success",
+                       "ok", "error", "errors", "errmsg", "errormessage", "errordescription", "errortype", "message", "messages", "msg", "usermessage",
+                       "detail", "details", "description", "reason", "title", "instance", "hint", "help", "info",
+                       "path", "url", "uri", "method", "timestamp", "time", "date", "datetime", "ts", "servertime",
+                       "trace", "traceid", "requestid", "reqid", "correlationid", "documentationurl", "docs", "moreinfo", "version", "apiversion"}
+        # Besides `{"success":false}`, what kind of failure it is. Without that, an invoice or a log line has one.
+        KINDS = Set{"type", "level", "severity", "category", "kind"}
+        # And what one error of a list says besides (JSON:API, GraphQL, Spring, validators).
+        DETAILS = Set{"type", "level", "severity", "category", "kind", "context", "expected", "received", "keys", "objectname",
+                      "rejectedvalue", "defaultmessage", "codes", "arguments", "bindingfailure", "id", "extensions", "locations", "location", "loc", "source", "domain", "field", "param", "parameter", "property", "value",
+                      "rule", "constraints", "meta", "links", "key", "name"}
+        CODES = Set{"code", "status", "statuscode", "status_code", "errcode", "ret", "retcode"}
+
+        private def refusal_code?(name : String, value : JSON::Any) : Bool
+          CODES.includes?(name) && ((value.as_i64? || value.as_s?.try(&.to_i64?)).try { |code| (400..599).includes?(code) } || false)
+        end
+
         protected def measured : Differential::Page
           Differential.answer(status, @head, @text)
         end
@@ -95,8 +153,8 @@ module Gori
         end
 
         # The text of a short answer, and nil for a long one. A page prints ids anywhere.
-        protected def words : String?
-          return nil if @text.bytesize > SHORT
+        protected def words(within : Int32 = SHORT) : String?
+          return nil if @text.bytesize > within
           text = folded(@text.gsub(VARIES, "\\1*"))
           page? ? text.gsub(/\d{4,}/, "*") : text
         end

@@ -4,6 +4,7 @@ require "./types"
 require "./differential"
 require "./insertion_points"
 require "./paired_rule"
+require "./boolean_sqli"
 require "./recent"
 require "../../utf8"
 require "../../miner/types"
@@ -42,10 +43,12 @@ module Gori
       # MAX_PROBE_PARAMS params (raised under AGGRESSIVE) so a wide param set can't blow up the request
       # count. Insertion points come from the shared `InsertionPoints` model.
       class BackslashPowered < PairedRule
+        include QuotedFirst
+
         # Probe at most this many params per flow (in enumeration order, across all locations).
         # Bounds the request count and keeps the automatic scan light-touch; a wider set is still
         # covered for its first params. AGGRESSIVE (opts.aggressive) raises the cap.
-        MAX_PROBE_PARAMS            =  3
+        MAX_PROBE_PARAMS            =  6
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
 
         # Appended (URL-encoded, wire-ready, so it decodes to a real backslash server-side): one
@@ -64,7 +67,7 @@ module Gori
         # `PairedRule` has what a candidate adds. Static annotation for the Rules sub-tab + the
         # manual-run estimate (the analyzer sends the exact count for the flow at hand).
         def requests_per_flow : Range(Int32, Int32)
-          2..PairedRule.most(MAX_PROBE_PARAMS)
+          2..PairedRule.most(MAX_PROBE_PARAMS, gates: MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -82,10 +85,18 @@ module Gori
             SUFFIXES[round].map { |suffix| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix)}]) }
           end
           followups = paired_followups(detail, slots.map { |slot| pair.call(slot, 0) },
-            slots.flat_map { |slot| (1..REPEATS).map { |round| pair.call(slot, round) } })
+            slots.flat_map { |slot| (1..REPEATS).map { |round| pair.call(slot, round) } }, ErrorBasedSqli.quotes(detail, slots))
           Plan.new(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES),
             slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.value) },
-            InsertionPoints.dedup_key("backslash_powered", detail, s.method, s.path, slots), followups, shared: 1)
+            InsertionPoints.dedup_key("backslash_powered", detail, s.method, s.path, slots), followups, shared: 1 + slots.size, again: 1 + slots.size)
+        end
+
+        # What refuses a number with quotes behind it as no number has no use for one with a backslash.
+        private def barred?(plan : Plan, results : Array(Repeater::Result), index : Int32) : Bool
+          return true if super
+          quotes = results[1 + index]?
+          !quotes.nil? && Evidence.complete?(quotes) && probe_status(quotes).in?(400, 422) &&
+            probe_status(results[0]) != probe_status(quotes) && BooleanBlindSqli::NUMERIC_VALUE.matches?(plan.params[index].canary.scrub)
         end
 
         # One grouped Detection per host, listing the params whose lone `\` changed the response
@@ -119,7 +130,8 @@ module Gori
         private def page(plan : Plan, result : Repeater::Result) : Differential::Page
           body = decoded_text(result)
           error = ERRORS.fetch(body) { error_signature_of(body) }
-          Differential.answer(probe_status(result), result.head, without_echo(plan, body)).copy_with(error: error)
+          text = without_echo(plan, BooleanBlindSqli.without_quotes(body))
+          Differential.answer(probe_status(result), result.head, text).copy_with(error: error)
         end
 
         # The page without the backslashes behind a parameter's own value. A results page that prints

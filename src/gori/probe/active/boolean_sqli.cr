@@ -54,17 +54,17 @@ module Gori
         # request, one more when it is a number or a column, and for other text the quotes that
         # `error_based_sqli` asks about anyway. AGGRESSIVE raises both the cap and the breakout set
         # (`contexts`).
-        MAX_PROBE_PARAMS            =  3
+        MAX_PROBE_PARAMS            =  6
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
 
         # A value that may sit in SQL unquoted, where only `NUMERIC_CTX` lands.
         NUMERIC_VALUE = /\A-?\d+(?:\.\d+)?\z/
 
-        # A parameter that names the column to sort by, and a value that is one.
-        SORT_PARAMS = Set{"sort", "order", "orderby", "order_by", "sortby", "sort_by", "sortfield", "sort_field",
-                          "ordering", "sidx", "sort_column", "order_column"}
-        # And those that hold a list of columns.
-        COLUMN_PARAMS = Set{"fields", "columns", "cols", "select", "group_by", "groupby"}
+        # A parameter that names the column to sort by, by the end of its path (`sort[field]`,
+        # `sortModel[0].colId`), and a value that is one.
+        SORT_PARAM = /(?:\A|\.)(?:(?:sort|order)(?:[_-]?(?:by|field|col|column|key|on|prop|property))?|sort[_-]?name|ordering|sidx|(?:sort|order)\w{0,10}(?:\.\d{1,3})?\.(?:by|field|col|colid|column|key|property))\z/
+        # And those that hold a list of columns, or a name of one or of a table.
+        COLUMN_PARAMS = Set{"fields", "columns", "cols", "select", "group_by", "groupby", "col", "column", "table"}
         DIRECTION     = /\A(?:asc|desc)\z/i
         COLUMN        = /\A(?!(?:asc|desc)\z)[a-z_][\w.]{0,60}\z/i
         # `name desc`, `name:desc`, and the first of them alone
@@ -81,19 +81,30 @@ module Gori
         # `1,2,3`, as it stands between the parentheses of an IN.
         NUMBERS = /\A\d+(?:(?:,|%2C)\d+)+\z/i
 
+        UNSIGNED = /\A\d+(?:\.\d+)?\z/
+
         # A TRUE/FALSE pair, URL-encoded (wire-ready) so `InsertionPoints::Change` wraps it around the
         # param's raw value with no re-encode (the RAW strategy). `{a}` and `{b}` are the two numbers
         # compared: one digit in the true leg, two in the false one, others for each repeat. So a
         # reflected pair moves the body by a single token in BOTH legs, which the
         # TRUE-leg-matches-baseline guard rejects before the legs are ever compared to each other.
         # `echo` matches the decoded payload with any of the digits, as a page may print it. `broken`
-        # is the false leg of a true one that compares nothing.
-        record Breakout, label : String, prefix : String, suffix : String, echo : Regex, broken : String = "" do
+        # is the false leg of a true one that compares nothing, and `line` puts a line with a comment in front
+        # once: what replaces `/*…*/` with a space and trims it reads the number in the other as well. Not
+        # behind the value, where a server that trims it would leave the rest of the query in the comment.
+        record Breakout, label : String, prefix : String, suffix : String, echo : Regex, broken : String = "", line : Bool = false do
           def truthy(round : Int32) : InsertionPoints::Change
+            return InsertionPoints::Change.new(prefix: "--%20#{2 * round + 1}%0A") if line && round.odd?
             change(2 * round + 1, 2 * round + (broken.empty? ? 1 : 2))
           end
 
-          def falsy(round : Int32) : InsertionPoints::Change
+          # The odd one out for the raw `value`. `0/*3*/0/*3*/7` stands in for a broken comment behind a number
+          # once: it parses nowhere either, and is the number itself to a filter that takes comments out, which
+          # leaves `7*/2` of the other. Two zeros, since `SELECT TOP 0 7 id` is a query.
+          def falsy(round : Int32, value : String) : InsertionPoints::Change
+            if round.odd? && broken == BROKEN_COMMENT && UNSIGNED.matches?(value)
+              return InsertionPoints::Change.new(prefix: "0%2F%2A#{2 * round + 1}%2A%2F" * 2)
+            end
             change(2 * round + 1, 2 * round + 2, broken.presence)
           end
 
@@ -133,6 +144,15 @@ module Gori
         LIKE_CTX = Breakout.new("like", "", "%25%27%20and%20%27{a}%25%27%3D%27{b}",
           Utf8.tolerant(/(?:%25|%)#{QUOTE}#{GAP}AND#{GAP}#{QUOTE}[135](?:%25|%)#{QUOTE}#{EQUAL}#{QUOTE}[1-6]/i))
 
+        # A string that is an argument or in a list: `LOWER('x') AND ('1'='1')`, `IN ('x') AND ('1'='1')`.
+        # Behind the quotes, like the two around it.
+        PAREN_CTX = Breakout.new("argument", "", "%27)%20and%20(%27{a}%27%3D%27{b}",
+          Utf8.tolerant(/#{QUOTE}#{CLOSE}#{GAP}AND#{GAP}#{OPEN}#{QUOTE}[135]#{QUOTE}#{EQUAL}#{QUOTE}[1-6]/i))
+
+        # A search box whose LIKE is one: `LIKE LOWER('%x%') AND ('1%'='1%')`.
+        LIKE_PAREN_CTX = Breakout.new("like argument", "", "%25%27)%20and%20(%27{a}%25%27%3D%27{b}",
+          Utf8.tolerant(/(?:%25|%)#{QUOTE}#{CLOSE}#{GAP}AND#{GAP}#{OPEN}#{QUOTE}[135](?:%25|%)#{QUOTE}#{EQUAL}#{QUOTE}[1-6]/i))
+
         # Double-quote STRING context: `" AND "1"="1` / `" AND "1"="2`, for the PHP that writes
         # `"… WHERE name = \"$name\""`. MySQL reads those as strings, and the single quotes of the pairs
         # above are then a part of the value. Few queries are written so, so it goes last, and only where
@@ -164,17 +184,20 @@ module Gori
           Utf8.tolerant(/(?:,|%2C|&#0?44;)#{OPEN}CASE#{GAP}WHEN#{GAP}[135]#{EQUAL}[1-6]#{GAP}THEN#{GAP}1#{GAP}ELSE#{GAP}#{OPEN}SELECT#{GAP}1#{GAP}UNION#{GAP}SELECT#{GAP}2#{CLOSE}#{GAP}END#{CLOSE}/i))
 
         # Either leg, and what a minifier leaves of the false one.
-        COMMENT_ECHO = Utf8.tolerant(/#{SLASH}#{STAR}[135](?:#{SLASH}[246]#{STAR}#{STAR}#{SLASH}|#{STAR}#{SLASH}#{STAR}#{SLASH}[246])|#{STAR}#{SLASH}[246]/i)
+        COMMENT_ECHO = Utf8.tolerant(/--#{GAP}[135](?:\s|\\n|\\u000a|%0A|&#(?:10|xA);)|0#{SLASH}#{STAR}[135]#{STAR}#{SLASH}|#{SLASH}#{STAR}[135](?:#{SLASH}[246]#{STAR}#{STAR}#{SLASH}|#{STAR}#{SLASH}#{STAR}#{SLASH}[246])|#{STAR}#{SLASH}[246]/i)
 
         # Any place outside quotes that no predicate fits (`LIMIT 5`, `ORDER BY name DESC`, a list of
         # columns): `/*1/2**/` is nothing to a SQL parser, and `/*1*/*/2` parses nowhere. Both begin
         # alike and are made of the same characters, so what reads a value up to its first odd one, splits
-        # it at a slash, takes only its digits, or minds its length takes the two for one. It goes with the two pairs above and does not replace them: a block list may name `/*`,
-        # and a handler may answer an error with the very order that was asked for.
+        # it at a slash, takes only its digits, or minds its length takes the two for one. It goes with the
+        # two pairs above and does not replace them: a block list may name `/*`, and a handler may answer an
+        # error with the very order that was asked for.
         COMMENT_CTX = Breakout.new("comment", "", "%2F%2A{a}%2F{b}%2A%2A%2F", COMMENT_ECHO, broken: BROKEN_COMMENT)
         # In front of `name:desc`, whose direction the server mostly picks itself.
         COMMENT_BEFORE_CTX = Breakout.new("comment before", "%2F%2A{a}%2F{b}%2A%2A%2F", "", COMMENT_ECHO, broken: BROKEN_COMMENT)
         BROKEN_COMMENT     = "%2F%2A{a}%2A%2F%2A%2F{b}"
+        # Behind a number that a query more likely compares or stores.
+        NUMBER_COMMENT_CTX = COMMENT_CTX.copy_with(line: true)
 
         def info : RuleInfo
           RuleInfo.new("sqli_boolean_based", "Boolean-based blind SQL injection",
@@ -189,7 +212,7 @@ module Gori
         # sends more (every breakout, ≤10 params) but the sub-tab annotation reports the default
         # posture, like the sibling rules.
         def requests_per_flow : Range(Int32, Int32)
-          2..PairedRule.most(3 * MAX_PROBE_PARAMS, gates: MAX_PROBE_PARAMS)
+          2..PairedRule.most(4 * MAX_PROBE_PARAMS, gates: MAX_PROBE_PARAMS)
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -204,18 +227,18 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           # Per param, one (false, true) pair per breakout, laid out CONTIGUOUSLY (`owners`).
-          login = login?(slots.map(&.name))
+          login = BooleanBlindSqli.login?(slots.map(&.name))
           asked = slots.flat_map { |slot| contexts(slot.name, slot.raw_value, opts.aggressive, login).map { |b| {slot, b} } }
           pair = ->(slot : InsertionPoints::Slot, b : Breakout, round : Int32) do
-            {b.falsy(round), b.truthy(round)}.map { |change| InsertionPoints.build(detail, [{slot, change}]) }
+            {b.falsy(round, slot.raw_value.scrub), b.truthy(round)}.map { |change| InsertionPoints.build(detail, [{slot, change}]) }
           end
           pairs = asked.map { |(slot, b)| pair.call(slot, b, 0) }
           repeats = asked.flat_map { |(slot, b)| (1..REPEATS).map { |round| pair.call(slot, b, round) } }
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
-          gates = slots.map { |slot| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: ErrorBasedSqli::PAYLOAD)}]) }
+          gates = ErrorBasedSqli.quotes(detail, slots)
           Plan.new(InsertionPoints.build(detail, InsertionPoints::NO_CHANGES), params,
             key_string(detail, s.method, s.path, slots, opts), paired_followups(detail, pairs, repeats, gates),
-            shared: 1 + gates.size)
+            shared: 1 + gates.size, again: 1 + gates.size)
         end
 
         # One gate per parameter, the quotes of `error_based_sqli`: behind them no query parses. They
@@ -231,7 +254,7 @@ module Gori
         private def gate(plan : Plan, index : Int32) : Int32?
           owner, breakout = asked(plan)[index]? || return nil
           param = plan.params[owner]
-          return owner if breakout.label == DOUBLE_CTX.label
+          return owner if breakout.label.in?(DOUBLE_CTX.label, PAREN_CTX.label, LIKE_PAREN_CTX.label)
           owner if (!breakout.broken.empty? && numeric?(param.canary)) || (breakout.label == LIKE_CTX.label && !search?(param.name))
         end
 
@@ -240,27 +263,47 @@ module Gori
           asked(plan)[index]?.try(&.[0])
         end
 
-        # Neither the LIKE pair nor the double quotes are asked of a validator, which refuses the string
-        # pair as it did the quotes. In a LIKE, or behind a double quote, that pair is a query that parses.
+        # Neither the LIKE pair, the argument nor the double quotes are asked of what refuses the string pair as it did
+        # the quotes. In a LIKE, or behind a double quote, that pair is a query that parses.
         # A number in double quotes is still compared as one (`"7' and '1'='2"` is 7), so there either leg
         # of the string pair finds what was captured.
         private def barred?(plan : Plan, results : Array(Repeater::Result), index : Int32) : Bool
           return true if super
-          owner = gate(plan, index) || return false
           label = asked(plan)[index][1].label
-          return false unless label.in?(LIKE_CTX.label, DOUBLE_CTX.label)
+          owner = gate(plan, index) || return false
+          return refused_number?(plan, results, owner) if label == COMMENT_CTX.label
+          return false unless label.in?(LIKE_CTX.label, LIKE_PAREN_CTX.label, PAREN_CTX.label, DOUBLE_CTX.label)
           string = asked(plan).index { |(param, _)| param == owner } || return false
           return true if label == DOUBLE_CTX.label && numeric?(plan.params[owner].canary) && !even?(plan, results, string)
-          validator?(plan, results[1 + owner]?, results[first_leg(plan, results, string)]?)
+          validator?(plan, results[1 + owner]?, results[first_leg(plan, results, string)]?, label == DOUBLE_CTX.label ? BY_VALUE : REFUSALS)
+        end
+
+        # Whether a number with a predicate behind it was turned down just as the quotes were, before any
+        # query. A comment is as well then. Not for a name that says LIMIT, where no predicate fits.
+        private def refused_number?(plan : Plan, results : Array(Repeater::Result), owner : Int32) : Bool
+          return false if PAGING_PARAMS.includes?(field(plan.params[owner].name))
+          index = asked(plan).index { |(param, breakout)| param == owner && breakout.label == NUMERIC_CTX.label } || return false
+          return false unless early?(results, plan, index) && (quotes = results[1 + owner]?)
+          probe_status(quotes).in?(400, 403, 422) && validator?(plan, quotes, results[early_like(plan, index)]?)
+        end
+
+        private def one_param?(plan : Plan, pair : Int32, other : Int32) : Bool
+          asked(plan)[pair][0] == asked(plan)[other][0]
         end
 
         private def quoted?(plan : Plan, index : Int32) : Bool
           asked(plan)[index][1].quoted?
         end
 
-        private def validator?(plan : Plan, quotes : Repeater::Result?, leg : Repeater::Result?) : Bool
+        # What a value with quotes in it is turned down with, by the handler or a filter in front of it. Not
+        # 404, a query that found nothing, nor 500, which is what a handler makes of that too when it reads the
+        # first row. A filter may know the single quote alone (`BY_VALUE`).
+        REFUSALS = {400, 401, 403, 422}
+        BY_VALUE = {400, 422}
+
+        private def validator?(plan : Plan, quotes : Repeater::Result?, leg : Repeater::Result?, statuses = REFUSALS) : Bool
           return false unless quotes && leg && Evidence.complete?(quotes) && Evidence.complete?(leg)
-          probe_status(quotes).in?(400, 422) && !Differential::Baseline.moved?(page(plan, quotes), page(plan, leg))
+          probe_status(quotes).in?(statuses) && !Differential::Baseline.moved?(page(plan, quotes), page(plan, leg))
         end
 
         # Fire a param when ANY of its breakouts shows TRUE≈baseline AND FALSE≉baseline both times.
@@ -289,7 +332,7 @@ module Gori
         private def asked(plan : Plan) : Array({Int32, Breakout})
           pairs = pair_count(plan)
           ASKED.fetch({plan.params, pairs}) do
-            login = login?(plan.params.map(&.name))
+            login = BooleanBlindSqli.login?(plan.params.map(&.name))
             default, every = {false, true}.map do |aggressive|
               plan.params.each_with_index.flat_map { |(p, i)| contexts(p.name, p.canary, aggressive, login).map { |b| {i, b} } }.to_a
             end
@@ -307,25 +350,30 @@ module Gori
         end
 
         private def without_echo(text : String) : String
-          text = text.gsub(GATE_ECHO, "") if GATE_ECHO.matches?(text)
+          text = BooleanBlindSqli.without_quotes(text)
           return text unless ECHO.matches?(text)
           BREAKOUTS.reduce(text) { |rest, b| rest.gsub(b.echo, "") }
         end
 
         # What AGGRESSIVE asks of every parameter, and those that need a value of their kind (`fitted`).
-        GENERAL   = [STRING_CTX, NUMERIC_CTX, LIKE_CTX, DOUBLE_CTX]
+        GENERAL   = [STRING_CTX, NUMERIC_CTX, LIKE_CTX, LIKE_PAREN_CTX, PAREN_CTX, DOUBLE_CTX]
         FITTED    = {"sort" => ORDER_CTX, "dir" => DIRECTION_CTX, "list" => LIST_CTX, "comment" => COMMENT_CTX, "before" => COMMENT_BEFORE_CTX}
         BREAKOUTS = GENERAL + FITTED.values
 
         # What every `echo` holds. PCRE looks for its first letters far faster than for the many
         # spellings of a quote that the patterns themselves start with.
-        ECHO = Utf8.tolerant(/AND#{GAP}(?:#{QUOTE}|#{DOUBLE}|#{OPEN})?[135](?:%25|%)?(?:#{QUOTE}|#{DOUBLE})?#{EQUAL}|#{STAR}#{SLASH}|CASE#{GAP}WHEN#{GAP}[135]/i)
+        ECHO = Utf8.tolerant(/AND#{GAP}#{OPEN}?(?:#{QUOTE}|#{DOUBLE})?[135](?:%25|%)?(?:#{QUOTE}|#{DOUBLE})?#{EQUAL}|#{STAR}#{SLASH}|--#{GAP}[135]|CASE#{GAP}WHEN#{GAP}[135]/i)
 
         # The quotes of a gate, as a page prints them behind the value.
         GATE_ECHO = Utf8.tolerant(/#{QUOTE}(?:\\?"|&#0?34;|&#x22;|&quot;|%22|\\u0022)/i)
 
+        # `text` without them, for each rule that has those gates.
+        def self.without_quotes(text : String) : String
+          GATE_ECHO.matches?(text) ? text.gsub(GATE_ECHO, "") : text
+        end
+
         # Whether these are the fields of a login, which counts its failures and compares with `=`.
-        private def login?(names : Array(String)) : Bool
+        def self.login?(names : Array(String)) : Bool
           names.any? { |name| PASSWORD.matches?(name.scrub) }
         end
 
@@ -335,38 +383,49 @@ module Gori
           LfiParamTraversal::SEARCH_PARAMS.includes?(field(name))
         end
 
-        # A JSON value's name is its path.
+        # The last part of a name that is a path (a JSON value's, `filter[name]`).
         private def field(name : String) : String
-          name.scrub.downcase.rpartition('.')[2]
+          dotted(name).rpartition('.')[2]
+        end
+
+        private def dotted(name : String) : String
+          name.scrub.downcase.gsub(/(?:%5b|[\[\].]|%5d)++/, ".").rchop('.')
         end
 
         # The breakouts one param gets, by its name and its captured value as spelled.
         private def contexts(name : String, raw_value : String, aggressive : Bool, login : Bool = false) : Array(Breakout)
-          fitted = fitted(field(name), raw_value.scrub)
-          return GENERAL + fitted if aggressive
+          fitted = fitted(dotted(name), raw_value.scrub)
+          if aggressive
+            comment = fitted.empty? && !login && numeric?(raw_value)
+            return GENERAL + (comment ? [NUMBER_COMMENT_CTX] : fitted)
+          end
           # No query compares anything with `desc`.
           return fitted if fitted.includes?(DIRECTION_CTX)
-          return [STRING_CTX, LIKE_CTX, DOUBLE_CTX] if fitted.empty? && search?(name)
+          return [STRING_CTX, LIKE_CTX, LIKE_PAREN_CTX, DOUBLE_CTX] if fitted.empty? && search?(name)
           return numbers(fitted, login) if numeric?(raw_value) && !paging?(field(name))
-          return [STRING_CTX] + fitted unless fitted.empty?
-          # A filter by a part of a name goes by the name of its column (`?title=lamp`).
+          fitted.empty? ? words(raw_value, login) : [STRING_CTX] + fitted
+        end
+
+        # A filter by a part of a name goes by the name of its column (`?title=lamp`).
+        private def words(raw_value : String, login : Bool) : Array(Breakout)
           return [STRING_CTX] if login || raw_value.empty?
-          TYPED_VALUE.matches?(raw_value.scrub) ? [STRING_CTX, DOUBLE_CTX] : [STRING_CTX, LIKE_CTX, DOUBLE_CTX]
+          TYPED_VALUE.matches?(raw_value.scrub) ? [STRING_CTX, PAREN_CTX, DOUBLE_CTX] : [STRING_CTX, LIKE_CTX, PAREN_CTX, DOUBLE_CTX]
         end
 
         # The breakouts of a number. A login counts its failures, so it gets no pair that needs the quotes
-        # asked first.
+        # asked first. The comment is for a number that stands where no predicate fits (`VALUES (5, …)`,
+        # `BETWEEN 5 AND`, `LIMIT 5` by a name of its own).
         private def numbers(fitted : Array(Breakout), login : Bool) : Array(Breakout)
-          fitted = [DOUBLE_CTX] if fitted.empty? && !login
-          [STRING_CTX, NUMERIC_CTX] + fitted
+          [STRING_CTX, NUMERIC_CTX] + (fitted.empty? && !login ? [NUMBER_COMMENT_CTX, DOUBLE_CTX] : fitted)
         end
 
-        private def fitted(key : String, value : String) : Array(Breakout)
+        private def fitted(path : String, value : String) : Array(Breakout)
           return [DIRECTION_CTX, COMMENT_CTX] if DIRECTION.matches?(value)
           return [LIST_CTX] if NUMBERS.matches?(value)
+          key = path.rpartition('.')[2]
           return PAGING_PARAMS.includes?(key) ? [COMMENT_CTX] : [] of Breakout if NUMERIC_VALUE.matches?(value)
           return [] of Breakout if value.empty? || DOCUMENT.matches?(value)
-          sort = SORT_PARAMS.includes?(key)
+          sort = SORT_PARAM.matches?(path)
           sort || COLUMN_PARAMS.includes?(key) ? columns(value, sort) : [] of Breakout
         end
 
@@ -395,7 +454,7 @@ module Gori
           key = InsertionPoints.dedup_key("sqli_boolean_based", detail, method, path, slots)
           return "#{key}|aggr" if opts.aggressive
           {"num" => NUMERIC_CTX}.merge(FITTED).each do |tag, wanted|
-            names = slots.select { |s| contexts(s.name, s.raw_value, false).includes?(wanted) }.map(&.name).sort!
+            names = slots.select { |s| contexts(s.name, s.raw_value, false).any? { |b| b.label == wanted.label } }.map(&.name).sort!
             key += "|#{tag}:#{names.join(',')}" unless names.empty?
           end
           key

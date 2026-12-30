@@ -273,14 +273,14 @@ module Gori
         # `name@location` tokens. Length-prefixing stops a name containing '@'/','/':' from
         # colliding with a different set; sorting makes a reordered query dedup to one probe. This
         # is exactly reflected_param's historic format, now shared so every rule keys the same way.
-        # A list is one surface whatever its length (`ids=["a","b"]`).
+        # A list is one surface whatever its length (`ids=["a","b"]`), and a route whatever its record.
         def self.dedup_key(rule_id : String, detail : Store::FlowDetail, method_upcase : String,
                            path : String, slots : Array(Slot)) : String
           sig = slots.map do |s|
-            name = s.nested ? s.name.scrub.gsub(LIST_INDEX, "[]") : s.name
+            name = s.name.includes?('[') ? s.name.scrub.gsub(LIST_INDEX, "[]") : s.name
             "#{name.bytesize}:#{name}@#{s.loc.label}"
           end.uniq!.sort!.join(",")
-          "#{rule_id}|#{detail.row.host}:#{detail.row.port}|#{method_upcase}|#{path}|#{sig}"
+          "#{rule_id}|#{detail.row.host}:#{detail.row.port}|#{method_upcase}|#{Route.key(detail, path)}|#{sig}"
         end
 
         private LIST_INDEX = /\[\d+\]/
@@ -300,7 +300,7 @@ module Gori
           # Query: rebuild from the FULL split list so bare flags / empty / no-'=' segments pass
           # through verbatim; splitting-then-joining an unchanged query is the identity.
           q_changes = changes.select { |(s, _)| s.loc.query? }
-          unless q_changes.empty? && query.empty?
+          unless q_changes.empty?
             pairs = query.split('&')
             q_changes.each { |(s, c)| pairs[s.index] = render_pair(s.raw_name, s.raw_value, c) if s.index < pairs.size }
             query = pairs.join('&')
@@ -324,24 +324,26 @@ module Gori
             new_body = rebuilt if rebuilt
           end
 
-          lines = String.new(head_bytes).split(eol)
-          unless lines.empty?
-            parts = lines[0].split(' ')
-            if parts.size == 3
-              t = query.empty? ? path : "#{path}?#{query}"
-              lines[0] = "#{parts[0]} #{t} #{parts[2]}"
-            end
-          end
-
-          # Header / cookie value rewrites (aggressive-only surfaces).
-          h_changes = changes.select { |(s, _)| s.loc.headers? }
-          apply_header_changes(lines, h_changes) unless h_changes.empty?
-          c_changes = changes.select { |(s, _)| s.loc.cookies? }
-          apply_cookie_changes(lines, c_changes) unless c_changes.empty?
-
-          io = IO::Memory.new
-          io << lines.join(eol) << eol << eol
           b = new_body || Bytes.empty
+          io = IO::Memory.new(detail.request_head.size + b.size + 256)
+          first_end = AsciiBytes.index(head_bytes, eol.to_slice) || head_bytes.size
+          first = String.new(head_bytes[0, first_end])
+          parts = first.split(' ')
+          first = "#{parts[0]} #{query.empty? ? path : "#{path}?#{query}"} #{parts[2]}" if parts.size == 3
+          io << first
+          rest = head_bytes[first_end..]
+          # Header / cookie value rewrites (aggressive-only surfaces).
+          if changes.any? { |(s, _)| s.loc.headers? || s.loc.cookies? }
+            lines = String.new(rest).split(eol)
+            h_changes = changes.select { |(s, _)| s.loc.headers? }
+            apply_header_changes(lines, h_changes) unless h_changes.empty?
+            c_changes = changes.select { |(s, _)| s.loc.cookies? }
+            apply_cookie_changes(lines, c_changes) unless c_changes.empty?
+            io << lines.join(eol)
+          else
+            io.write(rest)
+          end
+          io << eol << eol
           io.write(b) unless b.empty?
           Fuzz::ContentLength.sync(io.to_slice, false)
         end

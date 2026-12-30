@@ -225,6 +225,24 @@ describe A::JwtKeyConfusion do
     end
   end
 
+  # Every resource of an API would ask for the key set again.
+  it "remembers an origin that publishes no key" do
+    with_store do |store|
+      token = rs256
+      origin = api({} of String => String, &confused)
+      A::JwtKeyConfusion::KEYLESS.clear
+      {"/api/users", "/api/orders", "/api/items"}.each do |target|
+        probe_run_only(ID, flow(store, token, target), origin, remember: true).should be_empty
+      end
+      origin.wire.size.should eq(2)
+      # An outage is no answer to it, and a key set that is there is asked for each time.
+      A::JwtKeyConfusion::KEYLESS.clear
+      down = ProbeSimOrigin.new(->(_req : String) { {"503 Service Unavailable", "", "later"} })
+      probe_run_only(ID, flow(store, token, "/api/users"), down, remember: true).should be_empty
+      probe_run_only(ID, flow(store, token, "/api/users"), api(&confused), remember: true).size.should eq(1)
+    end
+  end
+
   it "asks once per resource" do
     with_store do |store|
       token = hs256

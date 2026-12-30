@@ -251,4 +251,36 @@ describe Gori::Probe::Active::ForbiddenMethodBypass do
       shop.wire.size.should eq(4)
     end
   end
+
+  # A page to change a password on, and an override that a handler answers with nothing to say.
+  it "takes a page with a password field for one of the application, except behind a POST" do
+    with_store do |store|
+      forbidden = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin/users/3", status: 403, body: "denied")
+      form = %(<h1>Edit alice</h1><form><input name="mail"><input type="password" name="password"></form>)
+      served = ->(verb : String, override : Bool, body : String) {
+        ProbeSimOrigin.new(->(req : String) {
+          hit = req.starts_with?("#{verb} /admin/users/3 ") && req.includes?("X-HTTP-Method-Override") == override
+          hit ? {"200 OK", "Content-Type: text/html\r\n", body} : req.includes?("gori-nx") ? {"404 Not Found", "", "none"} : {"403 Forbidden", "", "denied"}
+        })
+      }
+      unsafe = Gori::Probe::Active::Options.new(allow_unsafe: true)
+      run = ->(origin : ProbeSimOrigin) { probe_run_only("forbidden_method_bypass", forbidden, origin, opts: unsafe).size }
+      run.call(served.call("gET", false, form)).should eq(1)
+      run.call(served.call("POST", false, form)).should eq(0)
+      run.call(served.call("POST", true, "{}")).should eq(1)
+      run.call(served.call("gET", false, "{}")).should eq(0)
+      # A `POST` that stands for a `GET` gets the page of the `GET`.
+      run.call(served.call("POST", true, form)).should eq(1)
+      # Also where a `POST` by itself gets the sign-in form.
+      sign_in = %(<h1>Sign in</h1><form><input name="user"><input type="password" name="password"><button>Go</button></form>)
+      { {form, 1}, {sign_in, 0} }.each do |page, hits|
+        both = ProbeSimOrigin.new(->(req : String) {
+          next_page = req.includes?("X-HTTP-Method-Override") ? page : sign_in
+          known = req.starts_with?("POST /admin/users/3 ")
+          known ? {"200 OK", "Content-Type: text/html\r\n", next_page} : req.includes?("gori-nx") ? {"404 Not Found", "", "none"} : {"403 Forbidden", "", "denied"}
+        })
+        run.call(both).should eq(hits)
+      end
+    end
+  end
 end
