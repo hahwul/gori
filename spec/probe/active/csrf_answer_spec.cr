@@ -11,6 +11,8 @@ describe Gori::Probe::Active::CsrfAnswer do
      %({"success":false,"type":"danger","message":"no access"}), %({"success":false,"level":"warning","userMessage":"sign in"}),
      %({"errors":[{"type":"field","path":"id","value":"x","msg":"Invalid value"}]}),
      %({"success":false,"errors":[{"code":"invalid_type","expected":"string","received":"undefined","path":["id"],"message":"Required"}]}),
+     %({"errors":[{"status":403,"code":"FORBIDDEN","message":"Access denied","timestamp":"2026-12-30T10:00:00Z"}]}),
+     %({"errors":[{"date":"is required"}]}), %({"errors":[{"id":"a1","title":"Forbidden","timestamp":null}]}),
      %({"type":"https://acme.test/errors/denied","title":"Forbidden","status":403}),
      %({"errors":[{"message":"denied","path":["user"],"extensions":{"code":"FORBIDDEN"}}],"data":null})].each do |body|
       failed?(body).should be_true, body

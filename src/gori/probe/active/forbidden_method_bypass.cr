@@ -219,18 +219,20 @@ module Gori
           return true unless plan.params[leg].name == "override"
           fields = fields(results[leg])
           plan.params.each_with_index.any? do |param, i|
-            next false if param.name.in?("case", "override") || !password?(results[i]?)
-            other = fields(results[i])
-            other == fields && (!fields.empty? || page(plan, results[i]).same_shape?(page(plan, results[leg])))
+            !param.name.in?("case", "override") && password?(results[i]?) && fields(results[i]) == fields
           end
         end
 
-        # The names of what is filled in on a page.
+        # The names of what is filled in on a page. One that a script puts together has none, and two of
+        # those are taken for the same.
         private def fields(result : Repeater::Result) : Set(String)
-          decoded_text(result).scan(FIELD).map(&.[1]).to_set
+          names = decoded_text(result).scan(FIELD).compact_map(&.[0].match(NAME).try(&.[1]))
+          names.reject("_method").to_set
         end
 
-        FIELD = Utf8.tolerant(/<(?:input|select|textarea)\s[^<>]*?(?<![\w\-])name\s?=\s?["']?([^\s"'<>]{1,100})/i)
+        # With an attribute that has a `>` in its value (`@input="e => f(e)"`).
+        FIELD = Utf8.tolerant(/<(?:input|select|textarea)\s(?:[^<>"']|"[^"]{0,400}"|'[^']{0,400}')*+/i)
+        NAME  = Utf8.tolerant(/(?<![\w\-])name\s?=\s?["']?([^\s"'<>]{1,100})/i)
 
         private def password?(result : Repeater::Result?) : Bool
           !result.nil? && SignIn.password_field.matches?(decoded_text(result))

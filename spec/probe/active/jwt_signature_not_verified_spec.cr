@@ -476,6 +476,20 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  # `Access-Token` may name the device. The session of the user is in the cookie or in a header that is known for it.
+  it "takes a less common token header after the cookie" do
+    with_store do |store|
+      device = PROBE_JWT.sub(PROBE_JWT.split('.')[1], Base64.urlsafe_encode(%({"device":1}), padding: false))
+      { {"Cookie: tok=#{PROBE_JWT}", "cookie tok"}, {"X-Access-Token: #{PROBE_JWT}", "header x-access-token"} }.each do |(line, where)|
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account", req_headers: "Access-Token: #{device}\r\n#{line}\r\n")
+        origin = ProbeSimOrigin.new(->(req : String) {
+          req.includes?(PROBE_JWT.split('.')[1]) ? {"200 OK", "", ACCOUNT} : {"401 Unauthorized", "", "no"}
+        })
+        probe_run_only(ID, flow, origin).first.evidence.not_nil!.should start_with("#{where}: ")
+      end
+    end
+  end
+
   it "finds the token in a token header and behind a stored `Bearer ` prefix" do
     with_store do |store|
       { {"X-Access-Token: #{PROBE_JWT}", "header x-access-token"}, {"X-Auth-Token: Bearer #{PROBE_JWT}", "header x-auth-token"},

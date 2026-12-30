@@ -194,40 +194,34 @@ module Gori
           # Both paths go from both pages: a shell that loads `/admin/app.js` names the gated one
           # whatever was asked for.
           paths = {plan.followups[3], plan.request}.map { |request| path_of(request) }
-          page_without(unknown, paths).same?(page_without(probe, paths)) && place(unknown, paths) == place(probe, paths)
+          page_without(unknown, paths).same?(page_without(probe, paths)) && place(unknown) == place(probe)
         end
 
-        # Where a redirect leads, with a mark for the path that was asked for: `/admin/` for `/admin` is another
-        # place than `/`, and the same as `/other/` for `/other`. Of the query only what names a page counts
-        # (`?page=login`): the rest holds that path in any spelling (`ReturnUrl=%2fadmin`, Base64, its last
-        # word) or is another one each time (`state=`).
-        private def place(result : Repeater::Result, paths : Enumerable(String)) : String?
+        # Where a redirect leads, without what tells the unknown path from the gated one: `/admin-gori-nx/` is
+        # `/admin/` then, and another place than `/`. Of the query only what names a page counts (`?page=login`):
+        # the rest is a return path in any spelling (`ReturnUrl=%2fadmin`, Base64) or another value each time
+        # (`state=`).
+        private def place(result : Repeater::Result) : String?
           location = Proxy::Codec::Http1.parse_response_head(result.head).headers.get?("Location").try(&.scrub) || return nil
-          target, _, route = location.partition('#')
+          target, _, route = location.gsub(ADDED, "").gsub(/(?<!:)\/{2,}+/, "/").partition('#')
           target, _, query = target.partition('?')
           route = route.starts_with?(/[\/!]/) ? route.partition('?')[0] : ""
-          place = "#{target}?#{query.split('&').select { |pair| NAMES_PAGE.matches?(pair) }.join('&')}##{route}"
-          named = paths.flat_map { |path| [path, URI.decode(path)] }.flat_map do |path|
-            last = path.rstrip('/').rpartition('/')[2]
-            [path, path.lchop('/'), last, URI.encode_path_segment(last)]
-          end
-          named.map!(&.scrub).uniq!.reject!(&.empty?).sort_by! { |path| -path.bytesize }.each { |path| place = marked(place, path) }
-          place.gsub(/[\w\-]{8,}+/) { |run| made_up?(run) ? "*" : run }
+          named = query.split('&').select { |pair| NAMES_PAGE.matches?(pair) }
+          "#{target}?#{named.join('&')}##{route}".gsub(/[\w\-]{8,}+/) { |run| made_up?(run) ? "*" : run }
         end
 
-        NAMES_PAGE = /\A(?:page|view|route|action|act|do|module|mod|controller|option|task|op|cmd|p|q|r)=[a-z][a-z_\-.\/]{0,63}\z/i
-
-        # As whole words, in any case, behind an encoded slash too. A pattern has a longest length.
-        private def marked(place : String, path : String) : String
-          return place.gsub(path, MARK) if path.bytesize > 1024
-          place.gsub(/(?:(?<![\w\-])|(?<=%2F))#{Regex.escape(path)}(?![\w\-])/i, MARK)
+        # What `PathNormalizationBypass.unknown_path` adds, as a site may write it: `admin+gori+nx`, `AdminGoriNx`.
+        ADDED = begin
+          gap = "(?:[\\-_+. ]|%20)"
+          /#{gap}gori#{gap}?nx|gori#{gap}?nx#{gap}?/i
         end
 
-        MARK = "\u0001"
+        NAMES_PAGE = /\A(?:page|view|route|action|act|do|module|mod|controller|option|task|op|cmd|q)=[a-z][a-z_\-.\/]{0,63}\z/i
 
-        # An id rather than a word of the path.
+        # An id rather than words, which may have a number behind them (`error-404`, `dashboard-v2`).
         private def made_up?(run : String) : Bool
-          run.matches?(/\d/) || (run.size >= 16 && run.matches?(/[A-Z]/))
+          return run.size >= 16 && run.matches?(/[A-Z]|\A[a-z]+\z/) unless run.matches?(/\d/)
+          run.size > 40 || !run.matches?(/\A[a-z]+(?:[\-_][a-z]+)*[\-_]?v?\d{1,4}\z/i)
         end
 
         # Single-response fallback (module facade / a one-shot caller): the control leg is what

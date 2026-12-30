@@ -41,8 +41,11 @@ module Gori
           return nil unless diff_method_allowed?(method_up, opts)
           # A browser attaches the session cookie to every script and image, and none of those checks
           # it. A bearer on a file was put there by the page, so that one is probed.
-          slot = bearer_slot(req) || header_slot(req)
-          slot ||= cookie_slot(req) || query_slot(req, detail) unless static_file?(detail)
+          slot = bearer_slot(req) || header_slot(req) { |name| Passive::JwtWeaknesses.token_header(name) }
+          slot ||= cookie_slot(req) unless static_file?(detail)
+          # A less common header may name the device or the application beside the session of the user.
+          slot ||= header_slot(req) { |name| Passive::JwtWeaknesses.carrier(name) }
+          slot ||= query_slot(req, detail) unless static_file?(detail)
           return nil unless slot
           alg = Jwt.token_alg(slot.token) || return nil
           return nil if alg.downcase == "none"
@@ -64,9 +67,9 @@ module Gori
         end
 
         # A header that is there to carry a token, sent once.
-        private def header_slot(req : Proxy::Codec::RawRequest) : Slot?
+        private def header_slot(req : Proxy::Codec::RawRequest, & : String -> String?) : Slot?
           req.headers.each do |header|
-            name = Passive::JwtWeaknesses.carrier(header.name) || next
+            name = yield(header.name) || next
             next unless req.headers.get_all(name).size == 1 && header.value.valid_encoding?
             token = header.value.strip.sub(/\ABearer\s+/i, "")
             return Slot.new(token, name) if JWS.matches?(token)

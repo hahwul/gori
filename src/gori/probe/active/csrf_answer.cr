@@ -90,15 +90,22 @@ module Gori
         end
 
         # A list of what went wrong elsewhere, which an administrator reads: `{"errors":[{"id":1,"stack":"…"}]}`.
-        # Each has its own time there, and what is wrong with this request has none.
         private def records?(value : JSON::Any) : Bool
-          list = value.as_a? || return false
-          list.any? do |item|
-            item.as_h?.try(&.any? do |name, held|
-              key = name.downcase.delete("-_")
-              WHEN.includes?(key) || !(envelope?(name, held) || DETAILS.includes?(key))
-            end) || false
+          value.as_a?.try(&.any? { |item| item.as_h?.try { |members| record?(members) } }) || false
+        end
+
+        # An entry of a log has its own time beside what tells it from the next. What is wrong with this
+        # request may have a time as well, but then says no more than any answer about a failure.
+        private def record?(members : Hash(String, JSON::Any)) : Bool
+          timed = detailed = false
+          members.each do |name, held|
+            key = name.downcase.delete("-_")
+            detail = DETAILS.includes?(key)
+            return true unless detail || envelope?(name, held)
+            detailed ||= detail
+            timed ||= WHEN.includes?(key) && !BLANK.includes?(held.to_json)
           end
+          timed && detailed
         end
 
         # RFC 9457 has a `type` that is a URL.

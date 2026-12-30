@@ -1405,16 +1405,18 @@ describe "Gori::Probe::Active (bypass rules, answers that serve nothing)" do
       }
       {->(path : String) { "/login?next=#{path.rpartition('/')[2]}" }, ->(path : String) { "/login?next=#{path.lchop('/').gsub('/', '-')}" },
        ->(_path : String) { "/login?state=#{Array.new(10) { ('a'..'z').sample }.join}" }, ->(_path : String) { "/blocked?#{Random::Secure.hex(5)}" },
-       ->(path : String) { "https://www.acme.test#{path.downcase}/" }, ->(path : String) { "/#/login?r=#{path}" },
+       ->(path : String) { "https://www.acme.test#{path.downcase}" }, ->(path : String) { "/en#{path}/" }, ->(path : String) { "#{path.rstrip('/')}/index.html" }, ->(path : String) { "/#/login?r=#{path}" },
        ->(path : String) { "/login/#{URI.encode_path_segment(path)}" }, ->(_path : String) { "/blocked/#{Random::Secure.hex(5)}0" },
+       ->(path : String) { "/search?q=#{path.lchop('/').gsub('-', '+')}" },
       }.each_with_index do |location, i|
-        ["/app/Admin", "/a", "/caf\xE9", "/#{"x" * 40_000}"].each { |target| hits.call(target, location).should eq(0), "#{i} #{target[0, 20].scrub}" }
+        ["/", "/app/Admin", "/app/admin/", "/a", "/orders/5", "/caf\xE9", "/#{"x" * 40_000}"].each { |target| hits.call(target, location).should eq(0), "#{i} #{target[0, 20].scrub}" }
       end
       # The application's own page behind the gate, where every other path leads to the root or to a sign-in.
       ["/admin", "/caf\xE9", "/#{"x" * 40_000}"].each do |target|
         hits.call(target, ->(path : String) { path.includes?("gori-nx") ? "/" : "#{path}/" }).should eq(1), target[0, 20].scrub
       end
       hits.call("/console", ->(path : String) { path.includes?("gori-nx") ? "/authentication-required" : "/administration-overview" }).should eq(1)
+      hits.call("/console", ->(path : String) { path.includes?("gori-nx") ? "/error-404" : "/dashboard-v2" }).should eq(1)
     end
   end
 
