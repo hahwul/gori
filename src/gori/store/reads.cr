@@ -785,8 +785,17 @@ module Gori
         CASE WHEN length(response_body) > ? AND #{BINARY_MEDIA_SQL}
              THEN substr(response_body, 1, ?) ELSE response_body END
         SQL
-      return get_flow(id) if detail && cut_under_coding?(detail, media_max)
-      with_event_times(with_live_body(detail, nil))
+      return with_client_request(get_flow(id)) if detail && cut_under_coding?(detail, media_max)
+      with_client_request(with_event_times(with_live_body(detail, nil)))
+    end
+
+    # What the client had sent, for the passive rules that ask what the application does
+    # (`Passive::Context#app`). An Intercept edit keeps its original elsewhere, and such a flow is not
+    # one of the application's own.
+    private def with_client_request(detail : FlowDetail?) : FlowDetail?
+      return detail unless detail && detail.row.rewritten? && !detail.row.intercept_edited_request?
+      detail.client_request = rewrite_original(detail.row.id, RuleTarget::Request)
+      detail
     end
 
     # A subset of the types Probe calls binary (`Passive::Context#binary_media?`): one it leaves

@@ -30,6 +30,8 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 
 패시브 룰은 이미 캡처한 트래픽(History 플로우와 Repeater 전송 결과)을 읽기만 하고 아무것도 보내지 않습니다. 모두 켜진 채 출하됩니다.
 
+일부 룰은 *애플리케이션*이 무엇을 보내는지를 보고하므로, 테스터가 직접 넣은 값은 오탐이 됩니다. `sql_in_param`, `orm_filter_param`, `reset_link_from_client`, `internal_address_in_param`, `html_render_input`, `client_decides`, `search_dsl_in_param`, `client_identity_param`이 그런 룰입니다. 이 룰들은 프록시가 캡처했거나 가져오기로 읽은 요청만 봅니다. gori의 도구(Repeater, Fuzzer, MCP 등)가 보낸 요청, Intercept에서 고친 요청, 브라우저 주소창에 입력한 주소, `User-Agent`에 이름을 밝히는 도구(curl, sqlmap, Postman)의 요청은 건너뜁니다. Match&Replace 룰이 바꾼 요청은 바꾸기 전 내용으로 읽습니다. 브라우저인 척하는 도구를 프록시에 연결해 쓰거나 애플리케이션의 입력란에 직접 값을 넣은 경우는 애플리케이션의 요청과 구분할 수 없습니다. 캡처 파일에는 요청을 누가 보냈는지 적혀 있지 않으므로 가져온 요청은 모두 봅니다. gori에서 내보낸 HAR에 들어 있는 테스터의 요청도 마찬가지입니다.
+
 | ID | 이름 | 범주 | 검사 내용 |
 |----|------|----------|----------------|
 | `tech` | Technology fingerprints | `tech` | 헤더와 본문에서 서버 소프트웨어, 프레임워크, 프로토콜(WebSocket, gRPC, GraphQL, SSE, HTTP/2, HTTP/3)을 식별합니다. |
@@ -94,6 +96,13 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `password_value_in_form` | Password printed in a form field | `infoleak` | `<input type="password">`의 `value`에 실제 비밀번호가 있어 페이지 소스에서 읽을 수 있으면 표시합니다. 요청이 방금 보낸 값과 같으면 Low입니다. 마스킹, 템플릿 자리표시자, 안내 문구는 제외합니다. |
 | `error_lists_fields` | Validation error lists fields or values | `infoleak` | 프레임워크의 검증 오류가 모델 필드나 enum 값을 나열하면 표시합니다(Jackson, Django, class-validator, yup, Zod, Joi, Pydantic, Symfony, ajv). mass assignment를 시험할 때 쓸 이름들입니다. 필드 목록이거나 역할·권한이 들어 있으면 Low, 나머지는 Info입니다. |
 | `jwt_expired_accepted` | Expired JWT accepted | `headers` | 유일한 자격 증명이 10분 넘게 전에 만료된 JWT인데 2xx 응답이 그 토큰의 사용자를 돌려주면 표시합니다. 오래된 캡처를 Repeater에서 다시 보낼 때 주로 드러납니다. 토큰 갱신 엔드포인트와 캐시된 응답은 제외합니다. |
+| `reset_link_from_client` | Mailed link's address chosen by the client | `infoleak` | 비밀번호 재설정, 초대, 이메일 확인 요청이 메일에 들어갈 링크 주소를 함께 보내면 표시합니다(`resetUrl`, `redirect_to`, `clientURI`). 서버가 아무 호스트나 받으면 메일 속 토큰이 공격자에게 갑니다. Low입니다. |
+| `internal_address_in_param` | Internal address or server path in request parameter | `infoleak` | 파라미터에 내부 호스트(`http://media.prod.svc.cluster.local/…`), 서버 경로(`/var/www/…`), 버킷 URI(`s3://…`)가 있으면 표시합니다. SSRF와 경로 조작을 시험해 볼 자리입니다. Low입니다. 루프백, 클라우드 메타데이터 주소, `/etc/passwd`, `../`는 테스터와 도구가 보내는 값이라 제외합니다. 브라우저가 다음에 이동할 주소(`redirect_uri`, `returnUrl`)도 제외합니다. |
+| `html_render_input` | Client HTML rendered on the server | `infoleak` | 요청에 실은 HTML이 PDF나 이미지로 돌아오면 표시합니다. PDF에 렌더러 이름이 있으면 증거에 함께 적습니다. Low입니다. |
+| `client_decides` | Client sends a value the server should decide | `infoleak` | 검증이나 결제 결과를 클라이언트가 보내면 Low로(`otp_verified: true`, `payment_status: paid`), 결제 요청에 가격을 실어 보내면 Info로(`unit_price`) 표시합니다. 검색 필터, POST로 요청하는 목록, 관리자 페이지, 분석 요청, 서명된 결제 결과는 제외합니다. |
+| `search_dsl_in_param` | Search or database query written by the client | `infoleak` | Elasticsearch 쿼리, MongoDB 파이프라인, MongoDB 조건을 클라이언트가 통째로 작성해 보내면 표시합니다. Low입니다. Algolia, Typesense, Firestore, Kibana, OpenSearch Dashboards, Grafana, Parse는 브라우저가 직접 쿼리하도록 만든 서비스라 제외합니다. |
+| `client_identity_param` | User identity or role in a request header or cookie | `headers` | `X-User-Id: 48213`, `X-User-Role: customer` 같은 헤더나 `role=user` 같은 쿠키로 사용자나 역할을 보내면 표시합니다. Low입니다. 무작위 ID는 로그인한 요청에서만 표시합니다. |
+| `image_gps_metadata` | GPS position in an image | `infoleak` | JPEG의 Exif에 촬영 위치가 남아 있으면 표시합니다. 업로드나 사용자와 관련된 경로면 Low, 나머지는 Info입니다. |
 
 ## 액티브 룰 {#active}
 

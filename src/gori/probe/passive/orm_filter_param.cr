@@ -93,10 +93,10 @@ module Gori
         record Filter, name : String, secret : Bool
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless (resp = ctx.response) && (200..299).includes?(resp.status)
+          return unless (resp = ctx.response) && (200..299).includes?(resp.status) && (app = ctx.app)
           found = [] of Filter
-          pairs(ctx.query_pairs, found)
-          body(ctx, found)
+          pairs(app.query_pairs, found)
+          body(app, found)
           return if found.empty?
           secrets, others = found.uniq(&.name).partition(&.secret)
           names = secrets.empty? ? others : secrets

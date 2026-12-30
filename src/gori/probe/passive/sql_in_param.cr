@@ -84,8 +84,9 @@ module Gori
         record Hit, label : String, keyword : String, severity : Store::Severity
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
+          return unless app = ctx.app
           budget = MAX_CANDIDATES
-          each_candidate(ctx) do |name, value, where|
+          each_candidate(app) do |name, value, where|
             break if (budget -= 1) < 0
             next unless hit = judge(ctx, name, value, where)
             acc << Detection.new("sql_in_param", Category::INFOLEAK, ctx.host, ctx.url,

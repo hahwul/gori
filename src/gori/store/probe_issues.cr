@@ -204,6 +204,7 @@ module Gori
       "azure_sas_overbroad", "upload_policy_open", "predictable_token",
       "orm_filter_param", "saml_weak_assertion", "client_state_unsigned", "credential_to_third_party",
       "password_value_in_form", "error_lists_fields",
+      "reset_link_from_client", "internal_address_in_param", "html_render_input", "client_decides", "search_dsl_in_param", "client_identity_param",
     }
 
     def self.accumulate_evidence?(code : String) : Bool

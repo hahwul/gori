@@ -67,6 +67,13 @@ require "./passive/credential_to_third_party"
 require "./passive/password_value_in_form"
 require "./passive/error_lists_fields"
 require "./passive/jwt_expired_accepted"
+require "./passive/reset_link_from_client"
+require "./passive/internal_address_in_param"
+require "./passive/html_render_input"
+require "./passive/client_decides"
+require "./passive/search_dsl_in_param"
+require "./passive/client_identity_param"
+require "./passive/image_gps_metadata"
 require "./custom_rule"
 
 module Gori
@@ -144,6 +151,13 @@ module Gori
         PasswordValueInForm.new,
         ErrorListsFields.new,
         JwtExpiredAccepted.new,
+        ResetLinkFromClient.new,
+        InternalAddressInParam.new,
+        HtmlRenderInput.new,
+        ClientDecides.new,
+        SearchDslInParam.new,
+        ClientIdentityParam.new,
+        ImageGpsMetadata.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.

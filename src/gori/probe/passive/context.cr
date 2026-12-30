@@ -3,6 +3,9 @@ require "uri"
 require "../../ascii_bytes"
 require "../../store"
 require "../../media_type"
+require "../../params"
+require "../../multipart"
+require "../../entity"
 require "../../utf8"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
@@ -116,6 +119,49 @@ module Gori
           id = row.id
           id > 0 ? id : nil
         end
+
+        # This flow with the request as the application sent it, nil when the request is not the
+        # application's own. For the rules whose evidence is what the application sends (`sql_in_param`):
+        # an internal address or a role that the tester typed says nothing about it. Left out are the sends
+        # of gori's own tools, a request edited at Intercept, an address typed into the browser and the
+        # command-line tools that say who they are. What a Match&Replace rule changed is read as it was
+        # before, since a header added to every request must not silence these rules. A tool behind the proxy
+        # that gives itself out for a browser cannot be told from one.
+        def app : Context?
+          return @app if @app_done
+          @app_done = true
+          return if row.source.try(&.sent_by_gori?) || row.intercept_edited_request?
+          client = self
+          if @detail.client_request
+            client = Context.new(@detail.with_client_request, @ws_messages, @planted)
+            # Only the stored head of a socket over HTTP/2 says that it is one.
+            client.websocket = websocket?
+          end
+          @app = client if client.application?
+        end
+
+        @app : Context?
+        @app_done = false
+
+        protected setter websocket
+
+        # What the head says of who sent it. A row with no source, from an older gori, is judged by this alone.
+        protected def application? : Bool
+          return false if typed?
+          req.headers.get?("User-Agent").try { |agent| Context.tool.matches?(Utf8.subject(agent)) } != true
+        end
+
+        # An address typed into the browser. An extension's request has the same `Sec-Fetch-Site`, and is no
+        # navigation. Browsers send none of these headers over plain HTTP, where a link has a `Referer`.
+        private def typed? : Bool
+          headers = req.headers
+          if site = headers.get?("Sec-Fetch-Site")
+            return site.strip == "none" && headers.get?("Sec-Fetch-Mode").try(&.strip).in?(nil, "navigate")
+          end
+          scheme == "http" && req.method == "GET" && !headers.get?("Upgrade-Insecure-Requests").nil? && headers.get?("Referer").nil?
+        end
+
+        class_getter tool : Regex { /\A(?:curl|Wget|HTTPie|xh|hurl|python-(?:requests|httpx)|httpx|PostmanRuntime|insomnia|bruno-runtime|Thunder Client|gobuster|feroxbuster|DirBuster|Wfuzz|Fuzz Faster|ffuf|katana|Arjun|dalfox|commix|WPScan|WhatWeb|Burp)\b|sqlmap|Nikto|Nuclei|PowerShell\//i }
 
         def scheme : String
           row.scheme
@@ -282,6 +328,139 @@ module Gori
           pairs
         end
 
+        # A named value of the request: `name` is its own (`resetUrl` of `user.resetUrl` and
+        # `user[resetUrl]`), `path` the whole one, `where` one of `query`, `form`, `multipart`, `JSON`.
+        record Input, name : String, path : String, value : String, where : String
+
+        # Every named value of `input_text`. Reading them parses the body, so a rule asks for them once its
+        # own pattern has matched that text.
+        getter inputs : Array(Input) { read_inputs }
+
+        private def read_inputs : Array(Input)
+          found = [] of Input
+          text = input_body
+          body = @detail.request_body unless text.nil? || untyped_json?
+          body = nil if body && body.size > CLIENT_BODY_CAP
+          Gori::Params.each(@detail.request_head, body) do |param|
+            next if param.note || param.name.bytesize > 512
+            next unless where = Context.place(param.loc)
+            path = Utf8.subject(param.name)
+            found << Input.new(where == "JSON" ? json_name(path) : inner_name(path), path, Context.json_text(param.value, param.literal), where)
+          end
+          read_rest(text, body, found) if text
+          read_packed(found)
+          found
+        end
+
+        # The JSON that `Params` takes for a file, or for no parameters at all.
+        private def read_rest(text : String, body : Bytes?, found : Array(Input)) : Nil
+          if untyped_json?
+            read_json(text.to_slice, "", "JSON", found)
+          elsif body && Context.blob.matches?(text)
+            read_blobs(body, found)
+          end
+        end
+
+        # nil for a header or a cookie.
+        protected def self.place(location : Miner::Location) : String?
+          case location
+          when .query?     then "query"
+          when .form?      then "form"
+          when .multipart? then "multipart"
+          when .json?      then "JSON"
+          end
+        end
+
+        private def json_name(path : String) : String
+          Gori::Params.json_segments(path).compact.last? || path
+        end
+
+        # A `null` is a field that was left empty.
+        protected def self.json_text(value : String, literal : Bool) : String
+          literal && value == "null" ? "" : Utf8.subject(value)
+        end
+
+        private def read_json(json : Bytes, under : String, where : String, found : Array(Input)) : Nil
+          Gori::Params.each_json_leaf(json) do |path, value, literal|
+            next if path.bytesize > 512
+            path = Utf8.subject(path)
+            found << Input.new(json_name(path), "#{under}#{path}", Context.json_text(value, literal), where)
+          end
+        end
+
+        # A part of JSON that a page made of a `Blob`, as Spring's `@RequestPart` wants it. The browser calls
+        # the file `blob`; one with a name of its own is somebody's file.
+        class_getter blob : Regex { Utf8.tolerant(/^content-disposition:[^\r\n]{0,256};\s{0,8}filename="?blob"?/im) }
+        class_getter part_name : Regex { /;\s{0,8}name="([^"]{1,64})"/i }
+
+        private def read_blobs(body : Bytes, found : Array(Input)) : Nil
+          boundary = req.headers.get?("Content-Type").try { |type| MIME::Multipart.parse_boundary(type) }
+          return if boundary.nil? || boundary.empty?
+          return unless entity = Entity.bytes(@detail.request_head, body, CLIENT_BODY_CAP)
+          Gori::Multipart.each_part(entity, boundary) do |headers, content|
+            break if found.size >= MAX_INPUTS
+            next unless content.size <= INPUT_CAP && MediaType.json?(headers["Content-Type"]?)
+            place = Utf8.subject("Content-Disposition: #{headers["Content-Disposition"]?}")
+            next unless Context.blob.matches?(place) && (m = Context.part_name.match(place))
+            read_json(content, "#{m[1]}.", "multipart", found)
+          end
+        rescue
+          # A malformed part: what stood in front of it has been read.
+        end
+
+        MAX_PACKED =    8
+        MAX_INPUTS = 2000
+
+        # The values inside a value that is JSON itself (`data={"src":"…"}`).
+        private def read_packed(found : Array(Input)) : Nil
+          packed = found.select { |input| input.path.bytesize <= 64 && (4..INPUT_CAP).includes?(input.value.bytesize) && input.value.starts_with?(/[{\[]/) }
+          packed.first(MAX_PACKED).each do |input|
+            break if found.size >= MAX_INPUTS
+            read_json(input.value.to_slice, "#{input.path}.", input.where, found)
+          end
+          found.truncate(0, MAX_INPUTS) if found.size > MAX_INPUTS
+        end
+
+        # JSON under no type or `text/plain`: a server action of Next.js, a client that avoids the preflight.
+        private def untyped_json? : Bool
+          type = req.headers.get?("Content-Type")
+          return false unless type.nil? || type.lstrip.compare("text/plain", case_insensitive: true) == 0 || type.lstrip.downcase.starts_with?("text/plain;")
+          @detail.request_body.try(&.first?).in?('{'.ord.to_u8, '['.ord.to_u8)
+        end
+
+        # A server action of Next.js numbers the fields of its form: `1_email`.
+        class_getter numbered : Regex { /\A_?\d{1,3}_(?=[A-Za-z])/ }
+
+        private def inner_name(path : String) : String
+          path = path.sub(Context.numbered, "") if req.headers.get?("Next-Action")
+          return path unless path.ends_with?(']') && (open = path.rindex('['))
+          open + 2 < path.size ? path[open + 1...-1] : path[0...open].rpartition('[')[2].rchop(']')
+        end
+
+        # The query and the body that `inputs` are read from, as they were sent (a form is still encoded):
+        # nil when there is neither. A longer body is data to store and not a question, and is not read.
+        getter input_text : String? { read_input_text }
+
+        INPUT_CAP = 16 * 1024
+        # An upload's fields stand in front of its file as a rule.
+        MULTIPART_TEXT = 8 * 1024
+
+        private def read_input_text : String?
+          query = req.target.partition('?')[2]
+          body = input_body
+          return query.empty? ? nil : Utf8.subject(query) unless body
+          query.empty? ? body : "#{Utf8.subject(query)}\n#{body}"
+        end
+
+        private def input_body : String?
+          return if (body = @detail.request_body).nil? || body.empty?
+          type = req.headers.get?("Content-Type")
+          return Utf8.text(body[0, {body.size, MULTIPART_TEXT}.min]) if MediaType.multipart?(type)
+          return if body.size > INPUT_CAP
+          return unless MediaType.json?(type) || MediaType.form_urlencoded?(type) || MediaType.ndjson?(type) || untyped_json?
+          request_body_text.try { |text| text if text.bytesize <= INPUT_CAP }
+        end
+
         def request_origin : String?
           req.headers.get?("Origin")
         end
@@ -399,6 +578,7 @@ module Gori
 
         # The scan is over. What it reported holds copies; the body's bytes are gone from here.
         def release : Nil
+          @app.try { |app| app.release unless app.same?(self) }
           return unless scratch = @scratch
           @scratch = @decoded_body = @whole_body = nil
           @@spare = scratch.trim

@@ -48,6 +48,11 @@ module Gori
                      "launchdarkly.com", "klaviyo.com", "cloudinary.com", "jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com",
                      "ipify.org", "ipapi.co", "ipinfo.io", "ip-api.com", "maps.googleapis.com", "fonts.googleapis.com", "api.mapbox.com"}
 
+        def self.outsider?(host : String) : Bool
+          host = host.downcase
+          OUTSIDERS.any? { |name| host.ends_with?(name) && (host.size == name.size || host[-name.size - 1] == '.') }
+        end
+
         # An absolute URL inside a report, once its escapes are gone.
         class_getter link : Regex { Utf8.tolerant(/https?:\/\/[^\s"'<>\\`^{|}]{8,2048}+/i) }
         class_getter worth : Regex { Utf8.tolerant(/:(?:\\*+(?:\/|u002[fF])){2}|eyJ/) }
@@ -210,7 +215,7 @@ module Gori
         # --- the site's own token -----------------------------------------------------------------
 
         private def own_jwt(ctx : Context, text : String?, page : String) : String?
-          return unless outsider?(ctx.host)
+          return unless CredentialToThirdParty.outsider?(ctx.host)
           site = Site.of(page)
           left = MAX_JWTS
           JwtWeaknesses.each_request_token(ctx.req.headers) do |place, token|
@@ -224,11 +229,6 @@ module Gori
             return "the body" if issued_by?(m[0], site)
           end
           nil
-        end
-
-        private def outsider?(host : String) : Bool
-          host = host.downcase
-          OUTSIDERS.any? { |name| host.ends_with?(name) && (host.size == name.size || host[-name.size - 1] == '.') }
         end
 
         # Issued by the page's site, or for it.
