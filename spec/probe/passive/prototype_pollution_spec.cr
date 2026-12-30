@@ -749,4 +749,17 @@ describe Gori::Probe::Passive::PrototypePollution do
       found.call(%q(document.createElement("a").constructor.prototype[k]=v)).should be_false
     end
   end
+
+  it "reads a deep merge as a minifier writes it, and passes over a plugin's own settings" do
+    with_store do |store|
+      {
+        "$.extend(!0,opts,JSON.parse(decodeURIComponent(location.hash.slice(1))));", "jQuery.extend(true,opts,JSON.parse(location.hash.slice(1)));",
+        "!function(e){var t=e.extend(!0,{},s,JSON.parse(location.hash.slice(1)))}(jQuery);",
+      }.each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 1}) }
+      {
+        "(function($){$.fn.carousel=function(options){var settings=$.extend(true,{},defaults,options);}})(jQuery);",
+        "!function(e){var t=e.extend({},s,JSON.parse(location.hash.slice(1)))}(jQuery);", "t.extend(!0,e);",
+      }.each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 0}) }
+    end
+  end
 end
