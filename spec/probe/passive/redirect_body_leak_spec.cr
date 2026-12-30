@@ -190,7 +190,7 @@ describe Gori::Probe::Passive::RedirectBodyLeak do
       links = (0...14).join { |i| %(<li><a href="/p#{i}">Link #{i}</a> some words here to read on</li>) }
       page = ->(title : String) { probe_analyze(store, resp_head: "HTTP/1.1 302 Found\r\nContent-Type: text/html\r\nLocation: /auth/login\r\n\r\n", status: 302, target: "/account",
         body: "<html><head><title>#{title}</title></head><body><ul>#{links}</ul>#{"word " * 60}</body></html>").count(&.code.==("redirect_body_leak")) }
-      {"Data Barang Masuk", "Surat Masuk", "Depo Giriş", "Stok Giriş İşlemleri", "Entrar em contato", "Lịch sử đăng nhập", "Historique de connexion"}.each { |title| page.call(title).should eq(1), title }
+      {"Data Barang Masuk", "Surat Masuk", "Depo Giriş", "Stok Giriş İşlemleri", "Entrar em contato", "Lịch sử đăng nhập", "Quản lý đăng nhập", "Laatst inloggen", "Historique de connexion"}.each { |title| page.call(title).should eq(1), title }
       {"Masuk ke akun Anda", "Toko | Masuk", "Silakan Masuk", "Admin - Giriş Yap", "Entrar no sistema", "Page de connexion", "Connexion à votre compte"}.each { |title| page.call(title).should eq(0), title }
     end
   end

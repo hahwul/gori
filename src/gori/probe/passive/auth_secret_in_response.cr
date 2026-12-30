@@ -195,7 +195,7 @@ module Gori
           when :step         then exchange.renews_password? && next_step?(member, exchange)
           when :proof_number then proof_number?(member, record, exchange)
           when :seed         then seed?(value, record, exchange)
-          when :password     then password?(value, record, exchange) && !(record.lent? && BARE_PASSWORD_KEYS.includes?(AuthSecretInResponse.bare(member.key)))
+          when :password     then own_password?(member, record, exchange)
           else                    exchange.asked_openly? && password?(value, record, exchange)
           end
         end
@@ -281,6 +281,11 @@ module Gori
                                  (exchange.asks? || !AuthSecretInResponse.uuid.matches?(segment))
             step ||= AuthSecretInResponse.link_step.matches?(segment)
           end
+        end
+
+        private def own_password?(member : JsonObjects::Member, record : Record, exchange : Exchange) : Bool
+          return false if record.lent? && BARE_PASSWORD_KEYS.includes?(AuthSecretInResponse.bare(member.key))
+          password?(member.value, record, exchange)
         end
 
         private def password?(value : String, record : Record, exchange : Exchange) : Bool

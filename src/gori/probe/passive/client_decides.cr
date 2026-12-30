@@ -107,22 +107,31 @@ module Gori
         end
 
         private def outcomes(ctx : Context, acc : Array(Detection), inputs : Array(Context::Input), path : String, bought : Bool) : Nil
-          status = bought && transaction?(path, inputs)
-          bill = bought || ClientDecides.bill.matches?(path) || inputs.any? { |input| ClientDecides.bill.matches?(input.name) && !input.name.matches?(/paid/i) }
-          priced = bill || inputs.any? { |input| ClientDecides.price.matches?(Sent.bare(input.name)) }
           return if ClientDecides.settings.matches?(path)
+          status = bought && transaction?(path, inputs)
+          bill = bought || bill?(path, inputs)
+          priced = bill || inputs.any? { |input| ClientDecides.price.matches?(Sent.bare(input.name)) }
+          pays = status || (bought && pays?(path, inputs))
           wish = ClientDecides.wish.matches?(path)
-          pays = status || (bought && (ClientDecides.pays.matches?(path) || inputs.any? { |input| ClientDecides.payer.matches?(Sent.bare(input.name)) }))
           found = inputs.select do |input|
             next if ClientDecides.settings.matches?(input.path) || ClientDecides.traits.matches?(input.path)
-            (verified?(input) && !(wish && Sent.bare(input.name).ends_with?("yn"))) || (settled?(input, status, bill, priced) && (pays || !underway?(input)))
+            verified?(input, wish) || (settled?(input, status, bill, priced) && (pays || !underway?(input)))
           end
           report(ctx, acc, "Client sends the result of a check or a payment", Store::Severity::Low, found, value: true)
         end
 
-        private def verified?(input : Context::Input) : Bool
+        private def bill?(path : String, inputs : Array(Context::Input)) : Bool
+          ClientDecides.bill.matches?(path) || inputs.any? { |input| ClientDecides.bill.matches?(input.name) && !input.name.matches?(/paid/i) }
+        end
+
+        private def pays?(path : String, inputs : Array(Context::Input)) : Bool
+          ClientDecides.pays.matches?(path) || inputs.any? { |input| ClientDecides.payer.matches?(Sent.bare(input.name)) }
+        end
+
+        private def verified?(input : Context::Input, wish : Bool) : Bool
           name = Sent.bare(input.name)
           return false unless ClientDecides.verified.matches?(name) && ClientDecides.yes.matches?(input.value)
+          return false if wish && name.ends_with?("yn")
           !(name.in?("isverified", "isvalidated") && ClientDecides.others_badge.matches?(input.path))
         end
 
