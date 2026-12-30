@@ -34,6 +34,10 @@ describe Gori::Probe::Passive::Auth do
       ["Bearer undefined", "Bearer null", "bearer NaN", "Token [object Object]", "Basic Og==",
        "Basic #{Base64.strict_encode("undefined:undefined")}"].each { |auth| {auth, codes.call(auth)}.should eq({auth, [] of String}) }
       codes.call("Bearer undefined1x9").should eq(["insecure_bearer_auth"])
+      # The key that Supabase hands to every visitor.
+      key = ->(role : String) { [%({"alg":"HS256","typ":"JWT"}), %({"iss":"supabase","ref":"abcdefghijklmnopqrst","role":"#{role}"}), "c2ln"].map { |part| part == "c2ln" ? part : Base64.urlsafe_encode(part, padding: false) }.join('.') }
+      codes.call("Bearer #{key.call("anon")}").should be_empty
+      codes.call("Bearer #{key.call("service_role")}").should eq(["insecure_bearer_auth"])
       codes.call("Basic #{Base64.strict_encode("null:hunter2")}").should eq(["insecure_basic_auth"])
     end
   end

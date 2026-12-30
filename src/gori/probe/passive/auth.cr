@@ -107,7 +107,7 @@ module Gori
             return Auth.opaque.matches?(Utf8.subject(scheme)) ? "a token with no scheme" : nil
           end
           return scheme if Auth.token_field.matches?(Utf8.subject(value.strip))
-          {"Bearer", "Token", "JWT", "ApiKey", "Api-Key"}.find { |s| scheme.compare(s, case_insensitive: true) == 0 } unless unset?(token)
+          {"Bearer", "Token", "JWT", "ApiKey", "Api-Key"}.find { |s| scheme.compare(s, case_insensitive: true) == 0 } unless unset?(token) || SecretInUrl.supabase_anon?(token.strip)
         end
 
         # What a page sends before anyone signed in, when it builds the header from a variable that

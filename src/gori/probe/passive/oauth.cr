@@ -26,20 +26,34 @@ module Gori
         private FORM_CT = "x-www-form-urlencoded".to_slice
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          if ctx.oauth_token_grant == "password"
+          if password_grant?(ctx.oauth_token_grant)
             emit(acc, ctx, "oauth_password_grant", "OAuth password grant in use", Store::Severity::Medium,
               "grant_type=password")
           end
 
           return unless params = authorization_params(ctx)
-          return unless response_type = value(params, "response_type")
+          return unless response_type = response_type(params)
           types = response_type.tr(",", " ").split(' ', remove_empty: true) # Facebook: `token,signed_request`
           shown = response_type.scrub[0, 64]
 
           if types.includes?("token")
-            emit(acc, ctx, "oauth_implicit_flow", "OAuth implicit grant in use", Store::Severity::Medium,
+            emit(acc, ctx, "oauth_implicit_flow", "OAuth implicit grant in use", weight(params),
               "response_type=#{shown}")
           end
+          check_proof(ctx, acc, params, types, shown)
+        end
+
+        # Auth0's own names the store of the accounts.
+        private def password_grant?(grant : String?) : Bool
+          !grant.nil? && (grant == "password" || grant.ends_with?("/password-realm"))
+        end
+
+        # One that names none asks for a code (see `plain_request?`), and an empty name is no answer.
+        private def response_type(params : URI::Params) : String?
+          params.has_key?("response_type") ? value(params, "response_type") : "code"
+        end
+
+        private def check_proof(ctx : Context, acc : Array(Detection), params : URI::Params, types : Array(String), shown : String) : Nil
           if value(params, "code_challenge")
             method = value(params, "code_challenge_method")
             if method.nil? || method == "plain"
@@ -52,9 +66,15 @@ module Gori
                 "response_type=#{shown}")
             else
               emit(acc, ctx, "oauth_no_csrf_protection", "OAuth authorization request without PKCE, state or nonce",
-                Store::Severity::Medium, "response_type=#{shown}")
+                weight(params), "response_type=#{shown}")
             end
           end
+        end
+
+        # Google's sign-in in a popup hands its answer to the window that opened it, and no callback URL gets one.
+        private def weight(params : URI::Params) : Store::Severity
+          to_opener = value(params, "redirect_uri").try { |uri| uri == "postmessage" || uri.starts_with?("storagerelay:") }
+          to_opener ? Store::Severity::Info : Store::Severity::Medium
         end
 
         private def emit(acc, ctx, code : String, title : String, sev : Store::Severity, evidence : String) : Nil
@@ -86,11 +106,22 @@ module Gori
             params = parse(target.byte_slice(qi + 1))
             # A query without client_id may be the half of a POST whose body holds the rest.
             return params if params.has_key?("response_type") && params.has_key?("client_id")
+          elsif qi && plain_request?(target, qi, ctx)
+            return parse(target.byte_slice(qi + 1))
           end
           return unless ctx.req.method == "POST" && (ct = ctx.req.headers.get?("Content-Type")) &&
                         AsciiBytes.contains_ci?(ct.to_slice, FORM_CT)
           return unless (body = ctx.request_body_text) && body.includes?("response_type")
           parse(body)
+        end
+
+        # GitHub, Slack and Facebook take a request that names no `response_type`, which is how a link written by hand
+        # looks: `/login/oauth/authorize?client_id=…&scope=user`. One that was refused is none.
+        private def plain_request?(target : String, query : Int32, ctx : Context) : Bool
+          return false unless ctx.req.method == "GET" && target.includes?("client_id=")
+          path = target.byte_slice(0, query).rstrip('/')
+          return false unless path.ends_with?("/oauth/authorize") || path.ends_with?("/dialog/oauth") || path.ends_with?("/oauth/v2/authorize")
+          (target.includes?("redirect_uri=") || target.includes?("scope=")) && !ctx.row.status.try(&.>=(400))
         end
 
         # `URI::Params.parse` also splits on `;`, which no authorization server does: an
