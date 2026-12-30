@@ -729,6 +729,9 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["reflected_navigation"].should eq(1..7)
     by_id["path_segment_traversal"].should eq(3..12)
     by_id["jsonp_active"].should eq(1..2)
+    by_id["csrf_unprotected"].should eq(1..2)
+    by_id["csrf_as_get"].should eq(1..3)
+    by_id["oauth_redirect_uri"].should eq(1..4)
   end
 
   it "estimate_label renders a fixed count and a range" do
