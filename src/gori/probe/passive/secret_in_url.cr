@@ -655,10 +655,10 @@ module Gori
           sev.try { |found| sent_by_page(ctx, query, name, value, found) }
         end
 
-        # Whatever a value looks like, the cookie of a session says what it is.
+        # `opening-keynote` or the visit of a search all the same, where the cookie of a session holds it.
         private def logged_in_by?(ctx : Context, name : String, value : String) : Bool
-          name.in?("sid", "session", "sessionid", "sessiontoken") && value.size >= 8 && !placeholder?(value) &&
-            ctx.cookie_holds?(value) && login_holds?(ctx, value)
+          return false unless name == "sessiontoken" || (name.in?("sid", "session", "sessionid") && SecretInUrl.term.matches?(value))
+          value.size >= 8 && ctx.cookie_holds?(value) && login_holds?(ctx, value)
         end
 
         # Azure signs what its bearer may do, by a version (`sv=…&sp=cw&se=…&sig=…`); a file that is put or deleted

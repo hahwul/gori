@@ -452,6 +452,7 @@ describe Gori::Probe::Passive::SecretInUrl do
       held.call("/x?session=kfqa-wzpt-mbnx", "session=kfqa-wzpt-mbnx").should eq(Severity::Medium)
       held.call("/x?session=kfqa-wzpt-mbnx", "theme=kfqa-wzpt-mbnx").should be_nil
       held.call("/x?session=undefined", "session=undefined").should be_nil
+      held.call("/g/collect?v=2&tid=G-AB12CD34EF&sid=1798609351", "user_session=1798609351").should be_nil
     end
   end
 
