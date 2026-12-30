@@ -24,6 +24,7 @@ module Gori
           Mixed # any other text with some of it in the middle, `"<b>"+q+"</b>"`
           Query # `new URLSearchParams(location.search)`
           Link  # `new URL(location.href)`
+          Table # its parameters as an object, `Object.fromEntries(new URLSearchParams(location.search))`
         end
 
         # What is held of the source `label`.
@@ -187,11 +188,12 @@ module Gori
 
         private def self.follow(bytes : Bytes, twin : Twin, left : Array(Trace), budget : Budget, found : Hash(String, Array({Int32, Int32}))) : Nil
           while (trace = left.shift?) && !budget.spent?
-            keeper = kept_under(bytes, twin, trace, budget) || next
-            budget.kept -= 1
-            each_reader(bytes, twin, keeper, budget) do |use|
-              (found[use.value.tag] ||= [] of {Int32, Int32}) << {use.b, use.e} if use.value.text?
-              left << use
+            kept_under(bytes, twin, trace, budget).try &.each do |keeper|
+              budget.kept -= 1
+              each_reader(bytes, twin, keeper, budget) do |use|
+                (found[use.value.tag] ||= [] of {Int32, Int32}) << {use.b, use.e} if use.value.text?
+                left << use
+              end
             end
           end
         end
@@ -210,8 +212,8 @@ module Gori
           end
         end
 
-        # What the value `trace` is given to.
-        private def self.kept_under(bytes : Bytes, twin : Twin, trace : Trace, budget : Budget) : Keeper?
+        # What the value `trace` is given to: one name, or those of a pattern that takes it apart.
+        private def self.kept_under(bytes : Bytes, twin : Twin, trace : Trace, budget : Budget) : Array(Keeper)?
           lo, stop = statement_bounds(bytes, trace.b, trace.e)
           return if numbered?(bytes, twin, lo, trace.b)
           trace = out_of_pattern(bytes, lo, stop, trace) || return
@@ -225,11 +227,30 @@ module Gori
           end
           value = alone(bytes, twin, equals, start, k, stop, value) || return
           if bytes[equals] == '='.ord && bytes[equals + 1] != '>'.ord
-            plain_name(bytes, lo, equals).try { |name| Keeper.new(name, k, value, false) }
+            name = plain_name(bytes, lo, equals)
+            name ? [Keeper.new(name, k, value, false)] : taken_apart(bytes, equals, k, value)
           else
             return if (budget.returns -= 1) < 0
-            given_back(bytes, equals, k).try { |(name, from)| Keeper.new(name, from, value, true) }
+            given_back(bytes, equals, k).try { |(name, from)| [Keeper.new(name, from, value, true)] }
           end
+        end
+
+        # `const{searchParams:p}=new URL(location.href)`, `const{next,q=""}=Object.fromEntries(…)`: the pattern in
+        # front of the `=`, and its names. The groups are what is taken, and the name when it gets another.
+        class_getter taken_pattern : Regex { Utf8.tolerant(/\{([^{};]{1,200})\}\s*\z/) }
+        class_getter taken_part : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*(?::\s*([\w$]++)\s*)?(?:=(?![=>])[^,]{0,40}+)?(?=,|\z)/) }
+        MAX_TAKEN = 8
+
+        private def self.taken_apart(bytes : Bytes, equals : Int32, k : Int32, value : Value) : Array(Keeper)?
+          return unless value.held.link? || value.held.table?
+          names = JsScan.taken_pattern.match(Utf8.text(bytes[{equals - HEAD_WINDOW, 0}.max...equals])).try(&.[1]) || return
+          found = [] of Keeper
+          names.scan(JsScan.taken_part) do |m|
+            break if found.size == MAX_TAKEN
+            _, part = property(m[1].to_slice, k, value) || next
+            found << Keeper.new((m[2]? || m[1]).to_slice, k, part, false)
+          end
+          found
         end
 
         # What `/[?&]q=([^&]*)/.exec(…)` or `new RegExp(…).exec(…)` gives of the value it is asked about, or the value itself
@@ -332,8 +353,8 @@ module Gori
             if bytes[i] == '.'.ord
               k, value = member(bytes, twin, i, hi, value) || return
             else
-              return unless value.held.part?
-              k = close_of(bytes, i, hi)
+              return unless value.held.part? || value.held.table?
+              k, value = close_of(bytes, i, hi), value.piece
             end
           end
           {k, value}
@@ -353,10 +374,16 @@ module Gori
           open = skip_space(bytes, stop, hi)
           return property(name, stop, value) unless open < hi && bytes[open] == '('.ord
           close = close_of(bytes, open, hi)
-          return ({close, value.piece} if name.in?(GET, GET_ALL)) if value.held.query?
+          return queried(name, close, value) if value.held.query?
           return unless value.text?
           return {close, value} if COPIES.includes?(name)
           {close, value.piece} if gives_piece?(bytes, twin, name, open, value) && (!whole_link?(value) || part_taken?(bytes, dot, hi))
+        end
+
+        # `params.get("next")`, and `params.entries()`, which is as good as the parameters themselves.
+        private def self.queried(name : Bytes, close : Int32, value : Value) : {Int32, Value}?
+          return {close, value} if name == ENTRIES
+          {close, value.piece} if name.in?(GET, GET_ALL)
         end
 
         private def self.whole_link?(value : Value) : Bool
@@ -370,8 +397,10 @@ module Gori
           name != MATCH || !words_only?(Utf8.text(bytes[open, {PATTERN_SPAN, bytes.size - open}.min]).match(JsScan.asked_for))
         end
 
-        # `url.searchParams`, `url.hash`, and of a kept `document.location` what is not its host.
+        # `url.searchParams`, `url.hash`, of a kept `document.location` what is not its host, and any of the
+        # parameters that are an object.
         private def self.property(name : Bytes, stop : Int32, value : Value) : {Int32, Value}?
+          return {stop, value.piece} if value.held.table?
           return unless value.held.link? || value.label == DOCUMENT_LOCATION
           case name
           when HASH          then {stop, Value.new(Held::Whole, "location.hash")}
@@ -383,6 +412,7 @@ module Gori
 
         DOCUMENT_LOCATION = "document.location"
         GET_ALL           = "getAll".to_slice
+        ENTRIES           = "entries".to_slice
         SEARCH_PARAMS     = "searchParams".to_slice
         HASH              = "hash".to_slice
         HREF              = "href".to_slice
@@ -422,6 +452,8 @@ module Gori
         IF      = "if".to_slice
         PARAMS  = "URLSearchParams".to_slice
         URL     = "URL".to_slice
+        PARSE   = "parse".to_slice
+        TABLE   = "fromEntries".to_slice
 
         # The value at [start, k) out of the bracket at `open` around it: of a plain group, or of a call that is
         # known to give it on. Then where that starts and ends, and what it is.
@@ -432,7 +464,7 @@ module Gori
           close = close_of(bytes, open, hi)
           if first < stop && bytes[first, stop - first] != RETURN
             return unless leads || word_before?(bytes, open, start, NEW)
-            made_of(bytes[first, stop - first], value.held).try { |made| {call_start(bytes, first, lo), close, value.copy_with(held: made)} } if value.text?
+            made_of(bytes[first, stop - first], value).try { |made| {call_start(bytes, first, lo), close, value.copy_with(held: made)} }
           elsif leads && fallback_end(bytes, k, hi) == close - 1 && (first < stop || !closes?(bytes, lo, stop))
             {open, close, value}
           end
@@ -458,13 +490,15 @@ module Gori
           word_before?(bytes, lo, before, NEW) ? word_start(bytes, before, lo) : first
         end
 
-        # What the function `name` makes of a value.
-        private def self.made_of(name : Bytes, held : Held) : Held?
+        # What the function `name` makes of a value. `qs.parse(location.search)` is an object of its parameters.
+        private def self.made_of(name : Bytes, value : Value) : Held?
+          return (Held::Table if value.held.query? && name == TABLE) unless value.text?
           case name
           when PARAMS then Held::Query
-          when URL    then Held::Link if held.whole?
+          when URL    then Held::Link if value.held.whole?
           when EXEC   then Held::Part
-          else             held if DECODES.includes?(name)
+          when PARSE  then Held::Table if !WHOLE_LINK.includes?(value.label) && (value.held.whole? || value.held.part?)
+          else             value.held if DECODES.includes?(name)
           end
         end
 
@@ -769,8 +803,8 @@ module Gori
           e = call_end(bytes, e, hi) || return if kept.function
           k = e
           while !value.text? || (k == e && value.label == DOCUMENT_LOCATION)
-            break unless (i = member_at(bytes, k, hi)) && bytes[i] == '.'.ord
-            k, value = member(bytes, twin, i, hi, value) || return
+            break unless (i = member_at(bytes, k, hi)) && (bytes[i] == '.'.ord || value.held.table?)
+            k, value = bytes[i] == '.'.ord ? member(bytes, twin, i, hi, value) || return : {close_of(bytes, i, hi), value.piece}
           end
           Trace.new(b, k, value)
         end
