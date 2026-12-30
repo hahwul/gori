@@ -26,6 +26,7 @@ describe Gori::Probe::Passive::TextSieve do
       /[\]a-c]defg[^]]/                  => [["defg"]],
       /\\u0026key/                       => [["\\u0026key"]],
       / (?:AKIA|ASIA) [0-9A-Z]{16} /x    => [["AKIA", "ASIA"]],
+      /\(\s*\K(location)(?=\s*\))/       => [["location"]],
       /(\w)abcd\1efghi/                  => [["efghi"], ["abcd"]],
       /abcd(?!efgh\)|[)(])(?<!ijkl)mnop/ => [["abcd"], ["mnop"]],
     }.each { |pattern, needed| {pattern.source, literals(pattern)}.should eq({pattern.source, needed}) }

@@ -366,22 +366,45 @@ module Gori
         # A nil side is one this call is not building (`strip` builds only `code`,
         # `strip_comments` only `kept`); `strip_both` builds both.
         #
-        # Each side starts as a COPY of the source, and the lexer can only blank a byte range of
+        # Each side is a COPY of the source, and the lexer can only blank a byte range of
         # it: `blank` on both sides, `blank_code` on the code side alone. So "every BYTE offset in
         # either view is the source's offset", the invariant this file and `JsRefs` rest on, is
         # the shape rather than an argument, and a code char costs nothing at all. Writing every
         # char into two `String::Builder`s instead was most of the lex on a 1 MiB bundle.
         private struct Sink
-          def initialize(@code : Bytes?, @kept : Bytes?)
+          def initialize(@code : Bytes?, @kept : KeptCopy?)
           end
 
           def blank(from : Int32, to : Int32) : Nil
             blank_code(from, to)
-            @kept.try(&.[from, to - from].fill(0x20_u8))
+            @kept.try(&.blank(from, to))
           end
 
           def blank_code(from : Int32, to : Int32) : Nil
             @code.try(&.[from, to - from].fill(0x20_u8))
+          end
+        end
+
+        # The side that keeps the strings: the script itself up to the first comment that has to go. Four
+        # scripts in ten have none.
+        private class KeptCopy
+          getter text : String
+          @bytes : Bytes?
+
+          def initialize(@text : String)
+          end
+
+          def blank(from : Int32, to : Int32) : Nil
+            (@bytes ||= copy)[from, to - from].fill(0x20_u8)
+          end
+
+          private def copy : Bytes
+            source = @text
+            @text = String.new(source.bytesize) do |buf|
+              buf.copy_from(source.to_unsafe, source.bytesize)
+              {source.bytesize, source.ascii_only? ? source.bytesize : 0}
+            end
+            Bytes.new(@text.to_unsafe, @text.bytesize)
           end
         end
 
@@ -435,31 +458,28 @@ module Gori
         # sides asked for ("" for a side it was not asked for).
         private def self.lex(js : String, *, code : Bool, kept : Bool) : {String, String}
           src = js.to_slice
-          chars = js.ascii_only? ? src.size : 0
-          kept_s = ""
-          code_s = blanked_copy(src, chars, code) do |code_buf|
-            kept_s = blanked_copy(src, chars, kept) do |kept_buf|
-              lex(ByteChars.new(src), src.size, Sink.new(code_buf, kept_buf))
-            end
+          kept_side = KeptCopy.new(js) if kept
+          code_s = blanked_copy(js, code) do |code_buf|
+            lex(ByteChars.new(src), src.size, Sink.new(code_buf, kept_side))
           end
-          {code_s, kept_s}
+          {code_s, kept_side.try(&.text) || ""}
         end
 
-        # A copy of `src` that the block blanks in place, as the String it becomes (or "" and a nil
+        # A copy of `js` that the block blanks in place, as the String it becomes (or "" and a nil
         # side when `want` is false). The lexer writes straight into the String's own buffer: a
         # `Bytes` side then `String.new(bytes)` copied every script twice per view, 1 MiB per
-        # 256 KiB bundle for the pair (bench/probe_passive_bench, `JS bundle flow`). `chars` is the
-        # result's length when it is known, 0 when it is not: blanking writes only spaces, so an
-        # ASCII script stays one, while each blanked multi-byte character becomes several.
-        private def self.blanked_copy(src : Bytes, chars : Int32, want : Bool, & : Bytes? -> Nil) : String
+        # 256 KiB bundle for the pair (bench/probe_passive_bench, `JS bundle flow`). An ASCII script stays
+        # one, for blanking writes only spaces. In another each blanked multi-byte character has become
+        # several, and the first scan would count them one at a time.
+        private def self.blanked_copy(js : String, want : Bool, & : Bytes? -> Nil) : String
           unless want
             yield nil
             return ""
           end
-          String.new(src.size) do |buf|
-            buf.copy_from(src.to_unsafe, src.size)
-            yield Bytes.new(buf, src.size)
-            {src.size, chars}
+          String.new(js.bytesize) do |buf|
+            buf.copy_from(js.to_unsafe, js.bytesize)
+            yield Bytes.new(buf, js.bytesize)
+            {js.bytesize, js.ascii_only? ? js.bytesize : Utf8.char_count(Bytes.new(buf, js.bytesize))}
           end
         end
 
@@ -873,7 +893,7 @@ module Gori
             {/\bfetch\s*\((?:(?<!\)\.fetch\()|(?<=window\)\.fetch\(|self\)\.fetch\())/, "fetch", 0},
             {/(?<!window)\.open\s*\(/, "XMLHttpRequest.open", 1},
             {/\baxios(?:\.(?:get|post|put|patch|delete|request))?\s*\(/, "axios", 0},
-            {/(?:\$|\bjQuery)\.(?:get|post)\s*\(/, JQUERY_AJAX, 0},
+            {/(?:\$|\bjQuery)(?:\.get|\.post)\s*\(/, JQUERY_AJAX, 0},
             # jQuery is `e` or `i()` in a bundle, and these two names are its own.
             {/ajax(?<=\.ajax)\s*\(/, JQUERY_AJAX, 0},
             {/getJSON(?<=\.getJSON)\s*\(/, JQUERY_AJAX, 0},

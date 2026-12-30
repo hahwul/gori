@@ -1,4 +1,5 @@
 require "compress/gzip"
+require "./scratch"
 
 lib LibZ
   fun inflateReset(stream : ZStream*) : Error
@@ -14,20 +15,14 @@ module Gori::Proxy::Codec
 
     # On the heap: a C struct in a class variable is initialized on first use, over what zlib put there.
     @@stream : LibZ::ZStream*?
-    @@reuse = false
-    @@scratch = Bytes.empty
-
-    # A larger scratch buffer is not kept between two `reusing` blocks.
-    SCRATCH_KEPT = 1024 * 1024
+    @@scratch = Scratch.new
 
     # Inside the block each output overwrites the last, for a reader that is done with one body
     # before it asks for the next. The block must not yield to another fiber.
     def self.reusing(&)
-      @@reuse = true
-      yield
+      @@scratch.use { yield }
     ensure
-      @@reuse = false
-      @@scratch = Bytes.empty if @@scratch.size > SCRATCH_KEPT
+      @@scratch.trim
     end
 
     # What `ContentDecode` returns for `data`, `{bytes, ended cleanly}`, holding at most `max_out`.
@@ -37,9 +32,8 @@ module Gori::Proxy::Codec
     # The stream is shared: a call runs start to finish without yielding.
     def self.read(data : Bytes, max_out : Int32, size : Int32) : {Bytes, Bool}?
       stream = open(data) || return nil
-      reuse = @@reuse && !in_scratch?(data)
       room = {max_out.to_i64 + 1, Int32::MAX.to_i64}.min.to_i32 # one more says the stream went on past the cap
-      buffer = output({size, 64}.max.clamp(..room), reuse)
+      buffer = Scratch.bytes({size, 64}.max.clamp(..room), data)
       used = 0
       loop do
         full = {buffer.size, room}.min
@@ -52,23 +46,10 @@ module Gori::Proxy::Codec
         return stream.value.avail_in == 0 ? {buffer[0, used], true} : nil if status.stream_end?
         # Room left, so it is the input that ran out. Or there is no more room to give.
         return used == 0 ? nil : {buffer[0, used], false} if used < full || full == room
-        grown = output((full.to_i64 * 2).clamp(..room).to_i32, reuse)
+        grown = Scratch.bytes((full.to_i64 * 2).clamp(..room).to_i32, data)
         buffer[0, used].copy_to(grown)
         buffer = grown
       end
-    end
-
-    private def self.output(size : Int32, reuse : Bool) : Bytes
-      return @@scratch if reuse && @@scratch.size >= size
-      buffer = Bytes.new(GC.malloc_atomic(size).as(UInt8*), size)
-      @@scratch = buffer if reuse
-      buffer
-    end
-
-    # gzip inside gzip: the next layer's input is the last one's output.
-    private def self.in_scratch?(data : Bytes) : Bool
-      from = @@scratch.to_unsafe
-      from <= data.to_unsafe < from + @@scratch.size
     end
 
     private def self.open(data : Bytes) : LibZ::ZStream*?

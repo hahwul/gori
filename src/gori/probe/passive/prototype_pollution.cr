@@ -241,7 +241,7 @@ module Gori
             # of two arguments is a Map's or a header list's.
             # A single argument is another object's `set` or `merge` (`_.set(!0)` of a signal), and a
             # name in front that of a header list or a cookie jar (`_.set("User-Agent",v,!1)`).
-            {/_\.(?<=[^\w$.#]_\.|^_\.|\bwindow\._\.|\bself\._\.|\bglobalThis\._\.)(?:(?:merge|mergeWith|defaultsDeep)\s*\((?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+\)(?!\s*+\())|(?:set|setWith)\s*\((?!\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`\\]{0,200}`)\s*,)(?![^,()"'`]{0,120}+,\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,)(?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+(?:,(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+)?+\)(?!\s*+\()))/, LODASH, nil},
+            {/(?=_\.merge|_\.defaultsDeep|_\.set)_\.(?<=[^\w$.#]_\.|^_\.|\bwindow\._\.|\bself\._\.|\bglobalThis\._\.)(?:(?:merge|mergeWith|defaultsDeep)\s*\((?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+\)(?!\s*+\())|(?:set|setWith)\s*\((?!\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`\\]{0,200}`)\s*,)(?![^,()"'`]{0,120}+,\s*(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|`[^`$\\]{0,200}`)\s*,)(?!\s*+(?!\.{3})(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+(?:,(?:[^(),]{1,200}+|\((?:[^()]|\([^()]*+\))*+\)){0,8}+)?+\)(?!\s*+\()))/, LODASH, nil},
             {/(?<![\w$.#])_\s+\.\s*(?:merge|mergeWith|defaultsDeep)\s*\(/, LODASH, nil}, # `_` and its chain on lines of their own
           ] of {Regex, String, Regex?}).map { |(re, label, gate)| {Utf8.tolerant(re), label, gate.try { |g| Utf8.tolerant(g) }} }
         end
