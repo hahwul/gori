@@ -35,7 +35,7 @@ module Gori
            {/\battachEvent\s*\(\s*["'`]onmessage["'`]\s*,/, JsScan.old_event}, {/\bmessageEvent\s*,/, JsScan.old_event},
            {/\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`](?:onmessage\s+)?message(?:\.[\w.\-]+)?(?:\s+onmessage)?["'`]\s*,/, nil},
            # A helper's `on(window,"message",function(e){`, and RxJS's `fromEvent(window,"message").subscribe(e=>{`.
-           {/\(\s*window\s*,\s*["'`]message["'`]\s*(?:,|\)\s*\.\s*subscribe\s*\()/, nil}].map { |(re, gate)| {listener_for(re), gate} }
+           {/\bwindow(?<=\(window|\(\swindow)\s*,\s*["'`]message["'`]\s*(?:,|\)\s*\.\s*subscribe\s*\()/, nil}].map { |(re, gate)| {listener_for(re), gate} }
         end
 
         private def self.listener_for(registration : Regex) : Regex

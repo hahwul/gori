@@ -241,11 +241,12 @@ module Gori
           end
 
           # GraphQL reads by POST: only a mutation asks for something there.
-          class_getter graphql_read : Regex { Utf8.tolerant(/\A(?![\s\S]*\bmutation\b)[\s\S]*?"query"\s*+:\s*+"\s*+(?:\\n|\s)*+(?:query\b|\{|subscription\b|fragment\b)/) }
+          class_getter graphql_change : Regex { Utf8.tolerant(/\bmutation\b/) }
+          class_getter graphql_read : Regex { Utf8.tolerant(/"query"\s*+:\s*+"\s*+(?:\\n|\s)*+(?:query\b|\{|subscription\b|fragment\b)/) }
 
           # The request asks for something to be done, rather than for what is there.
           getter? asks : Bool do
-            @ctx.req.method != "GET" && !@ctx.request_body_text.try { |body| Exchange.graphql_read.matches?(body) }
+            @ctx.req.method != "GET" && !@ctx.request_body_text.try { |body| Exchange.graphql_read.matches?(body) && !Exchange.graphql_change.matches?(body) }
           end
 
           # The step of a forgotten password, by the path. `/api/auth/reset` alone renews other things.

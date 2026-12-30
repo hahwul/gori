@@ -165,7 +165,7 @@ module Gori
             {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.(?:cs|vb|fs|cshtml|razor):line \d+/, ".NET stack frame", Shown::OnError, /\.(?:cs|vb|fs|cshtml|razor):line \d+/},
             # Without a .pdb no frame has a position: the trace in a member of its own, or two in a row, whose
             # arguments have no `:` as those of Java and Node do.
-            {/"\w{0,20}[Ss]tack_?[Tt]race\w{0,10}"\s*:\s*"(?:\\[rn]| )*at [\w.`+<>\[\],]{3,200}\((?!\w{1,80}\.(?:java|kt|scala|groovy):|Native Method|Unknown Source)/, ".NET stack frame", Shown::OnError, /[Ss]tack_?[Tt]race/},
+            {/"\w{0,20}[Ss]tack_?[Tt]race(?<=[Ss]tack[Tt]race|[Ss]tack_[Tt]race)\w{0,10}"\s*:\s*"(?:\\[rn]| )*at [\w.`+<>\[\],]{3,200}\((?!\w{1,80}\.(?:java|kt|scala|groovy):|Native Method|Unknown Source)/, ".NET stack frame", Shown::OnError, /race(?<=[Ss]tack[Tt]race|[Ss]tack_[Tt]race)/},
             {/^[ \t]+at [\w.`<>+]{3,200}\((?!Native Method|Unknown Source)[^():\r\n]*\)\r?\n[ \t]+at [\w.`<>+]{3,200}\([^():\r\n]*\)/m, ".NET stack frame", Shown::OnError, /\)\r?\n[ \t]+at /},
             # Rails: any ActiveRecord class, but only when error-shaped (`: message` / newline-
             # `at`), so a real error (RecordNotFound, Rollback, StatementInvalid, …) is caught

@@ -236,10 +236,11 @@ module Gori
           from = {at - NAMED_BEFORE, 0}.max
           owner = declared_at(live, from, at, name)
           return given_window?(live, owner, name) if owner > from
-          Utf8.text(live[from, at - from]).scan(JsScan.window_kept).any? { |m| m[1] == name }
+          near = live[from, at - from]
+          Utf8.text(near).scan(JsScan.window_kept).any? { |m| assigned_to?(near, m.byte_begin(0), name) }
         end
 
-        class_getter window_kept : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=\s*+window\s*+(?=[,;)}\n])/) }
+        class_getter window_kept : Regex { Utf8.tolerant(/\bwindow\s*+(?=[,;)}\n])/) }
         NAMED_BEFORE =  8_000
         CALL_BEHIND  = 64_000
 
