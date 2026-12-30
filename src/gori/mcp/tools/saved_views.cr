@@ -17,16 +17,38 @@ module Gori
       # second spelling of one thing; `scope` is still carried on every mutation because names
       # are unique only WITHIN a scope.
 
+      # Emit the fixed fields together for ordinary names and queries.
+      # The builder below defines the same layout for arbitrary strings.
+      private def plain_view_list(views : Array(SavedViews::View), active : SavedViews::View?) : String?
+        size = 32_i64
+        views.each do |view|
+          return unless view.plain_json_fields?
+          size += view.name.bytesize.to_i64 + view.query.bytesize + view.scope.bytesize + 70
+        end
+        String.build(size.clamp(32, 16 * 1024 * 1024).to_i) do |io|
+          io << %({"count":) << views.size << %(,"views":[)
+          views.each_with_index do |view, i|
+            io << ',' unless i.zero?
+            io << '{'
+            view.write_plain_json_fields(io)
+            io << %(,"active":) << view.marked_active?(active)
+            io << %(,"editable":) << !view.builtin? << '}'
+          end
+          io << "]}"
+        end
+      end
+
       # Every view available in this project: the built-ins, then the global library, then the
       # project's own.
       @[Tool("list_views")]
       private def list_views(h) : Result
         want = view_scope_filter(h)
         return want if want.is_a?(Result)
-        views = SavedViews.merged(store)
-        views = views.select { |v| v.scope == want } if want
-        active = SavedViews.active(store)
-        Result.new(JSON.build do |j|
+        views, active = SavedViews.listing(store, want)
+        if text = plain_view_list(views, active)
+          return Result.new(text)
+        end
+        Result.new(SavedViews.list_json(views) do |j|
           j.object do
             j.field "count", views.size
             j.field "views" do
@@ -41,7 +63,7 @@ module Gori
                     # UI preference must never silently drop rows from a headless answer, the
                     # same line `--in-scope` draws against the persisted `s` lens. Reported so an
                     # agent can offer the operator's own scoping, not so it is assumed.
-                    j.field "active", active ? active.key == v.key : v.key == SavedViews.all_view.key
+                    j.field "active", v.marked_active?(active)
                     j.field "editable", !v.builtin?
                   end
                 end
@@ -83,20 +105,13 @@ module Gori
       # `list_history{view}`, where the caller is choosing a lens; a mutator has to touch the one
       # the caller said, or the two stores stop being independently addressable.
       private def find_view(name : String, scope : String) : SavedViews::View | Result
-        want = name.strip.downcase
-        views = SavedViews.merged(store)
-        if found = views.find { |v| v.scope == scope && v.name.downcase == want }
-          return found
-        end
-        # Named BEFORE the cross-scope hint: a built-in does live "in another scope", but telling
-        # a caller to pass `scope: builtin` sends them at an answer that does not exist —
-        # `view_write_scope` refuses that value, because nothing can write a view that ships in
-        # code. Say the real reason instead.
-        if views.any? { |v| v.builtin? && v.name.downcase == want }
+        found = SavedViews.resolve_for_edit(store, name, scope)
+        return found if found.is_a?(SavedViews::View)
+        if found == :builtin
           return err("#{name.inspect} is a built-in view — it cannot be edited or deleted",
             "INVALID_ARGUMENT", field: "name")
         end
-        if views.any? { |v| v.name.downcase == want }
+        if found == :other_scope
           return not_found("no #{scope} view named #{name.inspect} — it exists in another scope, pass that scope")
         end
         not_found("no view named #{name.inspect}")

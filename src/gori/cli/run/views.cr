@@ -75,16 +75,13 @@ module Gori
 
         project = resolve_read_project(proj.name, proj.db)
         with_store(project, read_only: true) do |store|
-          views = SavedViews.merged(store)
-          views = views.select { |v| v.scope == scope } if scope
-          active = SavedViews.active(store)
+          views, active = SavedViews.listing(store, scope)
           if format == :json
-            puts(JSON.build { |j| j.array { views.each { |v| view_json(j, v, active) } } })
+            puts views_json(views, active)
           elsif views.empty?
             puts "No views match."
           else
-            w = view_name_width(views)
-            views.each { |v| puts view_row(v, active, w) }
+            each_view_row(views, active) { |row| puts row }
           end
         end
       end
@@ -96,9 +93,14 @@ module Gori
       # `abort`/`exit` and cannot be driven from a spec: the printed shape is what an operator
       # reads, so it is what a spec can pin.
       def self.view_row(view : SavedViews::View, active : SavedViews::View?, w : Int32) : String
-        mark = (active ? active.key == view.key : view.key == SavedViews.all_view.key) ? "●" : " "
+        format_view_row(view, active, CLI::Output.pad(CLI::Output.term_line(view.name), w))
+      end
+
+      private def self.format_view_row(view : SavedViews::View, active : SavedViews::View?,
+                                       name : String, gap : String = "  ") : String
+        mark = view.marked_active?(active) ? "●" : " "
         query = view.narrowing? ? view.query : "(everything — no source term)"
-        "#{mark} #{view.badge} #{CLI::Output.pad(CLI::Output.term_line(view.name), w)}  #{CLI::Output.term_line(query)}"
+        "#{mark} #{view.badge} #{name}#{gap}#{CLI::Output.term_line(query)}"
       end
 
       # The name column's width for one listing, in TERMINAL CELLS — the measure `view_row`
@@ -107,7 +109,61 @@ module Gori
       # the column and step the query beside it out of line on that row alone. Never below 4,
       # so a library of short names keeps the shape it has always had.
       def self.view_name_width(views : Array(SavedViews::View)) : Int32
-        {views.max_of? { |v| CLI::Output.cell_width(CLI::Output.term_line(v.name)) } || 4, 4}.max
+        measure_view_names(views) { }
+      end
+
+      private def self.measure_view_names(views, & : Int32, String, Int32 ->) : Int32
+        width = 4
+        views.each_with_index do |view, i|
+          name = CLI::Output.term_line(view.name)
+          cells = CLI::Output.cell_width(name)
+          width = cells if cells > width
+          yield i, name, cells
+        end
+        width
+      end
+
+      # Include the two spaces before the query. Reuse common gaps
+      # without allocating a padded copy of each display name.
+      private VIEW_GAPS = Array.new(33) { |i| " " * (i + 2) }
+
+      # Reuse the escaped label and its cell width from the alignment pass.
+      def self.each_view_row(views : Array(SavedViews::View), active : SavedViews::View?, & : String ->) : Nil
+        # Plain names already carry their exact width in bytes. Save the
+        # measured result only if escaping, trimming or cell width differs.
+        labels = nil.as(Array(Tuple(String, Int32)?)?)
+        width = measure_view_names(views) do |i, name, cells|
+          next if name.same?(views[i].name) && cells == name.bytesize
+          labels ||= Array(Tuple(String, Int32)?).new(views.size, nil)
+          labels[i] = {name, cells}
+        end
+        views.each_with_index do |view, i|
+          name, cells = labels.try(&.[i]) || {view.name, view.name.bytesize}
+          padding = width - cells
+          gap = VIEW_GAPS[padding]? || " " * (padding + 2)
+          yield format_view_row(view, active, name, gap)
+        end
+      end
+
+      # As in list_views, use the builder for any string that needs escaping.
+      def self.views_json(views : Array(SavedViews::View), active : SavedViews::View?) : String
+        size = 32_i64
+        views.each do |view|
+          unless view.plain_json_fields?(with_key: true)
+            return SavedViews.list_json(views) { |j| j.array { views.each { |v| view_json(j, v, active) } } }
+          end
+          size += view.name.bytesize.to_i64 + view.query.bytesize + view.id.bytesize + view.scope.bytesize + 68
+        end
+        String.build(size.clamp(32, 16 * 1024 * 1024).to_i) do |io|
+          io << '['
+          views.each_with_index do |view, index|
+            io << ',' unless index.zero?
+            io << '{'
+            view.write_plain_json_fields(io, with_key: true)
+            io << %(,"active":) << view.marked_active?(active) << '}'
+          end
+          io << ']'
+        end
       end
 
       # Public for the same reason as the row above.
@@ -117,7 +173,7 @@ module Gori
           j.field "query", view.query
           j.field "scope", view.scope
           j.field "key", view.key
-          j.field "active", active ? active.key == view.key : view.key == SavedViews.all_view.key
+          j.field "active", view.marked_active?(active)
         end
       end
 
@@ -333,17 +389,12 @@ module Gori
       # operator said, so the two stores stay independently addressable.
       private def self.views_find_or_abort(store : Store, name : String, scope : String,
                                            sub : String, format : Symbol = :text) : SavedViews::View
-        want = name.strip.downcase
-        views = SavedViews.merged(store)
-        found = views.find { |v| v.scope == scope && v.name.downcase == want }
-        return found if found
-        # Named BEFORE the cross-scope hint: a built-in does live in "another scope", but
-        # `--scope builtin` is not an answer this command takes — nothing can write a view that
-        # ships in code — so pointing there would send the operator at a dead end.
-        if views.any? { |v| v.builtin? && v.name.downcase == want }
+        found = SavedViews.resolve_for_edit(store, name, scope)
+        return found if found.is_a?(SavedViews::View)
+        if found == :builtin
           abort "gori run views #{sub}: '#{name}' is a built-in view — it can't be edited or deleted"
         end
-        if views.any? { |v| v.name.downcase == want }
+        if found == :other_scope
           not_found_abort("gori run views #{sub}", "no #{scope} view named '#{name}' (it exists in another scope — pass --scope)", format)
         end
         not_found_abort("gori run views #{sub}", "no view named '#{name}'", format)

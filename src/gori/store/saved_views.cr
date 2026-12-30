@@ -10,14 +10,56 @@ module Gori
     # COMMITTED" contract on every mutator — minus the ordering column, because a view is
     # chosen by pick rather than matched in sequence (see schema V18).
 
+    # Restoring the picker selection needs one row and no name sort.
+    def saved_view(id : Int64) : SavedViewRow?
+      @db.query_one?("SELECT id, name, query FROM saved_views WHERE id = ?", id) do |rs|
+        SavedViewRow.new(rs.read(Int64), rs.read(String), rs.read(String))
+      end
+    end
+
     def saved_views : Array(SavedViewRow)
       list = [] of SavedViewRow
       # Ordered by NAME, not by insertion: the picker is a lookup, so alphabetical is what
       # makes a name findable. Ties broken by id so the order is total.
-      @db.query("SELECT id, name, query FROM saved_views ORDER BY name COLLATE NOCASE, id") do |rs|
+      @db.query("SELECT id, name, query FROM saved_views #{SAVED_VIEW_ORDER}") do |rs|
         rs.each { list << SavedViewRow.new(rs.read(Int64), rs.read(String), rs.read(String)) }
       end
       list
+    end
+
+    # Names and full rows must use the same order, including case ties.
+    private SAVED_VIEW_ORDER = "ORDER BY name COLLATE NOCASE, id"
+
+    def each_saved_view_name(& : String ->) : Nil
+      @db.query("SELECT name FROM saved_views #{SAVED_VIEW_ORDER}") do |rs|
+        rs.each { yield rs.read(String) }
+      end
+    end
+
+    # SQLite NOCASE only folds ASCII. Keep the picker's order and Crystal
+    # comparison for Unicode collisions. Read the query only on a match.
+    def saved_view_named(folded : String, except_id : String? = nil) : SavedViewRow?
+      # A matching ASCII key precedes any Unicode spellings that also fold
+      # to it (e.g. K and K). A miss or an excluded row still needs the scan.
+      if folded.ascii_only? && !folded.includes?('\0')
+        @db.query_one?("SELECT id, name, query FROM saved_views WHERE name = ? COLLATE NOCASE", folded) do |rs|
+          id = rs.read(Int64)
+          name = rs.read(String)
+          if name.downcase == folded && (!except_id || id.to_s != except_id)
+            return SavedViewRow.new(id, name, rs.read(String))
+          end
+        end
+      end
+      @db.query("SELECT name, id, query FROM saved_views #{SAVED_VIEW_ORDER}") do |rs|
+        rs.each do
+          name = rs.read(String)
+          next unless name.downcase == folded
+          id = rs.read(Int64)
+          next if except_id && id.to_s == except_id
+          return SavedViewRow.new(id, name, rs.read(String))
+        end
+      end
+      nil
     end
 
     # Returns the new id, or 0 when the write did not commit — the same contract

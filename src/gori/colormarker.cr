@@ -153,7 +153,11 @@ module Gori
     # A global rule arrives carrying its EFFECTIVE state — its own default unless this project
     # overrode it — so `enabled?` means the same thing for both scopes and `match` never
     # consults the override map. `overridden?` rides along for the list row to mark.
-    def self.merged(store : Store) : Array(Store::ColorRule)
+    # A scoped listing needs only its own rows. Per-project overrides
+    # apply to global rules, even when listing only the global library.
+    def self.merged(store : Store, *, scope : Store::RuleScope? = nil) : Array(Store::ColorRule)
+      return store.color_rules if scope.try(&.project?)
+
       overrides = store.colormarker_overrides
       out = Settings.colormarker_rules.map do |r|
         if (ov = overrides[r.id]?).nil?
@@ -162,7 +166,7 @@ module Gori
           r.to_rule(enabled: ov, overridden: true)
         end
       end
-      out.concat(store.color_rules)
+      out.concat(store.color_rules) unless scope.try(&.global?)
       out
     end
 

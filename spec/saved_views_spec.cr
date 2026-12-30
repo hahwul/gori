@@ -50,6 +50,118 @@ private def flow(store, host : String, source : Gori::FlowSource::Kind) : Int64
 end
 
 describe Gori::SavedViews do
+  it "matches the full persisted key and compares active rows by scope and id" do
+    view = Gori::SavedViews::View.new("a_b", "First", "", "builtin")
+    view.matches_key?("b_a_b").should be_true
+    ["", "_", "bXa_b", "g_a_b", "b_ab", "b_aa_b", "b_a_b\0"].each do |key|
+      view.matches_key?(key).should be_false
+    end
+    view.marked_active?(view.copy_with(name: "Renamed", query: "new")).should be_true
+    view.marked_active?(view.copy_with(scope: "project")).should be_false
+    view.marked_active?(nil).should be_false
+    Gori::SavedViews.all_view.marked_active?(nil).should be_true
+  end
+
+  it "restores a single row by the exact canonical key even when scopes share an id" do
+    with_globals do
+      with_store do |store|
+        project = Gori::SavedViews.add(store, "Local", "host:one", "project").not_nil!
+        global = Gori::SavedViews.add(store, "Shared", "host:two", "global").not_nil!
+        project.id.should eq(global.id)
+        Gori::SavedViews.merged(store).each do |v|
+          Gori::SavedViews.find(store, v.key).should eq(v)
+        end
+        ["p_0#{project.id}", "g_+#{global.id}", "p_#{project.id}\0", "x_1", "p_1\xFF",
+         "p_9223372036854775808", "p_", ""].each do |key|
+          Gori::SavedViews.find(store, key).should be_nil
+        end
+        Gori::SavedViews.remove(store, project).should be_true
+        Gori::SavedViews.find(store, project.key).should be_nil
+        Gori::SavedViews.find(store, global.key).should eq(global)
+      end
+    end
+  end
+
+  it "resolves against the supplied library only for the current listing" do
+    with_globals do
+      with_store do |store|
+        views = Gori::SavedViews.merged(store)
+        Gori::SavedViews.active(store, views: views).should eq(Gori::SavedViews.default_view(store))
+        added = Gori::SavedViews.add(store, "Local", "host:example.test", "project").not_nil!
+        Gori::SavedViews.set_active(store, added).should be_true
+        Gori::SavedViews.active(store, views: views).should be_nil
+        Gori::SavedViews.active(store).should eq(added)
+        Gori::SavedViews.active(store, views: Gori::SavedViews.merged(store)).should eq(added)
+      end
+    end
+  end
+
+  it "marks scoped listings like the full picker, even when a selection goes stale" do
+    with_globals do
+      with_store do |store|
+        local = Gori::SavedViews.add(store, "Local", "host:one", "project").not_nil!
+        global = Gori::SavedViews.add(store, "Shared", "host:two", "global").not_nil!
+        [local.key, global.key, "b_all", "p_0#{local.id}", "g_999", "b_missing"].each do |key|
+          store.set_setting(Gori::SavedViews::ACTIVE_KEY, key).should be_true
+          all = Gori::SavedViews.merged(store)
+          active = Gori::SavedViews.active(store, views: all)
+          %w[builtin global project].each do |scope|
+            rows, selection = Gori::SavedViews.listing(store, scope)
+            rows.should eq(all.select { |v| v.scope == scope })
+            rows.select(&.marked_active?(selection)).should eq(rows.select(&.marked_active?(active)))
+          end
+        end
+      end
+    end
+  end
+
+  it "keeps picker order and Unicode matches across index hits, misses and exclusions" do
+    with_globals do
+      with_store do |store|
+        %w[K über ÜBER 한글].each { |name| store.insert_saved_view(name, "host:one").should_not eq(0) }
+        Gori::SavedViews.resolve_by_name(store, "k").not_nil!.name.should eq("K")
+        store.insert_saved_view("K", "host:two").should_not eq(0)
+        ascii = Gori::SavedViews.resolve_by_name(store, " k ").not_nil!
+        ascii.name.should eq("K")
+        Gori::SavedViews.name_taken?(store, "K", "project", ascii).should be_true
+        upper = Gori::SavedViews.resolve_by_name(store, "über").not_nil!
+        upper.name.should eq("ÜBER")
+        Gori::SavedViews.name_taken?(store, "ÜBER", "project", upper).should be_true
+        Gori::SavedViews.names(store).should eq(Gori::SavedViews.merged(store).map(&.name))
+      end
+    end
+  end
+
+  it "prefers the save scope, then a move, and ignores builtins" do
+    with_globals do
+      with_store do |store|
+        Gori::SavedViews.save_target(store, "History", "global").should be_nil
+        local = Gori::SavedViews.add(store, "History", "host:one", "project").not_nil!
+        Gori::SavedViews.save_target(store, "history", "global").should eq(local)
+        global = Gori::SavedViews.add(store, "History", "host:two", "global").not_nil!
+        Gori::SavedViews.save_target(store, "HISTORY", "project").should eq(local)
+        Gori::SavedViews.save_target(store, "HiStory", "global").should eq(global)
+        Gori::SavedViews.save_target(store, "other", "global").should be_nil
+      end
+    end
+  end
+
+  it "checks only the requested writable scope before choosing an edit diagnostic" do
+    with_globals do
+      with_store do |store|
+        global = Gori::SavedViews.add(store, "History", "host:one", "global").not_nil!
+        local = Gori::SavedViews.add(store, "Local", "host:two", "project").not_nil!
+        Gori::SavedViews.resolve_for_edit(store, "history", "global").should eq(global)
+        Gori::SavedViews.resolve_for_edit(store, "History", "project").should eq(:builtin)
+        Gori::SavedViews.resolve_for_edit(store, " LOCAL ", "project").should eq(local)
+        Gori::SavedViews.resolve_for_edit(store, "local", "global").should eq(:other_scope)
+        Gori::SavedViews.resolve_for_edit(store, "gone", "global").should eq(:missing)
+        Gori::SavedViews.name_taken?(store, "Local", "project", global).should be_true
+        Gori::SavedViews.name_taken?(store, "History", "global", global).should be_false
+      end
+    end
+  end
+
   describe "built-ins" do
     it "ships a source trio, a protocol trio and Errors in every project" do
       with_globals do

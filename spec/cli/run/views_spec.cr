@@ -13,6 +13,16 @@ private def json_for(v : Gori::SavedViews::View, active : Gori::SavedViews::View
 end
 
 describe "gori run views — text rows" do
+  it "aligns a batch using the escaped names and the same active mark as a single row" do
+    rows = [view(name: "\t한글 👩‍💻 ", id: "1"), view(name: "\e[2J", scope: "global"), view(name: "e\u0301", id: "2")]
+    width = Gori::CLI::Run.view_name_width(rows)
+    expected = rows.map { |v| Gori::CLI::Run.view_row(v, rows.first, width) }
+    actual = [] of String
+    Gori::CLI::Run.each_view_row(rows, rows.first) { |row| actual << row }
+    actual.should eq(expected)
+    actual.count(&.starts_with?("●")).should eq(1)
+  end
+
   it "carries the scope letter, because that is half the view's address" do
     # The two stores are addressed independently and a name may exist in both, so the name
     # alone does not say which view the next command would touch. Same G/P spelling
@@ -178,5 +188,35 @@ describe "gori run views rm — the active-view pointer" do
   it "reports a move whose pointer could not follow it" do
     File.read("#{__DIR__}/../../../src/gori/cli/run/views.cr")
       .should contain("unless SavedViews.repoint_active_if(store, view, moved)")
+  end
+end
+
+describe "Saved view listing buffers" do
+  it "aligns name gaps across the cached range including wide labels" do
+    rows = [view("한" * 20), view("a" * 8), view("b" * 7), view("x"), view("가")]
+    printed = [] of String
+    Gori::CLI::Run.each_view_row(rows, nil) { |row| printed << row }
+    printed.should eq(rows.map { |row| Gori::CLI::Run.view_row(row, nil, 40) })
+  end
+
+  it "emits the builder bytes for plain and escaped view keys, names and queries" do
+    plain = Gori::SavedViews::BUILTINS + [view("한글 👩‍💻", "title:test"), view(id: "a_b")]
+    [plain, plain + [view("a\nb")], plain + [view(query: "x\\y")],
+     plain + [view(id: "1\"2")], plain + [view(scope: "bad\t")]].each do |rows|
+      [nil, rows.last].each do |active|
+        expected = JSON.build { |j| j.array { rows.each { |v| Gori::CLI::Run.view_json(j, v, active) } } }
+        Gori::CLI::Run.views_json(rows, active).should eq(expected)
+      end
+    end
+    Gori::CLI::Run.views_json([] of Gori::SavedViews::View, nil).should eq("[]")
+  end
+
+  it "keeps the full JSON when escaping needs extra space" do
+    rows = [view("한글", "\"\\\n" * 200)]
+    json = Gori::SavedViews.list_json(rows) do |j|
+      j.array { rows.each { |v| Gori::CLI::Run.view_json(j, v, nil) } }
+    end
+    JSON.parse(json)[0].should eq(json_for(rows.first))
+    Gori::SavedViews.list_json([] of Gori::SavedViews::View) { |j| j.array { } }.should eq("[]")
   end
 end
