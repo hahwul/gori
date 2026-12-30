@@ -56,7 +56,7 @@ module Gori
 
         # Google Analytics' own `sid`, on the collect URL gtag calls: the time the visit started,
         # next to the property it reports to. It opens nothing.
-        class_getter analytics_property : Regex { /\AG-[A-Z0-9]{4,}\z/ }
+        class_getter analytics_property : Regex { /\AG-[A-Z0-9]+\z/ }
 
         # The query of one request. Its names are looked up from maps built once: a page can send
         # the operator's browser to a URL of ten thousand `sid=` pairs, and a walk over the pairs for
@@ -188,14 +188,27 @@ module Gori
 
         # FullStory's recording and an embedded post of X, which number the visit they are part of.
         private def visit?(query : Query) : Bool
-          query.named?("orgid", "pageid", "seq") || query.host.compare("syndication.twitter.com", case_insensitive: true) == 0
+          query.named?("orgid", "pageid", "seq") || query.host.downcase.in?("syndication.twitter.com", "platform.twitter.com")
         end
 
+        # What a `sid` stands for where it is none: the line that a visitor of a busy site waits in
+        # (NetFunnel's `/ts.wseq?opcode=5101&nfid=0&…&sid=service_1`), the consent settings of a site
+        # (Usercentrics), and the shelf of a shop (`/pr?sid=mcr,96v,az2`).
+        class_getter code_list : Regex { /\A[a-z0-9]{2,4}(?:,[a-z0-9]{2,4})+\z/ }
+
+        private def names_a_service?(query : Query, value : String) : Bool
+          query.named?("opcode", "nfid") || query.host.downcase.ends_with?(".usercentrics.eu") || SecretInUrl.code_list.matches?(value)
+        end
+
+        # The number that Google Analytics gives a browser (`GA1.1.1093841.1798609351`), which some
+        # services take for a session's.
+        class_getter analytics_client : Regex { /\AGA\d\.\d\.\d+\.\d{10}\z/ }
+
         private def session_severity(query : Query, name : String, value : String, tier : Store::Severity) : Store::Severity?
-          return if SecretInUrl.plain_word.matches?(value) || visit?(query)
+          return if SecretInUrl.plain_word.matches?(value) || SecretInUrl.analytics_client.matches?(value) || visit?(query)
           return Store::Severity::Info if SecretInUrl.record_number.matches?(value)
           return tier unless name == "sid"
-          return if analytics_sid?(query, value)
+          return if analytics_sid?(query, value) || names_a_service?(query, value)
           # Engine.IO names the polling transport it is on (Socket.IO sends this on every request), and
           # Google's WebChannel its version and request number (Firestore). The id dies with the
           # connection and is no login, but it does address a live one.
@@ -326,10 +339,17 @@ module Gori
         private def sent_by_page(ctx : Context, name : String, value : String, severity : Store::Severity) : Store::Severity
           return session_sent_by(ctx, value, severity) if name.in?("sid", "session", "sessionid")
           return severity unless severity.high?
-          return other_sites_script?(ctx) ? Store::Severity::Low : severity if name.in?("token", "authorization")
+          return other_sites_script?(ctx) || public_file?(ctx) ? Store::Severity::Low : severity if name.in?("token", "authorization")
           return severity unless name.in?("apikey", "xapikey", "accesskey")
           return severity if ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && CacheableApi.session_sent?(ctx)
           for_destination(ctx, name, severity)
+        end
+
+        # A picture or a recording that the server lets every cache keep: whatever its `token` is, the file is
+        # not for one visitor only.
+        private def public_file?(ctx : Context) : Bool
+          return false unless ctx.row.status.try { |status| 200 <= status < 300 } && CacheControl.directive?(ctx.cache_control, "public")
+          SecretInUrl.media_file.matches?(Utf8.subject(ctx.req.target.partition('?')[0]))
         end
 
         # The severity of a key by what the page asked the browser for with it.
@@ -406,7 +426,9 @@ module Gori
             {"clientid", "responsetype", "code", "error"}.any? { |n| query.named?(n) } ? nil : Store::Severity::High
           when "request" then query.named?("clientid") ? nil : Store::Severity::High
           when "meta"    then ctx.req.target.starts_with?("/cdn-cgi/access/") ? nil : Store::Severity::High
-          else                Store::Severity::High
+            # What a Shopify checkout may show, signed by the shop.
+          when "buyer_flags" then nil
+          else                    Store::Severity::High
           end
         end
 

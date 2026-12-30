@@ -414,14 +414,20 @@ module Gori
           scripty = scripty?(ctx.ct_low)
           BodyLeaks.error_signatures.each do |(pat, label, shown, gate, needs)|
             next unless sieve.admits?(needs)
-            next if (status < 400 && (shown.error_only? || shown.message?)) || seen.try(&.includes?(label))
-            next if scripty && shown.message?
+            next if !shows?(shown, status, scripty) || seen.try(&.includes?(label))
             text = ctx.body_text || return
             next unless disclosed?(pat, gate, text)
             next if shown.message? && ctx.html? && !pat.matches?(Passive.without_scripts(text))
             (seen ||= [] of String) << label
             acc << error_leak(ctx, shown, status, label)
           end
+        end
+
+        # Would an answer of this status and type show what a signature of the kind `shown` finds? A script
+        # carries messages of its own.
+        private def shows?(shown : Shown, status : Int32, scripty : Bool) : Bool
+          return !shown.error_only? && !shown.message? if status < 400
+          !(scripty && shown.message?)
         end
 
         class_getter named_needs : TextSieve::Needs { TextSieve.needs(NamedSecret.literal) }

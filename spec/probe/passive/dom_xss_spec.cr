@@ -1164,6 +1164,21 @@ describe Gori::Probe::Passive::DomXss do
       end
     end
 
+    it "follows a name into a location only where the location reads it" do
+      with_store do |store|
+        {
+          # A widely embedded ad tag, which takes its own flag off the URL.
+          %q(document&&window.location.hash&&(a=je.exec(window.location.hash))&&4===a.length&&(r="enable"===a[1],a=Number(a[3]),window.location.href=window.location.href.substr(0,window.location.href.indexOf("#")));),
+          %q(a=location.hash.slice(1),window.location.href=window.location.origin+"/x";),
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {
+          "location.hash&&(a=location.hash.slice(1))&&(r=1,window.location.href=a);", "a=location.hash.slice(1),b=[a],c=b.join(''),location.href=c;",
+          "o.push(location.hash.slice(1)),location=o[0];", "this.a=location.hash.slice(1),location.href=this.a;",
+          "window.next=location.hash.slice(1),location.href=window.next;", "self.next=location.hash.slice(1),k=1,document.location=self.next;",
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
+
     it "tells a helper that changes the page's URL from one that reads it" do
       with_store do |store|
         {

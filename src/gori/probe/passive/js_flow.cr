@@ -47,7 +47,7 @@ module Gori
           return nil if JsScan.own_host.matches?(opens)
           chosen = JsScan.fixed_base.match(opens).try { |m| to + m.byte_end(0) }
           before = calls_in(bytes, lo, from)
-          fixed = constant?(bytes, to, hi)
+          fixed = fixed?(bytes, lo, from, to, hi)
           given = [{to, hi, calls_in(bytes, to, hi), chosen || hi}]
           handed_in(bytes, lo, from, hi, stop).try { |(a, z)| given << {a, z, calls_in(bytes, a, z), z} }
           encoded = nil
@@ -902,11 +902,36 @@ module Gori
           joined?(bytes, e, from) || (!fixed && carried?(bytes, lo, b, e, hi))
         end
 
-        # Does the value a sink takes at [to, hi) name nothing (`el.innerHTML="Step 2"`)? No variable that a
-        # source was given to is in it then.
+        # Is no variable that a source was given to in front of the sink in the value that it takes at [to, hi)?
+        private def self.fixed?(bytes : Bytes, lo : Int32, from : Int32, to : Int32, hi : Int32) : Bool
+          constant?(bytes, to, hi) || (bytes[to - 1] == '='.ord && !reads_name?(bytes, lo, from, to, hi))
+        end
+
+        # Does the value a sink takes at [to, hi) name nothing (`el.innerHTML="Step 2"`)?
         private def self.constant?(bytes : Bytes, to : Int32, hi : Int32) : Bool
           (to...hi).none? { |i| ident_char?(bytes[i].unsafe_chr) }
         end
+
+        # Does the value that is assigned at [to, hi) read a variable that the statement in front of the sink,
+        # [lo, from), has in it too? What a source was given to there goes no further otherwise
+        # (`a=re.exec(location.hash),r=a[1],location.href=location.href.substr(0,9)`).
+        private def self.reads_name?(bytes : Bytes, lo : Int32, from : Int32, to : Int32, hi : Int32) : Bool
+          i = to
+          while i < hi
+            stop = word_end(bytes, i, hi)
+            if stop > i
+              word = bytes[i, stop - i]
+              named = i == to || bytes[i - 1] != '.'.ord || GLOBALS.any? { |global| word_before?(bytes, to, i - 1, global) }
+              return true if named && !word[0].unsafe_chr.ascii_number? && !PAGE_WORDS.includes?(word) && word_in?(bytes, word, lo, from)
+            end
+            i = stop + 1
+          end
+          false
+        end
+
+        # `this.next` and `window.next` are variables too.
+        GLOBALS    = {"window", "self", "globalThis"}.map(&.to_slice)
+        PAGE_WORDS = {"window", "document", "location", "self", "globalThis"}.map(&.to_slice)
 
         # Does the expression with a source that ends at `e` go on into the sink at `from`: as the
         # sink's own receiver, or around it, as the callback of a chain? A link further along the

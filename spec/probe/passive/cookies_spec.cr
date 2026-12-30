@@ -126,7 +126,35 @@ describe Gori::Probe::Passive::Cookies do
   it "asks no HttpOnly of a cookie the page's own script keeps, or the CDN's" do
     with_store do |store|
       %w[_ga theme locale _shopify_y __cf_bm].each { |name| cookie_codes(store, "#{name}=x; Secure").should_not contain("cookie_no_httponly") }
-      %w[sid _csrf cf_token themes].each { |name| cookie_codes(store, "#{name}=x; Secure").should contain("cookie_no_httponly") }
+      %w[sid _csrf cf_token themes].each { |name| cookie_codes(store, "#{name}=x91c; Secure").should contain("cookie_no_httponly") }
+    end
+  end
+
+  it "asks no HttpOnly of a value that is nobody's secret" do
+    with_store do |store|
+      ["country=KR", "lang2=en-US", "loc=pt_br", "cur=USD", "seen=true", "q=1", %(ads="off"), "v=1.", "x="].each do |cookie|
+        {cookie, cookie_codes(store, "#{cookie}; Secure").includes?("cookie_no_httponly")}.should eq({cookie, false})
+      end
+      ["sid=1", "session=ab", "auth=true", "cart=8f3a", "pin=4821", "room=KRW1", "uid=1001", "code=abc", "x=truely"].each do |cookie|
+        {cookie, cookie_codes(store, "#{cookie}; Secure").includes?("cookie_no_httponly")}.should eq({cookie, true})
+      end
+      # It can still be read and changed on the way.
+      cookie_codes(store, "country=KR").should contain("cookie_no_secure")
+    end
+  end
+
+  it "knows an embedded service's request to its own host by the header Chrome adds in its frame" do
+    with_store do |store|
+      sent = ->(cookie : String, headers : String) do
+        probe_analyze(store, req_headers: headers, resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: #{cookie}\r\n\r\n")
+          .select(&.category.==(Gori::Probe::Category::COOKIES)).map { |d| {d.code, d.severity.to_s} }
+      end
+      own = "Sec-Fetch-Site: same-origin\r\nSec-Fetch-Dest: image\r\n"
+      framed = "#{own}Sec-Fetch-Storage-Access: active\r\n"
+      sent.call("khaos=9f8e7d6c; Secure; SameSite=None", framed).should be_empty
+      sent.call("khaos=9f8e7d6c; Secure; SameSite=None", own).should eq([{"cookie_no_httponly", "Low"}])
+      sent.call("khaos=9f8e7d6c; SameSite=Lax", framed).should eq([{"cookie_no_secure", "Low"}])
+      sent.call("session_id=9f8e7d6c; Secure; SameSite=None", framed).should eq([{"cookie_no_httponly", "Low"}])
     end
   end
 

@@ -693,6 +693,20 @@ describe Gori::Probe::Passive::PrototypePollution do
       end
     end
 
+    it "knows an object that is linked and given back, and a link that asks first whether there are any" do
+      with_store do |store|
+        {
+          "x=function(){return n.__proto__=e,n};", "function f(){return n.__proto__=e,n}", %q("__proto__"in c?c.__proto__=b:(c.from=b.from);),
+          "if ('__proto__' in T) {\n T.__proto__ = S;\n} else {}", "_.set(C.permissions,{optIn:c,secure:f});",
+          %q(this.regional.en = $.extend( true, {}, this.regional[ "" ] );),
+        }.each { |code| proto_sink_count(js_dets(store, code)).should eq(0), code }
+        {
+          "n.__proto__=e,m;", "n.__proto__=e,n.x=1;", "if ('__proto__' in T) {\n U.__proto__ = S;\n}", "_.set(o,k,{a:1});", "_.set(o,p.k,v);",
+          "x=$.extend(true,{},JSON.parse(y));", "x=$.extend(true,{},this.settings,y);",
+        }.each { |code| proto_sink_count(js_dets(store, code)).should eq(1), code }
+      end
+    end
+
     it "takes lodash's set for one only where the path is not the script's own" do
       with_store do |store|
         proto_sink_count(js_dets(store, %q(_.set("User-Agent",v,!1);))).should eq(0)
