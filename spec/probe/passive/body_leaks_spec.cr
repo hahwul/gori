@@ -173,6 +173,8 @@ describe Gori::Probe::Passive::BodyLeaks do
       codes.call(%(<form action="javascript:throw new Error(&#x27;React form unexpectedly submitted.&#x27;)">)).should be_empty
       codes.call(%(<pre>&lt;a href="javascript:alert(1)"&gt;</pre><p>Never use href="javascript:foo()"</p>)).should be_empty
       codes.call(%(<p>1 < 2</p><a class="a>b" href="javascript:foo()">x</a>)).should eq(["inline_js_uri"])
+      codes.call(%(<a title=it's href="javascript:foo()">x</a>)).should eq(["inline_js_uri"])
+      codes.call(%(<a data-x="#{"y" * 3_000}" href="javascript:foo()">x</a>)).should eq(["inline_js_uri"])
     end
   end
 
@@ -810,6 +812,38 @@ describe Gori::Probe::Passive::BodyLeaks do
        %(<script>{"versions":["10.2.0.14","10.2.0.13"]}</script>)].each { |html| {html, found.call(html)}.should eq({html, false}) }
       [%(<input name="gw" value="192.168.1.1">), %(<input placeholder="Host" value="10.0.0.5">), "<p>such a host is 10.0.0.5</p>", %(<meta name="origin" content="10.4.0.2">),
        %(<script>{"servers":["10.2.0.14"]}</script>)].each { |html| {html, found.call(html)}.should eq({html, true}) }
+    end
+  end
+
+  it "reads JSON that is served as a script, and what PHP printed in front of one" do
+    with_store do |store|
+      found = ->(type : String, body : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: body)
+          .select(&.code.==("error_stack_leak")).map(&.severity.label).uniq!
+      end
+      sql = "SQLSTATE[42S22]: Column not found"
+      warning = "<br />\n<b>Warning</b>:  Can't use x in <b>/srv/a.php</b> on line <b>12</b><br />\n"
+      [%({"ok":0,"error":"#{sql}"}), %(cb({"error":"#{sql}"});), %(/**/ typeof cb === 'function' && cb({"error":"#{sql}"});), "#{warning}var a=1;"]
+        .each { |body| {body, found.call("application/javascript", body)}.should eq({body, ["medium"]}) }
+      [%(define(["a"],function(){return "#{sql}"})), %(webpackJsonp([[1],{2:function(e){e.exports="#{sql}"}}]))].each { |body| {body, found.call("application/javascript", body)}.should eq({body, ["low"]}) }
+      title = "\nWarning: Undefined variable $title in /srv/header.php on line 5\n"
+      found.call("text/html", "<title>#{title}</title><p>x</p>").should eq(["medium"])
+    end
+  end
+
+  it "takes a failed login for SQL Server's only where that says so" do
+    with_store do |store|
+      message = %({"Message":"Login failed for user 'ann'."})
+      leaks(store, message, 401).should be_empty
+      leaks(store, message, 500).should eq(["SQL Server error"])
+      leaks(store, %({"Message":"[Microsoft][ODBC Driver 17 for SQL Server]Login failed for user 'ann'."}), 400).should contain("SQL Server error")
+    end
+  end
+
+  it "is through a body of nothing but names at once" do
+    with_store do |store|
+      body = %({"message":"#{"$" * 60_000} #{"$a" * 30_000} is not a function"})
+      Time.measure { leaks(store, body) }.should be < 400.milliseconds
     end
   end
 end

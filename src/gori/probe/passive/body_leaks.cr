@@ -309,7 +309,7 @@ module Gori
             {/\bfailed to lazily initialize a collection/, "Java exception message", Shown::Message},
             {/\bduring \[[A-Z]+\] to \[https?:/, "Java exception message", Shown::Message},
             {/\bcould not (?:prepare|execute|extract) (?:statement|query|ResultSet)\b/, "SQL error", Shown::Message},
-            {/(?<![\w.])[\w$]+(?:\.[\w$]+){1,6} is not a function\b/, "JavaScript exception message", Shown::Message, %r{ is not a function}},
+            {/(?<![\w.$])[\w$]{1,80}(?:\.[\w$]{1,80}){1,6} is not a function\b/, "JavaScript exception message", Shown::Message, %r{ is not a function}},
             {/\bmust be a (?:24 character hex string|string of 12 bytes)/, "JavaScript exception message", Shown::Message},
             {/\bundefined local variable or method /, "Ruby exception message", Shown::Message},
             {/\bno implicit conversion (?:of \w+ )?(?:into|from) |\bwrong number of arguments \(given \d/, "Ruby exception message", Shown::Message},
@@ -463,18 +463,33 @@ module Gori
             next if !shows?(shown, status, scripty) || seen.try(&.includes?(label))
             text = ctx.body_text || return
             next unless disclosed?(pat, gate, text)
-            next if shown.message? && ctx.html? && !pat.matches?(Passive.without_scripts(text))
+            next if shown.message? && only_said?(ctx, pat, text, label, status)
             (seen ||= [] of String) << label
             acc << error_leak(ctx, status < 300 && (shown.on_error? || quoted?(ctx, pat, text)), label)
           end
         end
 
-        class_getter page_title : Regex { Utf8.tolerant(/<title\b[^<>]{0,200}>([^<]{1,1000})/i) }
+        # Does a script of the page hold the sentence, or an application say it of its own user?
+        private def only_said?(ctx : Context, pat : Regex, text : String, label : String, status : Int32) : Bool
+          return true if ctx.html? && !pat.matches?(Passive.without_scripts(text))
+          label == "SQL Server error" && status < 500 && !BodyLeaks.sql_server.matches?(text)
+        end
+
+        # What stands beside `Login failed for user 'ann'` when the server of a database says it.
+        class_getter sql_server : Regex { Utf8.tolerant(/SQL ?Server|SqlClient|SQLSTATE|ODBC|OLE DB|mssql|Cannot open database/i) }
+
+        # An article's, and no page whose own title is where the error broke out.
+        class_getter page_title : Regex { Utf8.tolerant(/<title\b[^<>]{0,200}>(?!\n(?:PHP )?(?:Warning|Notice|Deprecated|Fatal error|Parse error): )([^<]{1,1000})/i) }
+
+        # JSON or one call with JSON (JSONP) that is served as a script, and what PHP printed in front of one.
+        class_getter data_script : Regex do
+          Utf8.tolerant(/\A\s*+(?:\{\s*+"|\[\s*+[{\["]|(?:\/\*\*\/\s*+)?(?!(?:webpack|define\b|require\b|System\b|import\b))(?:typeof [\w$.]{1,80} === 'function' && )?[\w$.]{1,80}\(\s*+[{\[]\s*+["{\[]|<(?:br|b)\b|(?:PHP )?(?:Warning|Notice|Deprecated|Fatal error|Parse error): )/)
+        end
 
         # Is what `pat` finds in this answer only written about? In a page it stands in a sample of code or heads
         # an article, in a script it is text of the application, and Markdown is all prose.
         private def quoted?(ctx : Context, pat : Regex, text : String) : Bool
-          return !pat.matches?(JsScan.strip(text)) if ctx.js?
+          return !BodyLeaks.data_script.matches?(text) && !pat.matches?(JsScan.strip(text)) if ctx.js?
           return MediaType.essence(ctx.content_type) == "text/markdown" unless ctx.html?
           return true if BodyLeaks.page_title.match(text).try { |m| pat.matches?(m[1]) }
           !pat.matches?(Passive.without_samples(text))
@@ -743,7 +758,7 @@ module Gori
           markup.scan(BodyLeaks.inline_js_uri) do |m|
             return true if (read += 1) > 64
             from = at = m.byte_begin(0)
-            floor = {at - 2_000, 0}.max
+            floor = {at - 8_000, 0}.max
             # A `<` may stand in an attribute in front of it.
             4.times do
               break unless from > floor && (from = bytes[floor...from].rindex('<'.ord.to_u8).try(&.+(floor)))
@@ -753,7 +768,7 @@ module Gori
           false
         end
 
-        class_getter open_tag : Regex { Utf8.tolerant(/\A<[a-z](?:[^"'<>]|"[^"]*+"|'[^']*+')*+\z/i) }
+        class_getter open_tag : Regex { Utf8.tolerant(/\A<[a-z](?:=[^"'\s<>][^\s<>]*+|[^"'<>]|"[^"]*+"|'[^']*+')*+\z/i) }
 
         # `[^<>]`, not `[^>]`: a body of unclosed `<meta` tags made each of them read to the end.
         class_getter upgrade_meta : Regex { Utf8.tolerant(/<meta\b(?=[^<>]*\bhttp-equiv\s*=\s*["']?Content-Security-Policy["'\s])[^<>]*\bupgrade-insecure-requests\b/i) }
