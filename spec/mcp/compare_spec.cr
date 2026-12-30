@@ -116,3 +116,68 @@ describe "MCP compare_flows over one-line JSON bodies" do
     end
   end
 end
+
+describe "MCP comparison projection" do
+  it "stops at the byte budget without losing a preceding fold marker" do
+    with_store do |store|
+      left = "a\nb\nc\n" + (["한" * 22_000] * 6).join('\n')
+      result = cmp_bodies(store, left, "a\nb\nc\nnew", %(,"context":0))
+      result["truncated"].as_bool.should be_true
+      rows = result["diff"].as_a
+      rows.first["kind"].as_s.should eq("fold")
+      rows[1]["kind"].as_s.should eq("del")
+      rows[1]["text"].as_s.valid_encoding?.should be_true
+      rows.last["kind"].as_s.should eq("del")
+    end
+  end
+end
+
+describe "MCP comparison JSON rows" do
+  it "escapes each line exactly once, even after folding" do
+    with_store do |store|
+      prefix = "first\nsecond\nthird\n"
+      old = "a \"quote\" and \\ 📝\t한"
+      fresh = "updated \"title\" \\ 日"
+      res = cmp_bodies(store, prefix + old, prefix + fresh, %(,"context":0))
+      rows = res["diff"].as_a
+      rows.map(&.["kind"].as_s).should eq(%w[fold del add])
+      rows.first["hidden"].as_i.should be >= 3
+      rows[1]["text"].as_s.should eq(old)
+      rows[2]["text"].as_s.should eq(fresh)
+    end
+  end
+
+  it "writes an empty changes array when the bodies match" do
+    with_store do |store|
+      res = cmp_bodies(store, "hello", "hello", %(,"changes_only":true))
+      res["identical"].as_bool.should be_true
+      res["diff"].as_a.should be_empty
+    end
+  end
+
+  it "grows beyond the raw byte estimate when escaping many quotes" do
+    with_store do |store|
+      old = "a" + "\"" * 50_000
+      fresh = "b" + "\\" * 50_000
+      res = cmp_bodies(store, old, fresh, %(,"changes_only":true))
+      res["truncated"].as_bool.should be_false
+      res["diff"].as_a.map(&.["text"].as_s).should eq([old, fresh])
+    end
+  end
+end
+
+describe "MCP comparison text limits" do
+  it "repairs each byte of a partial character at the line cap" do
+    with_store do |store|
+      limit = Gori::MCP::Tools::COMPARE_MAX_LINE_BYTES
+      [1, 2, 3].each do |missing|
+        start = "a" * (limit - missing)
+        res = cmp_bodies(store, start + "📝", "new", %(,"changes_only":true))
+        res["truncated"].as_bool.should be_true
+        first = res["diff"].as_a.first
+        first["kind"].as_s.should eq("del")
+        first["text"].as_s.should eq(start + "�" * missing)
+      end
+    end
+  end
+end

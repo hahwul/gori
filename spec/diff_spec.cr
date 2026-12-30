@@ -763,3 +763,15 @@ describe Gori::Tolerance do
     Gori::Tolerance.band(4_i64, 4_i64, 4_i64, Gori::Tolerance::LENGTH_FLOOR).should eq(8)
   end
 end
+
+describe Gori::Diff::Snapshot do
+  it "counts each observed host once even with distinct resources" do
+    diff_store do |store|
+      snapshot_of(store, "empty").hosts.should eq(0)
+      diff_flow(store, "/one")
+      diff_flow(store, "/two")
+      diff_flow(store, "/one", host: "other.test")
+      snapshot_of(store, "populated").hosts.should eq(2)
+    end
+  end
+end

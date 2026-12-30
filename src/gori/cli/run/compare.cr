@@ -68,14 +68,7 @@ module Gori
         cut_sides = [] of String
         cut_sides << "a" if detail_a.body_truncated?(pane)
         cut_sides << "b" if detail_b.body_truncated?(pane)
-        full_diff = shown.rows
-        folded = if changes_only
-                   full_diff.reject { |dl| dl.kind == Repeater::DiffKind::Same }.map { |dl| Repeater::Diff::Folded.new(dl, 0) }
-                 elsif n = context
-                   Repeater::Diff.fold(full_diff, n)
-                 else
-                   full_diff.map { |dl| Repeater::Diff::Folded.new(dl, 0) }
-                 end
+        folded = Repeater::Diff::Projection.new(shown.rows, context, changes_only)
 
         emit_compare_result(id_a, id_b, pane, folded, captured.change_count, captured.truncated?, cut_sides, format, shown,
           Repeater::ExchangeMeta.of(detail_a.row), Repeater::ExchangeMeta.of(detail_b.row))
@@ -139,7 +132,7 @@ module Gori
       end
 
       private def self.emit_compare_result(id_a : Int64, id_b : Int64, pane : Symbol,
-                                           diff : Array(Repeater::Diff::Folded), change_count : Int32,
+                                           diff : Repeater::Diff::Projection, change_count : Int32,
                                            line_capped : Bool, cut_sides : Array(String), format : Symbol,
                                            shown : Repeater::MessageDiff::Comparison,
                                            meta_a : Repeater::ExchangeMeta,
@@ -166,7 +159,7 @@ module Gori
                   diff.each do |f|
                     j.object do
                       if line = f.line
-                        j.field "kind", line.kind.to_s.downcase
+                        j.field "kind", line.kind.label
                         j.field "text", line.text
                       else
                         # A folded run is a ROW in the diff, not a gap in it: an agent reading

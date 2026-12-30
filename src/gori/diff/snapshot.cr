@@ -78,7 +78,9 @@ module Gori::Diff
     end
 
     def hosts : Int32
-      @observations.map(&.host).uniq!.size
+      hosts = Set(String).new
+      @observations.each { |row| hosts << row.host }
+      hosts.size
     end
   end
 

@@ -48,8 +48,8 @@ module Gori
         end
 
         # :nodoc:
-        def lines_with(json : String?) : Array(String)
-          MessageLines.of(head, body, decode: false, error: error, body_text: json, tail_note: tail_note)
+        def lines_with(json : String?, reuse : Array(String)? = nil) : Array(String)
+          MessageLines.of(head, body, decode: false, error: error, body_text: json, tail_note: tail_note, reuse: reuse)
         end
       end
 
@@ -123,16 +123,17 @@ module Gori
       # equal means the change is behind the redaction, not that there is nothing to lay out.
       def self.compare(a : Side, b : Side, *, raw : Bool = false, expand : Bool = false) : Comparison
         return raw_comparison(a, b) if raw
-        pair = reindent_pair(a.body, b.body)
+        pair = reindent_pair(a.body, b.body, expand)
         return raw_comparison(a, b) unless pair
         json_a, json_b = pair
         if !expand && json_a.strip == json_b.strip
-          return raw_comparison(a, b, a.body == b.body ? Layout::Raw : Layout::WhitespaceOnly)
+          return raw_comparison(a, b, Layout::WhitespaceOnly)
         end
         lines_a = a.lines_with(json_a)
-        lines_b = b.lines_with(json_b)
-        rows, cut = Diff.lines_past_cap(lines_a, lines_b)
-        if cut
+        # A one-field edit can leave thousands of identical display
+        # lines. Reuse only exact byte matches at the same position.
+        lines_b = b.lines_with(json_b, reuse: lines_a)
+        rows, cut = Diff.lines_past_cap(lines_a, lines_b) do
           fallback = raw_comparison(a, b, Layout::TooLong)
           return fallback unless fallback.truncated?
         end
@@ -141,17 +142,23 @@ module Gori
 
       private def self.raw_comparison(a : Side, b : Side, layout : Layout = Layout::Raw) : Comparison
         lines_a = a.lines
-        lines_b = b.lines
+        # Identical display inputs include the head, error and tail
+        # note. Preserve two independent arrays of immutable strings.
+        # Never scan the unread tail of a capped document for equality.
+        lines_b = lines_a.size < Diff::LINES_READ && a == b ? lines_a.dup : b.lines
         Comparison.new(lines_a, lines_b, Diff.lines(lines_a, lines_b), Diff.truncated?(lines_a, lines_b), layout)
       end
 
-      private def self.reindent_pair(a : Bytes?, b : Bytes?) : {String, String}?
+      private def self.reindent_pair(a : Bytes?, b : Bytes?, expand : Bool) : {String, String}?
         return nil unless a && b
         doc_a = document(a)
         doc_b = document(b)
         return nil unless doc_a && doc_b
         # Two bodies the origin already laid out keep its lines.
         return nil if doc_a.includes?(0x0A_u8) && doc_b.includes?(0x0A_u8)
+        # Identical bytes keep the raw layout unless the caller needs a
+        # row-for-row projection of a previously expanded comparison.
+        return nil if !expand && a == b
         json_a = reindent(a) || return nil
         json_b = reindent(b) || return nil
         {json_a, json_b}
@@ -160,7 +167,7 @@ module Gori
       # nil when the body is not exactly one JSON value, or is past the limits. A BOM, a
       # `)]}',` prefix and NDJSON all fall out here, and so does a body with a NUL.
       def self.reindent(body : Bytes?) : String?
-        body.try { |bytes| RawJson.reindent(String.new(bytes), "  ", MAX_JSON_BYTES) }
+        body.try { |bytes| RawJson.reindent(bytes, "  ", MAX_JSON_BYTES) }
       end
 
       # The body without its outer whitespace, when it opens as an object or an array. A final

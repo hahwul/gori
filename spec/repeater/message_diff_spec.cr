@@ -187,3 +187,54 @@ describe "Gori::Repeater::Diff.lines_past_cap" do
     Gori::Repeater::Diff.lines_past_cap(a, b).should eq({Gori::Repeater::Diff.lines(a, b), false})
   end
 end
+
+describe "expanded comparison fallback" do
+  it "keeps equal JSON content raw while comparing different headings" do
+    body = %({"title":"봄","title":1.0}).to_slice
+    a = MD::Side.new("first".to_slice, body)
+    b = MD::Side.new("second".to_slice, body.dup)
+    cmp = MD.compare(a, b)
+    cmp.layout.raw?.should be_true
+    changes(cmp).should eq([{:del, "first"}, {:add, "second"}])
+    MD.compare(a, b, expand: true).layout.reindented?.should be_true
+  end
+
+  it "only offers the raw fallback for an oversized changed middle" do
+    common = Array.new(2200, "page")
+    used = 0
+    Gori::Repeater::Diff.lines_past_cap(common, common + ["end"]) { used += 1 }
+    used.should eq(0)
+    _, cut = Gori::Repeater::Diff.lines_past_cap(common, Array.new(2200, "other")) { used += 1 }
+    cut.should be_true
+    used.should eq(1)
+  end
+end
+
+describe "Message comparison inputs" do
+  it "keeps separate raw line arrays for equal byte copies" do
+    original = "한\n둘\n세".to_slice
+    cmp = compare(original, original.dup, raw: true)
+    cmp.a.should eq(cmp.b)
+    cmp.a.pop
+    cmp.b.last.should eq("세")
+    cmp.change_count.should eq(0)
+  end
+
+  it "preserves distinct side notes even when the bodies match" do
+    a = MD::Side.new(HEAD, "same".to_slice, tail_note: "left")
+    b = MD::Side.new(HEAD, "same".to_slice, tail_note: "right")
+    changes(MD.compare(a, b)).should eq([{:del, "left"}, {:add, "right"}])
+    changes(MD.compare(a, a.copy_with(error: "elsewhere"))).should eq([{:add, "error: elsewhere"}])
+  end
+
+  it "shares equal expanded lines only at matching byte positions" do
+    a = %({"one":"한글","two":1,"three":3})
+    b = %({"one":"한글","two":2,"three":3})
+    cmp = compare(a, b)
+    cmp.layout.reindented?.should be_true
+    changes(cmp).should eq([{:del, %(  "two": 1,)}, {:add, %(  "two": 2,)}])
+    index = cmp.a.index!(%(  "one": "한글",))
+    cmp.a[index].same?(cmp.b[index]).should be_true
+    cmp.b[index].size.should eq(%(  "one": "한글",).size)
+  end
+end

@@ -312,3 +312,15 @@ describe Gori::Repeater::ExchangeMeta do
     end
   end
 end
+
+describe Gori::Repeater::Diff::Projection do
+  it "streams the same rows for plain output, a huge context and changes only" do
+    rows = Gori::Repeater::Diff.lines(%w[title a b c old end], %w[title a b c new end])
+    full = Gori::Repeater::Diff::Projection.new(rows)
+    full.map(&.line).should eq(rows)
+    Gori::Repeater::Diff::Projection.new(rows, Int64::MAX).to_a.should eq(full.to_a)
+    edits = Gori::Repeater::Diff::Projection.new(rows, changes_only: true)
+    edits.map(&.line.not_nil!.kind.label).should eq(%w[del add])
+    edits.map(&.line.not_nil!.text).should eq(%w[old new])
+  end
+end

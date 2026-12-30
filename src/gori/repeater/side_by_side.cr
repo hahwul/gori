@@ -18,32 +18,33 @@ module Gori
       record Row, left : String?, right : String?, kind : RowKind
 
       def self.rows(diff : Array(DiffLine)) : Array(Row)
-        out = Array(Row).new(diff.size)
-        dels = [] of String
-        adds = [] of String
-        i = 0
-        n = diff.size
-        while i < n
-          if diff[i].kind.same?
-            out << Row.new(diff[i].text, diff[i].text, RowKind::Same)
-            i += 1
-          else
-            # Collect the maximal run of non-Same lines, keeping dels/adds in order.
-            dels.clear
-            adds.clear
-            while i < n && !diff[i].kind.same?
-              diff[i].kind.del? ? (dels << diff[i].text) : (adds << diff[i].text)
-              i += 1
+        rows = Array(Row).new(diff.size)
+        # Each side fills its next open slot. A pending half-row
+        # already has a place in the output, even if the two kinds of
+        # edit interleave. A Same row closes both runs.
+        left = right = 0
+        diff.each do |line|
+          case line.kind
+          in .same?
+            rows << Row.new(line.text, line.text, RowKind::Same)
+            left = right = rows.size
+          in .del?
+            if left < right
+              rows[left] = Row.new(line.text, rows[left].right, RowKind::Changed)
+            else
+              rows << Row.new(line.text, nil, RowKind::DelOnly)
             end
-            {dels.size, adds.size}.max.times do |j|
-              l = dels[j]?
-              r = adds[j]?
-              kind = l && r ? RowKind::Changed : (l ? RowKind::DelOnly : RowKind::AddOnly)
-              out << Row.new(l, r, kind)
+            left += 1
+          in .add?
+            if right < left
+              rows[right] = Row.new(rows[right].left, line.text, RowKind::Changed)
+            else
+              rows << Row.new(nil, line.text, RowKind::AddOnly)
             end
+            right += 1
           end
         end
-        out
+        rows
       end
 
       # Count of rows that differ — for the Comparer's summary footer.
