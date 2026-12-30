@@ -33,9 +33,14 @@ module Gori
           def initialize(@bits : Bytes, @read : UInt64)
           end
 
+          # Is it still the last text that was read?
+          def fresh? : Bool
+            @read == TextSieve.reads
+          end
+
           # Can a pattern with these needs match? One without any always may.
           def admits?(needs : Needs) : Bool
-            return true unless @read == TextSieve.reads
+            return true unless fresh?
             needs.all?(&.any?(&.all? { |bit| @bits.unsafe_fetch(bit >> 3).bit(bit & 7) == 1 }))
           end
 

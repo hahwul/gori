@@ -324,6 +324,33 @@ describe Gori::Probe::Passive::BodyLeaks do
     end
   end
 
+  # Laravel's `@js` and Django's `escapejs` write a quote so, and .NET one inside of a string.
+  it "reads a credential behind an escaped quote" do
+    with_store do |store|
+      found = ->(body : String, type : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: body)
+          .select(&.code.in?("secret_in_body", "named_secret_in_body", "google_api_key_in_body")).map(&.evidence)
+      end
+      page = ->(json : String) { "<script>const c = JSON.parse('#{json.gsub('"', "\\u0022").gsub('-', "\\u002D")}')</script>" }
+      found.call(page.call(%({"id":"#{PROBE_AWS_KEY_ID}"})), "text/html").should eq(["AWS access key id"])
+      found.call(page.call(%({"key":"sk-ant-api03-#{PROBE_KEY_TAIL}Zt4Rm9Qw"})), "text/html").should eq(["Anthropic API key"])
+      found.call(page.call(%({"appSecret":"#{PROBE_KEY_TAIL}"})), "text/html").should eq(["appSecret"])
+      found.call(page.call(%({"maps":"AIza#{"a1" * 17}b"})), "text/html").should eq([nil])
+      found.call(%({"log":"{\\u0022id\\u0022:\\u0022#{PROBE_AWS_KEY_ID}\\u0022}"}), "application/json").should eq(["AWS access key id"])
+      found.call(page.call(%({"id":"x#{PROBE_AWS_KEY_ID}"})), "text/html").should be_empty
+      # What rules after this one ask of the body still holds.
+      Gori::Probe::Passive::BodyLeaks.unescaped("a\\u0022b\\\\u002Fc\\u0041\\u00\\u002").should eq("a\"b\\/c\\u0041\\u00\\u002")
+    end
+  end
+
+  it "does not report the key id that S3 repeats from a signature it refuses" do
+    with_store do |store|
+      error = "<Error><Code>SignatureDoesNotMatch</Code><AWSAccessKeyId>#{PROBE_AWS_KEY_ID}</AWSAccessKeyId></Error>"
+      probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 403 X\r\nContent-Type: application/xml\r\n\r\n",
+        content_type: "application/xml", body: error, status: 403)).should_not contain("secret_in_body")
+    end
+  end
+
   it "reads a Supabase service_role key as a secret, wherever in a script it is, and its anon key as public" do
     with_store do |store|
       token = ->(claims : String) { "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.#{Base64.urlsafe_encode(claims, padding: false)}.#{"s3cr3tSig" * 4}" }

@@ -12,7 +12,7 @@ module Gori
       module NamedSecret
         # Opens on the rarer end of the word, which PCRE skips to.
         class_getter literal : Regex do
-          Utf8.tolerant(/(?:cret|CRET)(?<=[Ss]ecret|SECRET)(?:[_\-]?(?:[Kk]ey|KEY))?_{0,2}(?:["']?\s{0,4}(?:[:=]|\|\||\?\?)\s{0,4}["'`]|\\"\s{0,4}:\s{0,4}\\")([^"'`\\\s]{16,200})["'`\\]/)
+          Utf8.tolerant(/(?:cret|CRET)(?<=[Ss]ecret|SECRET)(?:(?:[_\-]?(?:[Aa]ccess|ACCESS))?[_\-]?(?:[Kk]ey|KEY))?_{0,2}(?:["']?\s{0,4}(?:[:=]|\|\||\?\?)\s{0,4}["'`]|\\"\s{0,4}:\s{0,4}\\")([^"'`\\\s]{16,200})["'`\\]/)
         end
 
         # Another rule's, one that names no owner, one made for the visit, a sample's, and what a button
@@ -41,10 +41,21 @@ module Gori
           text.scan(literal) do |m|
             break if (read += 1) > MAX_VALUES || found.size == MAX_NAMES
             next unless secret?(m[1]) && (name = named(text, code, m.byte_begin(0), m.byte_begin(1)))
+            next if name.matches?(/access/i) && temporary?(text, m.byte_begin(0))
             found << name unless found.includes?(name)
           end
           found
         end
+
+        # A session token stands beside keys that were handed out for an upload.
+        class_getter session_token : Regex { Utf8.tolerant(/session_?token/i) }
+
+        private def self.temporary?(text : String, at : Int32) : Bool
+          from = {at - KEYS_WINDOW, 0}.max
+          session_token.matches?(Utf8.text(text.to_slice[from, {2 * KEYS_WINDOW, text.bytesize - from}.min]))
+        end
+
+        KEYS_WINDOW = 400
 
         # The name around `at` that is given the literal at `value`, or nil when it says something else or
         # is only quoted there.

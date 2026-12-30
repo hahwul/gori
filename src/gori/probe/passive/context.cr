@@ -466,7 +466,9 @@ module Gori
         # it, and `client_code` and its like have only blanks in place of some of it, so a pattern that
         # this turns down is in none of them.
         def sieve : TextSieve::Sieve
-          @sieve ||= TextSieve.read(long_script_text || client_body_text || body_text || "")
+          kept = @sieve
+          return kept if kept && kept.fresh?
+          @sieve = TextSieve.read(long_script_text || client_body_text || body_text || "")
         end
 
         # Every byte, up to `SCRIPT_BODY_CAP`, of a script that goes on past `client_body_text`; nil for

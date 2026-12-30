@@ -381,9 +381,7 @@ module Gori
           # `text` is the front of `whole`, so what is not in there is not in `text` either.
           sieve = ctx.sieve
           check_errors(ctx, acc, text, sieve, error_status(ctx, resp.status, text))
-          check_secrets(ctx, acc, whole, sieve)
-          check_named_secret(ctx, acc, whole) if sieve.admits?(BodyLeaks.named_needs)
-          check_public_tokens(ctx, acc, client, sieve)
+          check_values(ctx, acc, whole, whole.same?(client) ? nil : client, sieve)
           # The tag-shaped checks read the LARGER prefix (client_body_text, CLIENT_BODY_CAP) —
           # see check_html_sinks. It is nil only when the body is empty, which `text` above has
           # already ruled out for this branch, so the fallback is belt-and-braces.
@@ -466,6 +464,50 @@ module Gori
           return unless low && FILE_TYPES.includes?(Gori::MediaType.essence(low))
           text = ctx.text_file_body
           check_secrets(ctx, acc, text, ctx.sieve) if text
+        end
+
+        # `JSON.parse('{\u0022key\u0022:\u0022…')`: how Laravel's `@js` and Django's `escapejs` write JSON into a
+        # script, and .NET a string inside of JSON. A digit stands right in front of the value there, which is
+        # no start of a word.
+        class_getter escaped_quote : Regex { Utf8.tolerant(/\\u0022/) }
+
+        # `whole`, or a copy of it without such escapes, read for credentials; `client` is its front, when
+        # that is shorter.
+        private def check_values(ctx : Context, acc : Array(Detection), whole : String, client : String?, sieve : TextSieve::Sieve) : Nil
+          if sieve.may?(BodyLeaks.escaped_quote) && BodyLeaks.escaped_quote.matches?(whole)
+            whole = BodyLeaks.unescaped(whole)
+            sieve = TextSieve.read(whole)
+          end
+          check_secrets(ctx, acc, whole, sieve)
+          check_named_secret(ctx, acc, whole) if sieve.admits?(BodyLeaks.named_needs)
+          check_public_tokens(ctx, acc, client || whole, sieve)
+        end
+
+        # The marks around and inside of a value that these escape.
+        MARKS = {"22" => '"', "27" => '\'', "2b" => '+', "2d" => '-', "2f" => '/', "3a" => ':', "3d" => '='}
+          .to_h { |hex, mark| {hex.to_u8(16), mark.ord.to_u8} }
+
+        # `text` with each `\u00XX` of a mark undone.
+        def self.unescaped(text : String) : String
+          bytes = text.to_slice
+          String.build(bytes.size) do |io|
+            from = seek = 0
+            while (at = bytes.index('\\'.ord.to_u8, seek)) && at + 6 <= bytes.size
+              seek = at + 1
+              next unless bytes[at + 1, 3] == U00 && (mark = MARKS[hex_pair(bytes, at + 4)]?)
+              io.write(bytes[from, at - from])
+              io.write_byte(mark)
+              from = seek = at + 6
+            end
+            io.write(bytes[from..])
+          end
+        end
+
+        U00 = "u00".to_slice
+
+        private def self.hex_pair(bytes : Bytes, at : Int32) : UInt8
+          high, low = {bytes[at], bytes[at + 1]}.map(&.unsafe_chr.to_i?(16))
+          high && low ? (high * 16 + low).to_u8 : 0_u8
         end
 
         private def check_secrets(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve) : Nil
