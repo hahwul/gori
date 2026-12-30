@@ -286,3 +286,43 @@ describe Gori::Verb::Keymap do
     end
   end
 end
+
+describe Gori::Verb::Keymap do
+  it "treats a pinned Ctrl key as claimed even when its plain key is unbound" do
+    y = Chord.new("y")
+    pin = Chord.new("y", ctrl: true)
+    copy = verb("local.copy", Scope::Body, y, pin)
+    other = verb("local.other", Scope::Body, pin)
+    foreign = verb("foreign", Scope::Global, pin)
+    reg = reg_with(copy, other, foreign)
+    overrides = {copy.id => [] of Chord}
+    os = OsProfile::Os::Linux
+    Keymap.displaced?(reg, other, pin, os, overrides, Keyset::Kind::Helix).should be_true
+    Keymap.displaced?(reg, foreign, pin, os, overrides, Keyset::Kind::Helix).should be_false
+    Keymap.displaced?(reg, other, y, os, overrides, Keyset::Kind::Helix).should be_false
+  end
+
+  it "ignores a keyset claim replaced by an explicit unbind" do
+    key = Chord.new("v", shift: true)
+    source = verb("notes.select-line", Scope::Notes, Chord.new("x"))
+    other = verb("local.key", Scope::Notes, key)
+    reg = reg_with(source, other)
+    os = OsProfile::Os::Windows
+    overrides = {} of String => Array(Chord)
+    Keymap.displaced?(reg, other, key, os, overrides, Keyset::Kind::Vim).should be_true
+    overrides[source.id] = [] of Chord
+    Keymap.displaced?(reg, other, key, os, overrides, Keyset::Kind::Vim).should be_false
+  end
+
+  it "keeps replacement rows independent and preserves distinct chord order" do
+    x = Chord.new("x")
+    a = Chord.new("a")
+    v = verb("local.test", Scope::Body, x)
+    overrides = {v.id => [a]}
+    Keymap.effective_chords(v, overrides: overrides).clear
+    overrides[v.id].should eq([a])
+    overrides[v.id] = [a, x, a]
+    Keymap.effective_chords(v, overrides: overrides).should eq([a, x])
+    overrides[v.id].should eq([a, x, a])
+  end
+end

@@ -266,8 +266,7 @@ module Gori::Tui
         @scroll = @search_origin_scroll
         return
       end
-      @rows = HelpView.search_rows(@all, @query, shortcuts: !@section.nil?, preferred: @section,
-        actions: @help.try(&.actions) || [] of HelpView::Row)
+      @rows = HelpView.search_rows(@all, @query, shortcuts: !@section.nil?, preferred: @section, help: @help)
       @scroll = 0
     end
 
@@ -333,7 +332,7 @@ module Gori::Tui
       # At its widest the card stops two columns short of the body, and what shows in that
       # sliver is the frame, scrollbar and cursor bar of the pane underneath: a second box
       # drawn around this one. Wider terminals leave real context there, and keep it.
-      screen.fill(area, Theme.bg) if box.w + 4 >= area.w
+      clear_margins(screen, area, box) if box.w + 4 >= area.w
       Frame.card(screen, box, @title, border: Theme.border_focus)
       Frame.border_meta(screen, box, @title, meta_label, bg: Theme.panel)
       render_filter(screen, box)
@@ -359,18 +358,44 @@ module Gori::Tui
       Frame.scroll_gauge(screen, list, lines.size, @scroll, true, Theme.panel) { |pos| @scroll = pos.top }
     end
 
+    # Frame.card clears the entire box. Only the four strips of the
+    # underlying pane outside that box still need to be erased.
+    private def clear_margins(screen : Screen, area : Rect, box : Rect) : Nil
+      screen.fill(Rect.new(area.x, area.y, area.w, box.y - area.y), Theme.bg)
+      screen.fill(Rect.new(area.x, box.bottom, area.w, area.bottom - box.bottom), Theme.bg)
+      screen.fill(Rect.new(area.x, box.y, box.x - area.x, box.h), Theme.bg)
+      screen.fill(Rect.new(box.right, box.y, area.right - box.right, box.h), Theme.bg)
+    end
+
+    # A shortcut popup owns a snapshot: a keymap reload replaces
+    # the view's array. Query tables supplied by callers can change.
+    @shortcut_count : Int32?
+    @shortcut_label : String?
+
     # Row count on the border, so a filter that narrows 300 rows to 4 says so without the
     # operator counting. Matches how PassthroughOverlay states its host count.
     private def meta_label : String
       # Both branches count ITEMS. `@all.size` would count the section heads and the blank
       # spacers too, so the border read "189 rows" at rest and "N of 156" the moment a key was
       # typed — two different denominators for the same list, which reads as rows vanishing.
-      total = @all.count { |r| r.kind == :item }
-      return "#{total} rows" if @query.empty?
+      if @help
+        total = @shortcut_count ||= @all.count { |r| r.kind == :item }
+        return @shortcut_label ||= "#{total} rows" if @query.empty?
+      else
+        total = @all.count { |r| r.kind == :item }
+        return "#{total} rows" if @query.empty?
+      end
       # An ACTIONS row is not one of the sheet's, so it is counted apart from them.
-      head = @rows.index { |r| r.kind == :head && r.a == HelpView::ACTIONS_HEAD } || @rows.size
-      actions = {@rows.size - head - 1, 0}.max
-      "#{@rows.first(head).count { |r| r.kind == :item }} of #{total}#{" · #{Gori.plural(actions, "action")}" if actions > 0}"
+      items = 0
+      actions = 0
+      @rows.each_with_index do |row, i|
+        if row.kind == :head && row.a == HelpView::ACTIONS_HEAD
+          actions = @rows.size - i - 1
+          break
+        end
+        items += 1 if row.kind == :item
+      end
+      "#{items} of #{total}#{" · #{Gori.plural(actions, "action")}" if actions > 0}"
     end
 
     # The search row is idle until `/` claims it. Only active search owns a terminal cursor;

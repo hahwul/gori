@@ -102,7 +102,8 @@ module Gori
       # The stored spelling, e.g. "ctrl-p", "g", "enter": settings.json's keymap overrides
       # round-trip through it (#parse). Screens print `Hotkeys.display_label` (`^P`) instead.
       def label : String
-        String.build do |io|
+        return key unless ctrl || alt || shift
+        String.build(key.bytesize + "ctrl-alt-shift-".bytesize) do |io|
           io << "ctrl-" if ctrl
           io << "alt-" if alt
           io << "shift-" if shift
@@ -116,25 +117,42 @@ module Gori
       # the literal "-" key round-trips ("ctrl--" → ctrl + "-") and bracket/colon keys
       # survive. The remainder must be one ASCII char or one of NAMED_KEYS.
       def self.parse(s : String) : Chord?
-        rest = s
+        return from_key(s, false, false, false) if s.bytesize < "alt-".bytesize
+        # The three prefixes have different initials. Check just the one
+        # we might consume, and keep the final key (even "-") literal.
+        offset = 0
         ctrl = alt = shift = false
         loop do
-          if rest.starts_with?("ctrl-") && !ctrl
+          case s.byte_at?(offset)
+          when 'c'.ord
+            break if ctrl || !prefix_at?(s, offset, "ctrl-")
             ctrl = true
-            rest = rest[5..]
-          elsif rest.starts_with?("alt-") && !alt
+            offset += "ctrl-".bytesize
+          when 'a'.ord
+            break if alt || !prefix_at?(s, offset, "alt-")
             alt = true
-            rest = rest[4..]
-          elsif rest.starts_with?("shift-") && !shift
+            offset += "alt-".bytesize
+          when 's'.ord
+            break if shift || !prefix_at?(s, offset, "shift-")
             shift = true
-            rest = rest[6..]
+            offset += "shift-".bytesize
           else
             break
           end
         end
-        return nil if rest.empty?
-        return nil unless NAMED_KEYS.includes?(rest) || (rest.size == 1 && rest[0].ascii?)
-        new(rest, ctrl: ctrl, alt: alt, shift: shift)
+        from_key(offset.zero? ? s : s.byte_slice(offset), ctrl, alt, shift)
+      end
+
+      @[AlwaysInline]
+      private def self.prefix_at?(s : String, offset : Int32, prefix : String) : Bool
+        n = prefix.bytesize
+        n <= s.bytesize - offset && s.to_slice[offset, n] == prefix.to_slice
+      end
+
+      # Display spellings use the same key vocabulary as persisted chords.
+      def self.from_key(key : String, ctrl : Bool, alt : Bool, shift : Bool) : Chord?
+        return unless (key.bytesize == 1 && key.byte_at(0) < 128) || NAMED_KEYS.includes?(key)
+        new(key, ctrl: ctrl, alt: alt, shift: shift)
       end
     end
 

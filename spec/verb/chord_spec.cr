@@ -46,3 +46,29 @@ describe Gori::Verb::Chord do
     end
   end
 end
+
+describe Gori::Verb::Chord do
+  it "keeps literal punctuation after every ordering of the stored modifiers" do
+    %w[ctrl alt shift].each_permutation do |parts|
+      ["-", "+", "^", "/", "tab", "backspace"].each do |key|
+        chord = Chord.parse("#{parts.join('-')}-#{key}")
+        chord.should eq(Chord.new(key, ctrl: true, alt: true, shift: true))
+        chord.try(&.label).should eq("ctrl-alt-shift-#{key}")
+      end
+    end
+    ["ctrl-ctrl-a", "alt-shift-alt-x", "shift-", "ctrl-한", "ctrl-\xff", "ctrl-xy", ""].each do |bad|
+      Chord.parse(bad).should be_nil
+    end
+  end
+end
+
+describe Gori::Verb::Chord do
+  it "checks complete prefixes even when the tail starts like a modifier" do
+    ["space", "alt-space", "shift-alt-space", "ctrl-shift-alt-s", "alt-ctrl-c"].each do |s|
+      Chord.parse(s).should_not be_nil
+    end
+    ["ctrl-shif", "shift-ctrl", "alt-shift-", "ctrl-alt-ctrl--", "shift-\xff", "alt-⚡"].each do |s|
+      Chord.parse(s).should be_nil
+    end
+  end
+end

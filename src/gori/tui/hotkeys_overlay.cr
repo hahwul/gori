@@ -51,7 +51,8 @@ module Gori::Tui
       @profile = "auto"
       @selected = 0
       @mode = :browse
-      @visible = [] of Int32
+      @all_indices = [] of Int32
+      @visible = @all_indices
       @search_query = ""
       @search_qcx = 0
       @search_preedit = ""
@@ -65,12 +66,14 @@ module Gori::Tui
     # esc-discarded edits from a prior session don't linger.
     def reset : Nil
       @rows = build_rows
+      # Filtering replaces @visible, so entering or leaving search can reuse this list.
+      @all_indices = Array.new(@rows.size) { |i| i }
       @overrides = load_overrides
-      @preview = nil
+      invalidate_preview
       @profile = Hotkeys.os_profile
       @selected = @rows.index { |r| r.kind == :binding } || 0
       @mode = :browse
-      @visible = (0...@rows.size).to_a
+      @visible = @all_indices
       @search_query = ""
       @search_qcx = 0
       @search_preedit = ""
@@ -84,27 +87,34 @@ module Gori::Tui
 
     # Whether the working copy differs from what Settings holds, i.e. esc would lose something.
     def unsaved? : Bool
-      @overrides != load_overrides || @profile != Hotkeys.os_profile
+      return true if @profile != Hotkeys.os_profile
+      saved = Hotkeys.rebindable_overrides(@registry)
+      return true if saved.size != @overrides.size
+      # An absent override and an explicit unbind (nil) are different edits.
+      saved.any? { |id, chords| !@overrides.has_key?(id) || @overrides[id] != chords.first? }
     end
 
     private def build_rows : Array(Row)
-      rows = [] of Row
+      rows = Array(Row).new(@registry.size)
       Verb::Scope.values.each do |scope|
-        verbs = @registry.select { |v| v.scope == scope && Hotkeys.rebindable?(v) }
-        next if verbs.empty?
-        rows << Row.new(:header, "", scope, SCOPE_LABEL[scope]? || scope.to_s.upcase)
-        verbs.each { |v| rows << Row.new(:binding, v.id, scope, v.title) }
+        first = true
+        @registry.each_visible(scope) do |verb|
+          next unless Hotkeys.rebindable?(verb)
+          if first
+            rows << Row.new(:header, "", scope, SCOPE_LABEL[scope]? || scope.to_s.upcase)
+            first = false
+          end
+          rows << Row.new(:binding, verb.id, scope, verb.title)
+        end
       end
       rows
     end
 
     private def load_overrides : Hash(String, Verb::Chord?)
-      out = {} of String => Verb::Chord?
       # rebindable_overrides (not raw chord_overrides): drop stale overrides for now-FIXED/hidden
       # verb ids that build_keymap ignores, so the editor's conflict check can't report a phantom
       # "already bound" for a chord live dispatch never actually claims.
-      Hotkeys.rebindable_overrides(@registry).each { |id, chords| out[id] = chords.first? }
-      out
+      Hotkeys.rebindable_overrides(@registry).transform_values(&.first?)
     end
 
     # --- working-copy queries the Runner / render use ---
@@ -295,7 +305,7 @@ module Gori::Tui
       @search_query = ""
       @search_qcx = 0
       @search_preedit = ""
-      @visible = (0...@rows.size).to_a
+      @visible = @all_indices
       @feedback = nil
     end
 
@@ -314,7 +324,7 @@ module Gori::Tui
       @search_query = ""
       @search_qcx = 0
       @search_preedit = ""
-      @visible = (0...@rows.size).to_a
+      @visible = @all_indices
     end
 
     @search_undo = LineUndo.new
@@ -351,17 +361,42 @@ module Gori::Tui
       true
     end
 
+    private record SearchRow, binding : Verb::Chord?, text : String
+    @search_rows : Array(SearchRow)?
+    @search_key : {UInt32, String, Bool}?
+
+    # The registry is fixed for the life of this working copy. Staged edits
+    # invalidate the preview, and a profile, keyset or glyph change alters labels.
+    private def search_rows : Array(SearchRow)
+      key = {Settings.keymap_revision, @profile, ConsoleGlyphs.ascii?}
+      if (rows = @search_rows) && @search_key == key
+        return rows
+      end
+      @search_key = key
+      scope = ""
+      @search_rows = @rows.map do |row|
+        if row.kind == :header
+          scope = row.title
+          next SearchRow.new(nil, "")
+        end
+        binding = effective_chord(row.verb_id)
+        chord = chord_label(row.verb_id, chord: binding)
+        SearchRow.new(binding, "#{scope} #{row.title} #{chord} #{binding.try(&.label)}".downcase)
+      end
+    end
+
     # Match only text the row visibly presents: its scope heading, action title and current
     # effective binding label. A surviving binding keeps its scope header, while empty scopes
     # disappear. @visible stores canonical @rows indices so every action still addresses the
     # same verb after filtering.
     private def refilter : Nil
       if @search_query.empty?
-        @visible = (0...@rows.size).to_a
+        @visible = @all_indices
         return
       end
       needle = @search_query.downcase
       wanted = Shortcut.search_chord(needle)
+      index = search_rows
       out = [] of Int32
       header = nil.as(Int32?)
       @rows.each_with_index do |row, i|
@@ -369,10 +404,8 @@ module Gori::Tui
           header = i
           next
         end
-        scope = SCOPE_LABEL[row.scope]? || row.scope.to_s.upcase
-        chord = chord_label(row.verb_id)
-        binding = effective_chord(row.verb_id)
-        next unless (wanted && binding == wanted) || "#{scope} #{row.title} #{chord} #{binding.try(&.label)}".downcase.includes?(needle)
+        entry = index[i]
+        next unless (wanted && entry.binding == wanted) || entry.text.includes?(needle)
         if h = header
           out << h
           header = nil
@@ -381,15 +414,16 @@ module Gori::Tui
       end
       @visible = out
       return if selected_visible_binding?
-      @selected = visible_binding_indices.first? || @search_origin
+      @selected = out.find { |i| @rows[i].kind == :binding } || @search_origin
     end
 
-    private def visible_binding_indices : Array(Int32)
-      @visible.select { |i| @rows[i].kind == :binding }
+    private def visible_position : Int32?
+      return @selected if @visible[@selected]? == @selected
+      @visible.index(@selected)
     end
 
     private def selected_visible_binding? : Bool
-      @visible.includes?(@selected) && selected_binding?
+      !visible_position.nil? && selected_binding?
     end
 
     # IME composition belongs only to the explicit search input. Browse is mnemonic-driven,
@@ -434,6 +468,11 @@ module Gori::Tui
     # borrowed keys and defaults displaced by another action in this scope.
     @preview : Hash(String, Array(Verb::Chord))?
 
+    private def invalidate_preview : Nil
+      @preview = nil
+      @search_rows = nil
+    end
+
     private def effective_chord(id : String) : Verb::Chord?
       working = @preview ||= Hotkeys.as_chord_overrides(@overrides)
       Hotkeys.binding_for(@registry, id, working, @profile)
@@ -453,14 +492,16 @@ module Gori::Tui
     end
 
     # The chord column: `Ctrl+X (via Toggle hex edit)` for a borrowed key, `(unbound)` for none.
-    private def chord_label(id : String, room : Int32 = Int32::MAX) : String
-      return "(unbound)" unless chord = effective_chord(id)
-      key = Shortcut.chord(chord, os: Verb::OsProfile.resolve(@profile))
-      if via = via_of(id)
-        suffix = " (via #{@registry[via]?.try(&.title) || via})"
-        if label = key.fit(room - Screen.draw_width(suffix))
-          return label + suffix
-        end
+    private def chord_label(id : String, room : Int32 = Int32::MAX, *, chord : Verb::Chord? = effective_chord(id)) : String
+      return "(unbound)" unless chord
+      os = Verb::OsProfile.resolve(@profile)
+      unless via = via_of(id)
+        return Shortcut.fit_chord(chord, room, os) || "…"
+      end
+      key = Shortcut.chord(chord, os: os)
+      suffix = " (via #{@registry[via]?.try(&.title) || via})"
+      if label = key.fit(room - Screen.draw_width(suffix))
+        return label + suffix
       end
       key.fit(room) || "…"
     end
@@ -481,17 +522,19 @@ module Gori::Tui
 
     # --- navigation ---
     def move(d : Int32) : Nil
-      bindings = visible_binding_indices
-      return if bindings.empty?
-      pos = bindings.index(@selected)
+      pos = visible_position
+      step = d < 0 ? -1 : 1
       unless pos
-        @selected = d < 0 ? bindings.last : bindings.first
-        @feedback = nil
-        return
+        pos = d < 0 ? @visible.size : -1
+        d = step
       end
-      dest = pos + d
-      return unless 0 <= dest < bindings.size
-      @selected = bindings[dest]
+      # Move by bindings, not by visual rows. Only commit a complete jump.
+      until d.zero?
+        pos += step
+        return unless 0 <= pos < @visible.size
+        d -= step if @rows[@visible[pos]].kind == :binding
+      end
+      @selected = @visible[pos]
       @feedback = nil
     end
 
@@ -540,7 +583,7 @@ module Gori::Tui
         return
       end
       @overrides[selected_id] = chord
-      @preview = nil
+      invalidate_preview
       @feedback_kind = :ok
       @feedback = "bound to #{display_chord(chord)} — ↵ saves"
       @mode = :browse
@@ -558,7 +601,7 @@ module Gori::Tui
       return unless selected_binding?
       return if refuse_borrowed?
       @overrides[selected_id] = nil
-      @preview = nil
+      invalidate_preview
       @feedback_kind = :ok
       @feedback = "unbound"
     end
@@ -567,14 +610,14 @@ module Gori::Tui
       return unless selected_binding?
       return if refuse_borrowed?
       @overrides.delete(selected_id)
-      @preview = nil
+      invalidate_preview
       @feedback_kind = :ok
       @feedback = "reset to default"
     end
 
     def reset_all : Nil
       @overrides.clear
-      @preview = nil
+      invalidate_preview
       @feedback_kind = :ok
       @feedback = "all bindings reset to default"
     end
@@ -607,7 +650,7 @@ module Gori::Tui
 
     private def list_window(cap : Int32) : Int32
       return 0 if cap <= 0 || @visible.size <= cap
-      selected = @visible.index(@selected) || 0
+      selected = visible_position || 0
       { {selected - cap + 1, 0}.max, @visible.size - cap }.min
     end
 
@@ -666,14 +709,13 @@ module Gori::Tui
     end
 
     private def draw_header(screen : Screen, box : Rect, r : Row, ry : Int32) : Nil
-      screen.fill(Rect.new(box.x + 1, ry, box.w - 2, 1), Theme.panel)
       screen.text(box.x + 2, ry, r.title, Theme.accent, Theme.panel, attr: Attribute::Bold, width: {box.w - 4, 1}.max)
     end
 
     private def draw_binding(screen : Screen, box : Rect, i : Int32, ry : Int32, *, up : Bool, down : Bool) : Nil
       r = @rows[i]
       sel = i == @selected
-      bg = Frame.row_band(screen, box, ry, sel)
+      bg = Frame.row_band(screen, box, ry, sel, prefilled: true)
       ov = overridden?(r.verb_id)
       screen.cell(box.x + 3, ry, ov ? '●' : '·', ov ? Theme.accent : Theme.muted, bg)
 

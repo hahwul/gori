@@ -90,7 +90,8 @@ module Gori
     end
 
     def self.claimed?(chord : Verb::Chord) : Bool
-      CLAIMED_CHORDS.includes?(chord) || (CLAIMED_ALT_CHORDS.includes?(chord) && alt_alias?(chord.key))
+      return false if chord.shift || chord.ctrl == chord.alt
+      chord.ctrl ? CLAIMED_KEYS.includes?(chord.key) : alt_alias?(chord.key)
     end
 
     # Windows Terminal reserves Ctrl+comma for its own Settings. The Windows
@@ -146,7 +147,7 @@ module Gori
       if (memo = @@overrides_memo) && memo[0] == key
         return memo[1]
       end
-      out = chord_overrides.select { |id, _| (v = registry[id]?) && rebindable?(v) }
+      out = chord_overrides.select! { |id, _| (v = registry[id]?) && rebindable?(v) }
       @@overrides_memo = {key, out}
       out
     end
@@ -167,9 +168,13 @@ module Gori
     # dispatch keymap and shadow a structural handler. An entry that loses all its chords
     # this way falls back to the default; a genuinely empty list stays an explicit unbind.
     def self.chord_overrides : Hash(String, Array(Verb::Chord))
-      out = {} of String => Array(Verb::Chord)
+      out = Hash(String, Array(Verb::Chord)).new(initial_capacity: Settings.keymap_overrides.size)
       Settings.keymap_overrides.each do |id, labels|
-        chords = labels.compact_map { |l| Verb::Chord.parse(l) }.reject { |c| reserved?(c) }
+        chords = labels.compact_map do |label|
+          if chord = Verb::Chord.parse(label)
+            chord unless reserved?(chord)
+          end
+        end
         next if chords.empty? && !labels.empty? # malformed (garbage/reserved) → use the default
         out[id] = chords
       end
@@ -246,26 +251,24 @@ module Gori
         return "⇧^#{rest}" if chord.shift
         return "^#{rest}"
       end
-      String.build do |io|
-        io << "⌥" if chord.alt
-        if (chord.shift || chord.alt) && chord.key.size == 1
-          io << "⇧" if chord.shift
-          io << chord.key.upcase
-        else
-          io << "⇧" if chord.shift
-          io << case chord.key
-          when "enter"     then "↵"
-          when "escape"    then "esc"
-          when "tab"       then "↹"
-          when "backspace" then "⌫"
-          when "space"     then "space"
-          when "up"        then "↑"
-          when "down"      then "↓"
-          when "left"      then "←"
-          when "right"     then "→"
-          else                  chord.key
-          end
-        end
+      key = compact_key(chord.key)
+      return key unless chord.shift || chord.alt
+      key = key.upcase if chord.key.size == 1
+      return "⌥⇧#{key}" if chord.alt && chord.shift
+      chord.alt ? "⌥#{key}" : "⇧#{key}"
+    end
+
+    private def self.compact_key(key : String) : String
+      case key
+      when "enter"     then "↵"
+      when "escape"    then "esc"
+      when "tab"       then "↹"
+      when "backspace" then "⌫"
+      when "up"        then "↑"
+      when "down"      then "↓"
+      when "left"      then "←"
+      when "right"     then "→"
+      else                  key
       end
     end
 
@@ -291,7 +294,7 @@ module Gori
                 elsif Verb::OsProfile.active.windows?
                   WINDOWS_SETTINGS_CARET_RE
                 end
-      return s unless pattern
+      return s unless pattern && s.includes?('^')
       # PCRE2 raises `ArgumentError: Regex match error: UTF-8 error` on a subject that is
       # not valid UTF-8, and this funnel takes ARBITRARY display text — including status
       # toasts interpolating captured wire bytes (a flow's host/method, built by
@@ -479,9 +482,7 @@ module Gori
     # Decoder the editor's working copy (verb-id → Chord? where nil = unbound) into the
     # engine's override shape (verb-id → Array(Chord) where [] = unbind).
     def self.as_chord_overrides(working : Hash(String, Verb::Chord?)) : Hash(String, Array(Verb::Chord))
-      out = {} of String => Array(Verb::Chord)
-      working.each { |id, chord| out[id] = chord ? [chord] : [] of Verb::Chord }
-      out
+      working.transform_values { |chord| chord ? [chord] : [] of Verb::Chord }
     end
 
     def self.os_profile : String

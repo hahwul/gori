@@ -489,3 +489,25 @@ describe Gori::Verb do
     end
   end
 end
+
+describe Gori::Verb::Registry do
+  it "respects ASCII title boundaries and distinguishes on and off from substrings" do
+    verb = Gori::Verb::Definition.new("entry", "Office 中-on only", "", Gori::Verb::Scope::Global) { |_| nil }
+    Gori::Verb::Registry.strong?(verb, "office on").should be_true
+    Gori::Verb::Registry.strong?(verb, "only off").should be_false
+    Gori::Verb::Registry.strong?(verb, "only on").should be_true
+    Gori::Verb::Registry.score(verb, "on").should eq(Gori::Fuzzy.score("on", "on").not_nil! - 1)
+  end
+end
+
+describe Gori::Verb::Registry do
+  it "enumerates the same visible actions in each scope as a full registration-order pass" do
+    registry = Gori::Verbs.registry
+    Gori::Verb::Scope.values.each do |scope|
+      expected = registry.select { |v| v.scope == scope && !v.hidden? }
+      actual = [] of String
+      registry.each_visible(scope) { |verb| actual << verb.id }
+      actual.should eq(expected.map(&.id))
+    end
+  end
+end

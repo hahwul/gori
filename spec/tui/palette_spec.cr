@@ -917,3 +917,20 @@ describe Gori::Tui::PaletteState::Sample do
     palette.selected_verb.try(&.id).should eq("settings.theme")
   end
 end
+
+describe Gori::Tui::PaletteState do
+  it "clears the previous selection on the next command palette frame" do
+    palette = PaletteState.new(Gori::Verbs.registry)
+    palette.reset(FakeExecContext.new)
+    area = Rect.new(0, 0, 96, 28)
+    a, b = MemoryBackend.new(96, 28), MemoryBackend.new(96, 28)
+    screen = Screen.new(a)
+    palette.render(screen, area)
+    palette.move(1)
+    palette.render(screen, area)
+    palette.render(Screen.new(b), area)
+    a.cluster_grid.should eq(b.cluster_grid)
+    a.fg_grid.should eq(b.fg_grid)
+    a.bg_grid.should eq(b.bg_grid)
+  end
+end

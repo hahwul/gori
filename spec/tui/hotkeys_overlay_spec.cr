@@ -405,3 +405,109 @@ describe "HotkeysOverlay — leaving with unsaved rebinds" do
     jumped.should eq(1)
   end
 end
+
+describe "Key binding navigation and staged search" do
+  after_each { reset_settings }
+
+  it "moves by binding across headers and leaves incomplete page jumps in place" do
+    o = fresh_overlay
+    all = o.@rows.each_index.select { |i| o.@rows[i].kind == :binding }.to_a
+    o.move(all.size - 1)
+    o.@selected.should eq(all.last)
+    o.move(-all.size)
+    o.@selected.should eq(all.last)
+    o.move(1 - all.size)
+    o.@selected.should eq(all.first)
+    harness = OverlayHarness.new(o)
+    start_hotkey_search(harness)
+    harness.type("copy")
+    visible = o.@visible.select { |i| o.@rows[i].kind == :binding }
+    visible.size.should be > 1
+    o.set_selected(visible.first)
+    o.move(visible.size - 1)
+    o.@selected.should eq(visible.last)
+    harness.press(Termisu::Input::Key::Escape)
+    o.@selected.should eq(all.first)
+    o.entry_count.should eq(o.@rows.size)
+  end
+
+  it "rebuilds the search spelling after a staged rebind, unbind and reset" do
+    o = fresh_overlay
+    h = OverlayHarness.new(o)
+    start_hotkey_search(h)
+    h.type("toggle capture")
+    h.press(Termisu::Input::Key::Enter)
+    o.begin_capture
+    o.apply_capture(Gori::Verb::Chord.new("y", alt: true))
+    o.capturing?.should be_false
+    start_hotkey_search(h)
+    h.type("alt-y")
+    matches = -> { o.@visible.any? { |i| o.@rows[i].verb_id == "capture.toggle" } }
+    matches.call.should be_true
+    h.press(Termisu::Input::Key::Escape)
+    o.unbind_selected
+    start_hotkey_search(h)
+    h.type("alt-y")
+    matches.call.should be_false
+    h.press(Termisu::Input::Key::Escape)
+    o.reset_selected
+    o.unsaved?.should be_false
+    start_hotkey_search(h)
+    h.type("toggle capture")
+    matches.call.should be_true
+  end
+
+  it "distinguishes two explicit unbinds of different actions at equal map sizes" do
+    Gori::Settings.keymap_overrides = {"capture.toggle" => [] of String}
+    o = HotkeysOverlay.new(Gori::Verbs.registry)
+    o.unsaved?.should be_false
+    Gori::Settings.keymap_overrides = {"intercept.direction" => [] of String}
+    o.unsaved?.should be_true
+    o.reset
+    o.unsaved?.should be_false
+  end
+
+  it "updates an existing search after changing the preview platform" do
+    o = fresh_overlay
+    h = OverlayHarness.new(o)
+    find_option = -> {
+      start_hotkey_search(h)
+      h.type("option+y")
+      result = o.@visible.any? { |i| o.@rows[i].verb_id == "capture.toggle" }
+      h.press(Termisu::Input::Key::Escape)
+      result
+    }
+    Gori::Settings.keymap_overrides = {"capture.toggle" => ["alt-y"]}
+    o.reset
+    o.cycle_profile(1)
+    find_option.call.should be_true
+    o.cycle_profile(1)
+    # The complete spelling still matches by chord, even on Linux.
+    find_option.call.should be_true
+    start_hotkey_search(h)
+    h.type("option+")
+    o.@visible.any? { |i| o.@rows[i].verb_id == "capture.toggle" }.should be_false
+  end
+end
+
+describe HotkeysOverlay do
+  it "repaints the old selection and finds a scope by its rendered heading" do
+    overlay = fresh_overlay
+    a, b = MemoryBackend.new(80, 24), MemoryBackend.new(80, 24)
+    area = Rect.new(0, 0, 80, 24)
+    screen = Screen.new(a)
+    overlay.render(screen, area)
+    overlay.move(1)
+    overlay.render(screen, area)
+    overlay.render(Screen.new(b), area)
+    a.cluster_grid.should eq(b.cluster_grid)
+    a.fg_grid.should eq(b.fg_grid)
+    a.bg_grid.should eq(b.bg_grid)
+
+    keys = OverlayHarness.new(overlay)
+    start_hotkey_search(keys)
+    keys.type("global")
+    overlay.render(screen, area)
+    a.contains?("GLOBAL").should be_true
+  end
+end
