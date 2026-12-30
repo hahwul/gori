@@ -1,6 +1,7 @@
 require "../../ascii_bytes"
 require "../../utf8"
 require "./js_flow"
+require "./js_names"
 require "./markup"
 require "./text_sieve"
 
@@ -831,7 +832,8 @@ module Gori
         # The source that the sink `m` matched at [from, to) takes, when it does anything with it.
         private def self.source_taken(code : String, twin : Twin?, live : LiveSources, from : Int32, to : Int32,
                                       sink : String, m : Regex::MatchData) : String?
-          live.find { |index| source_reaching(code, twin, index, from, to, sink) } if takes_effect?(code, twin, sink, m)
+          return unless takes_effect?(code, twin, sink, m)
+          live.find { |index| source_reaching(code, twin, index, from, to, sink) }.try(&.sub(TAKEN, ""))
         end
 
         # Is the `location` at `from` the browser's? A variable of that name is not, nor is a
@@ -977,7 +979,7 @@ module Gori
               past = hi if lo < hi
               parts = path_parts(code, twin, lo, hi)
               next unless label = all.find { |index| first_of(parts) { |part| url_source(code, index, lo, part) } }
-              pair = {label, sink_label}
+              pair = {label.rchop(TAKEN), sink_label}
               next if pairs.includes?(pair)
               pairs << pair
               break if (found += 1) == all.index.size # every label already paired with this sink

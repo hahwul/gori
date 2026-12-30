@@ -596,10 +596,13 @@ module Gori
           @client_source_index ||= client_code.map { |c| JsScan.source_spans(c, sieve) }
         end
 
-        # `client_source_index`, with `e.data` in it only for a script that listens for messages.
+        # `client_source_index`, with `e.data` in it only for a script that listens for messages, and with
+        # the variables that a script keeps a source in.
         def client_taint_index : Array(JsScan::SourceIndex)
           @client_taint_index ||= client_source_index.map_with_index do |index, i|
-            Cspt.messages?(index, self, i) ? index : index.reject { |(_, label)| label == JsScan::MESSAGE_DATA }
+            next index if index.empty?
+            index = index.reject { |(_, label)| label == JsScan::MESSAGE_DATA } unless Cspt.messages?(index, self, i)
+            JsScan.with_names(client_code[i], client_scripts_nocomment[i], index)
           end
         end
 

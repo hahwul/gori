@@ -525,12 +525,13 @@ describe Gori::Probe::Passive::DomXss do
     end
   end
 
-  # Heuristic limits stated in the doc comment: same-statement only.
+  # What counts as reaching the sink; the doc comment states it.
   describe "documented heuristic limits" do
-    it "does NOT follow a source through an intermediate variable (separate statements)" do
+    it "follows a source through a variable, but not one that a function fills" do
       with_store do |store|
-        # `;` ends the statement; the sink's statement holds only `x`, no taint source.
-        dom(store, body: html_script("var x = location.hash; el.innerHTML = x;")).should be_empty
+        dom(store, body: html_script("var x = location.hash; el.innerHTML = x;")).size.should eq(1)
+        dom(store, body: html_script("var x = render(location.hash); el.innerHTML = x;")).should be_empty
+        dom(store, body: html_script("o.x = location.hash; el.innerHTML = o.x;")).should be_empty
       end
     end
 

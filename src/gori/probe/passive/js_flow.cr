@@ -897,7 +897,8 @@ module Gori
           return !fixed && carried?(bytes, lo, b, e, hi) if calls.any? { |call| call.kind.condition? && call.holds?(b) }
           if request = calls.find { |call| call.kind.request? && call.holds?(b) }
             return false if refreshes?(bytes, twin, calls, request, label, b, e, true)
-            return true if request.close >= from # `$.get(url,t=>el.innerHTML=t)`
+            # `$.get(url,t=>el.innerHTML=t)`. A variable is mostly a word to search for (`$.get("/find?q="+q,…)`).
+            return !label.ends_with?(TAKEN) || skip_space(bytes, request.open + 1, b) == b if request.close >= from
           end
           joined?(bytes, e, from) || (!fixed && carried?(bytes, lo, b, e, hi))
         end
