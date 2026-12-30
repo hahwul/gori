@@ -96,3 +96,12 @@ describe "Gori::LocalTime.utc" do
     Gori::LocalTime.utc(Int64::MIN, "%Y").should eq("—")
   end
 end
+
+describe "Gori.iso_micros" do
+  it "retains UTC precision at the epoch and both calendar boundaries" do
+    Gori.iso_micros(-1_i64).should eq("1969-12-31T23:59:59.999Z")
+    Gori.iso_micros(-62_135_596_800_000_000_i64).should eq("0001-01-01T00:00:00.000Z")
+    Gori.iso_micros(253_402_300_799_999_999_i64).should eq("9999-12-31T23:59:59.999Z")
+    Gori.iso_micros(Int64::MAX).should eq("—")
+  end
+end

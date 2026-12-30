@@ -132,3 +132,29 @@ describe "Gori::Tui::Fmt.expand_tokens" do
     Gori::Tui::Fmt.token_previews([long, twin, long]).should eq([{long, long}, {twin, twin}, {long, long}])
   end
 end
+
+describe Gori::Tui::Fmt do
+  it "zero-pads clock remainders for both units and large elapsed times" do
+    Gori::Tui::Fmt.clock(60_i64).should eq("1m 00s")
+    Gori::Tui::Fmt.clock(3665_i64).should eq("1h 01m")
+    Gori::Tui::Fmt.clock(Int64::MAX).should eq("#{Int64::MAX // 3600}h 30m")
+  end
+end
+
+describe Gori::Tui::Fmt do
+  it "shares only bounded time labels and keeps days and long clocks exact" do
+    fmt = Gori::Tui::Fmt
+    [Int64::MIN, -1_i64, 0_i64].each do |seconds|
+      fmt.ago(seconds).should eq("0s")
+      fmt.clock(seconds).should eq("0s")
+    end
+    60.times do |n|
+      fmt.ago(n.to_i64).should eq("#{n}s")
+      fmt.clock(n.to_i64).should eq("#{n}s")
+    end
+    (1...60).each { |n| fmt.ago(n.to_i64 * 60 + 59).should eq("#{n}m") }
+    (1...24).each { |n| fmt.ago(n.to_i64 * 3600 + 3599).should eq("#{n}h") }
+    fmt.ago(86_400_i64).should eq("1d")
+    fmt.ago(Int64::MAX).should eq("#{Int64::MAX // 86_400}d")
+  end
+end

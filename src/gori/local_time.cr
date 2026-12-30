@@ -7,7 +7,9 @@ module Gori
   # such an instant reads as the module-wide dash.
   def self.iso_micros(micros : Int64) : String
     # Floor to the containing millisecond, including just before the Unix epoch.
-    Time.unix_ms(micros // 1_000).to_rfc3339(fraction_digits: 3)
+    time = Time.unix_ms(micros // 1_000)
+    # UTC with three fractional digits always fits YYYY-MM-DDTHH:MM:SS.sssZ.
+    String.build(24) { |io| time.to_rfc3339(io, fraction_digits: 3) }
   rescue ArgumentError
     "—"
   end
