@@ -758,7 +758,7 @@ describe Gori::Probe::Passive::PrototypePollution do
       }.each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 1}) }
       {
         "(function($){$.fn.carousel=function(options){var settings=$.extend(true,{},defaults,options);}})(jQuery);",
-        "!function(e){var t=e.extend({},s,JSON.parse(location.hash.slice(1)))}(jQuery);", "t.extend(!0,e);",
+        "!function(e){var t=e.extend({},s,JSON.parse(location.hash.slice(1)))}(jQuery);", "t.extend(!0,e);", "var q=e.extend(!0,{},JSON.parse(JSON.stringify(b)),c);",
         # Behind the call.
         "var o=e.extend(!0,{},n,t),r=JSON.parse(localStorage.getItem(\"prefs\"));", "this.opts=t.extend(!0,{},a,n),this.hash=location.hash.slice(1);",
       }.each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 0}) }

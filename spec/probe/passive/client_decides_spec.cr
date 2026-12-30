@@ -211,7 +211,7 @@ describe Gori::Probe::Passive::ClientDecides do
     with_store do |store|
       decided(store, "/api/fines/7", %({"isPaid":true,"amount":50})).should eq([{LOW, "isPaid=true (JSON)"}])
       decided(store, "/api/tickets", %({"isPaid":true,"price":20})).should eq([{LOW, "isPaid=true (JSON)"}])
-      {"/api/payroll/leave" => %({"paid":true,"days":2}), "/api/time-off" => %({"paid":true,"payPeriod":"2026-12"}), "/api/leave" => %({"isPaid":true,"days":2}),
+      {"/api/payroll/leave" => %({"paid":true,"days":2}), "/api/time-off" => %({"paid":true,"payPeriod":"2026-12"}), "/api/leave" => %({"isPaid":true,"days":2}), "/api/absence" => %({"paid":true,"total":3}), "/api/shifts" => %({"break":{"paid":true},"cost":3}),
        "/api/checkout" => %({"productId":"7","total":"0,00 €"})}.each { |path, body| {path, decided(store, path, body)}.should eq({path, [] of {Gori::Store::Severity, String}}) }
     end
   end

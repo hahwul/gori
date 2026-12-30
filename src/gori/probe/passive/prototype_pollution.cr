@@ -266,7 +266,7 @@ module Gori
             # `$.extend(true,{},defaults,options)`.
             {/\$\s*\.\s*extend\s*\(\s*true\b(?!\s*,\s*\{\s*\}\s*,\s*this\.regional(?:\.[\w$]{1,40}|\[[^\[\]]{0,40}\])?\s*\))(?!\s*,\s*\{\s*\}\s*(?:,\s*(?:[\w$]{1,40}\.){0,4}[\w$]{0,40}(?:[dD]efaults?|[oO]pt(?:ion)?s|[sS]ettings|[cC]onfig)\s*){2,4}\))/, DEEP_MERGE, nil},
             # A minifier's `e.extend(!0,…)`, and `jQuery.extend(true,…)`, where they merge what the page is given.
-            {/\.extend\s*\(\s*(?:true|!0)\s*,(?:[^;{}()]|\{\s*\}|\([^()]*+\)){0,200}?(?:[\w$.,]\s*\(\s*){0,3}(?:\bJSON\.parse\(|\bdecodeURIComponent\(|\blocation\.(?:hash|search)\b)/, DEEP_MERGE, nil},
+            {/\.extend\s*\(\s*(?:true|!0)\s*,(?:[^;{}()]|\{\s*\}|\([^()]*+\)){0,200}?(?:[\w$.,]\s*\(\s*){0,3}(?:\bJSON\.parse\((?!\s*JSON\.stringify\()|\bdecodeURIComponent\(|\blocation\.(?:hash|search)\b)/, DEEP_MERGE, nil},
             # `set` with its path spelled out (`_.set(o, "a.b", v)`) takes no key from outside, and one
             # of two arguments is a Map's or a header list's.
             # A path is never an object (`_.set(e,{secure:!0})` of a store). A single argument is another

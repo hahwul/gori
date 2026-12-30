@@ -99,11 +99,12 @@ module Gori
 
         private def outcomes(ctx : Context, acc : Array(Detection), inputs : Array(Context::Input), path : String, bought : Bool) : Nil
           status = bought && transaction?(path, inputs)
-          bill = bought || ClientDecides.bill.matches?(path) || inputs.any? { |input| bill?(input) }
+          bill = bought || ClientDecides.bill.matches?(path) || inputs.any? { |input| ClientDecides.bill.matches?(input.name) && !input.name.matches?(/paid/i) }
+          priced = bill || inputs.any? { |input| ClientDecides.price.matches?(Sent.bare(input.name)) }
           return if ClientDecides.settings.matches?(path)
           found = inputs.select do |input|
             next if ClientDecides.settings.matches?(input.path) || ClientDecides.traits.matches?(input.path)
-            verified?(input) || settled?(input, status, bill)
+            verified?(input) || settled?(input, status, bill, priced)
           end
           report(ctx, acc, "Client sends the result of a check or a payment", Store::Severity::Low, found, value: true)
         end
@@ -115,17 +116,13 @@ module Gori
         end
 
         # `isPaid` alone is a kind of leave, or of a job, where nothing is paid for.
-        private def settled?(input : Context::Input, status : Bool, bill : Bool) : Bool
+        private def settled?(input : Context::Input, status : Bool, bill : Bool, priced : Bool) : Bool
           name = Sent.bare(input.name)
           return false unless ClientDecides.paid.matches?(name) || (status && name == "status") || (bill && name == "paid")
-          (bill || !name.in?("ispaid", "haspaid")) && ClientDecides.settled.matches?(input.value)
+          (priced || !name.in?("ispaid", "haspaid")) && ClientDecides.settled.matches?(input.value)
         end
 
         class_getter bill : Regex { /pay(?!roll|load|_?period)|order|invoice|bill|purchase|checkout|transaction|subscri/i }
-
-        private def bill?(input : Context::Input) : Bool
-          (ClientDecides.bill.matches?(input.name) && !input.name.matches?(/paid/i)) || ClientDecides.price.matches?(Sent.bare(input.name))
-        end
 
         private def transaction?(path : String, inputs : Array(Context::Input)) : Bool
           paying = ClientDecides.paying.matches?(path)
