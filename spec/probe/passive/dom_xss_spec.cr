@@ -820,6 +820,12 @@ describe Gori::Probe::Passive::DomXss do
         %q(window.addEventListener("message",e=>{if(e.origin!==T)return;el.innerHTML=e.data});),
         %q(window.addEventListener("message",function(t){if(t.source===frame.contentWindow){el.innerHTML=t.data}});),
         %q(function onMsg(e){if(!A.includes(e.origin))return;el.innerHTML=e.data}window.addEventListener("message",onMsg);),
+        # A function of the script's own that is named for the check, or another module's.
+        %q(window.addEventListener("message",e=>{isTrusted(e)&&(location.href=e.data.url)});),
+        %q(window.addEventListener("message",e=>{if(!isAllowedOrigin(e))return;el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(!(0,r.isFromParent)(e))return void 0;location.href=e.data.url});),
+        # The sender under the name a pattern gives it.
+        %q(window.addEventListener("message",({data:t,origin:n})=>{if(n!==T)return;el.innerHTML=t});),
       }.each { |code| js.call(code).should be_empty, code }
       {
         %q(window.addEventListener("message",e=>{el.innerHTML=e.data});),

@@ -889,6 +889,7 @@ module Gori
         def client_taint_index : Array(JsScan::SourceIndex)
           budget = JsScan::Budget.new
           @client_taint_index ||= client_source_index.map_with_index do |index, i|
+            index = JsScan.with_location(client_code[i], client_scripts_nocomment[i], index, budget) if sieve.may?(JsScan.location_kept)
             next index if index.empty?
             index = index.reject { |(_, label)| label == JsScan::MESSAGE_DATA } unless Cspt.messages?(index, self, i)
             JsScan.with_names(client_code[i], client_scripts_nocomment[i], index, budget)
