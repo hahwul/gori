@@ -37,6 +37,23 @@ describe Gori::Probe::Passive::NamedSecret do
     end
   end
 
+  it "reports the Basic credentials that a script sends with every request" do
+    basic = ->(pair : String) { Base64.strict_encode(pair) }
+    with_store do |store|
+      pair = "svc:#{PROBE_KEY_TAIL[0, 12]}"
+      [%(fetch("/api",{headers:{Authorization:'Basic #{basic.call(pair)}'}})), %(x.setRequestHeader("Authorization","Basic #{basic.call(pair)}")),
+       %(h.Authorization=`Basic #{basic.call(pair)}`), %(h.Authorization="Basic "+btoa("#{pair}"))]
+        .each { |code| {code, named(store, code)}.should eq({code, [{medium, "Authorization: Basic"}]}) }
+      named(store, "<script>var a='Basic #{basic.call(pair)}'</script>", ct: "text/html").should eq([{medium, "Authorization: Basic"}])
+      # A guide's pair, a client with no secret, the user's name again, a sample in a string, a comment, text.
+      ["user:pass", "username:password", "web:", "admin:admin", "Aladdin:open sesame", "app:YOUR_SECRET", "no pair in here"]
+        .each { |value| {value, named(store, "a='Basic #{basic.call(value)}'")}.should eq({value, [] of {Gori::Store::Severity, String?}}) }
+      [%(s="headers:{Authorization:'Basic #{basic.call(pair)}'}"), "/* 'Basic #{basic.call(pair)}' */", "t('Basic Authentication')",
+       "btoa(user+\":\"+pass)", "btoa(`${user}:${pass}123`)", "s=\"btoa('#{pair}')\""].each { |code| named(store, code).should be_empty, code }
+      named(store, "<pre>'Basic #{basic.call(pair)}'</pre>", ct: "text/html").should be_empty
+    end
+  end
+
   it "reads a page's scripts and a settings file, and spares a signed-in user's own" do
     with_store do |store|
       config = %({"API_SECRET":"#{PROBE_KEY_TAIL}"})

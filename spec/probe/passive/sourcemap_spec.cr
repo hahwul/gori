@@ -29,6 +29,23 @@ private def gzip(s : String) : Bytes
 end
 
 describe Gori::Probe::Passive::SourceMap do
+  it "takes the map itself for proof" do
+    low = Gori::Store::Severity::Low
+    map = %({"version":3,"file":"app.js","mappings":"AAAA","sources":["webpack:///./src/a.js"]})
+    with_store do |store|
+      {"/static/app.js.map" => "app.js.map", "/static/app.min.map?v=1" => "app.min.map"}.each do |target, name|
+        maps(store, target: target, content_type: "application/json", body: map.to_slice).map { |d| {d.severity, d.evidence} }.should eq([{low, name}])
+      end
+      maps(store, target: "/app.js.map", content_type: "application/octet-stream", body: ")]}'\n#{map}".to_slice).size.should eq(1)
+      # A library's, a stylesheet's, a map of another kind, an error, and the same text under another name.
+      ["/js/jquery-3.6.0.min.map", "/js/bootstrap.min.js.map", "/css/app.css.map", "/api/app.json"]
+        .each { |target| maps(store, target: target, content_type: "application/json", body: map.to_slice).should be_empty, target }
+      maps(store, target: "/css/app.map", content_type: "application/json", body: %({"version":3,"sources":["../a.scss"],"names":[]}).to_slice).should be_empty
+      maps(store, target: "/world.map", content_type: "application/json", body: %({"version":3,"tiles":[]}).to_slice).should be_empty
+      maps(store, target: "/app.js.map", resp_head: "HTTP/1.1 404 Not Found\r\n\r\n", content_type: "application/json", status: 404, body: map.to_slice).should be_empty
+    end
+  end
+
   # style-loader's and css-loader's run-time code, as a bundler inlines it.
   it "does not read code that builds a source map comment as an embedded map" do
     with_store do |store|

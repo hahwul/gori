@@ -89,20 +89,22 @@ module Gori
             {/Traceback \(most recent call last\):[\s\S]{0,40}?File \\?"[^"]*", line \d+/, "Python traceback", Shown::OnError},
             # A real CPython frame (`File "x.py", line N`) — the exact shape, so a bare
             # "app.py:42" path reference (the old colon form's false positive) stays out.
-            {/File "[^"]*\.py", line \d+/, "Python stack frame", Shown::OnError},
+            {/File \\?"[^"\r\n]*\.py\\?", line \d+/, "Python stack frame", Shown::OnError, /\.py\\?", line \d/},
             # The same frame through an HTML escaper, as aiohttp's and CherryPy's error pages print it.
             {/File &(?:quot|#34);[^&]*&(?:quot|#34);, line \d+/, "Python stack frame", Shown::ErrorOnly},
             # Ruby backtrace frame: the `:in ` distinguishes a real frame from a config path.
             {/\.rb:\d+:in /, "Ruby backtrace frame", Shown::OnError},
             # Tomcat's own error page leaves the `at` out, and a module or a class loader stands in
             # front of a `/`.
-            {/(?:\bat |^\t)[\w.$\/@\-]+\([\w$]+\.(?:java|kt):\d+\)/m, "Java stack frame", Shown::OnError, /\.(?:java|kt):\d+\)/},
+            {/(?:\bat |^\t)[\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/m, "Java stack frame", Shown::OnError, /(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/},
             # The same frame inside a JSON string, as Spring Boot's `trace` member prints it: the
             # escaped tab puts a `t` right before `at`, so the `\b` above never holds there.
-            {/\\tat [\w.$\/@\-]+\([\w$]+\.(?:java|kt):\d+\)/, "Java stack frame", Shown::OnError},
+            {/\\tat [\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/, "Java stack frame", Shown::OnError},
             # One of the objects Jackson writes a `Throwable` as.
             {/"fileName"\s*:\s*"[\w$]+\.(?:java|kt|scala|groovy)"\s*,\s*"lineNumber"\s*:\s*-?\d/, "Java stack frame", Shown::OnError},
             {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError, /at [\w.$<>]+ \(/},
+            # An awaited call, a constructor and a frame with no function in it, which a trace may hold alone.
+            {/^ {0,4}    at (?:(?:async |new )[^()\r\n]{1,200} \(|(?:async )?(?=(?:file:\/\/)?(?:[A-Z]:)?[\/\\]))[^()\r\n]{1,300}:\d+:\d+\)?\r?$/m, "Node.js stack frame", Shown::OnError, /^ {0,4}    at /m},
             # The same frame inside JSON: one string with escaped newlines (Express and Nest error
             # bodies) or one string per frame (Apollo's `extensions.stacktrace`).
             {/(?:\\n|") {0,6}  at (?:async )?(?:[\w.$<>\[\] ]{1,200} \()?[^\s"()]{1,300}:\d+:\d+\)?(?=\\n|")/, "Node.js stack frame", Shown::OnError, %r{  at }},
@@ -142,7 +144,7 @@ module Gori
             {/Microsoft OLE DB Provider for [\s\S]{1,90}?error '/, "OLE DB error", Shown::OnError},
             # A Java/.NET exception only counts as a disclosure when error-shaped: followed by a
             # `: message` or a newline-`at` frame — not when merely named in prose.
-            {/\bjava\.lang\.[A-Z]\w+(?:Error|Exception)(?::|\r?\n\s*at )/, "Java exception", Shown::OnError},
+            {/\bjava\.lang\.(?:[A-Z]\w+)?(?:Error|Exception)(?::|\r?\n\s*at )/, "Java exception", Shown::OnError},
             # The same for any other package (`org.postgresql.util.PSQLException: ERROR: …`), and the
             # member Spring Boot 1 names the class in. Documentation prints both, so only an error
             # response counts. The depth is bounded for the reason the .NET one is.
@@ -292,6 +294,18 @@ module Gori
             {/\[Errno \d+\] No such file or directory: /, "Python exception message", Shown::Message},
             {/\bI\/O error on (?:GET|POST|PUT|DELETE|PATCH) request for /, "Java exception message", Shown::Message},
             {/\bdial tcp(?:: lookup)? [\w.:\-\[\]]+/, "Go exception message", Shown::Message},
+            # The runtimes and libraries that print an error in words of their own: a panic, a frame with its
+            # arity, `die` with its file, a template that did not render, a driver's class with its message.
+            {/\bthread '[^'\r\n]{1,80}' (?:\(\d{1,10}\) )?panicked at /, "Rust panic", Shown::OnError, /panicked at /},
+            {/(?:\.ex:|\.exs:)\d+: (?:anonymous fn\/\d|[A-Z][\w.]{1,200}\.[a-z_][\w?!]*\/\d)/, "Elixir stack frame", Shown::OnError, /(?:\.ex:|\.exs:)\d+: /},
+            {/ at [^\s<>"']{1,300}\.(?:pl|pm|cgi) line \d+[.,]/, "Perl error", Shown::ErrorOnly, /\.(?:pl|pm|cgi) line \d/},
+            {/The error occurred in (?:<b>)?[^<>\r\n]{1,300}\.cf[mc]: line \d/, "ColdFusion error", Shown::OnError},
+            {/\.lua:\d+: (?:attempt to |bad argument #)/, "Lua error", Shown::OnError},
+            {/\b(?:django\.db\.utils|psycopg\.errors|psycopg2\.errors|pymysql\.err|sqlalchemy\.exc|asyncpg\.exceptions|jinja2\.exceptions|requests\.exceptions|botocore\.exceptions|redis\.exceptions|cx_Oracle|oracledb\.exceptions)\.[A-Z]\w{2,60}: /, "Python exception", Shown::OnError},
+            {/\bTwig[\\]{1,2}Error[\\]{1,2}[A-Z]\w{1,30}Error/, "Twig error", Shown::OnError},
+            {/FreeMarker template error(?: \(|:)/, "FreeMarker error", Shown::OnError},
+            {/\bSQLCODE[:=] ?-\d{1,5}, SQLSTATE[:=]/, "DB2 error", Shown::Inline},
+            {/\bQueryFailedError: |"driverError"\s*:\s*\{|"name"\s*:\s*"Sequelize(?:Database|UniqueConstraint|ForeignKeyConstraint)Error"/, "SQL error", Shown::OnError},
             # CGI::Carp's `fatalsToBrowser`.
             {/<h1>Software error:<\/h1>/, "Perl error", Shown::OnError},
           ] of {Regex, String, Shown} | {Regex, String, Shown, Regex}).map do |entry|
@@ -431,6 +445,7 @@ module Gori
         end
 
         class_getter named_needs : TextSieve::Needs { TextSieve.needs(NamedSecret.literal) }
+        class_getter basic_needs : TextSieve::Needs { TextSieve.needs(NamedSecret.basic) }
         class_getter google_needs : TextSieve::Needs { TextSieve.needs(Secrets.google_api_key[0]) }
         class_getter jwt_needs : TextSieve::Needs { TextSieve.needs(Secrets.jwt[0]) }
 
@@ -483,6 +498,7 @@ module Gori
         # that is shorter.
         private def check_values(ctx : Context, acc : Array(Detection), whole : String, client : String?, sieve : TextSieve::Sieve) : Nil
           names = sieve.admits?(BodyLeaks.named_needs) ? NamedSecret.names(ctx, whole) : [] of String
+          names << NamedSecret::BASIC if sieve.admits?(BodyLeaks.basic_needs) && NamedSecret.basic?(ctx, whole)
           if sieve.may?(BodyLeaks.escaped_quote) && BodyLeaks.escaped_quote.matches?(whole)
             # A quote put back into a string (`"55\u0022 TV"`) turns code and strings around behind it, so the
             # ones that were not escaped are left out for a name, and the code sample of a guide with them.
