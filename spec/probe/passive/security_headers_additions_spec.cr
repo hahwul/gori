@@ -663,4 +663,29 @@ describe Gori::Probe::Passive::SecurityHeaders do
       }.each { |html| codes.call(html).should contain("weak_csp"), html }
     end
   end
+
+  it "asks no page's headers of an answer to a script without a tag in it" do
+    with_store do |store|
+      codes = ->(body : String, dest : String) do
+        sec(store, body: body, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+          req_headers: "Sec-Fetch-Dest: #{dest}\r\n").map(&.code)
+      end
+      {"success", %({"a":"b < c"}), "1|2"}.each { |body| codes.call(body, "empty").should_not contain("missing_csp"), body }
+      {"<li>one</li>", "<!-- none -->", "</div>"}.each { |body| codes.call(body, "empty").should contain("missing_csp"), body }
+      codes.call("success", "document").should contain("missing_csp")
+      codes.call("<p>hi</p>", "track").should_not contain("missing_csp")
+    end
+  end
+
+  it "leaves the framing of a page that another site has in a frame" do
+    with_store do |store|
+      codes = ->(dest : String, site : String) do
+        sec(store, body: "<p>hi</p>", resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+          req_headers: "Sec-Fetch-Dest: #{dest}\r\nSec-Fetch-Site: #{site}\r\n").map(&.code) & ["missing_csp", "missing_x_frame_options", "missing_coop"]
+      end
+      codes.call("iframe", "cross-site").should eq(["missing_csp"])
+      codes.call("iframe", "same-origin").should eq(["missing_csp", "missing_x_frame_options"])
+      codes.call("document", "cross-site").sort.should eq(["missing_coop", "missing_csp", "missing_x_frame_options"])
+    end
+  end
 end
