@@ -1,6 +1,7 @@
 require "socket"
 require "./rule"
 require "./cookie_date"
+require "./shared_cache"
 require "../../ascii_bytes"
 
 module Gori
@@ -60,7 +61,10 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
-          resp.headers.get_all("Set-Cookie").each do |raw|
+          lines = resp.headers.get_all("Set-Cookie")
+          return if lines.empty?
+          embedded = embedded?(ctx)
+          lines.each do |raw|
             segs = raw.split(';')
             nv = segs[0]
             eq = nv.index('=')
@@ -95,8 +99,9 @@ module Gori
             prefixed = check_prefix(ctx, name, flags, has_secure, acc)
 
             samesite = flags["samesite"]?.try(&.downcase)
-            check_secure(ctx, name, acc) if ctx.scheme == "https" && !has_secure && !prefixed && !needs_secure?(flags, samesite)
-            unless flags.has_key?("httponly") || script_read_csrf?(name) || CacheableApi.tracking?(name.to_slice)
+            visit = embedded && !SharedCache.session_ish.matches?(name)
+            check_secure(ctx, name, visit, acc) if ctx.scheme == "https" && !has_secure && !prefixed && !needs_secure?(flags, samesite)
+            unless flags.has_key?("httponly") || visit || script_read_csrf?(name) || CacheableApi.tracking?(name.to_slice)
               acc << cookie(ctx, "cookie_no_httponly", "Cookie without HttpOnly flag", Store::Severity::Low, name)
             end
             if samesite.nil?
@@ -116,6 +121,15 @@ module Gori
           end
         end
 
+        # An answer to what a page loaded from another site: the pixel, script or frame of an ad exchange
+        # or a measuring service. The cookie it sets there numbers a browser (`TDID`, `uid`, `khaos`),
+        # unless its name says it is a login.
+        private def embedded?(ctx : Context) : Bool
+          headers = ctx.req.headers
+          headers.get?("Sec-Fetch-Site").try(&.strip) == "cross-site" &&
+            !headers.get?("Sec-Fetch-Dest").try(&.strip).in?(nil, "document")
+        end
+
         # A cookie that browsers refuse without Secure has a finding of its own that says so, and is
         # never sent, so the generic one adds nothing. A prefixed cookie is the same case.
         private def needs_secure?(flags : Hash(String, String), samesite : String?) : Bool
@@ -125,12 +139,14 @@ module Gori
         # Losing a cookie of the edge's, a tracker's or a display setting over HTTP gives nobody a
         # session. Nor is HttpOnly asked of them (`check`): the page's script reads the last two, and
         # the first is not the application's to set.
-        private def check_secure(ctx : Context, name : String, acc : Array(Detection)) : Nil
+        private def check_secure(ctx : Context, name : String, visit : Bool, acc : Array(Detection)) : Nil
           title, sev =
             if Cookies.edge?(name)
               {"CDN or load balancer cookie without Secure flag", Store::Severity::Low}
             elsif CacheableApi.tracking?(name.to_slice)
               {"Analytics or display cookie without Secure flag", Store::Severity::Low}
+            elsif visit
+              {"Cookie of an embedded service without Secure flag", Store::Severity::Low}
             else
               {"Cookie without Secure flag", Store::Severity::Medium}
             end

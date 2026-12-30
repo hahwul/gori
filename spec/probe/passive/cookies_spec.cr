@@ -159,4 +159,20 @@ describe Gori::Probe::Passive::Cookies do
       {"203.0.113.7", "localhost", "shop.localhost", "acme.internal"}.each { |host| cookie_codes(store, "a=1; Domain=acme.com", host: host).should contain("cookie_no_secure"), host }
     end
   end
+
+  it "asks no HttpOnly of the number an embedded service gives a browser" do
+    with_store do |store|
+      sent = ->(cookie : String, site : String, dest : String) do
+        probe_analyze(store, req_headers: "Sec-Fetch-Site: #{site}\r\nSec-Fetch-Dest: #{dest}\r\n",
+          resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: #{cookie}\r\n\r\n").select(&.category.==(Gori::Probe::Category::COOKIES)).map { |d| {d.code, d.severity.to_s} }
+      end
+      visit = "TDID=9f8e7d6c-5b4a-3928; Path=/"
+      sent.call("#{visit}; Secure; SameSite=None", "cross-site", "image").should be_empty
+      sent.call("#{visit}; SameSite=Lax", "cross-site", "script").should eq([{"cookie_no_secure", "Low"}])
+      {"same-site", "same-origin"}.each { |site| sent.call("#{visit}; Secure; SameSite=None", site, "image").should eq([{"cookie_no_httponly", "Low"}]) }
+      sent.call("#{visit}; Secure; SameSite=None", "cross-site", "document").should eq([{"cookie_no_httponly", "Low"}])
+      sent.call("connect.sid=9f8e7d6c; Secure; SameSite=None", "cross-site", "iframe").should eq([{"cookie_no_httponly", "Low"}])
+      sent.call("PHPSESSID=9f8e7d6c; HttpOnly; SameSite=Lax", "cross-site", "iframe").should eq([{"cookie_no_secure", "Medium"}])
+    end
+  end
 end
