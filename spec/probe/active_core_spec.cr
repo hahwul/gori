@@ -714,6 +714,9 @@ describe "Gori::Probe::Active (manual run estimate)" do
     # `null` once per host, in cors_null_active.
     by_id["cors_reflection"].should eq(1..2)
     by_id["cors_null_active"].should eq(1..1)
+    # One request where nothing is wrong; the controls follow what looks like a hit.
+    by_id["reflected_context"].should eq(1..6)
+    by_id["reflected_query"].should eq(1..1)
   end
 
   it "estimate_label renders a fixed count and a range" do

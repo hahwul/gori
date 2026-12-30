@@ -45,6 +45,8 @@ require "./active/verbose_error"
 require "./active/oauth_redirect_uri"
 require "./active/log4shell_oast"
 require "./active/sourcemap_active"
+require "./active/reflected_context"
+require "./active/reflected_query"
 require "./active/coverage"
 require "./active/breaker"
 require "./active/host_queue"
@@ -87,7 +89,7 @@ module Gori
                CmdInjection.new, CmdInjectionTimeBased.new, GraphqlBatching.new,
                NextjsMiddlewareBypass.new, JavaDeserializationOast.new,
                GraphqlCsrf.new, JwtKeyConfusion.new, BackendRequestInjection.new,
-               CsrfTokenUnchecked.new] of Rule
+               CsrfTokenUnchecked.new, ReflectedContext.new, ReflectedQuery.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of
