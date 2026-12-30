@@ -230,7 +230,7 @@ module Gori
         private def from_bundle(ctx : Context, acc : Array(Detection)) : Nil
           return unless text = ctx.long_script_text || ctx.client_body_text
           VulnerableJsLibrary.embedded.each do |(name, re)|
-            next unless m = re.match(text)
+            next unless ctx.sieve.may?(re) && (m = re.match(text))
             version = (variable = m["variable"]?) ? variable_version(text, m.byte_begin(0), variable) : m[1]
             next unless version
             library = VulnerableJsLibrary.libraries.find!(&.name.== name)

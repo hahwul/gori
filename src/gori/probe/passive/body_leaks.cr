@@ -334,7 +334,7 @@ module Gori
           client = ctx.client_body_text || text
           whole = ctx.long_script_text || client
           # `text` is the front of `whole`, so what is not in there is not in `text` either.
-          sieve = TextSieve.read(whole)
+          sieve = ctx.sieve
           check_errors(ctx, acc, text, sieve, resp.status)
           check_secrets(ctx, acc, whole, sieve)
           check_named_secret(ctx, acc, whole) if sieve.admits?(BodyLeaks.named_needs)
@@ -410,7 +410,7 @@ module Gori
         private def check_served_file(ctx : Context, acc : Array(Detection), low : String?) : Nil
           return unless low && FILE_TYPES.includes?(Gori::MediaType.essence(low))
           text = ctx.text_file_body
-          check_secrets(ctx, acc, text, TextSieve.read(text)) if text
+          check_secrets(ctx, acc, text, ctx.sieve) if text
         end
 
         private def check_secrets(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve) : Nil

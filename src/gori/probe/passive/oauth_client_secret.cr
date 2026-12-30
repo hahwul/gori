@@ -66,7 +66,7 @@ module Gori
 
         private def check_served(ctx : Context, acc : Array(Detection)) : Nil
           return unless text = ctx.long_script_text || ctx.client_body_text || ctx.body_text
-          return unless OAuthClientSecret.named.matches?(text)
+          return unless ctx.sieve.may?(OAuthClientSecret.named) && OAuthClientSecret.named.matches?(text)
           document = ctx.html? || ctx.js?
           return if !document && JsonObjects.described.matches?(text)
           forms = [OAuthClientSecret.literal, OAuthClientSecret.appended]

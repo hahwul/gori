@@ -146,11 +146,11 @@ module Gori
           emitted = Set(String).new
           scripts.each_with_index do |code, i|
             check_handlers(ctx, code, ctx.client_code[i], emitted, acc)
-            if !emitted.includes?("wildcard") && wildcard_post?(code, ctx.client_code[i], ctx.html?) && emitted.add?("wildcard")
+            if !emitted.includes?("wildcard") && ctx.sieve.may?(PostMessage.post_call) && wildcard_post?(code, ctx.client_code[i], ctx.html?) && emitted.add?("wildcard")
               acc << pm(ctx, "postmessage_wildcard", "postMessage to a wildcard target origin",
                 Store::Severity::Low, %(postMessage(..., "*")))
             end
-            if PostMessage.domain_set.matches?(ctx.client_code[i]) && emitted.add?("domain")
+            if ctx.sieve.may?(PostMessage.domain_set) && PostMessage.domain_set.matches?(ctx.client_code[i]) && emitted.add?("domain")
               acc << pm(ctx, "document_domain_set", "document.domain assignment relaxes same-origin",
                 Store::Severity::Low, "document.domain =")
             end
@@ -183,7 +183,7 @@ module Gori
         private def judge_handlers(code : String, ctx : Context, stripped : String) : {Bool, Bool}
           unchecked = weak = false
           worker = nil # read once per script, and only for a handler it can decide
-          PostMessage.each_handler(code, stripped) do |handler|
+          PostMessage.each_handler(code, stripped, ctx.sieve) do |handler|
             if PostMessage.own_scope?(handler.receiver)
               worker = PostMessage.worker?(stripped, ctx) if worker.nil?
               next if worker
@@ -228,13 +228,13 @@ module Gori
         #
         # `stripped` is the same script with string contents blanked: a handler that is blank there
         # is text, such as the source of a worker the page starts from a `Blob`.
-        def self.each_handler(code : String, stripped : String, & : Handler ->) : Nil
+        def self.each_handler(code : String, stripped : String, sieve : TextSieve::Sieve? = nil, & : Handler ->) : Nil
           bytes = code.to_slice
           live = live_bytes(code, stripped)
           judged = 0
           methods = {} of String => {Int32, String}?
           listeners.each do |(re, gate)|
-            next if gate.try(&.matches?(code)) == false
+            next if JsScan.absent?(sieve, re) || gate.try(&.matches?(code)) == false
             code.scan(re) do |m|
               next if live[m.byte_begin(0)] == ' '.ord
               receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
@@ -243,6 +243,7 @@ module Gori
               yield in_place(bytes, live, m, receiver, methods)
             end
           end
+          return if JsScan.absent?(sieve, named_listener)
           judged = 0
           code.scan(named_listener) do |m|
             at = m.byte_begin(0)

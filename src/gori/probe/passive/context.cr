@@ -9,6 +9,7 @@ require "../../proxy/codec/content_decode"
 require "./cache_control"
 require "./cookie_date"
 require "./js_scan"
+require "./text_sieve"
 
 module Gori
   module Probe
@@ -66,6 +67,7 @@ module Gori
         @cache_control : Array(String)?
         @oauth_token_grant : String?
         @oauth_token_grant_done = false
+        @sieve : TextSieve::Sieve?
         @html : Bool?
         @js : Bool?
         @binary_media : Bool?
@@ -460,6 +462,13 @@ module Gori
           @client_body_text = Utf8.text(bytes[0, {bytes.size, CLIENT_BODY_CAP}.min])
         end
 
+        # `TextSieve` over the longest text of the body that a rule scans. Each shorter one is the front of
+        # it, and `client_code` and its like have only blanks in place of some of it, so a pattern that
+        # this turns down is in none of them.
+        def sieve : TextSieve::Sieve
+          @sieve ||= TextSieve.read(long_script_text || client_body_text || body_text || "")
+        end
+
         # Every byte, up to `SCRIPT_BODY_CAP`, of a script that goes on past `client_body_text`; nil for
         # one that does not. A bundler writes the source map's name at the very end, and a key can be
         # anywhere.
@@ -527,7 +536,7 @@ module Gori
         # `JsScan.source_spans` of each `client_code` fragment, built once per flow and shared by
         # DomXss and Cspt: it is the costliest part of either pass (~0.5ms on a 256 KiB bundle).
         def client_source_index : Array(JsScan::SourceIndex)
-          @client_source_index ||= client_code.map { |c| JsScan.source_spans(c) }
+          @client_source_index ||= client_code.map { |c| JsScan.source_spans(c, sieve) }
         end
 
         # `client_source_index`, with `e.data` in it only for a script that listens for messages.

@@ -45,7 +45,7 @@ module Gori
           worker = nil
           read = 0
           message_listeners.each do |(re, gate, named)|
-            next if gate.try(&.matches?(kept)) == false
+            next if !ctx.sieve.may?(re) || gate.try(&.matches?(kept)) == false
             kept.scan(re) do |m|
               return true if (read += 1) > MAX_LISTENERS
               receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
@@ -72,7 +72,7 @@ module Gori
           scripts.each_with_index do |code, i|
             kept = ctx.client_scripts_nocomment[i]
             trusted = -> { PostMessage.trusted_spans(kept, code) }
-            JsScan.request_source_pairs(code, ctx.client_taint_index[i], true, kept, trusted).each do |(src, sink)|
+            JsScan.request_source_pairs(code, ctx.client_taint_index[i], true, kept, trusted, ctx.sieve).each do |(src, sink)|
               next unless seen.add?({src, sink})
               acc << Detection.new("cspt_suspected", Category::CLIENT, ctx.host, ctx.url,
                 "Possible client-side path traversal (#{sink})", Store::Severity::Low,

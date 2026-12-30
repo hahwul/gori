@@ -45,7 +45,7 @@ module Gori
           if (qi = target.byte_index('?')) && target.includes?("sig=") && !ctx.response.try(&.status.in?(401, 403))
             judge(ctx, acc, Utf8.subject(target.byte_slice(qi + 1)))
           end
-          return unless ctx.response && (text = ctx.client_body_text || ctx.body_text)
+          return unless ctx.response && (text = ctx.client_body_text || ctx.body_text) && ctx.sieve.may?(AzureSasOverbroad.signature)
           seen = 0
           text.scan(AzureSasOverbroad.signature) do |m|
             judge(ctx, acc, token_around(text, m.byte_begin(0), m.byte_end(0)))

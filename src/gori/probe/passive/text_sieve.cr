@@ -25,22 +25,40 @@ module Gori
         # Empty when nothing can be told.
         alias Needs = Array(Array(Array(UInt32)))
 
-        # One text's runs. The buffer is shared, so a sieve is good until the next `read`: keep none, and
-        # let no fiber run in between.
+        # One text's runs. The buffer is shared, so a sieve is good until the next `read`; from then on it
+        # admits everything.
         struct Sieve
-          def initialize(@bits : Bytes)
+          def initialize(@bits : Bytes, @read : UInt64)
           end
 
           # Can a pattern with these needs match? One without any always may.
           def admits?(needs : Needs) : Bool
+            return true unless @read == TextSieve.reads
             needs.all?(&.any?(&.all? { |bit| @bits.unsafe_fetch(bit >> 3).bit(bit & 7) == 1 }))
+          end
+
+          # `admits?` of one pattern, whose needs are read off it once. Also good for a view of the text
+          # with blanks in place of some of it.
+          def may?(pattern : Regex) : Bool
+            admits?(TextSieve.needs_of(pattern))
           end
         end
 
         @@bits : Bytes = Bytes.new(BYTES)
+        class_getter reads : UInt64 = 0_u64
+        @@needs = Hash(Regex, Needs).new.compare_by_identity
+
+        # The needs of a pattern that is kept for good, as a `class_getter` keeps it. A literal with a space
+        # in it is not asked for: a blank may have become one.
+        def needs_of(pattern : Regex) : Needs
+          @@needs[pattern] ||= literals(pattern).compact_map do |need|
+            need.map { |literal| runs(literal) } unless need.any?(&.includes?(0x20_u8))
+          end
+        end
 
         def read(text : String) : Sieve
           bits = @@bits
+          @@reads &+= 1
           bits.fill(0_u8)
           marks, bytes, size = bits.to_unsafe, text.to_unsafe, text.bytesize
           i = 0
@@ -50,7 +68,7 @@ module Gori
             marks[bit >> 3] |= 1_u8 << (bit & 7)
             i += 1
           end
-          Sieve.new(bits)
+          Sieve.new(bits, @@reads)
         end
 
         def needs(pattern : Regex) : Needs

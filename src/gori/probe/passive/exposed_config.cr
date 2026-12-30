@@ -231,7 +231,7 @@ module Gori
           markup = markup?(text)
           ExposedConfig.signatures.each do |(pattern, label, severity)|
             next if markup && !label.in?(PHPINFO, WP_CONFIG)
-            next unless pattern.matches?(text)
+            next unless ctx.sieve.may?(pattern) && pattern.matches?(text)
             next if label == WP_CONFIG && !(markup ? ExposedConfig.raw_php : ExposedConfig.php_open).matches?(text)
             acc << det(ctx, label, severity)
           end

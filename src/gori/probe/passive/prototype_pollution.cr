@@ -244,7 +244,8 @@ module Gori
           seen = Set(String).new
           ctx.client_scripts_nocomment.each_with_index do |code, i| # keep string keys, drop comments (no commented-out-code FPs)
             PrototypePollution.sink_patterns.each do |(re, label, gate)|
-              next if seen.includes?(label) || gate.try(&.matches?(code)) == false || !re.matches?(code)
+              next if seen.includes?(label) || !ctx.sieve.may?(re)
+              next if gate.try(&.matches?(code)) == false || !re.matches?(code)
               next unless JsScan.live_match?(re, code, ctx.client_code[i])
               next if label == PROTO_ASSIGNMENT && PrototypePollution.only_links?(code)
               next if label == KEY_ASSIGNMENT && PrototypePollution.only_links?(code, PrototypePollution.key_assignment)

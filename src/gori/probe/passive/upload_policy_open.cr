@@ -44,7 +44,7 @@ module Gori
         class_getter oss : Regex { Utf8.tolerant(/OSSAccessKeyId|(?<![a-z])accessid|x-oss-|aliyuncs\.com/i) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless ctx.response && (text = ctx.client_body_text || ctx.body_text)
+          return unless ctx.response && (text = ctx.client_body_text || ctx.body_text) && ctx.sieve.may?(UploadPolicyOpen.policy)
           seen = 0
           text.scan(UploadPolicyOpen.policy) do |m|
             judge(ctx, acc, m[1], text)

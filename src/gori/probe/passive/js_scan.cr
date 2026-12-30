@@ -2,6 +2,7 @@ require "../../ascii_bytes"
 require "../../utf8"
 require "./js_flow"
 require "./markup"
+require "./text_sieve"
 
 module Gori
   module Probe
@@ -722,7 +723,7 @@ module Gori
         # URL opens with. `trusted` finds the message handlers that check their sender: what they read is
         # not the attacker's.
         def self.source_sink_pairs(code : String, sources = source_spans(code), kept : String? = nil,
-                                   trusted : TrustedSpans? = nil) : Array({String, String})
+                                   trusted : TrustedSpans? = nil, sieve : TextSieve::Sieve? = nil) : Array({String, String})
           pairs = [] of {String, String}
           # Whole-script source INDEX, which is also the prefilter. A sink can only pair with a
           # source that exists SOMEWHERE in the script, so a bundle with no source at all cannot
@@ -742,6 +743,7 @@ module Gori
           judged = walked = 0
           live = LiveSources.new(code, sources, trusted)
           JsScan.sinks.each do |(sink_re, sink_label)|
+            next if absent?(sieve, sink_re)
             found = Set(String).new
             # `scan`, NOT a `while m = sink_re.match(code, pos)` loop: re-entering `match` with a
             # start offset is ~515× slower than one `scan` walk for the SAME matches and the SAME
@@ -900,12 +902,13 @@ module Gori
         # `kept` is the same script with string contents intact (`strip_comments`): a source after
         # a literal `?` lands in the query, where `../` re-points nothing.
         def self.request_source_pairs(code : String, sources = source_spans(code), messages = false,
-                                      kept : String? = nil, trusted : TrustedSpans? = nil) : Array({String, String})
+                                      kept : String? = nil, trusted : TrustedSpans? = nil,
+                                      sieve : TextSieve::Sieve? = nil) : Array({String, String})
           pairs = [] of {String, String}
           all = nil
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
           JsScan.request_sinks.each do |(sink_re, sink_label, arg)|
-            next if no_sink?(code, arg)
+            next if absent?(sieve, sink_re) || no_sink?(code, arg)
             found = hits = 0
             # End of the last URL span read: a call nested in it was already read (keeps the walk
             # linear). Only the URL span: a call in a config's `success:` callback is its own request.
@@ -917,7 +920,7 @@ module Gori
               # Router sources are scanned on the first sink hit, so a script with no request
               # sink pays nothing for them, and one with no source at all returns here.
               all ||= LiveSources.new(code, sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
-                                            router_spans(code), trusted)
+                                            router_spans(code, sieve), trusted)
               return pairs if all.index.empty?
               lo, hi = argument_span(code, m.byte_end(0), arg)
               lo, hi = config_url_span(code, lo, hi)
@@ -1046,9 +1049,10 @@ module Gori
 
         # ROUTER_SOURCES occurrences in the same shape as `source_spans`, appended after it so a
         # SOURCES hit keeps its label.
-        private def self.router_spans(code : String) : SourceIndex
+        private def self.router_spans(code : String, sieve : TextSieve::Sieve?) : SourceIndex
           index = [] of {Array({Int32, Int32}), String}
           JsScan.router_sources.each do |(re, label)|
+            next if absent?(sieve, re)
             spans = [] of {Int32, Int32}
             code.scan(re) { |m| spans << {m.byte_begin(0), m.byte_end(0)} }
             index << {spans, label} unless spans.empty?
@@ -1176,7 +1180,10 @@ module Gori
         #
         # `scan` yields NON-OVERLAPPING matches left to right, so within one entry both `begin` and
         # `end` are strictly increasing — the property `span_within?` binary-searches on.
-        def self.source_spans(code : String) : SourceIndex
+        #
+        # `sieve` is one read over a text that holds `code` (`Context#sieve`): it knows most of these
+        # patterns are not in there without a pass for each.
+        def self.source_spans(code : String, sieve : TextSieve::Sieve? = nil) : SourceIndex
           # One bucket per SOURCES entry, filled by the factored scans below and then emitted in
           # SOURCES order. `scan` walks left to right and never overlaps, so appending in scan
           # order leaves every bucket ascending in both begin and end — the property
@@ -1184,6 +1191,7 @@ module Gori
           # factored regex (location.href / location.pathname) inherits it as a subsequence.
           buckets = Array(Array({Int32, Int32})).new(JsScan.sources.size) { [] of {Int32, Int32} }
           JsScan.source_scans.each do |(re, slot_of)|
+            next if absent?(sieve, re)
             code.scan(re) do |m|
               next unless slot = slot_of[m[1]]?
               buckets[slot] << {m.byte_begin(0), m.byte_end(0)}
@@ -1192,16 +1200,22 @@ module Gori
           buckets[LOCATION_SLOT].sort! # two of the scans fill it
           JsScan.solo_sources.each do |slot|
             re, label = JsScan.sources[slot]
+            next if absent?(sieve, re)
             next add_named(code, JsScan.message_data_scan, buckets[slot]) if label == MESSAGE_DATA
             next add_named(code, JsScan.from_the_end[label], buckets[slot]) if JsScan.from_the_end.has_key?(label)
             code.scan(re) { |m| buckets[slot] << {m.byte_begin(0), m.byte_end(0)} }
           end
-          JsScan.sources.index { |(_, label)| label == MESSAGE_DATA }.try { |slot| add_message_data(code, buckets[slot]) }
+          JsScan.sources.index { |(_, label)| label == MESSAGE_DATA }.try { |slot| add_message_data(code, buckets[slot], sieve) }
           index = [] of {Array({Int32, Int32}), String}
           buckets.each_with_index do |spans, slot|
             index << {spans, JsScan.sources[slot][1]} unless spans.empty?
           end
           index
+        end
+
+        # Does `sieve`, one read over a text that holds the script, know that `re` is not in there?
+        def self.absent?(sieve : TextSieve::Sieve?, re : Regex) : Bool
+          !sieve.nil? && !sieve.may?(re)
         end
 
         # Each match of `re`, which opens inside a name, from where that name starts: `e.data` by the names
@@ -1220,13 +1234,13 @@ module Gori
         # `t.data` in `addEventListener("message",t=>{…})`: whatever a minifier named the event, inside
         # its handler. Added to `spans`, kept in order. Only a window's: a WebSocket, a Worker or an
         # EventSource has one fixed peer.
-        private def self.add_message_data(code : String, spans : Array({Int32, Int32})) : Nil
-          return unless JsScan.data_member.matches?(code)
+        private def self.add_message_data(code : String, spans : Array({Int32, Int32}), sieve : TextSieve::Sieve?) : Nil
+          return if absent?(sieve, JsScan.data_member) || !JsScan.data_member.matches?(code)
           known = spans.size
           bytes = code.to_slice
           handlers = 0
           JsScan.message_handlers.each do |(re, gate)|
-            next if gate.try(&.matches?(code)) == false
+            next if absent?(sieve, re) || gate.try(&.matches?(code)) == false
             code.scan(re) do |m|
               name = m[1]? || m[2]? || next
               next if MESSAGE_VARS.includes?(name) || !window?(receiver_before(bytes, m.byte_begin(0)))

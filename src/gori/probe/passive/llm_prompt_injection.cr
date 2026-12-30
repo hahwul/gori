@@ -64,7 +64,7 @@ module Gori
         # A tool list is long (gori's own is past 64 KiB) and the poisoned tool can be its last,
         # so a JSON reply is read to the structured cap once the first 64 KiB say it is one.
         private def poisoned(ctx : Context, text : String) : Regex::MatchData?
-          LlmPromptInjection.poisoned.match(ctx.structured_body_text || text) if LlmPromptInjection.tool_list.matches?(text)
+          LlmPromptInjection.poisoned.match(ctx.structured_body_text || text) if ctx.sieve.may?(LlmPromptInjection.tool_list) && LlmPromptInjection.tool_list.matches?(text)
         end
 
         private def override(text : String) : Regex::MatchData?
@@ -72,14 +72,14 @@ module Gori
             .min_by?(&.byte_begin(0))
         end
 
-        private def tool_call(text : String) : Regex::MatchData?
-          LlmPromptInjection.tool_call.match(text) if LlmPromptInjection.tool_gate.matches?(text)
+        private def tool_call(ctx : Context, text : String) : Regex::MatchData?
+          LlmPromptInjection.tool_call.match(text) if ctx.sieve.may?(LlmPromptInjection.tool_gate) && LlmPromptInjection.tool_gate.matches?(text)
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           # The client-side cap on a page: padding past 64 KiB must not hide the payload.
           return unless text = ctx.client_body_text || ctx.body_text
-          return unless m = override(text) || tool_call(text) || poisoned(ctx, text)
+          return unless m = override(text) || tool_call(ctx, text) || poisoned(ctx, text)
           acc << Detection.new("llm_prompt_injection", Category::CLIENT, ctx.host, ctx.url,
             "Response carries instructions aimed at an LLM agent", Store::Severity::Low,
             m[0][0, 120], ctx.fid)

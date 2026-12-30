@@ -223,7 +223,7 @@ module Gori
           text = ctx.body_text
           return if text.nil? || text.empty?
           Tech.framework_markers.each do |(markers, code, label, has_version)|
-            next unless re = markers.find(&.matches?(text))
+            next unless re = markers.find { |marker| ctx.sieve.may?(marker) && marker.matches?(text) }
             # The first hit may be a version-less alternative (WordPress prints its
             # `/wp-content/` stylesheets before the generator meta), so look past it for one.
             ver = nil

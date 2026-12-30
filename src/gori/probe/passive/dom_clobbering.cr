@@ -54,9 +54,9 @@ module Gori
           named = false
           guard = false
           scripts.each_with_index do |code, i|
-            named ||= DomClobbering.named_collection.matches?(code) &&
+            named ||= ctx.sieve.may?(DomClobbering.named_collection) && DomClobbering.named_collection.matches?(code) &&
                       DomClobbering.named_by_app.matches?(ctx.client_scripts_nocomment[i])
-            guard ||= DomClobbering.clobber_guard.matches?(code)
+            guard ||= ctx.sieve.may?(DomClobbering.clobber_guard) && DomClobbering.clobber_guard.matches?(code)
           end
           if named
             acc << clob(ctx, "named DOM collection access")
