@@ -40,14 +40,16 @@ module Gori
         class_getter azure_entry : Regex { Utf8.tolerant(/<Blobs>\s*<Blob(?:Prefix)?>/) }
         # Firebase Storage's own listing, whose rules leave `list` open.
         class_getter firebase : Regex do
-          Utf8.tolerant(/\A\s*\{\s*"prefixes"\s*:\s*\[[^\]]{0,4096}\]\s*,\s*"items"\s*:\s*\[\s*\{\s*"name"\s*:\s*"(?:[^"\\]|\\.){1,1024}"\s*,\s*"bucket"\s*:/)
+          Utf8.tolerant(/\A\s*\{\s*"prefixes"\s*:\s*\[[^\]]{0,4096}\]\s*,\s*"items"\s*:\s*\[\s*\{\s*"name"\s*:\s*"(?:[^"\\]|\\.){1,1024}"\s*,\s*"bucket"\s*:|\A\s*\{\s*"prefixes"\s*:\s*\[\s*"[^"\\]{1,1024}\/"[^\]]{0,4096}\]\s*,\s*"items"\s*:\s*\[\s*\]/)
         end
         class_getter gcs_entry : Regex { Utf8.tolerant(/"items"\s*:\s*\[\s*\{|"prefixes"\s*:\s*\[\s*"/) }
 
-        # SigV4 / GCS V4 names, then the V2 access-key names MinIO, Ceph, Spaces and GCS still accept.
+        # SigV4 / GCS V4 names, then the V2 access-key names MinIO, Ceph, Spaces and GCS still accept, then
+        # Alibaba's and Tencent's.
         SIGNED_QUERY = {"x-amz-signature".to_slice, "x-amz-credential".to_slice,
                         "x-goog-signature".to_slice, "x-goog-credential".to_slice,
-                        "awsaccesskeyid".to_slice, "googleaccessid".to_slice}
+                        "awsaccesskeyid".to_slice, "googleaccessid".to_slice,
+                        "ossaccesskeyid".to_slice, "x-oss-signature".to_slice, "q-signature".to_slice}
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && resp.status == 200

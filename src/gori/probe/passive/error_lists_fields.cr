@@ -39,10 +39,11 @@ module Gori
             {"class-validator or yup", false, /(?<!not )be one of the following values: /},
             {"Zod", false, /Invalid (?:enum|discriminator) value\. Expected /},
             {"Zod", false, /Invalid option: expected one of /},
-            {"Joi", false, /(?:"|&quot;) must be one of \[/},
+            {"Joi", false, /(?:"|&quot;|[\w.\]]) must be one of \[/}, # `errors: {wrap: {label: false}}`
             {"Pydantic", false, /Input should be (?=['&\\])/},
             {"Pydantic", false, /; permitted: /},
             {"ajv", false, /"allowedValues"\s{0,8}:\s{0,8}\[/},
+            {"express-openapi-validator", false, /\bequal to one of the allowed values: /},
           }.map { |(label, fields, lead)| Wording.new(label, fields, Utf8.tolerant(lead)) }.to_a
         end
 

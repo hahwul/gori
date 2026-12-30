@@ -85,7 +85,8 @@ module Gori
           return unless text = ctx.body_text
           return unless found = SourceCodeDisclosed.find(text, ctx.html?)
           essence = MediaType.essence(ctx.content_type)
-          return unless essence.nil? || PAGE_TYPES.includes?(essence)
+          # `application/x-httpd-php74`, `x-httpd-ea-php81`: a server's own name for its handler.
+          return unless essence.nil? || PAGE_TYPES.includes?(essence) || essence.starts_with?("application/x-httpd-")
           return if resp.headers.has?("Content-Disposition") || OpsEndpoint.user_file?(resp.headers)
           return if OpsEndpoint.code_host?(ctx.host)
           return if SourceCodeDisclosed.echoed?(ctx)

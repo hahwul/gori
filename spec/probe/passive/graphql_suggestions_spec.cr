@@ -114,4 +114,13 @@ describe Gori::Probe::Passive::GraphqlSuggestions do
       probe_codes_of(gql(store, "<p>#{body}</p>", ct: "text/html")).should_not contain("graphql_field_suggestions")
     end
   end
+
+  it "leaves out a hint that only repeats the query" do
+    with_store do |store|
+      hint = ->(message : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", method: "POST", target: "/graphql",
+        req_headers: "Content-Type: application/json\r\n", req_body: %({"query":"{ usr }"}), body: {errors: [{message: message}]}.to_json).count(&.code.==("graphql_field_suggestions")) }
+      hint.call(%(Cannot query field "usr" on type "Query". Did you mean "user"?)).should eq(1)
+      hint.call(%(Field "user" of type "User" must have a selection of subfields. Did you mean "user { ... }"?)).should eq(0)
+    end
+  end
 end

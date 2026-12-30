@@ -109,4 +109,14 @@ describe Gori::Probe::Passive::ErrorListsFields do
       (Time.instant - started).should be < 1.second
     end
   end
+
+  it "knows Joi without quotes and express-openapi-validator" do
+    with_store do |store|
+      {"role must be one of [admin, user]" => 1, %("role" must be one of [admin, user]) => 1,
+       "request.body.role should be equal to one of the allowed values: admin, user" => 1, "page must be one of [10, 20]" => 0}.each do |message, count|
+        probe_analyze(store, resp_head: "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n", status: 400, content_type: "application/json",
+          body: {message: message}.to_json).count(&.code.==("error_lists_fields")).should eq(count), message
+      end
+    end
+  end
 end

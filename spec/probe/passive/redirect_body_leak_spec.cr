@@ -174,4 +174,14 @@ describe Gori::Probe::Passive::RedirectBodyLeak do
       leaks(store, page(sso + TEXT)).should be_empty
     end
   end
+
+  it "knows the sign-in page of more languages" do
+    with_store do |store|
+      links = (0...14).join { |i| %(<li><a href="/p#{i}">Link #{i}</a> some words here to read on</li>) }
+      page = ->(title : String) { probe_analyze(store, resp_head: "HTTP/1.1 302 Found\r\nContent-Type: text/html\r\nLocation: /auth/login\r\n\r\n", status: 302, target: "/account",
+        body: "<html><head><title>#{title}</title></head><body><h1>#{title}</h1><ul>#{links}</ul>#{"word " * 60}</body></html>").count(&.code.==("redirect_body_leak")) }
+      page.call("Orders").should eq(1)
+      {"Entrar", "Accedi", "Inloggen", "Zaloguj się", "Giriş Yap", "Войти", "Đăng nhập", "Masuk", "Logga in"}.each { |title| page.call(title).should eq(0), title }
+    end
+  end
 end

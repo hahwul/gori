@@ -56,7 +56,7 @@ module Gori
         # `Last login: …` and `Login history` head the page of a user who is in.
         class_getter sign_in_title : Regex do
           own = %q(\b(?<!last |recent |failed )(?:log|sign)[\s\-]?(?:in|on)\b(?!\s*+(?:history|attempts?|activity|logs?|records?|sessions?|settings|methods?|options)\b))
-          latin = %q((?<!dernière |letzte |последний )\b(?:connexion|anmelden|anmeldung|iniciar sesión|вход)\b)
+          latin = %q((?<!dernière |letzte |последний )\b(?:connexion|anmelden|anmeldung|iniciar sesión|entrar|accedi|inloggen|zaloguj|giriş|вход|войти|đăng nhập|masuk|logga in)\b)
           cjk = %q((?<!최근 |마지막 )로그인(?!\s*+(?:기록|이력|내역|로그|현황|횟수|시도|실패))|ログイン(?!\s*+(?:履歴|記録))|登[录錄入](?!\s*+(?:日志|日誌|记录|記錄|历史|歷史)))
           Utf8.tolerant(/<(?:title|h1|(h2))\b[^<>]{0,200}>[^<]{0,100}?(?:#{own}|#{latin}|#{cjk})/i)
         end

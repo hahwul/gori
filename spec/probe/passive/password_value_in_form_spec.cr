@@ -123,4 +123,12 @@ describe Gori::Probe::Passive::PasswordValueInForm do
       (Time.instant - started).should be < 3.seconds
     end
   end
+
+  it "leaves out a sealed value and what a page writes in other languages" do
+    with_store do |store|
+      filled = ->(value : String) { probe_analyze_html(store, %(<form method=post action="/x"><input type="password" name="secret_field" value="#{value}"></form>)).count(&.code.==("password_value_in_form")) }
+      {"Hunt3rTwoo", "{xor}Lz4sLChvLTs=", "tuclaveX91"}.each { |value| filled.call(value).should eq(1), value }
+      {"{AES}kJ8s9dKq2l==", "{cipher}a8f1c9d0e7", "dontchange", "do_not_change", "fakepassword", "Ihr Passwort", "Nueva contraseña", "Votre mot de passe"}.each { |value| filled.call(value).should eq(0), value }
+    end
+  end
 end

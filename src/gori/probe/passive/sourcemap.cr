@@ -84,15 +84,18 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return if SourceMap.public_library?(ctx.req.target) || SourceMap.package_host?(ctx.host, ctx.req.target)
           return check_served(ctx, acc) if SourceMap.map_path.matches?(Utf8.subject(ctx.req.target))
-          if (ref = SourceMap.reference(ctx)) && !empty_map?(ref)
+          if (ref = SourceMap.reference(ctx)) && !NO_MAP.includes?(ref.strip) && !empty_map?(ref)
             emit(ctx, acc, ref)
           end
         end
 
+        NO_MAP = Set{"", "/dev/null", "undefined", "null"}
+
         # The map itself, which leaves nothing to verify: every member may come first behind the version, and
-        # a server may put `)]}'` in front of it. A stylesheet's is left out here too.
+        # a server may put `)]}'` in front of it. Parcel writes the mappings first and the version last. A
+        # stylesheet's is left out here too.
         class_getter map_path : Regex { /\A[^?#]{1,1000}(?<!\.css)\.map(?:[?#]|\z)/i }
-        class_getter map_open : Regex { Utf8.tolerant(/\A(?:\)\]\}'?[^\n]{0,40}\n)?\s*+\{\s*+(?:"file"\s*+:\s*+"[^"]{0,300}"\s*+,\s*+)?"version"\s*+:\s*+"?3"?\s*+,\s*+"(?:file|sources|sourcesContent|sourceRoot|names|mappings|sections|debugId)"\s*+:/) }
+        class_getter map_open : Regex { Utf8.tolerant(/\A(?:\)\]\}'?[^\n]{0,40}\n)?\s*+\{\s*+(?:"file"\s*+:\s*+"[^"]{0,300}"\s*+,\s*+)?"version"\s*+:\s*+"?3"?\s*+,\s*+"(?:file|sources|sourcesContent|sourceRoot|names|mappings|sections|debugId|engine)"\s*+:|\A\s*+\{\s*+"mappings"\s*+:\s*+"[A-Za-z0-9+\/,;]/) }
         # A list of sources, and one that names more than stylesheets. An indexed map has a list in each of its
         # sections, and may open with an empty one.
         class_getter sources : Regex { Utf8.tolerant(/"sources"\s*+:\s*+\[/) }
