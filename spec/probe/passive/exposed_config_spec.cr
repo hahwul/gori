@@ -272,6 +272,9 @@ describe Gori::Probe::Passive::ExposedConfig do
        "define('DB_PASSWORD', getenv('X') ?: 'password_here');" => 0, "define( 'DB_PASSWORD', 'password_here' );\ndefine( 'AUTH_KEY',         'put your unique phrase here' );" => 0,
        "define( 'DB_PASSWORD', getenv_docker('WORDPRESS_DB_PASSWORD', 'example password') );\ndefine( 'AUTH_KEY', getenv_docker('WORDPRESS_AUTH_KEY', 'put your unique phrase here') );" => 0}
         .each { |lines, count| found.call(lines).should eq(count), lines }
+      # In JSON a line break is two characters, so the next setting is on the same line.
+      sample = {content: "<?php\ndefine( 'DB_PASSWORD', 'password_here' );\ndefine( 'AUTH_KEY', 'a8f$kd02..x' );\n$table_prefix = 'wp_';\n"}.to_json
+      probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", target: "/api/file", body: sample).count(&.code.==("exposed_config")).should eq(0)
     end
   end
 end

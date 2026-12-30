@@ -32,7 +32,7 @@ module Gori
         class_getter pays : Regex { /pay|checkout|capture/i }
         class_getter payer : Regex { /\A(?:payer|payment)(?:id|method|type)\z/ }
         # `smsAuthYn=Y` there is a wish to be asked for a code, or what a poll asks of its voters.
-        class_getter wish : Regex { /security|2fa|mfa|two-?_?factor|alarm|notif|marketing|config|setting|preference|vote|poll|survey/i }
+        class_getter wish : Regex { /security|2fa|mfa|two-?_?factor|alarm|notif|marketing|config|setting|preference|vote|poll|survey|search|inquiry|sms|otp/i }
         # Beside a bare `status`: whose result it is.
         class_getter transaction : Regex { /\A(?:impuid|merchantuid|reference|trxref|txref|paymentkey|paymentintent(?:id)?|(?:transaction|payment|txn|trx|tx|capture)(?:id|ref|reference))\z/ }
         class_getter paying : Regex { /\/(?:pay|paid|capture)\/?\z/i }
@@ -64,7 +64,7 @@ module Gori
         class_getter settings : Regex { /(?:\A|[\/._\-\[])(?:[a-z\-]*(?:notification|preference|setting)s?|columns?)(?:[\/._\-\[\]]|\z)/i }
         # An order at an exchange or a broker, whose price is the client's to say.
         class_getter trade : Regex { /\A(?:order_side_)?(?:buy|sell|bid|ask|long|short)(?:_to_(?:open|close|cover))?\z/i }
-        class_getter trade_code : Regex { /\A(?:bns(?:tp|type|gb|cd|code)|sll?buy|buysell|sellbuy)/ }
+        class_getter trade_code : Regex { /\A(?:bns(?:tp|type|gb|cd|code)|sll?buy|buysell|sellbuy|isucd|ordtp|(?:stk|stock)(?:cd|code)\z)/ }
         class_getter trade_name : Regex { /(?:side|type|action|direction|instruction)\z/ }
         # A picture of a signature, a hash of a coin's network, the address of a network card.
         class_getter no_signature : Regex { /\A(?:data:|0x|(?:[0-9a-f]{2}[:\-]){5}[0-9a-f]{2}\z)/i }

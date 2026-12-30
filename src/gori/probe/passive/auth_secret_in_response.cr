@@ -60,7 +60,7 @@ module Gori
         USER_KEYS = Set{"username", "loginid", "loginname", "accountname", "user", "login", "nickname"}
         # What Korean sites call the name somebody signs in with, and others a number of theirs.
         USER_ID_KEYS = Set{"userid", "memberid", "memid", "mbid"}
-        class_getter login_id : Regex { /\A(?=.{4,20}\z)(?!.*_(?:id|no|num|name|key)\z)[a-z][a-z_]{1,15}\d{0,8}\z/ }
+        class_getter login_id : Regex { /\A(?=.{4,20}\z)(?!.*_(?:id|no|num|name|key)\z)(?!(?:invalid|wrong|missing|duplicated?|already|not|too|must)_)(?!(?:string|varchar|char|text|number|integer|boolean|bool|object|left|right|center|bottom|middle|show|hide|hidden|visible|invisible|desc|required|optional|readonly|disabled|enabled|none|null|undefined|empty|true|false|default|anonymous|unknown)\d{0,2}\z)[a-z][a-z_]{1,15}\d{0,8}\z/ }
         # What has a password of its own beside the number of who made it: a meeting, a shared file, a locker, a call.
         class_getter own_thing : Regex { /\A(?:title|topic|subject|url|link|ttl|ssid|expir[a-z]*|(?:meeting|room|share|file|doc|document|locker|door|reservation|booking|webinar|conference|event|device)(?:id|no|num|number|code|name|url)?)\z/ }
         BARE_PASSWORD_KEYS = Set{"password", "passwd", "pwd"}
