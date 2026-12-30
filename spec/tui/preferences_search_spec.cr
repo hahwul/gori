@@ -63,3 +63,37 @@ describe PreferencesSearch do
     end
   end
 end
+
+describe PreferencesSearch do
+  it "retains distinct aliases and suppresses paths already matched by description" do
+    hits = [
+      PreferencesSearch::Hit.new(0, 0, "A", "shared", aliases: "copy"),
+      PreferencesSearch::Hit.new(0, 1, "B", "other", aliases: "copy"),
+      PreferencesSearch::Hit.new(0, 2, "C", "shared", description: "Copy text"),
+    ]
+    search = PreferencesSearch.new(hits)
+    "COPY".each_char do |char|
+      search.edit(Termisu::Event::Key.new(Termisu::Input::Key.from_char(char), char: char))
+    end
+    search.matches.should eq([hits[2], hits[1]])
+  end
+end
+
+describe PreferencesSearch do
+  it "keeps alias-only results last and restores every field when the query clears" do
+    hits = [
+      PreferencesSearch::Hit.new(0, 0, "Sound", "General", "audio", "editor mode"),
+      PreferencesSearch::Hit.new(1, 0, "Keys", "Editing", "editor keys", "mode"),
+      PreferencesSearch::Hit.new(1, 1, "Navigation", "Editing", "editor nav", description: "Select the mode"),
+      PreferencesSearch::Hit.new(2, 0, "Mode", "Other", "editor mode"),
+    ]
+    search = PreferencesSearch.new(hits)
+    "editor mode".each_char do |ch|
+      search.edit(Termisu::Event::Key.new(Termisu::Input::Key.from_char(ch), char: ch))
+    end
+    search.matches.map(&.label).should eq(%w[Mode Navigation Sound])
+    "editor mode".size.times { search.edit(Termisu::Event::Key.new(Termisu::Input::Key::Backspace)) }
+    search.matches.should eq(hits)
+    search.selected.should eq(hits.first)
+  end
+end
