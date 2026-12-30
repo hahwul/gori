@@ -89,6 +89,18 @@ gori mcp --read-only
 
 묶음은 도구를 막을 뿐이고, 바이트를 대상에 보낼 수 있는 묶음은 하나가 아닙니다. **Intercept control**이 켜져 있으면 에이전트는 보류된 요청을 고쳐서 forward할 수 있고, **Send traffic**이 꺼져 있어도 그 바이트는 대상에 도달합니다. 에이전트의 바이트가 대상에 닿지 않게 하려면 둘 다 끄세요. **Change scope & sandbox**를 끄면 에이전트는 운영자가 쓴 scope 안에 묶입니다. scope와 sandbox를 고치는 도구가 사라지고, `allow_unscoped`는 모든 스키마에서 빠지며 그 값을 준 호출은 거부됩니다. host override를 쓰는 도구도 함께 거부됩니다. override는 scope 안의 호스트 이름이 어느 주소로 연결될지를 정하기 때문입니다. ask로 두면 이들 각각이 승인을 기다립니다. waiver는 그 호스트에 대한 승인을, override는 다른 scope 수정과 같은 승인을 받습니다. **Manage projects**가 켜져 있으면 에이전트는 다른 프로젝트로 옮겨 갈 수 있고, 그 프로젝트에는 그 프로젝트의 scope와 sandbox가 적용됩니다. 에이전트가 새로 만든 프로젝트에는 scope 규칙이 없습니다. **Change scope & sandbox**가 꺼져 있거나 ask일 때 가져온 프로젝트는 아카이브의 scope 규칙과 sandbox 설정 없이 등록됩니다. 어느 쪽도 에이전트가 고른 울타리를 들여오지 못합니다.
 
+### 신뢰하는 호스트에서 승인 검토하기 {#host-approvals}
+
+**Project rules (this session)**을 선택하면 현재 프로젝트에서 Match & Replace 규칙을 만들거나 프리셋으로 추가하고, 수정하거나 켜고 끄거나 삭제할 수 있습니다. 노트, 추출 규칙 등 다른 쓰기 작업은 포함되지 않습니다. 전역 규칙 변경과 전역 규칙의 프로젝트별 설정은 별도로 승인해야 합니다. **Run local commands** 같은 추가 권한 검사도 그대로 적용됩니다. TUI에서도 이 항목을 선택할 수 있습니다.
+
+Unix에서는 신뢰하는 호스트가 전용 스트림 소켓 쌍을 만들고 한쪽을 `gori mcp --approval-fd=3`에 넘깁니다. 3은 실제 상속한 파일 디스크립터 번호로 바꾸세요. 2보다 커야 합니다. 다른 쪽은 호스트 UI가 보관합니다. 어느 쪽도 에이전트에 넘기지 말고, 에이전트 메시지를 소켓으로 전달하지 마세요. 에이전트가 실행 프로세스, 디스크립터, 프로젝트 DB에 직접 접근할 수 없도록 격리하세요. 세션마다 프로세스와 소켓 쌍을 따로 둡니다. 승인 소켓을 닫으면 해당 세션이 끝납니다. 프로젝트를 바꾸면 기존 허용과 대기 중인 결정이 초기화됩니다.
+
+채널에는 **Ask**로 설정한 묶음의 요청만 나타납니다. 소켓 연결이 권한 설정을 바꾸지는 않습니다. 호스트는 `--tools`, `--pin-project`, `--read-only`로 접근을 더 제한할 수 있습니다. 연결한 동안 두 화면에 같은 선택지가 표시되고 먼저 기록된 유효한 답만 적용됩니다.
+
+1. 전용 소켓으로 `{"op":"list"}`를 UTF-8 한 줄로 보냅니다. 요청 한 줄마다 응답 한 줄이 오며 요청은 줄바꿈을 포함해 최대 4096바이트입니다. `version: 1`을 확인한 후 응답의 `session`, `project`(프로젝트 ID 또는 DB 경로의 해시), `project_slug`, `pending` 카드만으로 승인 화면을 구성하세요. 카드에는 도구, 권한 묶음, 범위, 숫자 대상 ID(있는 경우), UTC 만료 시각과 선택지가 들어갑니다. 자유 형식 인자와 명령은 제외합니다. 더 자세한 정보가 필요하면 TUI에서 검토하세요.
+2. 현재 응답의 식별자를 그대로 복사해 `{"op":"decide","session":"…","project":"…","id":42,"token":"…","decision":"once"}`처럼 보냅니다. `deny`, `once`, `project_rules` 중 카드에 표시된 값만 사용할 수 있습니다. 토큰은 외부에 공개하지 마세요. `{"ok":true}`는 결정이 저장됐다는 뜻입니다. 실제 실행은 같은 MCP 호출을 재시도하고 권한 검사를 모두 통과해야 이루어집니다.
+3. `list`를 주기적으로 조회하면 대기 중인 카드와 TUI 결정 및 만료를 포함한 최근 결과 128건을 `resolved`에서 확인할 수 있습니다. 프로젝트가 바뀌면 이전 카드를 버리세요. `stale` 또는 `busy`가 오면 다시 조회하세요. `invalid` 요청으로는 아무 권한도 부여되지 않습니다.
+
 ### Settings에서 기능 고르기 {#features-from-preferences}
 
 **Settings → AI → MCP features**는 능력이 아니라 워크벤치 탭 단위로 카탈로그를 줄입니다. 탭마다 체크박스가 하나씩 있고(Target, Intercept, Repeater, Fuzzer, Steps, Miner, OAST, Sequencer, Decoder, JWT, Cookie, Comparer, Rewriter, Colormarker, Probe, DOM, Authorize, Issues, Evidence, Notes), 기본은 모두 켜져 있습니다. 탭의 체크를 끄면 그 탭의 도구가 읽기·쓰기 구분 없이 `tools/list`에서 빠지고, 그래도 호출하면 `TOOL_DISABLED`로 거부됩니다. 핸드셰이크 instructions가 어떤 탭이 꺼졌는지 알려줍니다. 코어 도구는 어느 탭에도 속하지 않고 항상 제공됩니다. History와 flow 읽기, QL, 저장한 뷰, 프로젝트, scope, env, host override, 세션 슬롯, 워드리스트, GraphQL·gRPC 스키마 도구, `list_jobs` / `get_job` / `stop_job`, 링크, 운영자 채널이 그렇습니다.

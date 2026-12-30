@@ -813,3 +813,21 @@ describe "MCP approval card for a call asked about per call" do
     end
   end
 end
+
+describe "Project rule consent from the TUI" do
+  it "keeps other writes and global rules separate" do
+    with_store do |store|
+      tools = ask_tools(store, "write")
+      id = approval_id(call(tools, "create_rule", %({"pattern":"x","replacement":"y"})))
+      choices = store.open_agent_questions(0_i64, 0_i64).first.choices
+      choices.should contain(Gori::MCP::Tools::APPROVAL_RULES)
+      choices.should_not contain(Gori::MCP::Tools::APPROVAL_ALWAYS)
+      answer(store, id, Gori::MCP::Tools::APPROVAL_RULES)
+      call(tools, "create_rule", %({"pattern":"x","replacement":"y"})).is_error.should be_false
+      note = approval_id(call(tools, "create_note", %({"text":"hello"})))
+      answer(store, note, Gori::MCP::Tools::APPROVAL_ALWAYS)
+      approval_id(call(tools, "delete_rule", %({"scope":"global","id":1})))
+      store.open_agent_questions(0_i64, 0_i64).first.choices.should eq(["Allow once", "Deny"])
+    end
+  end
+end

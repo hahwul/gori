@@ -91,6 +91,25 @@ module Gori::CLI
   end
 end
 
+{% if flag?(:unix) %}
+  module Gori::CLI
+    def self.approval_stream_for_spec?(fd : Int32) : Bool
+      mcp_approval_stream?(fd)
+    end
+  end
+
+  describe "gori mcp --approval-fd" do
+    it "requires a stream pair so host disconnects produce EOF" do
+      UNIXSocket.pair do |socket, _|
+        Gori::CLI.approval_stream_for_spec?(socket.fd).should be_true
+      end
+      UNIXSocket.pair(Socket::Type::DGRAM) do |socket, _|
+        Gori::CLI.approval_stream_for_spec?(socket.fd).should be_false
+      end
+    end
+  end
+{% end %}
+
 describe "gori mcp arguments" do
   it "refuses stray positional arguments before and after the separator" do
     [%w[project-name --no-project], %w[--no-project -- project-name]].each do |args|
@@ -101,7 +120,7 @@ describe "gori mcp arguments" do
   end
 
   it "refuses empty option values before running the server" do
-    %w[--db --project --workspace --tools --since].each do |flag|
+    %w[--db --project --workspace --tools --since --approval-fd].each do |flag|
       expect_raises(Gori::CLI::McpArgumentErrorForSpec, "#{flag} needs a non-empty value") do
         Gori::CLI.mcp_args_for_spec([flag, "", "unexpected-positional"])
       end
@@ -120,7 +139,7 @@ describe "gori mcp arguments" do
   end
 
   it "does not consume a following option as a missing value" do
-    %w[--db --project --workspace --tools --since].each do |flag|
+    %w[--db --project --workspace --tools --since --approval-fd].each do |flag|
       %w[--read-only --pin-project --install-codex --tools=@notes --].each do |other|
         expect_raises(Gori::CLI::McpArgumentErrorForSpec, "missing value for #{flag}") do
           Gori::CLI.mcp_args_for_spec([flag, other, "unexpected-positional"])

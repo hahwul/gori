@@ -91,6 +91,7 @@ module Gori::MCP
       when Tools::APPROVAL_ONCE      then "It covers that one call."
       when Tools::APPROVAL_HOST      then "It also covers later calls like it to that host in this project, on any port."
       when Tools::APPROVAL_HOST_PORT then "It also covers later calls like it to that host and port in this project."
+      when Tools::APPROVAL_RULES     then "It also covers Match & Replace edits in this project for this session. Global rules and other permissions still need separate consent."
       when Tools::APPROVAL_ALWAYS    then "It also covers later calls under the same permission until this server ends or changes project."
       end
     end

@@ -62,6 +62,7 @@ describe Gori::MCP::OperatorNote, ".frame_message" do
       once.should eq(%([gori] The operator approved approval #4 ("Allow create_note?"): "Allow once". ) +
                      "Retry that same call now, unchanged. It covers that one call.")
       approval_line("answered", Gori::MCP::Tools::APPROVAL_ALWAYS).should contain("later calls under the same permission")
+      approval_line("answered", Gori::MCP::Tools::APPROVAL_RULES).should contain("Match & Replace edits in this project")
       approval_line("answered", Gori::MCP::Tools::APPROVAL_HOST).should contain("on any port")
       approval_line("answered", Gori::MCP::Tools::APPROVAL_HOST_PORT).should contain("that host and port")
     end
