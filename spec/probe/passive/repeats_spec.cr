@@ -115,13 +115,13 @@ describe Gori::Probe::Passive::Repeats do
   # A rule that reads a header which `Repeats` does not compare has to be run each time.
   it "runs a rule each time when it reads a header that the key leaves out" do
     reads = Repeats::VOLATILE.reject(&.in?("accept", "referer")).map { |name| /"#{Regex.escape(name)}"/i }
-    dir = "#{__DIR__}/../../../src/gori/probe/passive"
+    sources = glob_files(__DIR__, "..", "..", "..", "src", "gori", "probe", "passive", "*.cr").map { |file| File.read(file) }
     checked = 0
     Passive::RULES.each do |rule|
       name = rule.class.name.split("::").last
-      path = Dir.glob("#{dir}/*.cr").find { |file| File.read(file).matches?(/class #{name} < Rule\b/) }
-      path.should_not be_nil
-      source = File.read(path.not_nil!).lines.select(&.matches?(/headers|get\?|get_all|has\?/)).join('\n')
+      text = sources.find(&.matches?(/class #{name} < Rule\b/))
+      text.should_not be_nil
+      source = text.not_nil!.lines.select(&.matches?(/headers|get\?|get_all|has\?/)).join('\n')
       checked += 1
       next if rule.each_time?
       reads.each { |re| fail "#{name} reads #{re.source}, which Repeats leaves out" if re.matches?(source) }
