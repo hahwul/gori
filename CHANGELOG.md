@@ -12,6 +12,7 @@
 
 ### Changes
 
+- The TUI skips unchanged cells during redraws and reuses character widths when clipping multilingual text. Tab lists, settings and wallpaper previews also reuse more of their layout (#2502)
 - The English and Korean docs have shorter titles, a compact search bar and distinct illustrations for the section overviews and Getting Started articles (#2475, #2476, #2480)
 - Probe's passive rules report fewer false findings on static files, consent scripts, library polyfills, visitor and analytics ids, refused and preference cookies, signed links and values a script escapes itself. They follow a URL value through variables to a DOM sink, know the key formats of some 40 more vendors, and find more unchecked message listeners, broken database constraints, exception messages, exposed IIS, Vite and Next.js pages, served source maps, unsigned tokens, and secrets in uploads, HTML attributes and nested JSON. They take about 40% less time and half the memory, and less again for a response that repeats (#2463, #2467, #2493, #2496, #2500)
 - Active Probe rules find template injection in Mako and Smarty, SQL injection between double quotes, inside functions and in up to six parameters, traversal behind filters, redirects by page refresh and introspection on `POST`-only GraphQL servers. They report fewer false findings on file servers, rate limiters, load-balanced backends that disagree, catch-all pages and pages that change by themselves, and test two records of a route instead of all of them (#2466, #2494, #2495, #2498)
@@ -19,6 +20,7 @@
 
 ### Fixes
 
+- Wide characters reappear correctly after the terminal accepts only part of an update (#2502)
 - `gori tutorial` shows menus during navigation practice, uses the session’s command search and keeps the active tab and typed text visible on narrow screens (#2491)
 - `gori mcp --install-*` preserves JSON numbers, refuses ambiguous JSON settings and accepts dotted TOML server keys. Hermes reinstalls clear stale options and keep configuration values out of refusal messages (#2470)
 
