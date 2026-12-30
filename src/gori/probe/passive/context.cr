@@ -43,6 +43,7 @@ module Gori
         @resp_done = false
         @url : String?
         @decoded_body : Bytes?
+        @whole_body : Bytes?
         @decoded_body_done = false
         @body_text : String?
         @body_text_done = false
@@ -355,8 +356,13 @@ module Gori
           @decoded_body_done = true
           cap = js? ? SCRIPT_BODY_CAP : (html? ? CLIENT_BODY_CAP : BODY_CAP)
           decoded, _ = Proxy::Codec::ContentDecode.decode(@detail.response_head, @detail.response_body, cap)
-          @decoded_body = decoded || @detail.response_body
+          bytes = @whole_body = decoded || @detail.response_body
+          # Browsers and JSON clients drop the byte order mark PHP and .NET put in front of an answer, and
+          # a rule that reads the body from its first character would find no JSON behind it.
+          @decoded_body = bytes && bytes[0, {bytes.size, 3}.min] == BYTE_ORDER_MARK ? bytes[3..] : bytes
         end
+
+        BYTE_ORDER_MARK = "\u{FEFF}".to_slice
 
         # The first `size` bytes of the body, or fewer.
         def body_start(size : Int32) : Bytes?
@@ -370,8 +376,7 @@ module Gori
         # because a well-compressing bundle stores small and inflates past the cap. Reads the
         # already-memoized buffer, so asking costs nothing.
         def body_capped? : Bool
-          bytes = decoded_body
-          return false if bytes.nil?
+          return false if decoded_body.nil? || (bytes = @whole_body).nil?
           bytes.size >= ((html? || js?) ? CLIENT_BODY_CAP : BODY_CAP)
         end
 
@@ -419,21 +424,21 @@ module Gori
         # `body_text` WITHOUT the binary skip, for the operator's custom rules. The skip was
         # measured against the built-ins, which match nothing in pixel data; an operator's rule
         # can be looking for exactly what hides there (`<?php` in a GIF polyglot served as
-        # `image/gif`), and it used to see the scrubbed text.
+        # `image/gif`), and it used to see the scrubbed text. A byte order mark is there too.
         def operator_body_text : String?
           return @operator_body_text if @operator_body_text_done
           @operator_body_text_done = true
-          @operator_body_text = body_text || begin
-            bytes = decoded_body
-            Utf8.text(bytes[0, {bytes.size, BODY_CAP}.min]) if bytes && !bytes.empty?
-          end
+          text = body_text
+          bytes = @whole_body
+          return @operator_body_text = text if bytes.nil? || bytes.empty? || (text && bytes.size == decoded_body.try(&.size))
+          @operator_body_text = Utf8.text(bytes[0, {bytes.size, BODY_CAP}.min])
         end
 
         # `response_whole_text` over `operator_body_text`.
         def operator_whole_text : String?
           return @operator_whole_text if @operator_whole_text_done
           @operator_whole_text_done = true
-          @operator_whole_text = body_text ? response_whole_text : join_region(response_head_text, operator_body_text)
+          @operator_whole_text = operator_body_text.same?(body_text) ? response_whole_text : join_region(response_head_text, operator_body_text)
         end
 
         # `s` without a trailing sequence the slice cut short — at most three continuation

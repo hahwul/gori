@@ -20,6 +20,7 @@ describe Gori::Probe::Passive::AuthSecretInResponse do
       secrets_in(store, %({"list":[{"smsCode":"059218"}]})).should eq([%(one-time code in "smsCode")])
       secrets_in(store, %({"oneTimePassword":"K7Q2ZX"})).should eq([%(one-time code in "oneTimePassword")])
       secrets_in(store, %({"mfa-code": 48291377})).should eq([%(one-time code in "mfa-code")])
+      secrets_in(store, %(\u{FEFF}{"status":"sent","otp":"482913"})).should eq([%(one-time code in "otp")])
     end
   end
 

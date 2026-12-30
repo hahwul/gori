@@ -161,4 +161,19 @@ describe Gori::Probe::Passive::Context do
         "HTTP/1.1 200 OK\r\nContent-Type: #{pdf}\r\n\r\n").structured_body_text.should be_nil
     end
   end
+
+  it "reads a body behind its byte order mark, which an operator's rule still sees" do
+    with_store do |store|
+      flow = ->(body : String) { Gori::Probe::Passive::Context.new(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", body: body)) }
+      ctx = flow.call(%(\u{FEFF}{"a":1}))
+      ctx.body_text.should eq(%({"a":1}))
+      ctx.operator_body_text.should eq(%(\u{FEFF}{"a":1}))
+      ctx.operator_whole_text.not_nil!.should end_with(%(\u{FEFF}{"a":1}))
+      ctx.body_capped?.should be_false
+      flow.call("\u{FEFF}" + "a" * Gori::Probe::Passive::Context::BODY_CAP).body_capped?.should be_true
+      flow.call("\u{FEFF}").body_text.should be_nil
+      plain = flow.call(%({"a":1}))
+      plain.operator_body_text.should be(plain.body_text)
+    end
+  end
 end
