@@ -206,3 +206,13 @@ describe Gori::Tui::Ansi do
     segs[1].attr.bold?.should be_false
   end
 end
+
+describe Gori::Tui::Ansi do
+  it "keeps replacement characters and consumes whole Unicode characters after malformed escapes" do
+    Ansi.parse("a\xff한").first.text.should eq("a�한")
+    text = "a한\e문b\e[3가c\e]title\e\\d\e[31m\xffe\e["
+    runs = Ansi.parse(text)
+    runs.map(&.text).should eq(["a한bcd", "�e"])
+    runs.last.fg.should eq(Color.ansi8(1))
+  end
+end
