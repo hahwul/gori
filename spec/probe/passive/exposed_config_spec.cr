@@ -237,4 +237,11 @@ describe Gori::Probe::Passive::ExposedConfig do
       end
     end
   end
+
+  it "leaves a file of variables that a build ships to the page" do
+    with_store do |store|
+      config_files(store, "VITE_API_URL=https://api.acme.test\nVITE_RECAPTCHA_SITE_KEY=6LcWxoF48AXwBxofBcNBdxwN8DxN\n").should be_empty
+      config_files(store, "VITE_API_URL=https://api.acme.test\nRECAPTCHA_PRIVATE_KEY=6LcWxoF48AXwBxofBcNBdxwN8DxN\n").should eq([".env file"])
+    end
+  end
 end

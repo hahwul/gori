@@ -171,7 +171,7 @@ module Gori
           secret_line?(text) { |key, value| secret_key.matches?(key) && secret_value.matches?(value) }
         end
 
-        class_getter secret_key : Regex { /\A(?:[A-Z][A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PASS|PWD|TOKEN|_KEY|SECRET_KEY_ID)|SECRET|PASSWORD|spring\.[\w.\-]*(?:password|secret))\z/ }
+        class_getter secret_key : Regex { /\A(?!NEXT_PUBLIC_|NUXT_PUBLIC_|EXPO_PUBLIC_|PUBLIC_|VITE_|REACT_APP_|GATSBY_)(?:[A-Z][A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PASS|PWD|TOKEN|_KEY|SECRET_KEY_ID)|SECRET|PASSWORD|spring\.[\w.\-]*(?:password|secret))\z/ }
         class_getter secret_value : Regex { /\A(?!#{SLOT})(?=[^\s\d]*\d)[^\s"']{8,}\z/ }
         class_getter dotenv_secret : Regex { Utf8.tolerant(/(?:SECRET|PASSWORD|PASSWD|PASS|PWD|TOKEN|_KEY|password|secret)[ \t]*=[ \t]*["']?[^\s"'#]/) }
 

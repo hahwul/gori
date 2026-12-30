@@ -62,13 +62,13 @@ module Gori
           "x-forwarded-for", "x-real-ip", "x-client-ip", "forwarded",
           "cf-connecting-ip", "true-client-ip", "x-cluster-client-ip",
           "x-remote-addr", "remote-addr", "x-your-ip", "x-original-forwarded-for", "x-envoy-external-address",
-          "fastly-client-ip", "x-azure-clientip", "x-forwarded-client-ip",
+          "fastly-client-ip", "x-azure-clientip", "x-forwarded-client-ip", "x-request-ip",
         }
 
         # Where four numbers are a version and not an address: the whole value of a header named for
         # one, or behind a product's name (`WebLogic/10.3.6.0`, `WebLogic Server 10.3.6.0`).
-        class_getter version_header : Regex { /(?:version|build|revision)(?:-(?:number|id|tag))?\z/i }
-        class_getter product_header : Regex { /\A(?:server|x-powered-by)\z/i }
+        class_getter version_header : Regex { /(?:version|build|revision|release|-ver)(?:-(?:number|id|tag))?\z/i }
+        class_getter product_header : Regex { /\A(?:server|x-powered-by|x-generator)\z/i }
         class_getter product_before : Regex { /[A-Za-z](?:\/|[ \t]+)\z/ }
 
         # The backend an F5 BIG-IP writes into its persistence cookie: the address and the port as
