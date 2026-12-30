@@ -288,7 +288,7 @@ module Gori
           class_getter code_path : Regex do
             to = %q((?:cert(?!ificat)|phone|mobile|e?mail))
             asks = %q((?:send|req(?:uest)?|issue))
-            /sms|otp|verif|(?:auth|cert)[_\-]?(?:no|num|code|key)|#{to}[a-z_\-]{0,20}\/?#{asks}|#{asks}[a-z_\-]{0,20}\/?#{to}/i
+            /sms|otp|verif|(?:auth|cert)[_\-]?(?:no|num|code|key)|#{to}[a-z_\-]{0,20}\/?#{asks}|#{asks}[a-z_\-]{0,20}\/?#{to}|(?:phone|e?mail)[\/_\-]?(?:auth|cert)|(?:auth|cert)[\/_\-]?(?:phone|e?mail)|mobile[_\-]?(?:auth|cert)|certification[\/_\-]?#{asks}/i
           end
           class_getter paid_path : Regex { /pay|order|card|approv|purchase|checkout|receipt|invoice/i }
 
@@ -299,8 +299,13 @@ module Gori
           # The number a passenger tells the driver, or a buyer the courier, stands in the app for that.
           class_getter handover_path : Regex { /\/(?:rides?|trips?|orders?|deliver(?:y|ies)|parcels?|shipments?|bookings?|pickups?|lockers?)(?:[\/_\-]|\z)/i }
           # A login of the courier's app sends a code all the same.
-          class_getter sent_path : Regex { /send|sms|verif|log-?in|sign-?(?:in|up)/i }
-          getter? handover : Bool { Exchange.handover_path.matches?(@path) && !Exchange.sent_path.matches?(@path) }
+          class_getter sent_path : Regex { /send|sms|log-?in|sign-?(?:in|up)/i }
+          # `/api/orders/verify` may as well; `/api/rides/7781/verification-code` is the ride's own.
+          class_getter one_handover : Regex { /\/(?:rides?|trips?|orders?|deliver(?:y|ies)|parcels?|shipments?|bookings?|pickups?|lockers?)\/(?=[^\/]{0,60}\d)[^\/]++\//i }
+          getter? handover : Bool do
+            Exchange.handover_path.matches?(@path) && !Exchange.sent_path.matches?(@path) &&
+              (!@path.matches?(/verif/i) || Exchange.one_handover.matches?(@path))
+          end
 
           # The password of a TURN server is made for one call.
           class_getter relay_path : Regex { /(?:\/|[_\-])(?:turn|stun|ice|webrtc|rtc)(?:[_\-]?(?:servers?|config|credentials?))?(?:\/|\z)/i }

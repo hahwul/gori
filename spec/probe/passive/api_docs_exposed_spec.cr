@@ -85,6 +85,7 @@ describe Gori::Probe::Passive::ApiDocsExposed do
     with_store do |store|
       {
         %(<script src="https://cdn.test/npm/@scalar/api-reference"></script>)                         => "Scalar API reference",
+        %(<script src="/js?v=3&f=/swagger-ui-bundle.js"></script>)                                    => "Swagger UI",
         %(<rapi-doc spec-url="/openapi.json"></rapi-doc>)                                             => "RapiDoc API reference",
         %(<elements-api apiDescriptionUrl="/openapi.yaml">)                                           => "Stoplight Elements API reference",
         %(<script src="https://cdn.test/_latest/embeddable-sandbox.umd.production.min.js">)           => "Apollo Sandbox (interactive)",
@@ -107,6 +108,7 @@ describe Gori::Probe::Passive::ApiDocsExposed do
         "<p>Copy <code>swagger-ui-bundle.js</code> and <code>swagger-ui.css</code> into the static folder.</p>",
         "<pre><code>const fetcher = createGraphiQLFetcher({ url })</code></pre>",
         "<pre>&lt;script src=&quot;/graphql-playground-react/middleware.js&quot;&gt;\nGraphQLPlayground.init(root)</pre>",
+        %(<a href="/blob/main/redoc.standalone.js.LICENSE.txt">redoc.standalone.js.LICENSE.txt</a>), %(<link rel="canonical" href="/search?q=swagger-ui.js">),
         "<p>Scalar.createApiReference() draws what redoc.standalone.js does.</p>",
       ].each do |body|
         probe_codes_of(probe_analyze_html(store, body)).should_not contain("api_docs_exposed"), body

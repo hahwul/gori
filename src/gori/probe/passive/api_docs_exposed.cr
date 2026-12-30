@@ -26,7 +26,7 @@ module Gori
         # A page that explains one of these names its files and its calls too, so a file counts where a tag
         # or an `import` loads it.
         def self.loaded(file : Regex) : Regex
-          /<(?:script|link)\b[^<>]{0,400}?\b(?:src|href)\s*+=\s*+["']?[^"'<>=\s]{0,300}?#{file}|\b(?:from|import)\s*+\(?\s*+["'][^"'<>\s]{0,300}?#{file}/i
+          /<(?:script|link)\b[^<>]{0,400}?\b(?:src|href)\s*+=\s*+["']?(?:[^"'<>\s]{0,300}?[^"'<>\s=])??#{file}|\b(?:from|import)\s*+\(?\s*+["'][^"'<>\s]{0,300}?#{file}/i
         end
 
         # {prefilter, pattern of the markup, call in a script, evidence label, severity}. The markup is an asset
@@ -52,7 +52,7 @@ module Gori
              "Altair GraphQL (interactive)", Store::Severity::Medium},
             {/wagger-?ui/i, /#{loaded(/swagger-ui[^"'<>\s\/]{0,40}\.(?:js|css)/i)}|<\w[^<>]{0,200}?\bid\s*+=\s*+["']?swagger-ui/i, /SwaggerUIBundle\s*\(/i,
              "Swagger UI", Store::Severity::Low},
-            {/edoc/i, /<redoc[\s>]|#{loaded(/redoc(?:\.standalone)?(?:\.min)?\.js/i)}|redoc\.standalone\.js\.LICENSE/i, /Redoc\.(?:init|hydrate)\s*\(/i,
+            {/edoc/i, /<redoc[\s>]|#{loaded(/redoc(?:\.standalone)?(?:\.min)?\.js/i)}|\bplease\s++see\s++redoc\.standalone\.js\.LICENSE/i, /Redoc\.(?:init|hydrate)\s*\(/i,
              "ReDoc API reference", Store::Severity::Low},
             {/api-?reference/i, loaded(/@scalar\/api-reference/i), /Scalar\.createApiReference\s*\(/i,
              "Scalar API reference", Store::Severity::Low},

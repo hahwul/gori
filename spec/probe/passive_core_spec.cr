@@ -1093,6 +1093,7 @@ describe "Gori::Probe::Passive (new patterns)" do
         code.call("/chunks/a1b2.json", "Cache-Control: max-age=31536000, immutable\r\n", authed).should be_false
         code.call("/api/me.json", "Cache-Control: private, max-age=31536000, immutable\r\n", authed).should be_true
         code.call("/api/documents/8812", "Cache-Control: max-age=31536000, immutable\r\n", authed).should be_true
+        code.call("/api/users/john.doe", "Cache-Control: max-age=31536000, immutable\r\n", authed).should be_true
         code.call("/locales/de.json", "#{dated}Server: AmazonS3\r\nCache-Control: max-age=60\r\n", authed).should be_false
         code.call("/_next/data/b1/en.json", "Cache-Control: s-maxage=600, stale-while-revalidate\r\n", authed).should be_false
         code.call("/_next/data/b1/me.json", "Cache-Control: public, max-age=60\r\n", authed).should be_true

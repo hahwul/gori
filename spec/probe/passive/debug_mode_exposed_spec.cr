@@ -25,13 +25,16 @@ describe Gori::Probe::Passive::DebugModeExposed do
   it "flags the toolbars of CodeIgniter, CakePHP and Flask, and Next.js's App Router in development" do
     with_store do |store|
       {
-        %(<script id="debugbar_loader" data-time="1.2" src="https://app.test/index.php?debugbar"></script>) => "CodeIgniter debug toolbar",
-        %(<script id="__debug_kit_script" data-id="1" src="/debug_kit/js/inject-iframe.js"></script>)       => "CakePHP DebugKit",
-        %(<div id="flDebug" style="display:none;">)                                                         => "Flask debug toolbar",
-        %q(<script>self.__next_f.push([1,"0:{\"P\":null,\"b\":\"development\",\"p\":\"\"}"])</script>)      => "Next.js development server",
-        %(<script src="/_next/static/development/_buildManifest.js"></script>)                              => "Next.js development server",
+        %(<script id="debugbar_loader" data-time="1.2" src="https://app.test/index.php?debugbar"></script>)                    => "CodeIgniter debug toolbar",
+        %(<script id="__debug_kit_script" data-id="1" src="/debug_kit/js/inject-iframe.js"></script>)                          => "CakePHP DebugKit",
+        %(<div id="flDebug" style="display:none;">)                                                                            => "Flask debug toolbar",
+        %q(<script>self.__next_f.push([1,"0:{\"P\":null,\"b\":\"development\",\"p\":\"\"}"])</script>)                         => "Next.js development server",
+        %q(<script>self.__next_f.push([1,"1:\"$S\"\n0:{\"P\":null,\"c\":[\"\"],\"S\":false,\"b\":\"development\"}"])</script>) => "Next.js development server",
+        %(<script src="/_next/static/development/_buildManifest.js"></script>)                                                 => "Next.js development server",
       }.each { |body, label| debug_pages(store, body).should eq([label]) }
       [%q(<script>self.__next_f.push([1,"0:{\"b\":\"k2Jx9\",\"stage\":\"development\"}"])</script>),
+       %q(<script>self.__next_f.push([1,"0:{\"P\":null,\"c\":[\"\"],\"S\":false,\"b\":\"k2Jx9\"}"])</script>),
+       %q(<script>self.__next_f.push([1,"3:{\"a\":\"stage\",\"b\":\"development\"}"])</script>),
        %q(<script>self.__next_f.push([1,"3:{\"user\":{\"b\":\"development\"}}"])</script>),
        "<code>GET /_next/static/development/_buildManifest.js 404</code>", %(<p>Our "development" plan</p>), %(<div id="debugbar_loader">)]
         .each { |body| debug_pages(store, body).should be_empty, body }

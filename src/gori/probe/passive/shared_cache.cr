@@ -64,8 +64,9 @@ module Gori
           storeable = CacheControl.shared_storeable?(parts) && !always_revalidated?(parts)
           why = storeable ? directive_evidence(parts) : served_from_cache(resp)
           return unless why
-          names = kept_cookies(cookies, ctx)
-          return if names.empty?
+          cookies = kept_cookies(cookies, ctx)
+          return if cookies.empty?
+          names = cookies.compact_map { |cookie| cookie_name(cookie) }
           severity = kept_severity(names, cookies, resp)
           title = "Set-Cookie on a response #{storeable ? "a shared cache may store" : "served from a shared cache"}"
           return unless storeable || severity.high?
@@ -87,11 +88,7 @@ module Gori
         # after its own cache, on every static file of the site.
         # Nor is a cookie that is being taken away anyone's session.
         private def kept_cookies(cookies : Array(String), ctx : Context) : Array(String)
-          cookies.compact_map do |c|
-            next unless CacheableApi.app_cookie?(c.to_slice, first_only: true)
-            segs = c.split(';')
-            cookie_name(c) unless Cookies.deletion?(segs, ctx)
-          end
+          cookies.select { |c| CacheableApi.app_cookie?(c.to_slice, first_only: true) && !Cookies.deletion?(c.split(';'), ctx) }
         end
 
         private def named(names : Array(String)) : String
@@ -124,7 +121,7 @@ module Gori
         end
 
         class_getter cache_hit : Regex { /hit|stale|revalidated|updating/i }
-        class_getter cache_miss : Regex { /\b(?:miss|pass|bypass)\b/i }
+        class_getter cache_miss : Regex { /(?:\b|_)(?:miss|pass|bypass)\b/i }
 
         # Is `acao` the Origin of this request, and another site's? A host's own, sent to itself, is as
         # likely the one value it ever answers with.

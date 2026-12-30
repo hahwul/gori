@@ -143,11 +143,13 @@ describe Gori::Probe::Passive::BodyLeaks do
     with_store do |store|
       ip = ->(body : String) { probe_analyze_html(store, body).select(&.code.==("private_ip_leak")).map(&.evidence) }
       ["<dt>Version</dt><dd>10.2.4.1</dd>", "<b>Build number:</b>&nbsp;<span class=\"v\">10.2.4.1</span>", "버전: 10.2.4.1",
+       "Router firmware ver 10.2.4.1", "<th>Ver</th><td>10.2.4.1</td>", "/apps/remote/10.2.4.1/remoteEntry.js",
        "player-10.2.4.1.min.js", "agent-10.0.1.2.zip", %({"ver":"10.2.4.1"}), "ver. 10.2.4.1",
        %(<script src="/libs/player/10.2.4.1/player.min.js">), %(<a href="https:\\/\\/cdn.test\\/app\\/10.2.4.1\\/setup.exe">)]
         .each { |body| {body, ip.call(body)}.should eq({body, [] of String?}) }
       ["<dt>Version 2 runs on</dt><dd>10.2.4.1</dd>", "<tr><th>Host</th><th>Version</th></tr><tr><td>10.2.4.1</td></tr>",
-       "Echec de la connexion vers 10.2.4.1", "/unsafe/300x200/10.2.4.1/uploads/cat.jpg", "/proxy/10.2.4.1/static/app.js", "It runs on 10.2.4.1.",
+       "Echec de la connexion vers 10.2.4.1", "/unsafe/300x200/10.2.4.1/uploads/cat.jpg", "/proxy/10.2.4.1/static/app.js", "/fit/w_300,h_200/10.2.4.1/a/cat.jpg",
+       "/resize/300/10.2.4.1/uploads/cat.jpg", "https://i0.acme.test/10.2.4.1/a/cat.jpg", "http://10.2.4.1.nip.io/admin", "It runs on 10.2.4.1.",
        %(<img src="http://10.2.4.1/logo.png">), "/api/nodes/10.2.4.1/metrics",
        %(<a href="http:\\/\\/10.2.4.1\\/setup.exe">)].each { |body| {body, ip.call(body)}.should eq({body, ["10.2.4.1"]}) }
     end

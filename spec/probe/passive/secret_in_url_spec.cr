@@ -190,7 +190,7 @@ describe Gori::Probe::Passive::SecretInUrl do
 
   it "passes over a coin's name and the place in a template that nobody filled in" do
     with_store do |store|
-      {"USDT", "eth", "%7B%7Btoken%7D%7D", "{token}", "$%7BTOKEN%7D", "%3Ctoken%3E", "%25TOKEN%25", "[TOKEN]", "none", "NaN", "your_api_key", "YOUR-TOKEN-HERE"}.each do |value|
+      {"USDT", "eth", "doge", "%7B%7Btoken%7D%7D", "{token}", "$%7BTOKEN%7D", "%3Ctoken%3E", "%25TOKEN%25", "[TOKEN]", "none", "NaN", "your_api_key", "YOUR-TOKEN-HERE"}.each do |value|
         {value, rate(store, "/v1/price?token=#{value}")}.should eq({value, nil})
       end
       {"482913", "USDT42", "yourtokenis1", "[1,2]", "{\"a\":1}x"}.each { |value| rate(store, "/v1/price?token=#{value}").should eq(Severity::High), value }

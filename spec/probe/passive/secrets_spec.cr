@@ -262,6 +262,7 @@ describe Gori::Probe::Passive::Secrets do
     silent = [
       %({"url":"https://b.s3.amazonaws.com/","fields":{"key":"a","AWSAccessKeyId":"#{id}",#{policy}}}),
       %(<input type="hidden" name="AWSAccessKeyId" value="#{id}"><input type="hidden" name="policy" value="eyJleHA">),
+      "<Error><Code>SignatureDoesNotMatch</Code><AWSAccessKeyId>#{id}</AWSAccessKeyId><StringToSign>AWS4</StringToSign></Error>",
       "AKIA" + "111111111EXAMPLE", "ghp" + "_16C7e42F292c6912E7710c838347Ae178B4a",
       "AccountName=devstoreaccount1;AccountKey=#{azurite}",
       "postgres://user:\#{password}@host/db", "postgres://user:%PASSWORD%@host/db", "postgres://user:$db_password@host/db",
@@ -272,6 +273,7 @@ describe Gori::Probe::Passive::Secrets do
       %({"AWSAccessKeyId":"#{id}","AWSSecretAccessKey":"abc","policy":"admin"}), "postgres://app:$ecretWord@db.acme.com/x",
       %({"AWSAccessKeyId":"#{id}","AWSSecretKey":"abc"}), %({"AccessKeyId":"#{id}","SecretAccessKey":"x"}),
       %({"creds":{"AWSAccessKeyId":"#{id}","AWSSecretKey":"abc"},"x":{"policy":"a"}}),
+      "<c><AWSAccessKeyId>#{id}</AWSAccessKeyId><AWS_SECRET>x</AWS_SECRET></c>", "<c><AWSSecretKey>x</AWSSecretKey><AWSAccessKeyId>#{id}</AWSAccessKeyId></c>",
       "AccountName=shop;AccountKey=#{"b7" * 43}==", "ghp" + "_#{"a1" * 18}",
       "postgres://svc:YourStrongPassword@db.acme.test/app", "postgres://app:kX9fj2Lq0aPz@db:5432/app",
       "mysql://app:secretsauce77@db",

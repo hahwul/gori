@@ -27,8 +27,8 @@ module Gori
         # dev configs, and CSP report URIs — flagging it was almost pure false positive.
         #
         # A letter of an escape may stand in front of one (`http:\u002F\u002F10.0.0.1`), and the full stop of a
-        # sentence behind it.
-        class_getter private_ip : Regex { Utf8.tolerant(/(?:(?<![\w.])|(?<=\\u002[Ff7]|\\u0022|%2[Ff]|\\[nrt]))(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?!\w|\.\w)/) }
+        # sentence behind it, or the domain that gives an address a name (`10.0.0.5.nip.io`).
+        class_getter private_ip : Regex { Utf8.tolerant(/(?:(?<![\w.])|(?<=\\u002[Ff7]|\\u0022|%2[Ff]|\\[nrt]))(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?!\w|\.(?!(?:nip|sslip)\.io\b)\w)/) }
 
         # Server-side error / stack-trace signatures, each tightened to a specific frame or
         # exception shape so a mere SYMBOL MENTION in documentation / tutorials / package
@@ -480,10 +480,12 @@ module Gori
         private def check_values(ctx : Context, acc : Array(Detection), whole : String, client : String?, sieve : TextSieve::Sieve) : Nil
           names = sieve.admits?(BodyLeaks.named_needs) ? NamedSecret.names(ctx, whole) : [] of String
           if sieve.may?(BodyLeaks.escaped_quote) && BodyLeaks.escaped_quote.matches?(whole)
+            # A quote put back into a string (`"55\u0022 TV"`) turns code and strings around behind it, so the
+            # ones that were not escaped are left out for a name.
+            given = BodyLeaks.unescaped(whole, own_quotes: false)
             whole = BodyLeaks.unescaped(whole)
             sieve = TextSieve.read(whole)
-            # A quote put back into a string (`"55\u0022 TV"`) turns code and strings around behind it.
-            names |= NamedSecret.names(ctx, whole) if sieve.admits?(BodyLeaks.named_needs)
+            names |= NamedSecret.names(ctx, given) if sieve.admits?(BodyLeaks.named_needs)
           end
           check_secrets(ctx, acc, whole, sieve)
           flag_named_secrets(ctx, acc, names)
@@ -495,7 +497,8 @@ module Gori
           .to_h { |hex, mark| {hex.to_u8(16), mark.ord.to_u8} }
 
         # `text` with each `\u00XX` of a mark undone.
-        def self.unescaped(text : String) : String
+        def self.unescaped(text : String, *, own_quotes : Bool = true) : String
+          text = text.gsub(QUOTES) unless own_quotes
           bytes = text.to_slice
           String.build(bytes.size) do |io|
             from = seek = 0
@@ -510,7 +513,8 @@ module Gori
           end
         end
 
-        U00 = "u00".to_slice
+        U00    = "u00".to_slice
+        QUOTES = {'"' => ' ', '\'' => ' ', '`' => ' '}
 
         private def self.hex_pair(bytes : Bytes, at : Int32) : UInt8
           high, low = {bytes[at], bytes[at + 1]}.map(&.unsafe_chr.to_i?(16))
@@ -604,12 +608,16 @@ module Gori
         # `/libs/player/10.2.4.1/player.min.js`: the directory of a release.
         class_getter dir_before : Regex { Utf8.tolerant(/(?<![\/:\\])\\?\/\z/) }
         # An image server takes the host behind its size: `/unsafe/300x200/10.0.0.5/uploads/cat.jpg`.
-        class_getter proxied : Regex { Utf8.tolerant(/\/(?:proxy|unsafe|fetch|remote|\d{0,5}x\d{0,5})\\?\/\z/i) }
+        class_getter proxied : Regex { Utf8.tolerant(/\/(?:proxy|unsafe|fetch|\d{0,5}x\d{0,5})\\?\/\z/i) }
+        # Of a picture any size will do, and the host may stand in front: `/resize/300/10.0.0.5/uploads/cat.jpg`.
+        class_getter sized : Regex { Utf8.tolerant(/(?:\/(?:remote|\d{1,5}|[a-z]{1,2}_[\w.]{1,20}(?:,[a-z]{1,2}_[\w.]{1,20}){0,8})|\/\/[\w.\-]{1,100})\\?\/\z/i) }
+        class_getter picture_behind : Regex { Utf8.tolerant(/\A\\?\/[\w.\-\/\\]{1,90}\.(?:png|jpe?g|gif|webp|avif)\b/i) }
         class_getter dir_behind : Regex { Utf8.tolerant(/\A\\?\/[\w.\-\/\\]{1,90}\.(?:m?js|css|map|woff2?|png|svg|jpe?g|gif|webp|wasm|json|zip|exe|dmg|msi)\b/) }
 
         private def file_version?(before : String, bytes : Bytes, stop : Int32) : Bool
-          BodyLeaks.dir_before.matches?(before) && !BodyLeaks.proxied.matches?(before) &&
-            BodyLeaks.dir_behind.matches?(Utf8.text(bytes[stop, {FILE_WINDOW, bytes.size - stop}.min]))
+          return false if !BodyLeaks.dir_before.matches?(before) || BodyLeaks.proxied.matches?(before)
+          behind = Utf8.text(bytes[stop, {FILE_WINDOW, bytes.size - stop}.min])
+          BodyLeaks.dir_behind.matches?(behind) && !(BodyLeaks.sized.matches?(before) && BodyLeaks.picture_behind.matches?(behind))
         end
 
         FILE_WINDOW = 100
@@ -758,7 +766,7 @@ module Gori
         # Tags may stand between the two (`<dt>Version</dt><dd>10.2.4.1</dd>`), other words and the end of a
         # table's row may not.
         class_getter version_context : Regex do
-          /(?:\bvers?(?=["'.:=_\-])\.?|versions?|build|release|assembly|revision|firmware|[?&;]v|버전|バージョン|版本)(?:[ _\-]?(?:name|number|no|string|id)\.?)?(?:["'\s:=#]|&nbsp;|<\/?(?!tr\b)\w{1,10}[^<>]{0,60}>)*+\z/i
+          /(?:\bvers?(?=["'.:=_\-])\.?|(?:>|firmware|software)\s*+ver\b|versions?|build|release|assembly|revision|firmware|[?&;]v|버전|バージョン|版本)(?:[ _\-]?(?:name|number|no|string|id)\.?)?(?:["'\s:=#]|&nbsp;|<\/?(?!tr\b)\w{1,10}[^<>]{0,60}>)*+\z/i
         end
 
         VERSION_WINDOW = 80

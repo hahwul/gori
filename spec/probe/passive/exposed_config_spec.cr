@@ -53,6 +53,12 @@ describe Gori::Probe::Passive::ExposedConfig do
       found.call("/.env", "DB_HOST=db\nDB_PORT=5432\n").should eq(0)
       found.call("/.env.example", "DB_HOST=db\nDB_USERNAME=root\n").should eq(0)
       found.call("/conf", "DB_USERNAME=root\nDB_PASS=\"my own pw\"\n").should eq(1)
+      # An installer's language file, and a guide.
+      found.call("/lang/en.txt", "DB_USER=Database user\nDB_PASS=Database password\n").should eq(0)
+      found.call("/setup.txt", "DB_USER=wordpress\nDB_PASS=yourpassword\n").should eq(0)
+      {"/download?file=.env", "/download?file=..%2F..%2F.env&dl=1", "/.env~", "/.env_backup", "/config/prod.env"}
+        .each { |path| found.call(path, "DB_HOST=db\nDB_USERNAME=root\n").should eq(1), path }
+      found.call("/docs/environment", "DB_HOST=db\nDB_USERNAME=root\n").should eq(0)
     end
   end
 

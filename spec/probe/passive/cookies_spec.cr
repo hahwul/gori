@@ -192,6 +192,22 @@ describe Gori::Probe::Passive::Cookies do
       sent.call("access=#{jwt}; Secure; SameSite=None", "cross-site", "empty").should eq([{"cookie_no_httponly", "Low"}])
       sent.call("rt=#{jwt}; Secure; SameSite=Lax", "same-origin", "empty").should eq([{"cookie_no_httponly", "Low"}])
       sent.call(%(RT="z=1&dm=acme.test"; Secure; SameSite=Lax), "same-origin", "empty").should be_empty
+      {"refresh=99aabbcc", %(at="#{jwt}"), "at=Bearer%20#{jwt}"}.each do |cookie|
+        sent.call("#{cookie}; Secure; SameSite=None", "cross-site", "empty").should eq([{"cookie_no_httponly", "Low"}]), cookie
+      end
+    end
+  end
+
+  it "knows a sign-in at another site by the fields it sends" do
+    with_store do |store|
+      severity = ->(body : String) do
+        probe_analyze(store, method: "POST", req_headers: "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Dest: empty\r\n", req_body: body,
+          resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: uid=0f9a; Path=/\r\n\r\n").find(&.code.==("cookie_no_secure")).try(&.severity.to_s)
+      end
+      ["user=kim&pass=hunter22", "user%5Bpassword%5D=hunter22", %({"userId":"kim","userPw":"hunter22"}), %({"phone":"1","otp":"482913"}),
+       "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nhunter22\r\n--b--"].each { |body| {body, severity.call(body)}.should eq({body, "Medium"}) }
+      ["t=pageview&dl=https%3A%2F%2Facme.test%2Fforgot-password", %({"url":"https://acme.test/forgot-password"}),
+       %({"attributes":{"type":"password","name":"password"}}), "password=&t=view"].each { |body| {body, severity.call(body)}.should eq({body, "Low"}) }
     end
   end
 end

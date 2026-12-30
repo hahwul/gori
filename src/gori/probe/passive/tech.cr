@@ -233,7 +233,7 @@ module Gori
         class_getter url_host : Regex { Utf8.tolerant(/\/\/([^\/"'\s<>(),\\]+)[^"'\s<>(),]*\z/) }
 
         # Only a WordPress says where its API is, or loads the scripts of one.
-        class_getter wordpress_page : Regex { Utf8.tolerant(/https:\/\/api\.w\.org\/|\/wp-(?:includes|json)\//) }
+        class_getter wordpress_page : Regex { Utf8.tolerant(/https:\/\/api\.w\.org\/|\/wp-(?:includes\\?\/(?:js|css|blocks|fonts)|json)\\?\//) }
 
         # A page may show the pictures of a WordPress on another host, which made nothing of this one. Its own name
         # may stand anywhere in the address, as a CDN has it (`i0.wp.com/acme.com/…`, `cdn.acme.net`).

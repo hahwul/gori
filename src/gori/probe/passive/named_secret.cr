@@ -40,7 +40,7 @@ module Gori
           text.scan(literal) do |m|
             break if (read += 1) > MAX_VALUES || found.size == MAX_NAMES
             next unless secret?(m[1]) && (name = named(text, code, m.byte_begin(0), m.byte_begin(1)))
-            next if name.matches?(/secret_?access|access_?key/i) && temporary?(text, m.byte_begin(0))
+            next if name.matches?(/secret[_\-]?access|access[_\-]?key/i) && temporary?(text, m.byte_begin(0))
             found << name unless found.includes?(name)
           end
           found
@@ -52,7 +52,7 @@ module Gori
         end
 
         # A session token stands beside keys that were handed out for an upload.
-        class_getter session_token : Regex { Utf8.tolerant(/session_?token/i) }
+        class_getter session_token : Regex { Utf8.tolerant(/session[_\-]?token/i) }
 
         private def self.temporary?(text : String, at : Int32) : Bool
           from = {at - KEYS_WINDOW, 0}.max

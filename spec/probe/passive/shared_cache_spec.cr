@@ -61,6 +61,7 @@ describe Gori::Probe::Passive::SharedCache do
          "Set-Cookie: sessionid=; Path=/; Max-Age=0\r\n" + hit,
          # The cache asked the origin, which took two seconds.
          "Set-Cookie: authSession=abc; Path=/\r\nX-Cache: cp5027 miss, cp5027 pass\r\nX-Cache-Status: pass\r\nAge: 2\r\n",
+         "Set-Cookie: sessionid=abc; Path=/\r\nX-Cache: TCP_MISS\r\nAge: 4\r\n",
         }.each { |headers| {headers, dets(store, "cacheable_set_cookie", resp_headers: headers)}.should eq({headers, [] of Gori::Probe::Detection}) }
       end
     end

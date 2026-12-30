@@ -137,7 +137,7 @@ module Gori
         class_getter payment_secret : Regex { /\A(?:pi|seti)_[A-Za-z0-9]+_secret_[A-Za-z0-9]+\z/ }
 
         # `token=USDT` names a coin.
-        class_getter ticker : Regex { /\A(?:[A-Z]{2,5}|(?i:btc|eth|bnb|sol|xrp|ada|trx|dai|usd[tce]|w?(?:st)?eth|wbtc|matic|busd))\z/ }
+        class_getter ticker : Regex { /\A(?:[A-Z]{2,5}|(?i:btc|eth|bnb|sol|xrp|ada|trx|dai|usd[tce]|w?(?:st)?eth|wbtc|matic|busd|doge|shib|link|avax|uni|near|dot|ltc|pepe|arb|op))\z/ }
 
         # Whether it opens one file, page or payment and nothing else.
         private def one_file?(query : Query, name : String, value : String) : Bool

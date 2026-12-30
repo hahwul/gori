@@ -104,7 +104,7 @@ module Gori
             prefixed = check_prefix(ctx, name, flags, has_secure, acc)
 
             samesite = flags["samesite"]?.try(&.downcase)
-            visit = embedded && !SharedCache.session_ish.matches?(name) && !Cookies.token?(nv)
+            visit = embedded && !login?(name, nv)
             check_secure(ctx, name, visit, acc) if ctx.scheme == "https" && !has_secure && !prefixed && !needs_secure?(flags, samesite)
             unless flags.has_key?("httponly") || visit || script_read_csrf?(name) || tracking
               acc << cookie(ctx, "cookie_no_httponly", "Cookie without HttpOnly flag", Store::Severity::Low, name)
@@ -135,14 +135,35 @@ module Gori
           headers = ctx.req.headers
           headers.get?("Sec-Fetch-Site").try(&.strip) == "cross-site" &&
             !headers.get?("Sec-Fetch-Dest").try(&.strip).in?(nil, "document") &&
-            !(ctx.req.method == "POST" && ctx.request_body_text.try { |body| Cookies.password_sent.matches?(body) })
+            !(ctx.req.method == "POST" && ctx.request_body_text.try { |body| signs_in?(body) })
         end
 
-        class_getter password_sent : Regex { Utf8.tolerant(/passw(?:or)?d|passwd|["&]pwd?["=]|\Apwd?=/i) }
+        # A field of a form, of JSON or of XML that has a value, and the names of what a sign-in sends.
+        class_getter field_sent : Regex { Utf8.tolerant(/(?:(?:\A\s*+|[&{,<]\s*+)"?([\w.\-\[\]%]{2,40})"?\s*+[:=>]\s*+(?!(?:""|null|\{|\[|&|<|\z))|\bname="([\w.\-\[\]]{2,40})"\r\n\r\n(?!\r\n))/) }
+        MAX_FIELDS = 200
 
-        # Does the `name=value` of this cookie hold a JWT?
+        private def signs_in?(body : String) : Bool
+          read = 0
+          body.scan(Cookies.field_sent) do |m|
+            return false if (read += 1) > MAX_FIELDS
+            name = (m[1]? || m[2]).gsub(/%5[bd]/i, "")
+            return true if name.compare("otp", case_insensitive: true) == 0 || SecretInUrl.password_name?(name)
+          end
+          false
+        end
+
+        # The pair of tokens a sign-in gives, whatever they look like.
+        TOKEN_PAIR = {"access", "refresh"}
+
+        # Does the `name=value` of this cookie hold a JWT, as it is, quoted or behind a `Bearer%20`?
         def self.token?(pair : String) : Bool
-          pair.includes?("=eyJ") && SecretInUrl.jwt_value.matches?(pair)
+          pair.includes?("eyJ") && Cookies.jwt.matches?(pair)
+        end
+
+        class_getter jwt : Regex { /eyJ[A-Za-z0-9_\-]{6,}+\.[A-Za-z0-9_\-]{6,}+\.[A-Za-z0-9_\-]{6,}/ }
+
+        private def login?(name : String, pair : String) : Bool
+          SharedCache.session_ish.matches?(name) || TOKEN_PAIR.includes?(name.downcase) || Cookies.token?(pair)
         end
 
         # A cookie that browsers refuse without Secure has a finding of its own that says so, and is

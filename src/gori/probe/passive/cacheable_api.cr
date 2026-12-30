@@ -224,8 +224,11 @@ module Gori
 
         private def named_by_content?(parts : Array(String), path : String) : Bool
           parts.includes?("immutable") && !CacheControl.directive?(parts, "private") &&
-            (parts.includes?("public") || path.rpartition('/')[2].includes?('.'))
+            (parts.includes?("public") || CacheableApi.data_file.matches?(path))
         end
+
+        # `/api/users/john.doe` is none.
+        class_getter data_file : Regex { /\.(?:\w{0,6}json|map|gltf|webmanifest)\z/i }
 
         # The site's metadata, and a web app's manifest.
         private def public_path?(path : String) : Bool

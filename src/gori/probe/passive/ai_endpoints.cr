@@ -157,6 +157,11 @@ module Gori
           name if acts?(words)
         end
 
+        # `start_time`, `close_price`.
+        private def readout?(words : Array(String)) : Bool
+          words.size == 2 && words[0].in?("start", "stop", "close") && READOUTS.includes?(words[1])
+        end
+
         private def acts?(words : Array(String)) : Bool
           if READING.includes?(words[0]?)
             # `get_workflow_run` reads one.
@@ -165,7 +170,7 @@ module Gori
           end
           # `update_user_info` updates.
           return true if ACTING.includes?(words[0]?) && !NOUNS.includes?(words[0]?)
-          return true if words.size > 1 && OPENING.includes?(words[0]) && words.none? { |w| READING.includes?(w) || READOUTS.includes?(w) }
+          return true if words.size > 1 && OPENING.includes?(words[0]) && words.none? { |w| READING.includes?(w) } && !readout?(words)
           words.any? { |w| STRONG.includes?(w) } || (words.any? { |w| ACTING.includes?(w) } && words.none? { |w| READING.includes?(w) })
         end
       end

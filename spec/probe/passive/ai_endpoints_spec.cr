@@ -155,7 +155,7 @@ describe Gori::Probe::Passive::AiEndpoints do
 
   it "counts a verb that is a noun elsewhere only where a tool's name opens on it" do
     with_store do |store|
-      {"change_password", "close_issue", "book_appointment", "enable_user", "github_assign_role"}.each do |name|
+      {"change_password", "close_issue", "book_appointment", "enable_user", "github_assign_role", "change_price", "change_booking_date", "archive_logs"}.each do |name|
         tools(store, listed(%({"name":"#{name}"})))[0][0].should eq(Gori::Store::Severity::Medium), name
       end
       {"browse_book", "change_history", "schedule", "summarize_comment"}.each do |name|
