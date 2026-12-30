@@ -6,6 +6,7 @@
 
 - Linux releases now include DEB and RPM packages for x86_64 and ARM64. `gori update` explains how to upgrade from a downloaded package (#2471)
 - Probe finds GraphQL CSRF, CSRF tokens that the server does not check, JWTs accepted under a key anyone can know (algorithm confusion, `kid` of `/dev/null`) and values pasted unencoded into backend requests (#2465, #2469)
+- Probe finds XSS that escaping does not stop (`javascript:` links, script strings, attributes without quotes, values decoded after escaping), sign-in proxy headers that anyone can forge, access control missing on older API versions, signed URLs that nobody verifies and SSRF by its DNS error. It asks directories and storage buckets for their listing (#2495)
 - Probe flags one-time codes, reset tokens and passwords in responses, pages sent with a redirect, Firebase and Supabase data open to anyone, broad Azure SAS tokens and upload policies, predictable account tokens, browser-side OAuth client secrets, echoed session cookies, client-supplied LLM system prompts and open MCP servers. It also recognizes database dumps, credential files, logs and 13 more takeover providers (#2464, #2469)
 - Preview six new built-in backgrounds and your own [ASCII wallpapers](https://gori.hahwul.com/guide/wallpapers/) in Settings → Appearance. The guide keeps your draft as you browse its sections and lets you share drawings as text files or links (#2473, #2478, #2482)
 
@@ -13,7 +14,7 @@
 
 - The English and Korean docs have shorter titles, a compact search bar and distinct illustrations for the section overviews and Getting Started articles (#2475, #2476, #2480)
 - Probe's passive rules report fewer false findings on static files, consent scripts, library polyfills, visitor and analytics ids, refused and preference cookies, signed links and values a script escapes itself. They follow a URL value through variables to a DOM sink, know the key formats of some 40 more vendors, and find more unchecked message listeners, broken database constraints, exception messages, exposed IIS, Vite and Next.js pages, served source maps and secrets that only their name gives away. They take about 40% less time and half the memory (#2463, #2467, #2493, #2496)
-- Active Probe rules find template injection in Mako and Smarty, SQL injection between double quotes, inside functions and in up to six parameters, traversal behind filters, redirects by page refresh and introspection on `POST`-only GraphQL servers. They report fewer false findings on file servers, rate limiters, catch-all pages and pages that change by themselves, and test two records of a route instead of all of them (#2466, #2494, #2498)
+- Active Probe rules find template injection in Mako and Smarty, SQL injection between double quotes, inside functions and in up to six parameters, traversal behind filters, redirects by page refresh and introspection on `POST`-only GraphQL servers. They report fewer false findings on file servers, rate limiters, load-balanced backends that disagree, catch-all pages and pages that change by themselves, and test two records of a route instead of all of them (#2466, #2494, #2495, #2498)
 - Probe no longer checks Next.js server actions for missing authorization. Authorize replays any request without its session, whatever the framework (#2468)
 
 ### Fixes

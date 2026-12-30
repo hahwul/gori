@@ -102,6 +102,9 @@ module Gori
       # to be compared with the first time.
       #
       # `timed`: the rule reads how long an answer took (`Breaker::Turn#send`).
+      #
+      # `changes` is what each of `params` puts in place of which value, for a rule that makes up its
+      # follow-ups as the answers come in (`PayloadRounds`).
       record Plan, request : Bytes, params : Array(Param), dedup_key : String,
         followups : Array(Bytes) = [] of Bytes,
         pipeline : Array(Bytes) = [] of Bytes,
@@ -110,7 +113,8 @@ module Gori
         standby : Hash(Int32, Int32) = {} of Int32 => Int32,
         shared : Int32 = 0,
         again : Int32? = nil,
-        timed : Bool = false
+        timed : Bool = false,
+        changes : Array({InsertionPoints::Slot, String}) = [] of {InsertionPoints::Slot, String}
 
       # Strip a scheme://authority prefix so an absolute-form (forward-proxy) target becomes
       # origin-form; an already-origin-form target passes through unchanged. The authority

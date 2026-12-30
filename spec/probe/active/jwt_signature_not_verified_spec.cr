@@ -476,12 +476,14 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
-  # `Access-Token` may name the device. The session of the user is in the cookie or in a header that is known for it.
-  it "takes a less common token header after the cookie" do
+  # `Access-Token` may name the device. The session of the user is in the cookie, in the query or in a header known for it.
+  it "takes a less common token header last" do
     with_store do |store|
       device = PROBE_JWT.sub(PROBE_JWT.split('.')[1], Base64.urlsafe_encode(%({"device":1}), padding: false))
-      { {"Cookie: tok=#{PROBE_JWT}", "cookie tok"}, {"X-Access-Token: #{PROBE_JWT}", "header x-access-token"} }.each do |(line, where)|
-        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account", req_headers: "Access-Token: #{device}\r\n#{line}\r\n")
+      { {"/account", "Cookie: tok=#{PROBE_JWT}\r\n", "cookie tok"}, {"/account", "X-Access-Token: #{PROBE_JWT}\r\n", "header x-access-token"},
+       {"/account?token=#{PROBE_JWT}", "", "query token"} }.each do |(target, line, where)|
+        flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: "application/json",
+          req_headers: "Access-Token: #{device}\r\n#{line}")
         origin = ProbeSimOrigin.new(->(req : String) {
           req.includes?(PROBE_JWT.split('.')[1]) ? {"200 OK", "", ACCOUNT} : {"401 Unauthorized", "", "no"}
         })

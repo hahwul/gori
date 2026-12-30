@@ -149,7 +149,7 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
         aggr.scan("\r\n#{name}: 127.0.0.1").size.should eq(1), "expected exactly one #{name} (aggressive)"
       end
       # A wider header SET, not more probes.
-      probe.plan(forbidden, Gori::Probe::Active::Options.new(aggressive: true)).not_nil!.followups.size.should eq(5)
+      probe.plan(forbidden, Gori::Probe::Active::Options.new(aggressive: true)).not_nil!.followups.size.should eq(6)
     end
   end
 
@@ -203,7 +203,7 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
       denied = Gori::Repeater::Result.new("HTTP/1.1 403 Forbidden\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
 
       missing = Gori::Repeater::Result.new("HTTP/1.1 404 Not Found\r\n\r\n".to_slice, Bytes.empty, nil, 1_i64)
-      dets = probe.detections_all(plan, [ok, denied, ok, denied, missing], forbidden)
+      dets = probe.detections_all(plan, [ok, denied, denied, ok, missing, ok], forbidden)
       dets.size.should eq(1)
       dets.first.code.should eq("forbidden_bypass")
       # A few requests can't rule out disagreeing backends → Medium "possible", not High.
@@ -212,8 +212,9 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
 
       # One pair alone, or one that did not repeat, is what a limiter gives by itself.
       probe.detections_all(plan, [ok, denied], forbidden).should be_empty
-      probe.detections_all(plan, [ok, denied, denied, denied, missing], forbidden).should be_empty
-      probe.detections_all(plan, [ok, denied, ok, ok, missing], forbidden).should be_empty
+      probe.detections_all(plan, [ok, denied, denied, denied, missing, ok], forbidden).should be_empty
+      probe.detections_all(plan, [ok, denied, ok, denied, missing, ok], forbidden).should be_empty
+      probe.detections_all(plan, [ok, denied, denied, ok, missing, denied], forbidden).should be_empty
 
       # Still denied WITH the headers → the gate held → not flagged.
       probe.detections_all(plan, [denied, denied], forbidden).should be_empty
@@ -241,6 +242,25 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
     end
   end
 
+  # Whichever of them deny, and whichever comes first.
+  it "does not flag up to four backends that are asked in turn" do
+    with_store do |store|
+      forbidden = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
+      (2..4).each do |size|
+        (1...(1 << size) - 1).each do |open|
+          n = -1
+          pool = ProbeSimOrigin.new(->(req : String) {
+            served = open.bit((n += 1) % size) == 1
+            req.includes?("gori-nx") ? {"404 Not Found", "", "no"} : (served ? {"200 OK", "", "<h1>Orders</h1>"} : {"403 Forbidden", "", "denied"})
+          })
+          probe_run_only("forbidden_bypass", forbidden, pool).should be_empty, "#{size} backends, #{open.to_s(2)}"
+          n = -1
+          probe_run_only("identity_header_bypass", forbidden, pool).should be_empty, "#{size} backends, #{open.to_s(2)}"
+        end
+      end
+    end
+  end
+
   # A firewall that challenges odd client-IP headers with a 200 page, and a tenant picked by
   # X-Forwarded-Host, answer every path that way.
   it "does not flag the page the headers bring on a path that does not exist" do
@@ -254,10 +274,10 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
         {"200 OK", "", "<title>Checking your browser</title><p>One moment, then on to #{path.partition('?')[0]}</p>"}
       })
       probe_run_only("forbidden_bypass", forbidden, challenge).should be_empty
-      challenge.wire.size.should eq(6)
+      challenge.wire.size.should eq(7)
       challenge.wire[4].should start_with("GET /admin-gori-nx?tab=2 ")
-      challenge.wire[5].should start_with("GET /gori-nx?tab=2 ")
-      spoofed.call(challenge.wire[5]).should be_false
+      challenge.wire[6].should start_with("GET /gori-nx?tab=2 ")
+      spoofed.call(challenge.wire[6]).should be_false
 
       # The same shell for every path, which names the gated one in its links.
       shell = %(<html><head><title>Admin console</title><script src="/admin/app.js"></script></head>) +
@@ -273,14 +293,14 @@ describe "Gori::Probe::Active::ForbiddenBypass" do
       # A firewall over the whole site can answer odd headers with its challenge just like that.
       hit.map(&.severity).should eq([Gori::Store::Severity::Low])
       hit.first.evidence.not_nil!.should contain("one page for every path")
-      internal.wire.size.should eq(6)
+      internal.wire.size.should eq(7)
 
       trusting = ProbeSimOrigin.new(->(req : String) {
         return {"404 Not Found", "", "no such page"} unless req.starts_with?("GET /admin?")
         spoofed.call(req) ? {"200 OK", "", "<h1>Users</h1><p>alice, bob</p>"} : {"403 Forbidden", "", "denied"}
       })
       probe_run_only("forbidden_bypass", forbidden, trusting).size.should eq(1)
-      trusting.wire.size.should eq(5)
+      trusting.wire.size.should eq(6)
     end
   end
 
@@ -1405,8 +1425,8 @@ describe "Gori::Probe::Active (bypass rules, answers that serve nothing)" do
       }
       {->(path : String) { "/login?next=#{path.rpartition('/')[2]}" }, ->(path : String) { "/login?next=#{path.lchop('/').gsub('/', '-')}" },
        ->(_path : String) { "/login?state=#{Array.new(10) { ('a'..'z').sample }.join}" }, ->(_path : String) { "/blocked?#{Random::Secure.hex(5)}" },
-       ->(path : String) { "https://www.acme.test#{path.downcase}" }, ->(path : String) { "/en#{path}/" }, ->(path : String) { "#{path.rstrip('/')}/index.html" }, ->(path : String) { "/#/login?r=#{path}" },
-       ->(path : String) { "/login/#{URI.encode_path_segment(path)}" }, ->(_path : String) { "/blocked/#{Random::Secure.hex(5)}0" },
+       ->(path : String) { "https://www.acme.test#{path.downcase}" }, ->(path : String) { "/en#{path}/" }, ->(path : String) { "#{path.rstrip('/')}/index.html" }, ->(path : String) { "/en#{path.rstrip('/')}" }, ->(path : String) { "/#/login?r=#{path}" },
+       ->(path : String) { "/login/#{URI.encode_path_segment(path)}" }, ->(_path : String) { "/blocked/#{Random::Secure.hex(5)}0" }, ->(_path : String) { "/blocked/#{%w[fadecab bedface decade faced].sample}b#{rand(100..999)}" },
        ->(path : String) { "/search?q=#{path.lchop('/').gsub('-', '+')}" },
       }.each_with_index do |location, i|
         ["/", "/app/Admin", "/app/admin/", "/a", "/orders/5", "/caf\xE9", "/#{"x" * 40_000}"].each { |target| hits.call(target, location).should eq(0), "#{i} #{target[0, 20].scrub}" }
