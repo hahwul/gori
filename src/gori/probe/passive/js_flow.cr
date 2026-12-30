@@ -28,7 +28,7 @@ module Gori
 
         # Sinks that run their argument as code. `encodeURIComponent` leaves `'()*` alone, enough to
         # leave a single-quoted string and call something, so it is no defence there.
-        CODE_SINKS = {"eval", "Function", TIMER}
+        CODE_SINKS = {"eval", "Function", TIMER, "jQuery.globalEval"}
 
         # Sinks that use every argument. The others use the first alone
         # (`setTimeout(restore, 300, location.pathname)`).
@@ -461,16 +461,45 @@ module Gori
         # `var e=t.retJson,n=e.ret;…e.data.url`: is `e` there a member of the script's own that has nothing
         # to do with an event?
         # Only a name that a minifier gives: `msg` is one its author chose for what it holds.
-        class_getter own_value : Regex { Utf8.tolerant(/\b(?:var|let|const)\s++([\w$]{1,2}+)\s*+=(?!=)\s*+(?![\w$.]*(?i:e?vent|evt|data|detail|messag|msg|payload))[\w$]++(?:\.[\w$]++)++\s*+[,;]/) }
+        class_getter own_value : Regex { Utf8.tolerant(/\b(?:var|let|const)\s++([\w$]{1,2}+)\s*+=(?!=)\s*+(?:this\b|(?![\w$.]*(?i:e?vent|evt|data|detail|messag|msg|payload))[\w$]++(?:\.[\w$]++)++)\s*+[,;]/) }
+        # An event has its `data` from the sender; one that is given to it makes it another object
+        # (`e.data=e.data||{};t.open("GET",u(e.url,e.data))`).
+        class_getter data_given : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\.data\s*+=(?!=)/) }
+        # The messages of a worker, a socket or a channel: `w.onmessage=function(e){`,
+        # `ws.addEventListener("message",e=>{`, whose sender the page chose. The groups are what it is and the
+        # parameter.
+        class_getter own_channel : Regex { Utf8.tolerant(/((?:[\w$]++\.){1,6})(?:onmessage\s*+=(?!=)|addEventListener\s*+\(\s*+["'`] {7}["'`]\s*+,)\s*+\(?\s*+(?:async\b\s*+)?(?:function\b[^(){}]{0,80}\(\s*+([\w$]++)|\(?\s*+([\w$]++)\s*+\)?\s*+=>)/) }
 
         private def self.renamed?(bytes : Bytes, b : Int32) : Bool
           name = bytes[b, word_end(bytes, b, bytes.size) - b]
           from = {b - CALLBACK_WINDOW, 0}.max
-          Utf8.text(bytes[from, b - from]).scan(JsScan.own_value) do |m|
-            next unless m[1].to_slice == name
-            at = from + m.byte_begin(0)
-            # A function between the two that takes an `e` has its own.
-            return true unless block_left?(bytes, at, b) || declared_at(bytes, at, b, m[1]) > at
+          near = Utf8.text(bytes[from, {b + name.size + 8, bytes.size}.min - from])
+          {JsScan.own_value, JsScan.data_given}.each do |pattern|
+            near.scan(pattern) do |m|
+              next unless m[1].to_slice == name
+              at = from + m.byte_begin(0)
+              return true if at == b
+              # A function between the two that takes an `e` has its own.
+              return true unless at > b || block_left?(bytes, at, b) || declared_at(bytes, at, b, m[1]) > at
+            end
+          end
+          own_channel?(bytes, b, String.new(name))
+        end
+
+        # The last name of what is a window however it was reached (`frame.contentWindow`).
+        private def self.a_window?(name : String) : Bool
+          window?(name) || name.in?("contentWindow", "defaultView", "opener")
+        end
+
+        # Is the `name` at `b` the event of a worker or a socket?
+        private def self.own_channel?(bytes : Bytes, b : Int32, name : String) : Bool
+          from = {b - CALLBACK_WINDOW, 0}.max
+          Utf8.text(bytes[from, b - from]).scan(JsScan.own_channel) do |m|
+            next unless (m[2]? || m[3]?) == name
+            receiver, at = m[1].rchop('.'), from + m.byte_begin(0)
+            open = m[2]? ? bytes.index('{'.ord.to_u8, from + m.byte_end(0)) || next : from + m.byte_end(0)
+            next unless open <= b < handler_end(bytes, open) && declared_at(bytes, open, b, name) == open
+            return !a_window?(receiver.rpartition('.')[2]) && !window_named?(bytes, at, receiver)
           end
           false
         end

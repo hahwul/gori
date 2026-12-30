@@ -585,4 +585,75 @@ describe Gori::Probe::Passive::PostMessage do
         .should_not contain("postmessage_no_origin")
     end
   end
+
+  it "rates a handler that takes a fixed signal alone Low" do
+    with_store do |store|
+      rate = ->(code : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n", content_type: "application/javascript",
+          target: "/app.js", body: code).select(&.code.==("postmessage_no_origin")).map(&.severity.label)
+      }
+      listen = %q(window.addEventListener("message",%s);)
+      {
+        %q(function(e){if(e.data==="close")modal.hide()}), %q(e=>{"ready"==e.data.type&&start()}),
+        %q(function(e){switch(e.data){case"close":hide();break;case"open":show()}}),
+        %q(e=>{e.data&&"object"==typeof e.data&&"READY"===e.data.type&&go()}),
+      }.each { |handler| {handler, rate.call(listen % handler)}.should eq({handler, ["low"]}) }
+      {
+        %q(function(e){if(e.data.type==="go")location.href=e.data.url}), %q(e=>{e.data.type==="set"&&store.apply(e)}),
+        %q(function(e){var d=e.data;if(d.type==="close")hide()}), %q(e=>{e.data[k]===1&&run()}),
+      }.each { |handler| {handler, rate.call(listen % handler)}.should eq({handler, ["medium"]}) }
+      # One finding for a script that has both, the stronger.
+      rate.call(listen % %q(e=>{e.data==="a"&&b()}) + listen % %q(e=>{run(e.data)})).should eq(["medium"])
+    end
+  end
+
+  it "knows a check whose function is elsewhere by where the call sits" do
+    with_store do |store|
+      listen = %q(window.addEventListener("message",e=>{%s});)
+      {
+        "if(!e.data||!J(hosts,e))return;run(e.data)", "ours(e)&&run(e.data)", "const ok=ours(e);if(!ok)return;run(e.data)",
+        "ours(e)?run(e.data):drop()", "if(A&&ours(cfg,e)){run(e.data)}",
+      }.each { |body| {body, js(store, listen % body).includes?("postmessage_no_origin")}.should eq({body, false}) }
+      {
+        "log(e)||run(e.data)".sub("log", "console.log"), "track(e);run(e.data)", "const m=parse(e);if(ready)run(m,e.data)", "if(isObject(e))run(e.data)",
+      }.each { |body| {body, js(store, listen % body).includes?("postmessage_no_origin")}.should eq({body, true}) }
+    end
+  end
+
+  it "passes over a service worker, an empty handler and a message of the script's own" do
+    with_store do |store|
+      {
+        %q(self.addEventListener("message",e=>{e.waitUntil(warm(e.data.urls))});), %q(window.addEventListener("message",function(){});),
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{e.data===n&&t(e)});),
+      }.each { |code| {code, js(store, code)}.should eq({code, ["missing_hsts"]}) }
+      js(store, %q(var n="run";window.addEventListener("message",e=>{e.data===n&&t(e)});)).should contain("postmessage_no_origin")
+    end
+  end
+
+  it "takes the window asked for next to a weak origin check for the check" do
+    with_store do |store|
+      listen = %q(window.addEventListener("message",e=>{if(%s)run(e.data)});)
+      js(store, listen % "e.origin.startsWith('https://a.com')&&e.source===frame.contentWindow").should_not contain("postmessage_weak_origin")
+      js(store, listen % "e.origin.startsWith('https://a.com')||e.source===frame.contentWindow").should contain("postmessage_weak_origin")
+      js(store, listen % "e.origin.startsWith('https://a.com')").should contain("postmessage_weak_origin")
+    end
+  end
+
+  it "passes over a post of what the script spells out or of the page's size" do
+    with_store do |store|
+      post = ->(what : String) { js(store, "parent.postMessage(#{what},\"*\");").includes?("postmessage_wildcard") }
+      [%q({type:"a",data:{event:"register"}}), %q(open?"opened":"closed"), %q({h:document.body.scrollHeight}), %q({a:[1,"b"]})]
+        .each { |what| {what, post.call(what)}.should eq({what, false}) }
+      [%q({type:"a",data:{token:t}}), %q(open?user:"closed"), %q({h:user.name}), %q({a:[1,b]})]
+        .each { |what| {what, post.call(what)}.should eq({what, true}) }
+    end
+  end
+
+  it "takes the domain of the page and not of a frame it made" do
+    with_store do |store|
+      js(store, "B.frame.document.domain=B.window.document.domain;").should_not contain("document_domain_set")
+      [%q(document.domain="acme.test";), "window.document.domain=d;", "f.document.domain=d;"]
+        .each { |code| {code, js(store, code).includes?("document_domain_set")}.should eq({code, true}) }
+    end
+  end
 end
