@@ -96,13 +96,23 @@ describe A::BackendRequestInjection do
 
     # The quotes say that nothing reads the value, and the inert text says that something does.
     it "one whose quotes are taken out" do
-      {->(id : String) { service("/lookup?id=#{id}&full=1") } => {"& adds a parameter", 11},
-       ->(id : String) { service("/users/#{id}") }            => {"# and ? end the path", 12},
+      {->(id : String) { service("/lookup?id=#{id}&full=1") } => {"& adds a parameter", 12},
+       ->(id : String) { service("/users/#{id}") }            => {"# and ? end the path", 13},
        ->(id : String) { service("/users/#{id}/orders") }     => {"/. is resolved as a path", 14}}.each do |backend, (context, sent)|
         origin = app { |r| backend.call(r.id.delete(%('"))) }
         run(origin).first.evidence.should eq("query param `id` (#{context})")
         origin.wire.size.should eq(sent)
       end
+    end
+
+    # `!` is nothing to a service that reads the number, and `&`, `#` and `?` are refused in front of it.
+    it "one inside a path where only the number is read" do
+      origin = app do |r|
+        next {"400 Bad Request", "", "invalid"} if r.id.matches?(/[&#?]/)
+        path = Path.posix("/users/#{r.id}/orders").normalize.to_s
+        path.match(/\A\/users\/(\d+)[^\/]*\/orders\z/).try { |m| user(m[1]) } || NOBODY
+      end
+      run(origin).first.evidence.should eq("query param `id` (/. is resolved as a path)")
     end
 
     it "one whose first inert text got no answer of the application" do
@@ -305,7 +315,7 @@ describe A::BackendRequestInjection do
       plan = rule.plan(flow(store, "/a/7?x=%41+b&flag&y=%ff")).not_nil!
       plan.params.map(&.name).should eq(["x", "y", "7"])
       # The quotes of both, then 22 requests for each target.
-      String.new(plan.followups[2]).should match(/\AGET \/a\/7\?x=%41\+b%21gq\w+%3D1&flag&y=%ff HTTP/)
+      String.new(plan.followups[2]).should match(/\AGET \/a\/7\?x=%41\+b%2F%21gq\w+%3D1&flag&y=%ff HTTP/)
       String.new(plan.followups[3]).should match(/\AGET \/a\/7\?x=%41\+b%26gq\w+%3D1&flag&y=%ff HTTP/)
       String.new(plan.followups[2 + 2 * 22 + 7]).should match(/\AGET \/a\/7%23gq\w+%3D1\?x=%41\+b&flag&y=%ff HTTP/)
     end

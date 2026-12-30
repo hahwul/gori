@@ -41,8 +41,9 @@ module Gori
       # Every other order is turned round, since an endpoint that alternates by itself (two nodes behind a
       # balancer, a toggle, a flood limit) would otherwise strike the three inert legs and no other.
       #
-      # Nothing more is asked about a value whose inert text leaves the page alone. Most that ignore the
-      # quotes of the SQL rules ignore that as well, so there it goes first, and is the one request.
+      # Nothing is asked about a value that nothing reads. Where the quotes of the SQL rules leave the page
+      # alone, a text of its own (`EARLY_TEXT`) goes first, and mostly is the one request. It counts for
+      # nothing else: a page that changes by itself would have one test less to fail.
       #
       # Targets are parameters, and the last path segment where that is an id (any, when AGGRESSIVE): a
       # router that decodes `/orders/7%23…` hands the application the same kind of value. The segment is
@@ -78,11 +79,13 @@ module Gori
 
         ROUNDS   = 3
         CONTROLS = 3
-        # Among the requests of a target: the first inert text where it goes before the delimiters, and the
-        # captured requests, behind the rounds of each context.
-        EARLY    = 0
-        CAPTURED = 1 + CONTEXTS.size * 2 * ROUNDS
-        LEGS     = CAPTURED + CONTROLS
+        # Among the requests of a target: the inert text that goes before the delimiters, and the captured
+        # requests, behind the rounds of each context.
+        EARLY = 0
+        # Another record to a query, and another route in a path, where a service may read the number alone.
+        EARLY_TEXT = "%2F%21%s"
+        CAPTURED   = 1 + CONTEXTS.size * 2 * ROUNDS
+        LEGS       = CAPTURED + CONTROLS
         # The quotes and the early text, the first delimiters, the rounds of one of them, and the captured
         # requests.
         MOST_SENT         = 2 + CONTEXTS.size - 1 + 2 * ROUNDS + CONTROLS
@@ -153,7 +156,7 @@ module Gori
         # The requests of one target: the rounds of each context, and the captured request.
         private def legs(captured : Bytes, canary : String, contexts : Tuple, early : Bool = false, & : String -> Bytes) : Array(Bytes)
           out = Array(Bytes).new(LEGS, NOT_ASKED)
-          out[EARLY] = yield CONTEXTS[0].inert[0].sub("%s", "#{canary}%3D1") if early
+          out[EARLY] = yield EARLY_TEXT.sub("%s", "#{canary}%3D1") if early
           contexts.each do |context|
             ROUNDS.times do |round|
               text = CONTEXTS[context]
@@ -169,12 +172,6 @@ module Gori
         # Where a request of a context is among those of its target: each odd round is turned round.
         private def leg(context : Int32, round : Int32, inert : Bool = false) : Int32
           1 + 2 * ROUNDS * context + 2 * round + (inert == round.even? ? 1 : 0)
-        end
-
-        # The leg with the inert text of a round, which is the early one where that was asked.
-        private def inert_leg(plan : Plan, results : Array(Repeater::Result), target : Int32, context : Int32, round : Int32) : Int32
-          same_text = round == 0 && CONTEXTS[context].inert[0] == CONTEXTS[0].inert[0]
-          same_text && early?(plan, results, target) ? EARLY : leg(context, round, inert: true)
         end
 
         # Whether the inert text of a target went first, and was answered.
@@ -211,7 +208,6 @@ module Gori
           return !found.nil? if step.zero?
           return true unless context == found && holds?(plan, results, target, context, step // 2)
           return false if step.even?
-          return true if step == 1 && inert_leg(plan, results, target, context, 0) == EARLY
           # The second of a round, after what the first one has to show.
           (step // 2).even? ? !like?(plan, results, target, leg - 1) : !moved?(plan, results, target, leg - 1)
         end
@@ -296,7 +292,7 @@ module Gori
           first = nil
           (0...rounds).all? do |round|
             next false unless like?(plan, results, target, leg(context, round))
-            unlike = moved?(plan, results, target, inert_leg(plan, results, target, context, round)) || next false
+            unlike = moved?(plan, results, target, leg(context, round, inert: true)) || next false
             same = page(results[at(plan, target, leg(context, round))])
             known = known(results, same)
             first ||= unlike
@@ -315,7 +311,7 @@ module Gori
         private def steady?(plan : Plan, results : Array(Repeater::Result), target : Int32, context : Int32) : Bool
           controls = results[at(plan, target, CAPTURED), CONTROLS]? || return false
           return false unless controls.size == CONTROLS && controls.all? { |r| Evidence.answered?(r) }
-          unlike = moved?(plan, results, target, inert_leg(plan, results, target, context, 0)) || return false
+          unlike = moved?(plan, results, target, leg(context, 0, inert: true)) || return false
           same = page(results[at(plan, target, leg(context, 0))])
           known(results, same).held?(controls.map { |r| page(r) }, unlike)
         end
