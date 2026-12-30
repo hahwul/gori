@@ -421,6 +421,8 @@ describe Gori::Probe::Passive::SecretInUrl do
       end
       {"/admin/index.php?controller=AdminProducts&token=#{token}", "/card.php?socid=1&action=delete&token=#{token}"}
         .each { |target| {target, found.call(target, click + session)}.should eq({target, Severity::Low}) }
+      # What another program fetches by its address alone.
+      {"/export.php?id=77&token=#{token}", "/calendar.ics?id=77&token=#{token}"}.each { |target| found.call(target, click + session).should eq(Severity::High) }
       # The token is all there is, or the link came by mail, or it is the session itself.
       found.call("/card.php?socid=1&token=#{token}", click).should eq(Severity::High)
       found.call("/card.php?socid=1&token=#{token}", session).should eq(Severity::High)
@@ -437,6 +439,37 @@ describe Gori::Probe::Passive::SecretInUrl do
           target: target, req_headers: pixel, content_type: type, body: "GIF89a")).first?.try(&.severity)
       end
       found.call("/usage.gif?token=a4c56248f8e095c10212f22fe23d6fd5&application=web", "image/gif").should eq(Severity::Low)
+    end
+  end
+
+  it "keeps a session's token beside a search, and what the session's cookie holds" do
+    with_store do |store|
+      uuid = "a4c56248-f8e0-45c1-a212-f22fe23d6fd5"
+      {"/api/search?q=shoes&session_token=#{uuid}", "/api/orders?query=open&sessionToken=#{uuid}"}.each { |target| {target, rate(store, target)}.should eq({target, Severity::High}) }
+      {"/api/places?q=1600%20Amph&session_token=#{uuid}", "/geocode?query=main&sessiontoken=#{uuid}"}.each { |target| {target, rate(store, target)}.should eq({target, nil}) }
+      rate(store, "/search/searchbox/v1/suggest?q=1600&session_token=#{uuid}", "api.mapbox.com").should be_nil
+      held = ->(target : String, cookie : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: target, req_headers: "Cookie: #{cookie}\r\n").find(&.code.==("secret_in_url")).try(&.severity) }
+      held.call("/x?session=kfqa-wzpt-mbnx", "session=kfqa-wzpt-mbnx").should eq(Severity::Medium)
+      held.call("/x?session=kfqa-wzpt-mbnx", "theme=kfqa-wzpt-mbnx").should be_nil
+      held.call("/x?session=undefined", "session=undefined").should be_nil
+    end
+  end
+
+  it "tells a password from a word that ends like one, a step or a hash of a ledger" do
+    with_store do |store|
+      {"/x?tipsw=300", "/x?dispsw=12", "/x?ps=1&psw=640", "/tx?tokenHash=0x#{"ab" * 32}", "/files?pwd=/home", "/files?pwd=/srv/www/a.B"}
+        .each { |target| {target, rate(store, target)}.should eq({target, nil}) }
+      {"/x?psw=Xk29sdfj", "/x?user_psw=Xk29sdfj", "/x?pwd=/aB3dE5fG"}.each { |target| {target, rate(store, target)}.should eq({target, Severity::High}) }
+      rate(store, "/confirm?token_hash=#{"ab" * 28}").should eq(Severity::Medium)
+    end
+  end
+
+  it "is through a thousand sessions in one address at once" do
+    with_store do |store|
+      target = "/x?" + (1..4_000).join('&') { |i| "sid=opening-keynote-#{i.to_s(2).tr("01", "ab")}" }
+      cookie = (1..4_000).join("; ") { |i| "c#{i}=v#{i}" }
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, req_headers: "Cookie: #{cookie}\r\n")
+      Time.measure { probe_check(Gori::Probe::Passive::SecretInUrl.new, detail) }.should be < 400.milliseconds
     end
   end
 end
