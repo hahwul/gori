@@ -2,6 +2,7 @@ require "./screen"
 require "./theme"
 require "../env"
 require "../utf8"
+require "../ascii_bytes"
 require "termisu"
 
 module Gori::Tui
@@ -534,12 +535,17 @@ module Gori::Tui
     end
 
     private def self.md_hr?(t : String) : Bool
-      s = t.rstrip
-      return false if s.size < 3
-      {'-', '*', '_'}.each do |ch|
-        return true if s.count(ch) >= 3 && s.each_char.all? { |c| c == ch || c == ' ' }
+      # The caller has stripped leading whitespace. Only a rule marker
+      # can start a rule, so ordinary prose needs no further scans.
+      marker = t.to_slice[0]?
+      return false unless marker.in?(0x2d, 0x2a, 0x5f)
+      count = 0
+      t.rstrip.each_byte do |b|
+        next if b == 0x20
+        return false unless b == marker
+        count += 1
       end
-      false
+      count >= 3
     end
 
     # Where a marker next closes, for callers that ask from ever later offsets. The answer is
@@ -574,6 +580,9 @@ module Gori::Tui
       run = 0
       i = 0
       while i < n
+        # Only backtick, star, tilde and opening bracket start inline markup.
+        i = AsciiBytes.index_any(b, i, 0x60_u8, 0x2a_u8, 0x7e_u8, 0x5b_u8)
+        break if i == n
         e = -1
         col = base
         at = Attribute::None
@@ -639,7 +648,7 @@ module Gori::Tui
       limit = {width || screen.width - x, screen.width - x}.min
       return x if limit <= 0
       col = 0
-      each_visible_glyph(line, start_col) do |glyph, style, cols, more|
+      each_visible_glyph(line, start_col, limit) do |glyph, style, cols, more|
         # One glyph of lookahead distinguishes an exact fit from a line
         # needing an ellipsis. A single column retains a narrow first glyph.
         if col + cols > limit || (limit > 1 && col + cols == limit && more)
@@ -660,7 +669,15 @@ module Gori::Tui
     # Equivalent to drawing slice_left(line, skip), without copying
     # the entire remaining string on every horizontal scroll. The extra
     # byte checked by printable_prefix? rules out a combining mark at the cut.
-    private def self.each_visible_glyph(line : Line, skip : Int32, &) : Nil
+    private def self.each_visible_glyph(line : Line, skip : Int32, limit : Int32, &) : Nil
+      if skip == 0 && line.size == 1 && Screen.printable_prefix?(line[0].text, limit)
+        span = line[0]
+        bytes = span.text.to_slice
+        Math.min(bytes.size, limit).times do |i|
+          yield bytes[i].unsafe_chr, span, 1, i + 1 < bytes.size
+        end
+        return
+      end
       start_byte = 0
       if skip > 0 && line.size == 1 && Screen.printable_prefix?(line[0].text, skip)
         start_byte = Math.min(skip, line[0].text.bytesize)
@@ -681,7 +698,7 @@ module Gori::Tui
 
     private def self.glyph_cols(glyph : Char | String) : Int32
       return 1 if glyph.is_a?(Char) && ' ' <= glyph <= '~'
-      Screen.grapheme_cols(glyph.to_s)
+      Screen.grapheme_cols(glyph)
     end
 
     # A colour change can fall anywhere inside a cluster. Carry the same
@@ -724,7 +741,7 @@ module Gori::Tui
       return line if start_col <= 0
       # Long unstyled runs can jump straight to the cut. With multiple
       # runs, even a final ASCII letter may join the next run's first mark.
-      if line.size == 1 && Screen.printable_ascii?(line[0].text)
+      if line.size == 1 && Screen.printable_prefix?(line[0].text, start_col)
         span = line[0]
         return Line.new if start_col >= span.text.bytesize
         return [Span.new(span.text.byte_slice(start_col), span.fg, span.attr)]
@@ -754,28 +771,22 @@ module Gori::Tui
     # than a styled `Line`. Identity when start_col <= 0.
     def self.slice_left_text(s : String, start_col : Int32) : String
       return s if start_col <= 0
-      # ASCII fast path, exactly as in `slice_left` above and for the same reason: column ==
-      # char index, so no cluster can straddle the cut and the tail is one slice.
-      return start_col >= s.size ? "" : s[start_col..] if Screen.printable_ascii?(s)
-      acc = 0
-      cutting = true
-      String.build do |io|
-        s.each_grapheme do |g| # cluster-wise, same reason as slice_left: never split a ZWJ sequence
-          if cutting
-            w = Screen.grapheme_cols(g.to_s)
-            if acc + w <= start_col
-              acc += w
-              next
-            end
-            io << " " * (acc + w - start_col) if acc < start_col # straddling cluster → visible cells as spaces
-            io << g if acc >= start_col                          # clean boundary keeps the cluster whole
-            acc += w
-            cutting = false
-          else
-            io << g
+      if Screen.printable_prefix?(s, start_col)
+        return start_col >= s.bytesize ? "" : s.byte_slice(start_col)
+      end
+      # Stop at the cut. Measure the display glyph but slice the source,
+      # even when a malformed byte joined a preceding Unicode character.
+      Screen.each_measured_grapheme(s) do |_, width, offset|
+        start_col -= {width, 1}.max
+        return s.byte_slice(offset) if start_col == 0
+        if start_col < 0
+          return String.build(s.bytesize - offset - start_col) do |io|
+            io << " " * -start_col
+            io.write(s.to_slice[offset..])
           end
         end
       end
+      ""
     end
 
     # Delete the character ranges `ranges` (line-LOCAL char offsets, each `[a, b)`
@@ -861,7 +872,8 @@ module Gori::Tui
     # draw put on screen.
     def self.plain(line : Line) : String
       return line[0].text if line.size == 1
-      String.build { |io| line.each { |span| io << span.text } }
+      return "" if line.empty?
+      String.build(line.sum(&.text.bytesize)) { |io| line.each { |span| io << span.text } }
     end
 
     # --- line builders -------------------------------------------------------

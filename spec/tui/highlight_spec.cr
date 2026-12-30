@@ -1025,3 +1025,29 @@ describe "Highlight.draw with a column offset" do
     end
   end
 end
+
+describe Gori::Tui::Highlight do
+  it "cuts plain and styled lines at the same cells, keeping the original suffix" do
+    ["ab\u{301}한👩‍💻xyz", "a"*80 + "e\u{301}b\xff", "한\t\u202eend", "a\r\nb", "x\u0600\xffz"].each do |text|
+      span = Highlight::Span.new(text, Theme.text, Attribute::Bold)
+      (0..(Screen.draw_width(text) + 1)).each do |col|
+        expected = Highlight.plain(Highlight.slice_left([span], col))
+        Highlight.slice_left_text(text, col).should eq(expected)
+      end
+    end
+  end
+
+  it "keeps a styled single span's clipping and colors when a combining mark follows the edge" do
+    ["ab", "abc", "abcd", "ab\u{301}c", "a한cd", "a"*1000].each do |text|
+      span = Highlight::Span.new(text, Theme.accent, Attribute::Bold)
+      (1..4).each do |width|
+        actual = render([span], width)
+        reference = render([span, Highlight::Span.new("", Theme.text)], width)
+        actual.cluster_grid.should eq(reference.cluster_grid)
+        actual.cont_grid.should eq(reference.cont_grid)
+        actual.fg_grid.should eq(reference.fg_grid)
+        actual.bg_grid.should eq(reference.bg_grid)
+      end
+    end
+  end
+end
