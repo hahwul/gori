@@ -74,6 +74,11 @@ module Gori
           gate(plan, index)
         end
 
+        # Whether gate number `gate` is asked: one that no pair stands behind says nothing.
+        private def gate_asked?(plan : Plan, gate : Int32) : Bool
+          (0...(pair_count(plan) || 0)).any? { |i| gate(plan, i) == gate }
+        end
+
         # Whether an unlike leg's status says that nothing was evaluated.
         private def no_answer?(status : Int32) : Bool
           TRANSIENT_STATUSES.includes?(status)
@@ -116,7 +121,7 @@ module Gori
         def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
           pairs = pair_count(plan) || return true
           at, gates = results.size, gates(plan)
-          return (0...pairs).none? { |i| gate(plan, i) == at - 1 } if at <= gates
+          return !gate_asked?(plan, at - 1) if at <= gates
           unlike = at - unlike_leg(plan, 0)
           return needless_early?(plan, results, unlike + pairs) if unlike < 0
           return needless_unlike?(plan, results, unlike) if unlike < pairs
@@ -124,8 +129,12 @@ module Gori
           return false if like < 0
           return early?(results, plan, like) || !moved?(plan, results, unlike_leg(plan, like)) if like < pairs
           repeat = like - pairs - CONTROLS
-          return false if repeat < 0
+          repeat >= 0 && needless_repeat?(plan, results, repeat)
+        end
+
+        private def needless_repeat?(plan : Plan, results : Array(Repeater::Result), repeat : Int32) : Bool
           pair, leg = repeat.divmod(repeats(plan))
+          return true if leg == 0 && (0...pair).any? { |i| one_param?(plan, i, pair) && confirmed?(plan, results, i) }
           # The like leg of a repeat follows its unlike leg.
           return !moved?(plan, results, results.size - 1) if leg.odd?
           !held?(plan, results, pair) || (1..leg // 2).any? { |round| difference(plan, results, pair, round).nil? }
@@ -180,10 +189,12 @@ module Gori
           false
         end
 
-        # Whether `gate` got another page.
+        # Whether `gate` got another page, by what the captured one does by itself once that is known.
         private def told?(plan : Plan, results : Array(Repeater::Result), gate : Int32) : Bool
           result = results[1 + gate]? || return false
-          Evidence.answered?(result) && Differential::Baseline.moved?(page(plan, results[0]), page(plan, result))
+          return false unless Evidence.answered?(result)
+          base = baseline(plan, results) if early?(results, plan)
+          base ? base.unlike?(page(plan, result)) : Differential::Baseline.moved?(page(plan, results[0]), page(plan, result))
         end
 
         # Whether the captured request, or the like leg of pair `index`, went out before the unlike legs.
@@ -203,18 +214,23 @@ module Gori
 
         # The pairs that showed the difference every time, with everything around them steady.
         protected def confirmed(plan : Plan, results : Array(Repeater::Result)) : Array(Int32)
-          pairs = pair_count(plan) || return [] of Int32
+          (0...(pair_count(plan) || 0)).select { |i| confirmed?(plan, results, i) }
+        end
+
+        private def confirmed?(plan : Plan, results : Array(Repeater::Result), index : Int32) : Bool
           base = baseline(plan, results)
-          return [] of Int32 unless base
-          (0...pairs).select do |i|
-            next false unless held?(plan, results, i)
-            first = difference(plan, results, i) || next false
-            next false unless steady?(plan, results, i, base, first)
-            (1..REPEATS).all? do |round|
-              again = difference(plan, results, i, round) || next false
-              base.one_answer?(first, again)
-            end
+          return false unless base && held?(plan, results, index)
+          first = difference(plan, results, index) || return false
+          return false unless steady?(plan, results, index, base, first)
+          (1..REPEATS).all? do |round|
+            again = difference(plan, results, index, round) || next false
+            base.one_answer?(first, again)
           end
+        end
+
+        # Whether two pairs ask about one parameter, which is reported once.
+        private def one_param?(plan : Plan, pair : Int32, other : Int32) : Bool
+          false
         end
 
         # Whether pair `index` got the captured page for its like leg twice in a row. What lets every other
@@ -307,6 +323,23 @@ module Gori
           a, b = results[0]?, results[early?(results, plan) ? early_like(plan, -1) : unlike_leg(plan, pairs)]?
           return nil unless a && b && Evidence.complete?(a) && Evidence.complete?(b)
           Differential.baseline(page(plan, a), page(plan, b))
+        end
+      end
+
+      # A paired rule with one pair per parameter, whose gates are the quotes of `error_based_sqli`: they
+      # say which leg goes first, and are no reason not to ask a pair, since what reads a backslash or an
+      # operator may well take a quote. They cost nothing where the SQL rules are on.
+      module QuotedFirst
+        private def gates(plan : Plan) : Int32
+          plan.params.size
+        end
+
+        private def teller(plan : Plan, index : Int32) : Int32?
+          index
+        end
+
+        private def gate_asked?(plan : Plan, gate : Int32) : Bool
+          true
         end
       end
     end

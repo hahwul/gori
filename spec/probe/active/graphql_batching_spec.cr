@@ -121,4 +121,17 @@ describe A::GraphqlBatching do
     end
     rule.requests_per_flow.should eq(1..1)
   end
+
+  # A server that turns a stranger away may answer a user.
+  it "asks once for a stranger and once for a user" do
+    with_store do |store|
+      key = ->(headers : String) {
+        A::GraphqlBatching.new.dedup_key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/graphql", method: "POST",
+          req_headers: "#{JSON_CT}#{headers}", req_body: %({"query":"{me{id}}"})))
+      }
+      key.call("Cookie: _ga=1\r\n").should eq(key.call(""))
+      key.call("Cookie: sessionid=1\r\n").should_not eq(key.call(""))
+      key.call("Authorization: Bearer x\r\n").should eq(key.call("Cookie: sessionid=2\r\n"))
+    end
+  end
 end

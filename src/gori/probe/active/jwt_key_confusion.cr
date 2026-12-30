@@ -1,5 +1,7 @@
 require "./types"
 require "./evidence"
+require "./breaker"
+require "./recent"
 require "./differential"
 require "./jwt_token_rule"
 require "./look_alike"
@@ -122,6 +124,7 @@ module Gori
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          note_keyless(plan, results, detail)
           control = control_at(plan)
           leg = hit(plan, results)
           base = baseline(plan, results)
@@ -145,14 +148,12 @@ module Gori
           detections_all(plan, [result], detail)
         end
 
-        # `gate` for a token that was accepted and that one of the two ways applies to. A refused capture
-        # (an expired token) would else use up the one time its resource is asked.
+        # `gate` for a token that one of the two ways applies to.
         private def asked(detail : Store::FlowDetail, opts : Options) : {String, String, Slot}?
-          return nil unless detail.row.status.try { |status| (200..299).includes?(status) || status == 304 }
           found = gate(detail, opts) || return nil
           token = found[2].token
           alg = Jwt.token_alg(token) || return nil
-          return found if Jwt::Asym.alg?(alg) && issued_here?(detail, token)
+          return keyless?(detail, token) ? nil : found if Jwt::Asym.alg?(alg) && issued_here?(detail, token)
           # A server that looks keys up by `kid` hands out tokens that have one.
           kid = Jwt.claim_s(token.partition('.')[0], "kid").try(&.presence)
           found if kid && Jwt::HMAC_DIGEST.has_key?(alg) && !forgeries(token, nil).empty?
@@ -290,6 +291,20 @@ module Gori
           # A control told apart by its page alone: the leg is held to the measure that did it.
           by_page = probe_status(results[control]) == base.page.status && base.exact
           (by_page ? page.same_shape?(base.page) : same?(page, base)) && !token_reissued?(plan, result, results[control + 1])
+        end
+
+        # Origins, each with an issuer on it, that had no key set where one is looked for. Every resource
+        # of an API would ask them again.
+        KEYLESS = Remembered({String, String}).new
+
+        private def keyless?(detail : Store::FlowDetail, token : String) : Bool
+          KEYLESS.includes?({Breaker.origin(detail.row), issuer_path(detail, token)})
+        end
+
+        private def note_keyless(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Nil
+          return unless results.size == lookups(plan) && results.size > 0 && public_key(plan, results).nil?
+          return unless results.all? { |r| Evidence.unsent?(r) || (Evidence.answered?(r) && probe_status(r).in?(404, 410)) }
+          KEYLESS << {Breaker.origin(detail.row), issuer_path(detail, plan.params[0].canary)}
         end
 
         # Whether every control was refused: by their status, whichever the application has for it, since

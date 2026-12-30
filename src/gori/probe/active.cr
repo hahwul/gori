@@ -153,6 +153,14 @@ module Gori
         row.short_circuited? || row.probe_proof?
       end
 
+      # Nor one that the edge answered with a challenge for the browser: the application was not asked, and
+      # is not when the request goes out again.
+      def self.refused_flow?(detail : Store::FlowDetail) : Bool
+        refused_flow?(detail.row) || (detail.response_head.try { |head| CHALLENGES.any? { |name| AsciiBytes.contains_ci?(head, name) } } || false)
+      end
+
+      private CHALLENGES = {"\ncf-mitigated: challenge".to_slice, "\nx-amzn-waf-action: challenge".to_slice, "\nx-amzn-waf-action: captcha".to_slice}
+
       # Attach to each detection the exchange its rule decided on (`Detection#leg`, an index into
       # `results`). Shared by both send loops. The bytes are the ones the sender put on the wire;
       # a backend that reports none (a spec double) falls back to what the plan built.
@@ -180,7 +188,7 @@ module Gori
       # path skips these the same way (`maybe_enqueue_active`).
       def self.fresh?(detail : Store::FlowDetail, opts : Options, disabled : Set(String),
                       seen : Set(String)) : Bool
-        return false if refused_flow?(detail.row)
+        return false if refused_flow?(detail)
         RULES.any? do |rule|
           next false if Probe.rule_disabled?(rule.info.id, disabled)
           key = rule.dedup_key(detail, opts)
@@ -197,7 +205,7 @@ module Gori
       def self.claim(detail : Store::FlowDetail, opts : Options, disabled : Set(String),
                      claimed : Set(UInt64)) : {Array(UInt64), Bool}
         keys = [] of UInt64
-        return {keys, false} if refused_flow?(detail.row)
+        return {keys, false} if refused_flow?(detail)
         fresh = false
         RULES.each do |rule|
           next if Probe.rule_disabled?(rule.info.id, disabled)
@@ -214,8 +222,10 @@ module Gori
       # given, a surface already probed (its `dedup_key` in the set) is rejected before the plan
       # is built, and the key of a plan that WILL be sent is recorded — the headless twin of the
       # analyzer's `@active_seen`. Without a set, every rule with a plan is sent.
+      # `whole`: what is asked about this very request is asked again (see `analyze`).
       private def self.planned(rule : Rule, detail : Store::FlowDetail, opts : Options,
-                               seen : Set(String)?) : Plan?
+                               seen : Set(String)?, whole : Bool) : Plan?
+        seen = nil if whole && !rule.origin_wide?
         if seen
           key = rule.dedup_key(detail, opts)
           return nil if key.nil? || seen.includes?(key)
@@ -224,6 +234,14 @@ module Gori
         return nil unless plan
         seen.try &.<<(plan.dedup_key)
         plan
+      end
+
+      # What origins answered earlier scans, which spares the next one a question. A server that was fixed or
+      # is reached by another address since may answer otherwise, so a scan that was asked for starts anew.
+      def self.forget_origins : Nil
+        NginxAliasTraversal::REFUSED.clear
+        JwtKeyConfusion::KEYLESS.clear
+        UrlRewriteBypass::ROOTS.clear
       end
 
       # The followups, in order, until the rule says the results so far settle it
@@ -251,8 +269,9 @@ module Gori
       # asked anew unless it is a GET: a login that succeeds is what clears the count of those that
       # did not.
       def self.ask(plan : Plan, index : Int32, request : Bytes, turn : Breaker::Turn, answers : Answers) : Repeater::Result
-        shared = index < plan.shared && (index > 0 || request[0, 4]? == "GET ".to_slice)
-        answers.fetch(request, shared) { turn.send(request, plan.timed) }
+        get = request[0, 4]? == "GET ".to_slice
+        return answers.another(request) { turn.send(request, plan.timed) } if get && plan.again == index
+        answers.fetch(request, index < plan.shared && (index > 0 || get)) { turn.send(request, plan.timed) }
       end
 
       # The `{http2, http3}` pair an active probe of `detail` rides. A rule picks its craft
@@ -346,7 +365,9 @@ module Gori
       # `seen` (optional) is a caller-owned set of `Plan#dedup_key`s already probed. When given,
       # a rule whose key is in it is skipped and every key this call probes is added, so a scan
       # over many captures of one endpoint probes it once — the headless twin of the analyzer's
-      # `@active_seen`. Nil keeps the old one-flow-in-isolation behaviour.
+      # `@active_seen`. Nil keeps the old one-flow-in-isolation behaviour. With `whole` only the rules
+      # whose question is about the origin look at it (`Rule#origin_wide?`), for a request that somebody
+      # composed and is worth its own answers.
       def self.analyze(detail : Store::FlowDetail, verify_upstream : Bool = true,
                        timeout : Time::Span = 10.seconds, *, outbound : Outbound,
                        overrides : Gori::HostOverrides?,
@@ -356,6 +377,7 @@ module Gori
                        on_oob : Proc(String, OutOfBand::Candidate, Nil)? = nil,
                        on_plant : Proc(String, Array(Param), Nil)? = nil,
                        seen : Set(String)? = nil,
+                       whole : Bool = false,
                        coverage : Coverage? = nil,
                        breaker : Breaker = Breaker.new(timeout),
                        on_give_up : Proc(Nil)? = nil,
@@ -366,7 +388,7 @@ module Gori
         # this builds would be measuring the rule — and the probes themselves WOULD reach the
         # origin (Active dials directly, not through the proxy), so the comparison is between
         # two different responders. Same refusal, same reason, as `Passive.analyze`.
-        return [] of Detection if refused_flow?(detail.row)
+        return [] of Detection if refused_flow?(detail)
         out = [] of Detection
         # Fuzz::Sender gates itself, so it is never double-wrapped; only an injected
         # backend needs GatedBackend to reach the same decision. Closed in the ensure below.
@@ -397,12 +419,13 @@ module Gori
             # keeps in `@active_seen`. `planned` rejects a repeat surface WITHOUT building its
             # plan, and records the key before the send, so a surface whose probe failed is not
             # retried by every later capture of it. nil ⇒ nothing to send for this rule.
-            plan = planned(rule, detail, opts, seen)
+            plan = planned(rule, detail, opts, seen, whole)
             next unless plan
             result = ask(plan, 0, plan.request, turn, answers)
             record_planted(rule, plan, result, on_oob, on_plant)
             turn.note(result, answers.replayed?)
             unless result.ok?
+              answers.unanswered(rule, plan)
               coverage.try &.judged(rule, detail, [result], found: false)
               report_refusal(result, detail, refusals, on_error)
               next
@@ -427,6 +450,7 @@ module Gori
             on_error.try &.call(rule.info.id, ex)
           end
         end
+        answers.give_back(seen, turn)
         on_give_up.try(&.call) if turn.over?
         out
       ensure

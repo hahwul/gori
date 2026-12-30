@@ -23,12 +23,12 @@ describe Gori::Probe::Active::RateLimitBypass do
     end
   end
 
-  it "sends a clean control before and after the spoofed probes, then the probes again" do
+  it "sends a clean control before the spoofed probes, two in a row after them, and each kind of probe twice in a row" do
     with_store do |store|
       limited = probe_capture_flow(store, "HTTP/1.1 429 Too Many Requests\r\n\r\n", target: "/api", status: 429, content_type: nil)
       plan = probe.plan(limited).not_nil!
       ([plan.request] + plan.followups).map { |r| String.new(r)[/X-Forwarded-For: (\S+)/, 1]? }
-        .should eq([nil, "127.0.0.1", "127.0.0.2", nil, "127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4"])
+        .should eq([nil, "127.0.0.1", "127.0.0.2", nil, nil, "127.0.0.1", "127.0.0.1", "127.0.0.3", "127.0.0.4"])
     end
   end
 
@@ -48,17 +48,17 @@ describe Gori::Probe::Active::RateLimitBypass do
     with_store do |store|
       exempt, sent = run.call(store, ->(claimed : String?, _n : Int32) { claimed == "127.0.0.1" })
       exempt.map { |d| {d.code, d.severity} }.should eq([{"ratelimit_bypass", Gori::Store::Severity::Medium}])
-      sent.should eq(4)
+      sent.should eq(6)
       # One request per bucket and window: only a new IP is served again.
       buckets = Set(String?){nil}
       bucketed, sent = run.call(store, ->(claimed : String?, _n : Int32) { buckets.add?(claimed) })
       bucketed.size.should eq(1)
-      sent.should eq(5)
+      sent.should eq(7)
       # The scan comes from loopback too, so the bucket of the first claimed IP is the full one.
       buckets = Set(String?){nil, "127.0.0.1"}
       local, sent = run.call(store, ->(claimed : String?, _n : Int32) { buckets.add?(claimed) })
       local.map(&.evidence.not_nil![0, 38]).should eq(["429 → 200 with X-Forwarded-For=127.0.0.2"[0, 38]])
-      sent.should eq(6)
+      sent.should eq(7)
     end
   end
 
@@ -71,11 +71,14 @@ describe Gori::Probe::Active::RateLimitBypass do
       run.call(store, ->(_c : String?, _n : Int32) { true }).should eq({[] of Gori::Probe::Detection, 1})
       run.call(store, ->(_c : String?, n : Int32) { n == 1 }).should eq({[] of Gori::Probe::Detection, 1})
       # A slot that frees up exactly under the probe is not there for the ones after it.
-      run.call(store, ->(_c : String?, n : Int32) { n == 2 }).should eq({[] of Gori::Probe::Detection, 5})
-      run.call(store, ->(_c : String?, n : Int32) { n == 3 }).should eq({[] of Gori::Probe::Detection, 5})
-      # Nor is one for two requests in a row, where the second address got the first.
-      run.call(store, ->(_c : String?, n : Int32) { n.in?(3, 5) }).should eq({[] of Gori::Probe::Detection, 6})
-      run.call(store, ->(_c : String?, n : Int32) { n.in?(3, 6) }).should eq({[] of Gori::Probe::Detection, 5})
+      run.call(store, ->(_c : String?, n : Int32) { n == 2 }).should eq({[] of Gori::Probe::Detection, 6})
+      run.call(store, ->(_c : String?, n : Int32) { n == 3 }).should eq({[] of Gori::Probe::Detection, 6})
+      # Nor is one for every second request, or every third, whichever of them comes first.
+      {2, 3}.each do |every|
+        every.times do |first|
+          run.call(store, ->(_c : String?, n : Int32) { n % every == first })[0].should be_empty, "#{every} from #{first}"
+        end
+      end
     end
   end
 

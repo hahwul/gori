@@ -1,4 +1,5 @@
 require "./types"
+require "./csrf_answer"
 require "./evidence"
 require "./differential"
 require "./path_normalization_bypass"
@@ -31,7 +32,8 @@ module Gori
       # A CONTROL (the request exactly as captured, sent LAST) makes any 2xx flip attributable: a
       # transient/rate-limited 403 that cleared answers 2xx there too and the finding is suppressed
       # (the ForbiddenBypass / PathNormalizationBypass discipline). A 200 with no body served
-      # nothing (a script's `switch` over the methods it knows), unlike a 204, which is how an API
+      # nothing (a script's `switch` over the methods it knows), and neither does one that says so (`{"success":false}`,
+      # a sign-in form), unlike a 204, which is how an API
       # answers the DELETE or PUT it carried out, and one that an unknown path gets
       # too is a catch-all page: each served leg is repeated on a path that does not exist. The leg
       # the finding stands on and the control then go out twice more, since a pool with one backend
@@ -203,9 +205,26 @@ module Gori
           plan.params.each_with_index.compact_map do |param, i|
             r = results[i]?
             next unless r && r.ok? && (200..299).includes?(probe_status(r))
-            next if refused_in_words?(r)
+            next if refused_in_words?(r) || failed?(r, empty: param.name != "override") || signs_in?(plan, results, i)
             param.name if probe_status(r) == 204 || (body = r.body) && !body.empty? || head_leg?(plan, i)
           end.to_a
+        end
+
+        # A `POST` to a gated page is answered with the sign-in form on some sites. To a `gET`, a page with a
+        # password on it is one of the application's (a new user, a mail server), and so it is to a `POST` that
+        # stands for a `GET` where no other method gets the same.
+        private def signs_in?(plan : Plan, results : Array(Repeater::Result), leg : Int32) : Bool
+          return false if plan.params[leg].name == "case" || !password?(results[leg])
+          return true unless plan.params[leg].name == "override"
+          path = {path_of(plan.request)}
+          form = page_without(results[leg], path)
+          plan.params.each_with_index.any? do |param, i|
+            !param.name.in?("case", "override") && password?(results[i]?) && page_without(results[i], path).same_shape?(form)
+          end
+        end
+
+        private def password?(result : Repeater::Result?) : Bool
+          !result.nil? && SignIn.password_field.matches?(decoded_text(result))
         end
 
         # `Invalid request method`, from a script that answers everything with 200. Short, since a page

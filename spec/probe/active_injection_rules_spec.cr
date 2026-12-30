@@ -24,38 +24,41 @@ describe "Gori::Probe::Active::BackslashPowered" do
     Gori::Repeater::Result.new(head.to_slice, body.empty? ? Bytes.empty : body.to_slice, nil, 1_i64)
   end
 
-  # [baseline, baseline, (`\\`, `\\\\`) per param] in the order the plan asks (`PairedRule`), with three
-  # controls answered like the first baseline and every pair twice more.
+  # [baseline, baseline, (`\\`, `\\\\`) per param] in the order the plan asks (`PairedRule`): the quotes of each,
+  # which got the first baseline, so nothing goes out before the `\\` legs. Then three controls answered like
+  # the first baseline as well, and every pair twice more with its `\\\\` once again.
   held = ->(results : Array(Gori::Repeater::Result)) do
     pairs = results[2..].each_slice(2).to_a
-    [results[0]] + pairs.map(&.[0]) + [results[1]] + pairs.map(&.[1]) + [results[0]] * 3 + pairs.flat_map { |pair| pair + pair }
+    [results[0]] * (1 + pairs.size) + [Gori::Probe::Active::Evidence::UNSENT] * (1 + pairs.size) + pairs.map(&.[0]) + [results[1]] +
+    pairs.map(&.[1]) + [results[0]] * 3 + pairs.flat_map { |pair| pair + pair + [pair[1]] }
   end
 
-  it "plans a GET query param into a baseline + a `\\` / `\\\\` follow-up pair, then controls and the `\\` again" do
+  it "plans a GET query param into a baseline, the quotes + a `\\` / `\\\\` follow-up pair, then controls and the pair again" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
       plan.params.map(&.name).should eq(["q"])
-      plan.followups.size.should eq(10)
-      String.new(plan.request).should contain("/s?q=hi ")         # baseline: value unchanged
-      String.new(plan.followups[0]).should contain("q=hi%5C ")    # single: value\
-      String.new(plan.followups[1]).should contain("/s?q=hi ")    # baseline again (stability check)
-      String.new(plan.followups[2]).should contain("q=hi%5C%5C ") # double: value\\
-      # The captured request three times, then the pair twice, each under a URL no cache has seen.
-      targets = plan.followups[3..].map { |b| String.new(b).split(' ')[1] }
+      plan.followups.size.should eq(14)
+      targets = ([plan.request] + plan.followups).map { |b| String.new(b).split(' ')[1] }
+      # The value unchanged, with the quotes that `sqli_error_based` asks as well, unchanged again, and a doubled `\`,
+      # which goes first where the quotes got another page. Then `\`, unchanged, and the doubled one where it did not.
+      targets.first(7).should eq(["/s?q=hi", "/s?q=hi%27%22", "/s?q=hi", "/s?q=hi%5C%5C", "/s?q=hi%5C", "/s?q=hi", "/s?q=hi%5C%5C"])
+      # The captured request three times, then the pair twice, each under a URL no cache has seen, and
+      # the last one once more.
+      targets = targets.skip(7)
       targets.first(3).map(&.partition("&__gori_cache_bust=")[0]).should eq(["/s?q=hi"] * 3)
-      targets.skip(3).map { |t| URI.decode(t).count('\\') }.should eq([1, 2, 1, 2])
+      targets.skip(3).map { |t| URI.decode(t).count('\\') }.should eq([1, 2, 1, 2, 2])
       targets.uniq.size.should eq(7)
     end
   end
 
   it "caps the probed params at MAX_PROBE_PARAMS (in query order)" do
     with_store do |store|
-      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2&c=3&d=4")
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?a=1&b=2&c=3&d=4&e=5&f=6&g=7")
       plan = probe.plan(detail).not_nil!
-      plan.params.map(&.name).should eq(["a", "b", "c"])
-      plan.followups.size.should eq(22)                              # 2nd baseline + 6 per probed param + 3 controls
-      String.new(plan.request).should contain("/s?a=1&b=2&c=3&d=4 ") # every param kept in the baseline
+      plan.params.map(&.name).should eq(["a", "b", "c", "d", "e", "f"])
+      plan.followups.size.should eq(59)                                          # 2 baselines + 9 per probed param + 3 controls
+      String.new(plan.request).should contain("/s?a=1&b=2&c=3&d=4&e=5&f=6&g=7 ") # every param kept in the baseline
     end
   end
 
@@ -81,11 +84,9 @@ describe "Gori::Probe::Active::BackslashPowered" do
 
   it "raises the param cap under aggressive opts" do
     with_store do |store|
-      wide = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?" + (0...6).map { |i| "p#{i}=v" }.join("&"))
-      # Default: capped at MAX_PROBE_PARAMS (3).
-      probe.plan(wide).not_nil!.params.size.should eq(Gori::Probe::Active::BackslashPowered::MAX_PROBE_PARAMS)
-      # Aggressive: all 6 params probed (< MAX_PROBE_PARAMS_AGGRESSIVE).
-      probe.plan(wide, Gori::Probe::Active::Options.new(aggressive: true)).not_nil!.params.size.should eq(6)
+      wide = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?" + (0...12).map { |i| "p#{i}=v" }.join("&"))
+      probe.plan(wide).not_nil!.params.size.should eq(6)
+      probe.plan(wide, Gori::Probe::Active::Options.new(aggressive: true)).not_nil!.params.size.should eq(10)
     end
   end
 
@@ -240,14 +241,17 @@ describe "Gori::Probe::Active::BackslashPowered" do
   it "drops an asymmetry the repeated `\\` does not show again, and spends that request only on one" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi&r=b")
-      # One stray 500, landing on q's `\` leg.
+      # A stray 500 on q's `\`.
       sent = 0
-      flaky = ProbeSimOrigin.new(->(_req : String) { {(sent += 1) == 2 ? "500 Internal Server Error" : "200 OK", "", "ok"} })
+      flaky = ProbeSimOrigin.new(->(req : String) {
+        {query_value(req, "q").count('\\').odd? && (sent += 1) == 1 ? "500 Internal Server Error" : "200 OK", "", "ok"}
+      })
       probe_run_only("backslash_powered", detail, flaky).should be_empty
-      flaky.wire.size.should eq(9) # 2 baselines, 2 `\`, q's `\\`, 3 controls, q's `\` again
+      # The page, the quotes and `\` of each, the page, q's doubled one, 3 controls, q's `\` again.
+      flaky.wire.size.should eq(11)
       inert = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "ok"} })
       probe_run_only("backslash_powered", detail, inert).should be_empty
-      inert.wire.size.should eq(3)
+      inert.wire.size.should eq(5) # the page, the quotes of each (which the SQL rules ask too), `\` of each
       # A string context: an odd run of backslashes eats the closing quote.
       broken = ProbeSimOrigin.new(->(req : String) {
         query_value(req, "r").count('\\').odd? ? {"500 Internal Server Error", "", "oops"} : {"200 OK", "", "ok"}
@@ -270,7 +274,7 @@ describe "Gori::Probe::Active::BackslashPowered" do
       probe_run_only("backslash_powered", detail, origin).size.should eq(1)
       inert = ProbeSimOrigin.new(->(req : String) { {"200 OK", "", %(<input name="q" value="#{HTML.escape(query_value(req, "q"))}">#{results})} })
       probe_run_only("backslash_powered", detail, inert).should be_empty
-      inert.wire.size.should eq(2)
+      inert.wire.size.should eq(3) # the page, the quotes and `\`
     end
   end
 
@@ -1364,6 +1368,19 @@ describe "Gori::Probe::Active::HostHeaderInjection" do
           target: "/pricing", body: render.call("acme.test"))
         probe_run_only("host_header_injection", detail, origin).map(&.code).should eq(["host_header_injection"])
         (cache["/pricing"]? || "").should_not contain("gori-host-probe.example")
+      end
+    end
+  end
+
+  it "is not told anything by a server that knows no such host" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=600\r\n\r\n", target: "/page", body: "<p>x</p>")
+      {"404 Not Found", "421 Misdirected Request", "400 Bad Request"}.each do |status|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          host = req[/^X-Forwarded-Host: (\S+)/m, 1]? || "acme.test"
+          host == "acme.test" ? {"200 OK", "", "<p>x</p>"} : {status, "", "No site at https://#{host}/page"}
+        })
+        probe_run_only("host_header_injection", detail, origin).should be_empty, status
       end
     end
   end

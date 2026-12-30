@@ -302,7 +302,7 @@ describe "Gori::Probe::Active::InsertionPoints" do
       with_store do |store|
         d = flow.call(store, form)
         plan = Gori::Probe::Active::NosqlOperatorInjection.new.plan(d, unsafe).not_nil!
-        json_body(plan.followups[0]).should eq(form.sub("name=\"title\"", "name=\"title[$ne]\""))
+        plan.followups.map { |r| json_body(r) }.find!(&.includes?("[$ne]")).should eq(form.sub("name=\"title\"", "name=\"title[$ne]\""))
       end
     end
   end
@@ -380,15 +380,15 @@ describe "insertion-point coverage (body params)" do
       plan.followups[1..2].map { |r| json_body(r) }
         .should eq([%({"note":"x","id":"3'\\"","f":{"n":9}}), %({"note":"x","id":3,"f":{"n":"9'\\""}})])
       nosql = Gori::Probe::Active::NosqlOperatorInjection.new.plan(json_flow(store, %({"f":{"n":9}})), unsafe).not_nil!
-      json_body(nosql.followups[0]).should eq(%({"f":{"n":{"\\u0024ne":9}}}))
+      nosql.followups.map { |r| json_body(r) }.find!(&.includes?("\\u0024ne")).should eq(%({"f":{"n":{"\\u0024ne":9}}}))
     end
   end
 
   it "gives the cap to the application's parameters before paging and cache busters" do
     with_store do |store|
-      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/u?utm_source=a&page=1&limit=10&sort=name&q=x&id=3")
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/u?utm_source=a&page=1&limit=10&sort=name&q=x&id=3&tag=a&shop=b")
       plan = Gori::Probe::Active::ErrorBasedSqli.new.plan(flow, Gori::Probe::Active::Options::DEFAULT).not_nil!
-      plan.params.map(&.name).should eq(["sort", "q", "id"])
+      plan.params.map(&.name).should eq(["sort", "q", "id", "tag", "shop", "page"])
     end
   end
 

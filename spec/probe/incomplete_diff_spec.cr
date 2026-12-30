@@ -96,8 +96,12 @@ describe "Gori::Probe::Active body-differential incomplete-response guard" do
       probe = Gori::Probe::Active::BackslashPowered.new
       detail = capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=hi")
       plan = probe.plan(detail).not_nil!
-      pages = [200, 500, 200, 200, 200, 200, 200, 500, 200, 500, 200]
+      # The captured page, the quotes, that page and the doubled leg, the lone one, that page, then the
+      # doubled leg that was asked already, three controls, the pair twice more and the doubled leg again.
+      pages = [200, 500, 200, 200, 500, 200, 200, 200, 200, 200, 500, 200, 500, 200, 200]
       results = pages.map { |status| result(status, status == 200 ? "welcome" : "") }
+      results[6] = Gori::Probe::Active::Evidence::UNSENT
+      results.size.should eq(plan.followups.size + 1)
       probe.detections_all(plan, results, detail).size.should eq(1)
     end
   end
@@ -107,7 +111,8 @@ describe "Gori::Probe::Active body-differential incomplete-response guard" do
       probe = Gori::Probe::Active::UrlRewriteBypass.new
       detail = capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
-      results = (0..7).map { |i| result(200, i.divisible_by?(3) ? "SECRET ADMIN PANEL" : "root") }
+      # The path that does not exist is the fourth.
+      results = (0..7).map { |i| result(200, i.divisible_by?(3) ? "SECRET ADMIN PANEL" : "root") }.insert(3, result(404, "no such page"))
       probe.detections_all(plan, results, detail).size.should eq(1)
     end
   end

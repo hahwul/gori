@@ -45,7 +45,7 @@ module Gori
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           g = gate(detail, opts) || return nil
-          endpoint_key(detail, g[0], g[1])
+          endpoint_key(detail, g[0], Route.key(detail, g[1]))
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
@@ -54,11 +54,12 @@ module Gori
           _, target, _ = Proxy::Codec::Http1.parse_request_line(detail.request_head)
           busted = rebuild_target(detail.request_head, detail.request_body, cache_busted(Active.origin_form(target)))
           request = rebuild_with_xfh(busted, nil)
-          Plan.new(request, [] of Param, endpoint_key(detail, method_up, path))
+          Plan.new(request, [] of Param, endpoint_key(detail, method_up, Route.key(detail, path)))
         end
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
-          return [] of Detection unless result.ok?
+          # A server that knows no such host says so, often with the address that was asked for.
+          return [] of Detection if !result.ok? || (probe_status(result) >= 400 && probe_status(result) != detail.row.status)
           resp = Proxy::Codec::Http1.parse_response_head(result.head)
           loc = resp.headers.get?("Location")
           reflected = (loc && (a = Active.url_authority(loc)) && a[0] == PROBE_HOST) || body_reflects?(result)

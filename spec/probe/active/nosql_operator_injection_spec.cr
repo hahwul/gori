@@ -59,12 +59,17 @@ describe A::NosqlOperatorInjection do
       dets.first.code.should eq(ID)
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
       dets.first.evidence.should eq("query param `name`")
-      origin.wire.size.should eq(12) # 2 baselines, 2 $ne legs, `name`'s $eq, 3 controls, `name` twice more
-      origin.wire[1].should start_with("GET /users?name%5B%24ne%5D=alice&lang=en ")
-      origin.wire[4].should start_with("GET /users?name%5B%24eq%5D=alice&lang=en ")
+      # The captured request and the quotes of each parameter, then the captured one before `name`'s `$eq`,
+      # which goes first where the quotes got another page, both `$ne`, the captured one, 3 controls and
+      # `name` twice more, with `$eq` once more behind it.
+      origin.wire.size.should eq(16)
+      asked = origin.wire.map(&.lines.first.split(' ')[1].partition("&__gori")[0])
+      asked[1..2].should eq(["/users?name=alice%27%22&lang=en", "/users?name=alice&lang=en%27%22"])
+      asked[4].should eq("/users?name%5B%24eq%5D=alice&lang=en")
+      asked[5..6].should eq(["/users?name%5B%24ne%5D=alice&lang=en", "/users?name=alice&lang%5B%24ne%5D=en"])
       # The confirming pairs ask the same under URLs of their own.
-      origin.wire[8..].map(&.lines.first).uniq!.size.should eq(4)
-      origin.wire[8].should start_with("GET /users?name%5b%24ne%5D=alice&lang=en ")
+      asked[11..].first(4).uniq.size.should eq(4)
+      asked[11].should eq("/users?name%5b%24ne%5D=alice&lang=en")
     end
   end
 
@@ -183,7 +188,7 @@ describe A::NosqlOperatorInjection do
       dets = probe_run_only(ID, flow, login, A::Options.new(allow_unsafe: true))
       dets.size.should eq(1)
       dets.first.evidence.should eq("json param `pass`")
-      sent = login.wire.find!(&.includes?(%("pass":{)))
+      sent = login.wire.find!(&.includes?(%("user":"alice","pass":{)))
       sent.should contain(%({"user":"alice","pass":{"\\u0024ne":"wrong"},"remember":true}))
       sent.should contain("Content-Length: #{sent.partition("\r\n\r\n")[2].bytesize}")
     end
@@ -206,7 +211,7 @@ describe A::NosqlOperatorInjection do
       flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", method: "POST", target: "/find",
         req_headers: "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 18\r\n", req_body: "a=1&user=alice&b=2")
       plan = rule.plan(flow, A::Options.new(allow_unsafe: true)).not_nil!
-      wire = String.new(plan.followups[1]) # [a:ne, user:ne, …]
+      wire = plan.followups.map { |r| String.new(r) }.find!(&.includes?("user%5B%24ne"))
       wire.should end_with("\r\n\r\na=1&user%5B%24ne%5D=alice&b=2")
       wire.should contain("Content-Length: 29")
     end

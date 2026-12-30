@@ -139,11 +139,11 @@ describe A::ReflectedParam do
         %(<script id="a" data-x="#{"k" * 300}" type="application/json">{#{%("a": 1,\n) * 200}"query": "V"}</script>) => low,
         %(<p>#{"text " * 200}</p><p>query: "V"</p>)                                                                  => low,
       }.each { |template, severity| probe_run_only("reflected_param", flow, page.call(template)).map(&.severity).should eq([severity]), template }
-      # Only the other quote comes back raw.
+      # Only the other quote comes back raw, which ends nothing.
       single = ProbeSimOrigin.new(->(req : String) {
         {"200 OK", "Content-Type: text/html\r\n", %(<input value="#{query(req)["q"].gsub('"', "&quot;").gsub('<', "&lt;").gsub('>', "&gt;")}">)}
       })
-      probe_run_only("reflected_param", flow, single).map(&.severity).should eq([low])
+      probe_run_only("reflected_param", flow, single).map(&.severity).should eq([Gori::Store::Severity::Info])
     end
   end
 
@@ -157,6 +157,32 @@ describe A::ReflectedParam do
       }.each do |filter|
         origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", "<p>#{filter.call(query(req)["q"])}</p>"} })
         probe_run_only("reflected_param", flow, origin).map(&.severity).should eq([Gori::Store::Severity::Medium])
+      end
+    end
+  end
+
+  # HTML knows no backslash, and a filter may know one kind of quote alone.
+  it "sees the quote that ends an attribute or a string in front of the tag" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      slashed = ->(v : String) { v.gsub(/["']/) { |quote| "\\#{quote}" } }
+      medium, info = Gori::Store::Severity::Medium, Gori::Store::Severity::Info
+      {
+        {medium, %(<input value="V">), slashed},
+        {medium, %(<input value='V'>), slashed},
+        {medium, %(<input value="V">), ->(v : String) { v.delete('\'') }},
+        {medium, %(<input value="V">), ->(v : String) { v.gsub("'", "''") }},
+        {medium, %(<input value='V'>), ->(v : String) { v.delete("<") }},
+        {medium, %(<input value='V'>), ->(v : String) { v.gsub(/[<>]/, "[removed]") }},
+        {medium, %(<script>var q = 'V';</script>), ->(v : String) { v.gsub('<', '(').gsub('>', ')') }},
+        {medium, %(<a href='/s?q=V'>x</a>), ->(v : String) { v.gsub('<', "&#060;").gsub('>', "&#062;") }},
+        {info, %(<input value="V">), ->(v : String) { v.delete("\"'") }},
+        {info, %(<input value="V">), ->(v : String) { v.gsub('"', "&quot;").gsub("'", "\\'") }},
+        {medium, %(<a onclick="name='V'">), ->(v : String) { v.gsub("'", "&#39;") }},
+        {medium, %(<script>var s={"q":"V","u":"\\/home"};</script>), ->(v : String) { v.delete('\'') }},
+      }.each do |severity, template, filter|
+        origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", template.sub("V") { filter.call(query(req)["q"]) }} })
+        probe_run_only("reflected_param", flow, origin).map(&.severity).should eq([severity]), "#{template} #{filter.call("\"'<>")}"
       end
     end
   end

@@ -37,8 +37,8 @@ module Gori
       #     round, after a second baseline, and must show one again. A database error that comes and
       #     goes (a lock, a lost connection) lands on one probe, not on both and neither baseline.
       # A production server hides that message behind a plain 500. So a parameter whose probe crashed the
-      # handler without one is asked for the PARITY of its quotes: two of them must answer like
-      # the captured request while one and three fail. A parser that reads a doubled quote as one
+      # handler without one is asked for the PARITY of its quotes: an odd number
+      # must fail as that probe did while an even one does not. A parser that reads a doubled quote as one
       # character of a string counts them like that. A shell-like splitter does so too, but fails on a
       # double quote as well, which means nothing between single ones. A value that holds quotes itself
       # may be in a filter language of the API's own, and is not asked.
@@ -64,7 +64,7 @@ module Gori
       class ErrorBasedSqli < Rule
         # Probe at most this many params per flow (in enumeration order, across all locations).
         # Bounds the request count so a wide param set stays light-touch; AGGRESSIVE raises the cap.
-        MAX_PROBE_PARAMS            =  3
+        MAX_PROBE_PARAMS            =  6
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
 
         # Appended (URL-encoded, wire-ready) to a param's ORIGINAL value. Decodes server-side to a
@@ -76,8 +76,9 @@ module Gori
         PAYLOAD_AGAIN = "%22%27" # → "'
 
         # Quotes in the order they are asked for, and whether the handler has to fail. Not by turns, as
-        # a pool with one broken backend would.
-        PARITY = [{"%27%27", false}, {"%27", true}, {"%27%27%27", true}, {"%22", false}]
+        # a pool with one broken backend would. The last four are for a server that fails now and then.
+        PARITY = [{"%27%27", false}, {"%27", true}, {"%27%27%27", true}, {"%22", false}] +
+                 [{"%27" * 4, false}, {"%27" * 5, true}, {"%27" * 6, false}, {"%27" * 7, true}]
 
         # A quote in a value as it stands in the request.
         QUOTED = Utf8.tolerant(/["']|%2[27]|\\u002[27]/i)
@@ -241,15 +242,20 @@ module Gori
           s, slots = injectables(detail, opts, MAX_PROBE_PARAMS, MAX_PROBE_PARAMS_AGGRESSIVE) || return nil
           baseline = InsertionPoints.build(detail, InsertionPoints::NO_CHANGES)
           # One probe per param: that param's value = original + PAYLOAD, all others verbatim.
-          first, again = {PAYLOAD, PAYLOAD_AGAIN}.map do |payload|
-            slots.map { |slot| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: payload)}]) }
-          end
+          first = ErrorBasedSqli.quotes(detail, slots)
+          again = slots.map { |slot| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: PAYLOAD_AGAIN)}]) }
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, slot.raw_value) }
           key = InsertionPoints.dedup_key("sqli_error_based", detail, s.method, s.path, slots)
           parity = slots.flat_map do |slot|
             PARITY.map { |(quotes, _)| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: quotes)}]) }
           end
           Plan.new(baseline, params, key, first + [baseline] + again + parity, shared: 1 + first.size)
+        end
+
+        # The first probe of each parameter, which other rules ask as well to see whether its value is
+        # looked up: whichever comes first, `Answers` has it for the rest.
+        def self.quotes(detail : Store::FlowDetail, slots : Array(InsertionPoints::Slot)) : Array(Bytes)
+          slots.map { |slot| InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: PAYLOAD)}]) }
         end
 
         # results = [baseline, probe per param, baseline, second probe per param, PARITY per param]. What
@@ -273,25 +279,28 @@ module Gori
           !silent?(plan, results, param) || signature?(results, 1 + param) || !(0...asked).all? { |k| parity?(plan, results, param, k) }
         end
 
-        # A handler that failed on this answer and not on the captured request. A gateway that gave up
-        # or a limiter says nothing about the value.
-        private def crashed?(results : Array(Repeater::Result), leg : Int32) : Bool
-          return false unless (answer = results[leg]?) && Evidence.complete?(answer) && probe_status(results[0]) < 500
-          status = probe_status(answer)
-          status >= 500 && !status.in?(503, 504)
-        end
-
-        # Whether a parameter's first probe crashed the handler and the PARITY can tell why.
+        # Whether a parameter's first probe failed the handler, which did not fail on the captured request,
+        # and the PARITY can tell why. One that catches its errors may answer them with 400, as it does a
+        # value that is no number. A gateway that gave up or a limiter says nothing about the value.
         private def silent?(plan : Plan, results : Array(Repeater::Result), param : Int32) : Bool
-          crashed?(results, 1 + param) && !QUOTED.matches?(plan.params[param].canary)
+          return false unless (answer = results[1 + param]?) && Evidence.complete?(answer)
+          base, status = probe_status(results[0]), probe_status(answer)
+          return false if base >= 500 || base == status
+          value = plan.params[param].canary
+          return false unless status.in?(400, 422) ? !BooleanBlindSqli::NUMERIC_VALUE.matches?(value.scrub) : status >= 500 && !status.in?(503, 504)
+          !QUOTED.matches?(value)
         end
 
-        # Whether leg `k` of a parameter's PARITY answered as a string literal does.
+        # Whether leg `k` of a parameter's PARITY answered as a string literal does: like the first probe
+        # where the query breaks, and in any way but that where it does not, since `ann''` is a name that
+        # few have. A login that let the captured request in counts each of those, and may lock the account.
         private def parity?(plan : Plan, results : Array(Repeater::Result), param : Int32, k : Int32) : Bool
           leg = 2 + 2 * plan.params.size + param * PARITY.size + k
-          return crashed?(results, leg) if PARITY[k][1]
           answer = results[leg]?
-          !answer.nil? && Evidence.complete?(answer) && probe_status(answer) == probe_status(results[0])
+          return false unless answer && Evidence.complete?(answer)
+          status, failed = probe_status(answer), probe_status(results[1 + param])
+          return status == probe_status(results[0]) if !PARITY[k][1] && BooleanBlindSqli.login?(plan.params.map(&.name))
+          PARITY[k][1] ? status == failed : status != failed && status < 500 && !status.in?(408, 429)
         end
 
         # Fire a param when both of its probes leaked an error of one kind that NEITHER baseline
@@ -322,7 +331,7 @@ module Gori
           names = params.join(", ") { |i| "param `#{plan.params[i].name}`" }
           Detection.new("sqli_error_based", Category::ACTIVE, detail.row.host, detail.row.url,
             "SQL injection (one or three single quotes break the query, two do not)", Store::Severity::High,
-            "#{names}: 1 and 3 single quotes fail, 2 and a double one answer as before"[0, 120], detail.row.id,
+            "#{names}: 1, 3 and 5 single quotes fail, 2, 4 and a double one do not"[0, 120], detail.row.id,
             leg: 2 + 2 * plan.params.size + first * PARITY.size + 1)
         end
 

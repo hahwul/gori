@@ -32,12 +32,16 @@ module Gori
           result.error == NOT_SENT
         end
 
-        # Whether the server turned the request itself down (a parameter that does not parse, a
-        # line that is too long) where it had answered the captured one with `captured`.
+        # What is no answer to a parameter: not changed, another method, wait.
+        REFUSED_AS_SUCH = {304, 405, 429}
+
+        # Whether the server turned the request itself down (a parameter that does not parse, a line that
+        # is too long, an id of nobody's, the way back to the form) where it had answered the captured
+        # one with `captured`.
         def self.refused?(result : Repeater::Result, captured : Int32?) : Bool
           return false unless result.ok?
           status = (result.response || Proxy::Codec::Http1.parse_response_head(result.head)).status
-          status != captured && (status >= 500 || {400, 404, 414, 422, 431}.includes?(status))
+          status != captured && status >= 300 && !REFUSED_AS_SUCH.includes?(status)
         end
       end
     end

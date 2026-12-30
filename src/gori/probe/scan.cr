@@ -183,6 +183,7 @@ module Gori
                        @coverage : Active::Coverage?, @on_error : Proc(String, Exception, Nil)?,
                        @concurrency : Int32, @stop : Proc(Bool), @sink : Proc(Array(Detection), Nil),
                        @done : Proc(Nil))
+          Active.forget_origins if @active
           @wire = Active::Wire.new
           @jobs = Active::HostQueue(Job).new { @concurrency }
         end
@@ -382,7 +383,7 @@ module Gori
           found = Active.analyze(detail, @verify_upstream, Analyzer::ACTIVE_TIMEOUT, outbound: @outbound,
             overrides: @overrides, opts: @opts, disabled: @cfg.disabled, on_error: @on_error,
             on_oob: oob_sink(detail.row, job.flow_id), on_plant: plant_sink(detail.row, job.flow_id),
-            seen: job.tab ? nil : @seen, coverage: @coverage, breaker: @breaker, on_give_up: on_give_up, wire: @wire,
+            seen: @seen, whole: !job.tab.nil?, coverage: @coverage, breaker: @breaker, on_give_up: on_give_up, wire: @wire,
             stop: @stop)
           return found unless rid = job.repeater_id
           found.map { |d| Probe.with_source(d, flow_id: job.flow_id, repeater_id: rid) }

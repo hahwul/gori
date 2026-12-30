@@ -8,7 +8,7 @@ module Gori
   module Probe
     module Active
       # The active complement of the passive `api_docs_exposed` spec check. That rule sees a spec
-      # only when someone already fetched it; this asks every origin once for the five paths the
+      # only when someone already fetched it; this asks every origin once for the paths the
       # common generators serve by default (Swashbuckle, springdoc, springfox, FastAPI and friends).
       #
       # A hit is the document itself: a 2xx whose decoded body is one JSON object with a
@@ -43,6 +43,10 @@ module Gori
             "Requests eight well-known OpenAPI/Swagger spec paths once per origin; confirms each by the " \
             "document's top-level version key and paths object against a random-path control.",
             Category::INFOLEAK)
+        end
+
+        def origin_wide? : Bool
+          true
         end
 
         def requests_per_flow : Range(Int32, Int32)
@@ -99,8 +103,8 @@ module Gori
         MAX_TOP_LEVEL = 64
         BOM           = Bytes[0xEF, 0xBB, 0xBF]
 
-        # One byte pass over at most the sender's 8 MiB read ceiling per 2xx answer, six per origin
-        # with the control, reading only the top level (`JsonSpans.shallow_members`).
+        # One byte pass over at most the sender's 8 MiB read ceiling per 2xx answer, one for
+        # each path and the control, reading only the top level (`JsonSpans.shallow_members`).
         private def spec?(result : Repeater::Result) : Bool
           return false unless Evidence.complete?(result) && (200..299).includes?(probe_status(result))
           decoded, _ = Proxy::Codec::ContentDecode.decode(result.head, result.body, Proxy::Codec::Body::CAPTURE_READ_MAX)

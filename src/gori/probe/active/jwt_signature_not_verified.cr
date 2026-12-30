@@ -85,21 +85,35 @@ module Gori
             !served?(results[ORIGINAL])
           when 5
             base = stable_baseline(results)
-            return true if base.nil? || !turned_away?(results[CONTROL], base) || accepted(plan, results, base).empty?
-            !told_twice?(plan, results[CONTROL], base.page.status)
+            base.nil? || !turned_away?(results[CONTROL], base) || accepted(plan, results, base).empty?
           when 6
-            return !crashed?(results[CONTROL_AGAIN]) if crashed?(results[CONTROL])
-            probe_status(results[CONTROL]) == probe_status(results[ORIGINAL]) && !told_by_page?(plan, results)
+            control = results[CONTROL]
+            return !crashed?(results[CONTROL_AGAIN]) if crashed?(control)
+            return probe_status(results[CONTROL_AGAIN]) != probe_status(control) if by_other_status?(control)
+            probe_status(control) == probe_status(results[ORIGINAL]) && !told_by_page?(plan, results)
           else
             false
           end
         end
 
-        # Whether the control without a token is asked for again: its status alone does not say that it
-        # was turned away, or the parameter may only have to be there.
-        private def told_twice?(plan : Plan, control : Repeater::Result, status : Int32?) : Bool
-          probe_status(control) == status || crashed?(control) || in_query?(plan)
+        # The control without a token is asked for again only where its status alone does not say that it
+        # was turned away.
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          return false unless results.size == CONTROL_AGAIN
+          control = results[CONTROL]
+          !(probe_status(control) == probe_status(results[ORIGINAL]) || crashed?(control) || by_other_status?(control))
         end
+
+        # A 4xx that has other causes than a missing token as well (a field that is required, a page that
+        # is gone).
+        private def by_other_status?(control : Repeater::Result) : Bool
+          status = probe_status(control)
+          (400..499).includes?(status) && !AUTH_REFUSALS.includes?(status)
+        end
+
+        AUTH_REFUSALS = {400, 401, 403}
+        # Says nothing of the request: another method, a timeout, a limiter.
+        NO_REFUSAL = {405, 408, 429}
 
         # Whether each tampered token that was served got what the control got, to the shape. A
         # baseline cannot be like the one and not like the other then.
@@ -135,11 +149,13 @@ module Gori
           control = results[CONTROL]? || return [] of Detection
           return [] of Detection unless turned_away?(control, base)
           hits = accepted(plan, results, base)
-          return [] of Detection if hits.empty? || !refusal_holds?(plan, results, control, base)
+          checked = refusal_holds?(plan, results, control, base)
+          return [] of Detection if hits.empty? || !(checked || any_value?(plan, results, control, base))
           where = plan.params.first?.try(&.location) || "token"
-          [Detection.new("jwt_signature_not_verified", Category::ACTIVE, detail.row.host, detail.row.url,
-            "JWT signature not verified", Store::Severity::High,
-            "#{where}: #{hits.join(" and ") { |i| TAMPERED[i] }} accepted like the original; token removed → #{probe_status(control)}"[0, 120],
+          title, severity = checked ? {"JWT signature not verified", Store::Severity::High} : {"JWT not checked (any value is accepted)", unchecked(where)}
+          what = checked ? "accepted" : "and a value that is no token accepted"
+          [Detection.new("jwt_signature_not_verified", Category::ACTIVE, detail.row.host, detail.row.url, title, severity,
+            "#{where}: #{hits.join(" and ") { |i| TAMPERED[i] }} #{what} like the original; token removed → #{probe_status(control)}"[0, 120],
             detail.row.id, leg: hits.first)]
         rescue
           [] of Detection
@@ -147,6 +163,12 @@ module Gori
 
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
           detections_all(plan, [result], detail)
+        end
+
+        # An API that turns a request without the header away and takes any value for it lets everyone in. A
+        # cookie that only has to be there is as often what the page is drawn by, with the data behind it.
+        private def unchecked(where : String) : Store::Severity
+          where.starts_with?("cookie") ? Store::Severity::Low : Store::Severity::Medium
         end
 
         # The tampered legs by their index in `results`.
@@ -182,7 +204,7 @@ module Gori
 
         private def rejected?(control : Differential::Page, base : Differential::Baseline) : Bool
           status = control.status
-          return true if {400, 401, 403}.includes?(status) || (300..399).includes?(status)
+          return !NO_REFUSAL.includes?(status) if (300..499).includes?(status)
           status == base.page.status && !(base.exact ? control.same_shape?(base.page) : control.near?(base.page))
         end
 
@@ -194,15 +216,40 @@ module Gori
         # turned away too; one told apart by its page alone, the same page again and with a non-token.
         private def refusal_holds?(plan : Plan, results : Array(Repeater::Result), control : Repeater::Result,
                                    base : Differential::Baseline) : Bool
-          again = results[CONTROL_AGAIN]?
-          if crashed?(control)
-            no_token = results[NO_TOKEN]?
-            return !!(again && no_token && crashed?(again) && turned_away?(no_token, base))
-          end
-          if probe_status(control) != base.page.status
-            return !in_query?(plan) || (results[NO_TOKEN]?.try { |r| turned_away?(r, base) } || false)
-          end
-          results.size > NO_TOKEN && told_by_page?(plan, results)
+          no_token = results[NO_TOKEN]? || return false
+          return told_by_page?(plan, results) if probe_status(control) == base.page.status
+          again = results[CONTROL_AGAIN]
+          return crashed?(again) && turned_away?(no_token, base) if crashed?(control)
+          return false if by_other_status?(control) && !turned_away?(again, base)
+          turned_away?(no_token, base) || guest?(plan, results, no_token, base) || !(in_query?(plan) || Evidence.answered?(no_token))
+        end
+
+        # Whether what is no token got the page of nobody, which may be the page of the user but for a number:
+        # `{"userId":0,"unread":0}`. Told by the word, where the user's own answers are the same to the word.
+        private def guest?(plan : Plan, results : Array(Repeater::Result), no_token : Repeater::Result, base : Differential::Baseline) : Bool
+          return false unless Evidence.complete?(no_token)
+          long = CsrfAnswer::LONG
+          user, *others = ([ORIGINAL, ORIGINAL + 1] + accepted(plan, results, base)).map { |i| answer(results[i]) }
+          others.all?(&.same_words?(user, long)) && answer(no_token).same_words?(user, long) == false
+        end
+
+        private def answer(result : Repeater::Result) : CsrfAnswer
+          CsrfAnswer.new(probe_status(result), result.head, decoded_text(result))
+        end
+
+        # Whether the token only has to be there: refused without one, and served with what is none.
+        private def any_value?(plan : Plan, results : Array(Repeater::Result), control : Repeater::Result,
+                               base : Differential::Baseline) : Bool
+          no_token = results[NO_TOKEN]? || return false
+          return false if in_query?(plan) || !data?(results[ORIGINAL])
+          return false unless (status = probe_status(control)) && (AUTH_REFUSALS.includes?(status) || (300..399).includes?(status))
+          Evidence.complete?(no_token) && same?(fingerprint(no_token), base)
+        end
+
+        private def data?(result : Repeater::Result) : Bool
+          type = Proxy::Codec::Http1.parse_response_head(result.head).headers.get?("Content-Type")
+          type ||= "application/json" if decoded_text(result).lstrip.starts_with?(/[{\[]/)
+          data_answer?(probe_status(result), type)
         end
 
         # Whether the page of the control alone tells it from the tokens that were served.

@@ -162,16 +162,87 @@ module Gori
         # Whether `from` stands in a script, which did not close in the `BEFORE` bytes behind it either.
         private def in_script?(bytes : Bytes, from : Int32) : Bool
           return false if AsciiBytes.index_ci(bytes[from, BEFORE], "</script".to_slice)
+          tag = enclosing_tag(bytes, from, {"script"})
+          !tag.nil? && !DATA_BLOCK.matches?(Utf8.text(tag))
+        end
+
+        # The start tag of the element of one of `names` that `from` stands in.
+        private def enclosing_tag(bytes : Bytes, from : Int32, names : Enumerable(String)) : Bytes?
           (from - 1).downto({from - SCRIPT_REACH, 0}.max) do |i|
             next unless bytes[i] == '<'.ord
-            rest = bytes[i, {1024, bytes.size - i}.min]
-            return false if AsciiBytes.starts_with_ci?(rest, "</script".to_slice)
-            next unless AsciiBytes.starts_with_ci?(rest, "<script".to_slice)
-            tag = rest.index('>'.ord.to_u8) || return false
-            return !DATA_BLOCK.matches?(Utf8.text(rest[0..tag]))
+            close = bytes[i + 1]? == '/'.ord
+            rest = bytes[i + (close ? 2 : 1), {1024, bytes.size - i - (close ? 2 : 1)}.min]
+            next unless names.any? { |name| AsciiBytes.starts_with_ci?(rest, name.to_slice) }
+            return nil if close
+            tag = rest.index('>'.ord.to_u8) || return nil
+            return bytes[i, tag + 2]
           end
-          false
+          nil
         end
+
+        # Elements that end at their own end tag wherever it stands, so also within what looks like a
+        # quoted attribute, and an attribute whose value is a page of its own.
+        RAW_TEXT  = {"script", "style", "textarea", "title", "noscript", "iframe", "xmp", "noembed", "noframes"}
+        PAGE_ATTR = Utf8.tolerant(/\bsrcdoc\s*=\s*["'][^"']*\z/i)
+
+        # What of `raw`, the marker behind the canary at `at`, can do something there. No tag ends a script
+        # string whose encoder puts a backslash before each `/`, as the rest of the line shows (`json_encode`).
+        private def live(bytes : Bytes, at : Int32, raw : String) : String
+          start = {at - BEFORE, 0}.max
+          before = Utf8.text(bytes[start, at - start])
+          if (found = ATTRIBUTE_OPEN.match(before)) && !raw.includes?(found[1])
+            return leaves_attribute?(bytes, at, raw, before, found[1][0]) ? raw : ""
+          end
+          return raw unless raw.includes?('<') && !raw.includes?('"') && slashes_escaped?(bytes, at)
+          enclosing_tag(bytes, at, {"script"}) ? raw.delete("<>") : raw
+        end
+
+        # Whether something of `raw` leads out of the attribute that `before` ends in: its own quote, there or
+        # among what came back before the tag, for HTML knows no backslash (`\"\'<>`) and a filter may take
+        # one kind of quote alone. Or what looks like an attribute is none.
+        private def leaves_attribute?(bytes : Bytes, at : Int32, raw : String, before : String, quote : Char) : Bool
+          quote = attribute_quote(before) || quote
+          return true if raw.includes?(quote) || (raw.includes?('<') && ends_attribute?(bytes, at, quote))
+          PAGE_ATTR.matches?(before) || COMMENT_OPEN.matches?(before) || !enclosing_tag(bytes, at, RAW_TEXT).nil?
+        end
+
+        TAG_OPEN = Utf8.tolerant(/<[a-z][^<>]*\z/i)
+
+        # The quote of the attribute that is still open where `before` ends. `ATTRIBUTE_OPEN` takes one within
+        # its value for it (`onclick="name='`).
+        private def attribute_quote(before : String) : Char?
+          tag = TAG_OPEN.match(before) || return nil
+          open, last = nil.as(Char?), ' '
+          tag[0].each_char do |char|
+            if open
+              open = nil if char == open
+            elsif char.in?('"', '\'') && last == '='
+              open = char
+            end
+            last = char unless char.ascii_whitespace?
+          end
+          open
+        end
+
+        # Whether `quote` came back between the canary at `at` and the tag of its marker.
+        private def ends_attribute?(bytes : Bytes, at : Int32, quote : Char) : Bool
+          marker = bytes[at, {TAG_REACH, bytes.size - at}.min]
+          tag = marker.index('<'.ord.to_u8) || return false
+          !marker[0, tag].index(quote.ord.to_u8).nil?
+        end
+
+        LINE_REACH = 2048
+
+        private def slashes_escaped?(bytes : Bytes, at : Int32) : Bool
+          before = bytes[{at - LINE_REACH, 0}.max...at]
+          from = before.rindex(&.unsafe_chr.in?('\n', '>'))
+          behind = bytes[at, {LINE_REACH, bytes.size - at}.min]
+          to = behind.index('\n'.ord.to_u8) || behind.size
+          line = Utf8.text(before[(from ? from + 1 : 0)..]) + Utf8.text(behind[0, to])
+          line.includes?("\\/") && !BARE_SLASH.matches?(line)
+        end
+
+        BARE_SLASH = Utf8.tolerant(/[^\\<]\//)
 
         private def enclosing_quote(bytes : Bytes, at : Int32) : Char?
           start = {at - BEFORE, 0}.max
@@ -204,9 +275,9 @@ module Gori
         end
 
         # {param, surviving marker characters, those of the body alone} for every param whose canary
-        # echoed back. Scans BOTH
-        # the response head (reflected Location/Set-Cookie/custom headers) and the decoded body —
-        # header reflections (e.g. open-redirect Location) are invisible to a body-only scan.
+        # echoed back. Scans BOTH the response head (reflected Location/Set-Cookie/custom headers) and
+        # the decoded body — header reflections (e.g. open-redirect Location) are invisible to a
+        # body-only scan.
         private def reflections(result : Repeater::Result, params : Array(Param)) : Array({Param, String, String})
           found = [] of {Param, String, String}
           # NOTE: not `out` — that is a Crystal keyword (C-binding output parameters), and
@@ -223,8 +294,8 @@ module Gori
             # page text, raw inside a script block or a header) is only as safe as its weakest
             # sink, so grading on whichever context preserved the most characters is the correct
             # reading, not merely the first one found.
-            page = survived(body, p.canary) ||
-                   (recased ||= recased(body))[p.canary]?.try { |canary| survived(body, canary) }
+            page = survived(body, p.canary, page: true) ||
+                   (recased ||= recased(body))[p.canary]?.try { |canary| survived(body, canary, page: true) }
             best = [survived(head, p.canary), page].compact.max_by? { |s| rank(s) }
             found << {p, best, page || ""} if best
           end
@@ -256,13 +327,14 @@ module Gori
         # `</script>` or tag breakout, yet the plain prefix read stopped at the backslash and
         # graded it Info. Only a recognised escape of the EXPECTED character is skipped, never an
         # arbitrary byte, so the page's own markup after the reflection cannot be read as ours.
-        private def survived(hay : String, canary : String) : String?
-          from = 0
+        private def survived(hay : String, canary : String, page : Bool = false) : String?
+          from = seen = 0
           best = nil.as(String?)
           bytes = hay.to_slice
           while i = AsciiBytes.index(bytes, canary.to_slice, from)
             tail = i + canary.bytesize
             raw = marker_read(bytes, tail)
+            raw = live(bytes, i, raw) if page && !raw.empty? && raw.size < MARKER.size && (seen += 1) <= MAX_ECHOES
             best = raw if best.nil? || rank(raw) > rank(best)
             break if raw.size == MARKER.size # nothing can beat a full survival
             from = tail
@@ -307,26 +379,37 @@ module Gori
             consumed += 1
           end
           return io.to_s if consumed == MARKER.size
-          tag_after?(bytes, at) ? "<>" : raw_prefix(bytes, at)
+          before_tag(bytes, at) || raw_prefix(bytes, at)
         end
 
         # A filter that drops or doubles the quotes leaves the `<>` behind them, which no page writes itself.
-        private def tag_after?(bytes : Bytes, at : Int32) : Bool
-          TAG_AFTER.matches?(Utf8.text(bytes[at, {TAG_REACH, bytes.size - at}.min]))
+        # That, with the quotes in front of it that came back as they are.
+        private def before_tag(bytes : Bytes, at : Int32) : String?
+          found = TAG_AFTER.match(Utf8.text(bytes[at, {TAG_REACH, bytes.size - at}.min])) || return nil
+          quotes = found[1].gsub(/\\./, "")
+          MARKER.chars.select { |char| char.in?('<', '>') || quotes.includes?(char) }.join
         end
 
-        TAG_AFTER = Utf8.tolerant(/\A(?:["'\\]|&quot;|&#0?3[49];){0,6}<>/)
+        TAG_AFTER = Utf8.tolerant(/\A((?:["'\\]|&quot;|&#0?3[49];){0,6})<>/)
         TAG_REACH = 40
 
-        # The leading run of MARKER characters following `at` verbatim, with no escape stepping.
+        # The leading run of MARKER characters following `at` verbatim, with no escape stepping. The last
+        # one is the page's own where it opens the next tag, or is the quote behind a value that lost
+        # its own.
         private def raw_prefix(bytes : Bytes, at : Int32) : String
-          String.build do |io|
-            MARKER.each_char_with_index do |c, i|
-              break unless bytes[at + i]? == c.ord
-              io << c
-            end
-          end
+          size = MARKER.each_char.with_index.take_while { |(c, i)| bytes[at + i]? == c.ord }.size
+          behind = bytes[at + size]?
+          case MARKER[size - 1]?
+          when '<'
+            size -= 1 if behind && (behind.unsafe_chr.ascii_letter? || behind.unsafe_chr.in?('/', '!', '?'))
+          when '"', '\''
+            size -= 1 unless QUOTE_BEHIND[MARKER[size - 1]].matches?(Utf8.text(bytes[at + size, {TAG_REACH, bytes.size - at - size}.min]))
+          end if size > 0
+          MARKER[0, size]
         end
+
+        # The page's own quote behind one that is ours, with what a filter made of the `<>` between them.
+        QUOTE_BEHIND = {'"', '\''}.to_h { |quote| {quote, Utf8.tolerant(/\A(?:[ _*?.\-()>＜＞]|\[\w{0,12}\]|&#?\w{2,6};){0,2}#{quote}/)} }
       end
     end
   end

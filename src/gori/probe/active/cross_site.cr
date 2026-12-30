@@ -25,6 +25,15 @@ module Gori
           req.headers.none? { |header| credential?(header.name) && !header.value.strip.empty? }
         end
 
+        # Whether anything in the captured request says who sent it. A server may refuse a question from
+        # nobody that it answers a user, so a rule that asks once per endpoint asks for each of them.
+        def self.signed_in?(detail : Store::FlowDetail) : Bool
+          Proxy::Codec::Http1.parse_request_head(detail.request_head).headers.any? do |header|
+            next header.value.split(';').any? { |crumb| session?(crumb) } if header.name.compare("cookie", case_insensitive: true) == 0
+            credential?(header.name) && !header.value.strip.empty?
+          end
+        end
+
         # A `Cookie` line without the session, "" when nothing is left. The cookies of the edge and of
         # trackers stay: a bot check in front may ask for one.
         def self.without_session(line : String) : String

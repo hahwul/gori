@@ -1,6 +1,8 @@
 require "uri"
 require "./types"
 require "./evidence"
+require "./path_normalization_bypass"
+require "./csrf_answer"
 require "../../proxy/codec/http1"
 require "../../discover/fingerprint"
 require "../../sign_in"
@@ -25,7 +27,11 @@ module Gori
       #                                     sign-in page served in place of a redirect)
       #   [2] a control naming no middleware (a fresh token) — must still be refused as captured,
       #                                     which rules out a site any unknown header flips
-      # Fires High on all three. The control goes AFTER the probe, as in `forbidden_bypass`: a
+      # The first three go out twice, but for [0]. Then, unless the page that was served is one of
+      # Next.js by its scripts or its header:
+      #   [5] the probe on an unknown path — must get another page, or a firewall that knows the header
+      #                                     answers it with a page of its own and a 200
+      # Fires High on all of them. The control goes AFTER the probe, as in `forbidden_bypass`: a
       # refusal that cleared on its own by the time of the probe answers the control too, and
       # the finding is suppressed. Known miss: a protected page that itself holds a password
       # field, such as a change-password form.
@@ -58,7 +64,7 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..5
+          1..6
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -75,12 +81,46 @@ module Gori
           control = rebuild_with_headers(head, body, DROP, ["X-Middleware-Subrequest: #{token}"])
           # The probe goes first: a site that is not vulnerable refuses it, and that is one request.
           Plan.new(probe, [Param.new(refusal[0].to_s, HEADER, refusal[1] || "")], endpoint_key(detail, "GET", fold_ids(path)),
-            [rebuild_with_headers(head, body, DROP, [] of String), control, probe, control])
+            [rebuild_with_headers(head, body, DROP, [] of String), control, probe, control, on_unknown_path(probe)])
         end
 
         # At the first leg that did not go as a bypass goes.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          results.size == 5 || !as_bypass?(plan, results, results.size - 1)
+          results.size > 5 || !as_bypass?(plan, results, results.size - 1)
+        end
+
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          results.size == 5 && by_nextjs?(results[0])
+        end
+
+        private def on_unknown_path(request : Bytes) : Bytes
+          rebuild(request, nil) do |lines|
+            method, target, version = lines[0].split(' ', 3)
+            path = path_only(target)
+            lines[0] = "#{method} #{PathNormalizationBypass.unknown_path(path)}#{target[path.size..]} #{version}"
+          end
+        end
+
+        # What every page of Next.js loads or holds.
+        PAGE = Utf8.tolerant(/\/_next\/static\/|__NEXT_DATA__|__next_f\b/)
+
+        private def by_nextjs?(result : Repeater::Result) : Bool
+          powered = Proxy::Codec::Http1.parse_response_head(result.head).headers.get?("X-Powered-By")
+          powered.try(&.scrub.includes?("Next.js")) || PAGE.matches?(decoded_text(result))
+        end
+
+        # Whether the header gets the same page on a path that the application does not have.
+        private def everywhere?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          return false if by_nextjs?(results[0])
+          unknown = results[5]? || return true
+          return false unless Evidence.complete?(unknown)
+          return true unless Evidence.answered?(unknown)
+          paths = {plan.request, plan.followups[4]}.map { |request| path_of(request) }
+          reworded = reworded?(unknown, results[0], results[3], paths)
+          return !reworded unless reworded.nil?
+          other, probe, again = {unknown, results[0], results[3]}.map { |result| page_without(result, paths) }
+          # On a site whose layout outweighs what is on a page, each page is near every other.
+          probe.same_shape?(again) ? other.same_shape?(probe) : other.same?(probe)
         end
 
         # [probe, refused, control, probe, control]: a probe is served, everything else refused. Twice,
@@ -90,7 +130,7 @@ module Gori
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          return [] of Detection unless results.size == 5 && (0...5).all? { |i| as_bypass?(plan, results, i) }
+          return [] of Detection unless results.size >= 5 && (0...5).all? { |i| as_bypass?(plan, results, i) } && !everywhere?(plan, results)
           [Detection.new("nextjs_middleware_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Next.js middleware bypassed with x-middleware-subrequest", Store::Severity::High,
             "#{detail.row.status} → #{probe_status(results[0])} with x-middleware-subrequest; a random value is still refused",
@@ -163,7 +203,7 @@ module Gori
 
         # A whole 2xx that is neither the refusal page again nor a sign-in form served in place.
         private def served?(probe : Repeater::Result, base : Repeater::Result?) : Bool
-          return false unless Evidence.complete?(probe) && (200..299).includes?(probe_status(probe))
+          return false unless Evidence.complete?(probe) && (200..299).includes?(probe_status(probe)) && !failed?(probe)
           body = decoded_body(probe.head, probe.body) || Bytes.empty
           !(base && same_page?(body, decoded_body(base.head, base.body) || Bytes.empty)) &&
             !SignIn.password_field.matches?(String.new(body).scrub)

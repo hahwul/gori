@@ -23,9 +23,15 @@ end
 
 # Run exactly ONE active rule (by id) through `Active.analyze`, every other rule switched off.
 # The stored set records deviation from default, so a default-OFF rule is switched ON by its
-# presence and every default-ON rule other than `id` is switched OFF by its presence.
+# presence and every default-ON rule other than `id` is switched OFF by its presence. Each `backend` is
+# a new server under one name, so what rules remember of it is dropped unless `remember` is set.
 def probe_run_only(id : String, detail : Gori::Store::FlowDetail, backend : Gori::Fuzz::Backend,
-                   opts = Gori::Probe::Active::Options::DEFAULT, seen : Set(String)? = nil) : Array(Gori::Probe::Detection)
+                   opts = Gori::Probe::Active::Options::DEFAULT, seen : Set(String)? = nil,
+                   remember : Bool = false) : Array(Gori::Probe::Detection)
+  unless remember
+    Gori::Probe::Active::JwtKeyConfusion::KEYLESS.clear
+    Gori::Probe::Active::NginxAliasTraversal::REFUSED.clear
+  end
   ids = Gori::Probe::Active::RULES.map(&.info.id).to_set
   defaults_off = Gori::Probe::DEFAULT_DISABLED_RULES
   disabled = ids.reject { |i| i == id || defaults_off.includes?(i) }.to_set

@@ -1,4 +1,5 @@
 require "./types"
+require "./path_normalization_bypass"
 require "./breaker"
 require "./differential"
 require "./evidence"
@@ -22,7 +23,8 @@ module Gori
       #   probe    = `GET /` + X-Original-URL/X-Rewrite-URL naming the original (gated) path
       #   control  = plain `GET /` (no rewrite headers)
       #   control2 = plain `GET /` again
-      #   probe and controls two times more, when the probe got another page
+      #   the probe naming a path that does not exist, when the probe got another page
+      #   probe and controls two times more, when that one got yet another
       # and flags Medium "possible bypass" when the probe is 2xx AND another page than the
       # control's (`Differential::Page`). `GET /` usually 200s regardless, so a bare "probe
       # 200" is meaningless — only a probe response that DIFFERS from the plain-root control shows
@@ -39,6 +41,9 @@ module Gori
       # The gated page often shares the site's layout with the root, so a root that repeats itself
       # exactly is compared by its shape, and only one that does not by the coarser SimHash.
       #
+      # A firewall that answers these headers with a page of its own, and an application with one page for
+      # everything it does not know, serve the same to a path that does not exist.
+      #
       # On most sites the probe gets the root every time, for every refused path of a scan. So the root
       # that a control saw is kept, and a probe that got that very page needs no control of its own.
       # That can only clear a probe: against any other page a fresh control is asked.
@@ -53,8 +58,13 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..8 # probe, a control once it was served, a second one (root-stability check), then two rounds more
+          1..9 # probe, a control once it was served, a second one (root-stability check), an unknown path, then two rounds more
         end
+
+        # Where the answer for the unknown path is in `results`.
+        UNKNOWN = 3
+        # And the second answer to the probe.
+        PROBE_AGAIN = 4
 
         # The page of each origin's plain root, as the last control that was sent got it. One per user: what
         # one of them gets at the root can be the very page that is kept from another.
@@ -92,6 +102,7 @@ module Gori
           case results.size
           when 1 then false
           when 2 then !Evidence.complete?(results[1]) || page(plan, results[1]).same_shape?(page(plan, results.first))
+          when 4 then everywhere?(plan, results)
           else        !rewritten?(plan, results)
           end
         end
@@ -107,13 +118,32 @@ module Gori
           probe = rebuild_root(detail.request_head, detail.request_body, orig_full)
           control = rebuild_root(detail.request_head, detail.request_body, nil)
           Plan.new(probe, [Param.new("header", "X-Original-URL", orig_full)], endpoint_key(detail, method_up, fold_ids(path)),
-            [control, control, probe, control, control, probe, control])
+            [control, control, rebuild_root(detail.request_head, detail.request_body, unknown(orig_full)),
+             probe, control, control, probe, control])
         end
 
-        # results = [probe, control, control, probe, control, control, probe, control].
+        private def unknown(target : String) : String
+          path = path_only(target)
+          "#{PathNormalizationBypass.unknown_path(path)}#{target[path.size..]}"
+        end
+
+        private def everywhere?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          unknown = results[UNKNOWN]? || return true
+          return true unless Evidence.answered?(unknown)
+          return false unless Evidence.complete?(unknown)
+          named = plan.params.first.canary
+          paths = {unknown(named), named, path_only(unknown(named)), path_only(named)}
+          # The probe is asked again when this has let it pass once.
+          return false if reworded?(unknown, results[0], results[PROBE_AGAIN]? || results[0], paths)
+          got, probe, root = page(plan, unknown), page(plan, results.first), page(plan, results[1])
+          # On a site whose layout outweighs what is on a page, each page is near every other.
+          root.same_shape?(page(plan, results[2])) ? got.same_shape?(probe) : !got.same_shape?(root) && got.same?(probe)
+        end
+
+        # results = [probe, control, control, unknown path, probe, control, control, probe, control].
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           remember_root(plan, results, detail)
-          return [] of Detection unless results.size == 8 && rewritten?(plan, results)
+          return [] of Detection unless results.size == 9 && rewritten?(plan, results) && !everywhere?(plan, results)
           ps = probe_status(results.first)
           [Detection.new("url_rewrite_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible access-control bypass via URL-rewrite header", Store::Severity::Medium,
@@ -150,7 +180,8 @@ module Gori
         # probe is held against every root, and the two probes against each other.
         private def rewritten?(plan : Plan, results : Array(Repeater::Result)) : Bool
           return false unless results.all? { |r| Evidence.complete?(r) }
-          probes, roots = results.each_with_index.partition { |(_, i)| i.divisible_by?(3) }
+          rounds = results.each_with_index.reject { |(_, i)| i == UNKNOWN }.map(&.[0]).to_a
+          probes, roots = rounds.each_with_index.partition { |(_, i)| i.divisible_by?(3) }
           return false unless probes.all? { |(r, _)| served?(r) }
           root, *others = plain = roots.map { |(r, _)| page(plan, r) }
           exact = others.all?(&.same_shape?(root))
@@ -187,7 +218,7 @@ module Gori
         private def page(plan : Plan, result : Repeater::Result) : Differential::Page
           body = String.new(Differential.steady(decoded_body(result.head, result.body) || Bytes.empty))
           named = plan.params.first.canary
-          {named, path_only(named)}.each { |path| body = Differential.without_path(body, path, "/") }
+          {unknown(named), named, path_only(unknown(named)), path_only(named)}.each { |path| body = Differential.without_path(body, path, "/") }
           Differential.page(probe_status(result), body.to_slice)
         end
       end

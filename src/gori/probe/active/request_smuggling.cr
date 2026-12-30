@@ -2,6 +2,7 @@ require "./types"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/body"
 require "../../repeater/h2_engine"
+require "../../url"
 require "../../repeater/conn_pool"
 
 module Gori
@@ -61,9 +62,11 @@ module Gori
         # It is NEVER a verdict input — the timing/differential evidence is — only a gate on whether
         # to spend the probes at all. Lower-cased compare against the raw response head.
         FRONTEND_HEADER_HINTS = ["via:", "x-cache:", "x-served-by:", "x-varnish:", "cf-ray:",
-                                 "x-amz-cf-id:", "x-fastly", "fastly-", "x-envoy"]
+                                 "x-amz-cf-id:", "x-fastly", "fastly-", "x-envoy", "x-azure-ref:", "x-iinfo:",
+                                 "x-cdn:", "x-vercel-id:", "x-kong-", "x-akamai-", "set-cookie: awsalb"]
         FRONTEND_SERVER_HINTS = ["cloudflare", "cloudfront", "nginx", "awselb", "varnish",
-                                 "envoy", "haproxy", "akamai", "fastly"]
+                                 "envoy", "haproxy", "akamai", "fastly", "openresty", "tengine", "traefik",
+                                 "caddy", "vercel", "kong"]
 
         # The timing variants, by TRANSPORT — each a {code, short label, header-combo tag}.
         # `detections_all` reads each variant's two timing probes back at a fixed offset (see the
@@ -130,12 +133,14 @@ module Gori
         # The EXPECT_CONTROL_IDX / DIFF_* / CL0_* offsets are DERIVED from H1_VARIANTS.size, so adding a
         # timing variant shifts everything behind it. [15] and up are present under aggressive+unsafe
         # only, the control and the twins on every h1 plan. An h2 flow lays out [0],[1] baselines
-        # then [2..5] H2.CL / H2.TE probes and sends NO control and NO pipeline (no Expect variants there;
-        # a same-socket differential needs h1 keep-alive and the h2 engine sends each member fresh).
+        # then [2..5] H2.CL / H2.TE probes and [6],[7] the twin of each, the same header over a body that is
+        # complete by it. It sends NO pipeline (a same-socket differential needs h1 keep-alive and the h2
+        # engine sends each member fresh).
         BASELINE_COUNT     = 2
         EXPECT_CONTROL_IDX = BASELINE_COUNT + H1_VARIANTS.size * 2 # 12 — no-Expect control (h1 only)
         TWIN_IDX           = EXPECT_CONTROL_IDX + 1                # 13 — of CL.TE and TE.CL
         TETE_TWIN_IDX      = TWIN_IDX + 1                          # 14 — of TE.TE
+        H2_TWIN_IDX        = BASELINE_COUNT + H2_VARIANTS.size * 2 #  6 — of H2.CL, then of H2.TE (h2 only)
         DIFF_HOME_IDX      = TETE_TWIN_IDX + 1                     # 15 — GET / on its own
         DIFF_CANARY_IDX    = DIFF_HOME_IDX + 1                     # 16 — GET <canary> on its own
         DIFF_SMUGGLE_IDX   = DIFF_CANARY_IDX + 1                   # 17 — CL.TE smuggle
@@ -169,16 +174,19 @@ module Gori
           at = results.size
           return false if at < BASELINE_COUNT
           t_base = stable_baseline(results) || return true
-          case at
-          when EXPECT_CONTROL_IDX then return !pair_hung?(results, 3, t_base) && !pair_hung?(results, 4, t_base)
-          when TWIN_IDX           then return !pair_hung?(results, 0, t_base) && !pair_hung?(results, 1, t_base)
-          when TETE_TWIN_IDX      then return !pair_hung?(results, 2, t_base)
+          controls = http2?(detail) ? H2_CONTROL_OF : CONTROL_OF
+          if pairs = controls[at]?
+            return pairs.none? { |pair| pair_hung?(results, pair, t_base) }
           end
           return false if at > TETE_TWIN_IDX
           # `chunked_front?` reads both answers to CL.TE.
           return false if at == BASELINE_COUNT + 1 && !plan.pipeline.empty?
           (at - BASELINE_COUNT).odd? && !hung?(results.last, t_base)
         end
+
+        # The timing pairs that each control is for: it goes out when one of them hung.
+        private CONTROL_OF    = {EXPECT_CONTROL_IDX => [3, 4], TWIN_IDX => [0, 1], TETE_TWIN_IDX => [2]}
+        private H2_CONTROL_OF = {H2_TWIN_IDX => [0], H2_TWIN_IDX + 1 => [1]}
 
         # The flow's transport decides which variant set is even applicable.
         # HTTP/3 counts with HTTP/2 here: the field-framed variants are the ones that apply
@@ -209,6 +217,7 @@ module Gori
           if h2
             followups << h2cl_probe(hdr) << h2cl_probe(hdr)
             followups << h2te_probe(hdr) << h2te_probe(hdr)
+            followups << benign_body(hdr, "Content-Length: 1", "Z") << benign_body(hdr, "Transfer-Encoding: chunked", "1\r\nZ\r\n0\r\n\r\n")
           else
             followups << clte_probe(hdr) << clte_probe(hdr)
             followups << tecl_probe(hdr) << tecl_probe(hdr)
@@ -251,7 +260,7 @@ module Gori
           variants_for(detail).each_with_index do |(code, label, combo), i|
             next unless pair_hung?(results, i, t_base)      # BOTH repeats — one alone is jitter
             next if suppress_expect_lead?(code, control_ok) # Expect hang only counts with a fast control
-            next unless http2?(detail) || twin_fast?(results, i, t_base)
+            next unless http2?(detail) ? fast?(results[H2_TWIN_IDX + i]?, t_base) : twin_fast?(results, i, t_base)
             # The Expect (0.CL-by-Expect) leads are a DIFFERENT class from the CL.TE differential, so
             # they never borrow its confirm: an Expect hang stays an honest High timing lead, never
             # relabelled "differential confirmed" by a poison it did not itself observe.
@@ -520,8 +529,7 @@ module Gori
 
         # "host[:port]" for the Host header — the port is elided only for the scheme's default.
         private def host_header(host : String, port : Int32, scheme : String) : String
-          default = scheme == "https" ? 443 : 80
-          port == default ? host : "#{host}:#{port}"
+          Gori::Url.authority(scheme, host, port)
         end
 
         # A benign, COMPLETE, body-less POST — the timing baseline. CL:0 is unambiguous framing, so
@@ -661,6 +669,12 @@ module Gori
         # BLOCKS on the missing `0`-terminator. The body bytes ARE the chunk, byte-exact.
         private def h2te_probe(hdr : String) : Bytes
           "POST / HTTP/1.1\r\nHost: #{hdr}\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nZ\r\n".to_slice
+        end
+
+        # The twin of an h2 probe. An edge that holds every request with this header, or with a body, holds
+        # this one too.
+        private def benign_body(hdr : String, framing : String, body : String) : Bytes
+          "POST / HTTP/1.1\r\nHost: #{hdr}\r\n#{framing}\r\n\r\n#{body}".to_slice
         end
 
         # ── off-wire self-validation ───────────────────────────────────────────────────

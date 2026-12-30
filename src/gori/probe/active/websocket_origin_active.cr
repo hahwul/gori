@@ -91,7 +91,7 @@ module Gori
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
           _, path = eligible(detail) || return nil
-          endpoint_key(detail, "GET", path)
+          endpoint_key(detail, "GET", Route.key(detail, path))
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
@@ -105,7 +105,7 @@ module Gori
           without = new_key
           Plan.new(handshake(detail.request_head, with_cookie, true, stamp),
             [Param.new("header", "Sec-WebSocket-Key", with_cookie), Param.new("header", "Sec-WebSocket-Key", without)],
-            endpoint_key(detail, "GET", path), [handshake(detail.request_head, without, false, stamp)])
+            endpoint_key(detail, "GET", Route.key(detail, path)), [handshake(detail.request_head, without, false, stamp)])
         end
 
         # `scheme://<host>.gori-ws-<base domain>[:port]`, or for an IP literal

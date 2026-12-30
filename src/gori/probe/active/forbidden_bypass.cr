@@ -1,4 +1,5 @@
 require "./types"
+require "./csrf_answer"
 require "./evidence"
 require "./differential"
 require "./path_normalization_bypass"
@@ -110,15 +111,19 @@ module Gori
 
         # The first leg that did not go as a bypass goes is a definite no.
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
-          return !Evidence.answered?(results[4]) || !same_page?(plan, results[4], results[0]) if results.size == 5
+          if results.size == 5
+            return !Evidence.answered?(results[4]) || REDIRECTS.includes?(probe_status(results[0])) || !same_page?(plan, results[4], results[0])
+          end
           !as_bypass?(results.last, results.size - 1)
         end
 
-        # Even legs carry the headers and are served, odd ones do not and are denied.
+        REDIRECTS = {301, 302, 303, 307, 308}
+
+        # Even legs carry the headers and are served or sent on, odd ones do not and are denied.
         private def as_bypass?(result : Repeater::Result, i : Int32) : Bool
           return false unless result.ok?
           status = probe_status(result)
-          i.even? ? (200..299).includes?(status) : denied_status?(status)
+          i.even? ? (200..299).includes?(status) && !failed?(result) || REDIRECTS.includes?(status) : denied_status?(status)
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
@@ -156,17 +161,19 @@ module Gori
         # challenge. Where the site is gated as a whole it may be the application's shell just as well,
         # and nothing here tells the two apart: that is a Low lead.
         #
-        # Only a flip INTO 2xx is a candidate bypass. A 3xx (login redirect) or another 4xx is
-        # ambiguous and would inflate false positives, so it is intentionally not flagged.
+        # A flip into a 3xx is a Low lead: behind the address list stands the application, which sends
+        # its visitor to `/admin/` or to a login. Not one that every path gets, as a site sends a visitor to
+        # its own name. Another 4xx is ambiguous and is not flagged.
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
           return [] of Detection unless results.size >= 4 && results.first(4).each_with_index.all? { |r, i| as_bypass?(r, i) }
           everywhere = results[4]?.try { |unknown| same_page?(plan, unknown, results[0]) } || false
-          return [] of Detection if everywhere && !gated_site?(results)
           status = probe_status(results[0])
+          return [] of Detection if everywhere && (REDIRECTS.includes?(status) || !gated_site?(results))
+          lead = everywhere || REDIRECTS.includes?(status)
           control_status = probe_status(results[1])
           orig = detail.row.status
           [Detection.new("forbidden_bypass", Category::ACTIVE, detail.row.host, detail.row.url,
-            "Possible access-control bypass via spoofed client-IP header", everywhere ? Store::Severity::Low : Store::Severity::Medium,
+            "Possible access-control bypass via spoofed client-IP header", lead ? Store::Severity::Low : Store::Severity::Medium,
             "#{orig} → #{status} with X-Forwarded-For/X-Real-IP=#{BYPASS_VALUE}#{", one page for every path" if everywhere}; " \
             "control without the headers still #{control_status}"[0, 120], detail.row.id)]
         rescue
@@ -187,7 +194,18 @@ module Gori
           # Both paths go from both pages: a shell that loads `/admin/app.js` names the gated one
           # whatever was asked for.
           paths = {plan.followups[3], plan.request}.map { |request| path_of(request) }
-          page_without(unknown, paths).same?(page_without(probe, paths))
+          page_without(unknown, paths).same?(page_without(probe, paths)) && place(unknown, paths) == place(probe, paths)
+        end
+
+        # Where a redirect leads, without the path that was asked for. Of its query only what is a word
+        # (`?page=login`), since it holds that path in any spelling (`ReturnUrl=%2fadmin`, Base64) and a `state`.
+        private def place(result : Repeater::Result, paths : Enumerable(String)) : String?
+          location = Proxy::Codec::Http1.parse_response_head(result.head).headers.get?("Location").try(&.scrub) || return nil
+          named = paths.flat_map { |path| [path, path.lchop('/')] }.flat_map { |path| [path, URI.encode_www_form(path)] }
+          named.uniq!.sort_by! { |path| -path.bytesize }.each do |path|
+            location = location.gsub(/#{Regex.escape(path)}/i, "") if path.size > 2
+          end
+          location.gsub(/(?<==)(?![a-z_\-]{0,15}(?:[&#]|\z))[^&#]*+/, "*").gsub(/[\w\-]{16,}+/, "*").sub(/#(?![\/!]).*/m, "")
         end
 
         # Single-response fallback (module facade / a one-shot caller): the control leg is what

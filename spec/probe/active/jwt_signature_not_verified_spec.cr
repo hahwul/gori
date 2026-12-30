@@ -54,8 +54,10 @@ describe A::JwtSignatureNotVerified do
       d.evidence.not_nil!.should contain("corrupted signature and alg=none")
       d.evidence.not_nil!.should contain("401")
       d.evidence.not_nil!.should_not contain(PROBE_JWT.split('.')[1])
-      origin.wire.size.should eq(5)
+      # The two tampered tokens, none, both again, and a value that is no token.
+      origin.wire.size.should eq(6)
       origin.wire[2].should_not contain("Authorization")
+      origin.wire[5].should contain("Authorization: Bearer gori-no-jwt")
     end
   end
 
@@ -286,7 +288,8 @@ describe A::JwtSignatureNotVerified do
   end
 
   # The server rejected the tampered cookie and minted a new one from the refresh cookie, so the
-  # page it returned was earned by that one. `sliding` reissues the cookie on every response.
+  # page it returned was earned by that one. `sliding` reissues the cookie on every response, and has no
+  # other way in.
   {false, true}.each do |sliding|
     it "#{sliding ? "still flags a server that reissues the cookie every time" : "does not flag a server that replaced the tampered cookie"}" do
       with_store do |store|
@@ -294,6 +297,8 @@ describe A::JwtSignatureNotVerified do
         origin = ProbeSimOrigin.new(->(req : String) {
           tok = token_in(req)
           if tok.nil?
+            {"302 Found", "Location: /login\r\n", ""}
+          elsif sliding && !claims?(req)
             {"302 Found", "Location: /login\r\n", ""}
           elsif tok == PROBE_JWT || sliding
             {"200 OK", sliding ? reissue : "", ACCOUNT}
@@ -414,9 +419,55 @@ describe A::JwtSignatureNotVerified do
     end
   end
 
+  it "rates a server that takes any value for a token by where the token is" do
+    with_store do |store|
+      any = ->(type : String) {
+        ProbeSimOrigin.new(->(req : String) {
+          token_in(req) ? {"200 OK", "Content-Type: #{type}\r\n", %({"name":"Ada","orders":["lamp"]})} : {"401 Unauthorized", "", "no"}
+        })
+      }
+      # The browser had the answer already.
+      fresh = probe_capture_flow(store, "HTTP/1.1 304 Not Modified\r\n\r\n", target: "/account", status: 304, content_type: nil,
+        req_headers: "Authorization: Bearer #{PROBE_JWT}\r\n")
+      cookie = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/account", req_headers: "Cookie: session=#{PROBE_JWT}\r\n")
+      medium, low = Gori::Store::Severity::Medium, Gori::Store::Severity::Low
+      { {bearer_flow(store), medium}, {fresh, medium}, {cookie, low} }.each do |flow, severity|
+        hit = probe_run_only(ID, flow, any.call("application/json"))
+        hit.map { |d| {d.title, d.severity} }.should eq([{"JWT not checked (any value is accepted)", severity}])
+      end
+      probe_run_only(ID, bearer_flow(store), any.call("text/html")).should be_empty
+      # Without one it may be a bad request, or sent to the sign-in, and JSON may come without its type.
+      { {"400 Bad Request", ""}, {"302 Found", "Location: /login\r\n"} }.each do |status, headers|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          token_in(req) ? {"200 OK", "", %({"name":"Ada","orders":["lamp"]})} : {status, headers, ""}
+        })
+        probe_run_only(ID, bearer_flow(store), origin).map(&.severity).should eq([medium]), status
+      end
+    end
+  end
+
+  # `jwt.decode(token)?.sub ?? 0`
+  it "tells a user from nobody by a number" do
+    with_store do |store|
+      decoding = ProbeSimOrigin.new(->(req : String) {
+        token = token_in(req)
+        next_answer = %({"userId":#{claims?(req) ? 4711 : 0},"unread":#{claims?(req) ? 12 : 0}})
+        token ? {"200 OK", "Content-Type: application/json\r\n", next_answer} : {"401 Unauthorized", "", "no"}
+      })
+      probe_run_only(ID, bearer_flow(store), decoding).map(&.severity).should eq([Gori::Store::Severity::High])
+      long = ProbeSimOrigin.new(->(req : String) {
+        rows = (1..800).join(",") { |i| %({"id":#{i},"title":"item"}) }
+        body = %({"balance":#{claims?(req) ? 4711 : 0},"items":[#{rows}]})
+        token_in(req) ? {"200 OK", "Content-Type: application/json\r\n", body} : {"401 Unauthorized", "", "no"}
+      })
+      probe_run_only(ID, bearer_flow(store), long).map(&.severity).should eq([Gori::Store::Severity::High])
+    end
+  end
+
   it "judges a short JSON answer that carries a request id and a clock" do
     with_store do |store|
-      json = ->(body : String) { %({#{body},"requestId":"#{Random::Secure.urlsafe_base64(12)}","ts":"#{Time.utc.to_rfc3339(fraction_digits: 3)}"}) }
+      rng = Random.new(1)
+      json = ->(body : String) { %({#{body},"requestId":"#{rng.urlsafe_base64(12)}","ts":"#{Time.utc.to_rfc3339(fraction_digits: 3)}"}) }
       origin = ProbeSimOrigin.new(->(req : String) {
         claims?(req) ? {"200 OK", "", json.call(%("id":7,"name":"Ada"))} : {"200 OK", "", json.call(%("error":"sign in"))}
       })
@@ -473,9 +524,9 @@ describe A::JwtSignatureNotVerified do
         trusting = asked.call(->(t : String?) { t.try(&.split('.')[1]?) == PROBE_JWT.split('.')[1] })
         dets = probe_run_only(ID, flow, trusting)
         dets.map(&.evidence).should eq(["query token: corrupted signature and alg=none accepted like the original; token removed → 401"])
-        trusting.wire.size.should eq(7)
+        trusting.wire.size.should eq(6)
         trusting.wire[2].should start_with("GET /api/me?x=1&y=2 HTTP/1.1\r\n")
-        trusting.wire[6].should start_with("GET /api/me?x=1&token=gori-no-jwt&y=2 HTTP/1.1\r\n")
+        trusting.wire[5].should start_with("GET /api/me?x=1&token=gori-no-jwt&y=2 HTTP/1.1\r\n")
         rule.dedup_key(flow).should eq(rule.plan(flow).not_nil!.dedup_key)
         rule.dedup_key(flow).not_nil!.should_not contain("eyJ")
         verifying = asked.call(->(t : String?) { t == PROBE_JWT })
@@ -489,7 +540,7 @@ describe A::JwtSignatureNotVerified do
         flow = query_flow.call(store, "/api/me?token=#{PROBE_JWT}", "application/json")
         required = asked.call(->(t : String?) { !t.nil? })
         probe_run_only(ID, flow, required).should be_empty
-        required.wire.size.should eq(7)
+        required.wire.size.should eq(6)
       end
     end
 

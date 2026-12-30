@@ -546,6 +546,44 @@ describe "Gori::Probe::Active::NginxAliasTraversal" do
     end
   end
 
+  # `/static..` was refused behind the first file, and is the same directory behind the next one.
+  it "remembers a directory that was refused" do
+    with_store do |store|
+      Gori::Probe::Active::NginxAliasTraversal::REFUSED.clear
+      flow = ->(ext : String, type : String) {
+        probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\nContent-Type: #{type}\r\n\r\n",
+          target: "/static/css/main.#{ext}", status: 200, content_type: type, body: "the file")
+      }
+      sent = ->(ext : String, type : String, status : String) {
+        origin = ProbeSimOrigin.new(->(_req : String) { {status, "", "nope"} })
+        probe_run_only("nginx_alias_traversal", flow.call(ext, type), origin, remember: true).should be_empty
+        origin.wire.size
+      }
+      # A limiter that answers says nothing about the directory.
+      sent.call("css", "text/css", "429 Too Many Requests").should eq(4)
+      sent.call("css", "text/css", "404 Not Found").should eq(4)
+      sent.call("js", "text/javascript", "404 Not Found").should eq(2)
+    end
+  end
+
+  # The store keeps the first part of a large body, and a probe reads all of it.
+  it "compares a large media file by the part that was kept, and its size" do
+    with_store do |store|
+      kept, rest = "PNG" + "pixel" * 200, "more of it" * 50
+      flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\nContent-Type: image/png\r\nContent-Length: #{kept.size + rest.size}\r\n\r\n",
+        target: "/static/img/hero.png", status: 200, content_type: "image/png", body: kept)
+      serve = ->(body : String) {
+        ProbeSimOrigin.new(->(req : String) {
+          req.starts_with?("GET /static../static/") ? {"200 OK", "Content-Type: image/png\r\n", body} : {"404 Not Found", "", "nope"}
+        })
+      }
+      probe_run_only("nginx_alias_traversal", flow, serve.call(kept + rest)).size.should eq(1)
+      probe_run_only("nginx_alias_traversal", flow, serve.call(kept + rest + "!")).should be_empty
+      probe_run_only("nginx_alias_traversal", flow, serve.call(kept)).should be_empty
+      probe_run_only("nginx_alias_traversal", flow, serve.call(kept.sub("pixel", "pixal") + rest)).should be_empty
+    end
+  end
+
   it "asks a directory once per file extension" do
     with_store do |store|
       key = ->(target : String) { probe.dedup_key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nETag: \"5f-1\"\r\n\r\n", target: target, content_type: "text/css")) }
@@ -1087,8 +1125,10 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       req.should contain("GET / ")
       req.should contain("X-Original-URL: /admin")
       req.should contain("X-Rewrite-URL: /admin")
-      # A control, a second one (root-stability check), then the probe and the control again.
-      control, control2, again, *others = plan.followups.map { |f| String.new(f) }
+      # A control, a second one (root-stability check), a path that does not exist, then the probe and the
+      # control again.
+      control, control2, unknown, again, *others = plan.followups.map { |f| String.new(f) }
+      unknown.should eq(req.gsub("/admin", "/admin-gori-nx"))
       again.should eq(req)
       others.should eq([control, control, req, control])
       control.should_not contain("X-Original-URL")
@@ -1100,12 +1140,16 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
     with_store do |store|
       detail = probe_capture_flow(store, "HTTP/1.1 403 F\r\n\r\n", target: "/admin", status: 403)
       plan = probe.plan(detail).not_nil!
+      missing = resp.call(404, "no such page")
       dets = probe.detections_all(plan,
-        (0..7).map { |i| i.divisible_by?(3) ? resp.call(200, "ADMINPAGE") : resp.call(404, "nf") }, detail)
+        (0..7).map { |i| i.divisible_by?(3) ? resp.call(200, "ADMINPAGE") : resp.call(404, "nf") }.insert(3, missing), detail)
       dets.size.should eq(1)
       # A root with two faces showed one of them four times, then the other.
       probe.detections_all(plan,
-        (0..7).map { |i| resp.call(200, i.divisible_by?(3) || i == 7 ? "ADMINPAGE" : "HOME") }, detail).should be_empty
+        (0..7).map { |i| resp.call(200, i.divisible_by?(3) || i == 7 ? "ADMINPAGE" : "HOME") }.insert(3, missing), detail).should be_empty
+      # What any path gets is no page of the application's.
+      probe.detections_all(plan,
+        (0..7).map { |i| resp.call(200, i.divisible_by?(3) ? "ADMINPAGE" : "HOME") }.insert(3, resp.call(200, "ADMINPAGE")), detail).should be_empty
       dets.first.code.should eq("url_rewrite_bypass")
       dets.first.severity.should eq(Gori::Store::Severity::Medium)
     end
@@ -1179,8 +1223,11 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       sent.call("/users", "acme.test", ignored).should eq({0, 1})
       sent.call("/users", "other.test", ignored).should eq({0, 2})
       # A page that is not that root is held against fresh ones.
-      routes = ->(req : String) { req.includes?("X-Original-URL") ? "<h1>Users</h1><p>alice, bob</p>" : home }
-      sent.call("/panel", "acme.test", routes).should eq({1, 8})
+      routes = ->(req : String) { req.includes?("X-Original-URL: /panel\r") ? "<h1>Users</h1><p>alice, bob</p>" : home }
+      sent.call("/panel", "acme.test", routes).should eq({1, 9})
+      # A front end that turns the header down, whatever it names, does so in four.
+      blocked = ->(req : String) { req.includes?("X-Original-URL") ? "<h1>Request blocked</h1><p>Incident 1234</p>" : home }
+      sent.call("/panel", "acme.test", blocked).should eq({0, 4})
       # And a root that has changed since is learned anew.
       changed = ->(_req : String) { "<h1>Closed</h1><p>Back on Monday, thank you for your patience.</p>" }
       sent.call("/a", "acme.test", changed).should eq({0, 2})
@@ -1194,7 +1241,7 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       Gori::Probe::Active::UrlRewriteBypass::ROOTS.clear
       dashboard, landing = "<h1>Dashboard</h1><p>14 users, 3 alerts</p>", "<h1>Welcome</h1><p>Please sign in.</p>"
       origin = ProbeSimOrigin.new(->(req : String) {
-        {"200 OK", "", req.includes?("sid=admin") || req.includes?("X-Original-URL: /dashboard") ? dashboard : landing}
+        {"200 OK", "", req.includes?("sid=admin") || req.includes?("X-Original-URL: /dashboard\r") ? dashboard : landing}
       })
       admin = probe_capture_flow(store, "HTTP/1.1 404 N\r\n\r\n", target: "/old", status: 404, req_headers: "Cookie: sid=admin\r\n")
       probe_run_only("url_rewrite_bypass", admin, origin).should be_empty
@@ -1208,7 +1255,7 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
     with_store do |store|
       dashboard, landing = "<h1>Dashboard</h1><p>14 users, 3 alerts</p>", "<h1>Welcome</h1><p>Please sign in.</p>"
       origin = ProbeSimOrigin.new(->(req : String) {
-        {"200 OK", "", req.includes?(": admin") || req.includes?("X-Original-URL: /dashboard") ? dashboard : landing}
+        {"200 OK", "", req.includes?(": admin") || req.includes?("X-Original-URL: /dashboard\r") ? dashboard : landing}
       })
       {"X-Forwarded-User", "X-User", "Remote-User", "X-Account-Id", "X-Tenant", "X-Forwarded-Email"}.each do |name|
         Gori::Probe::Active::UrlRewriteBypass::ROOTS.clear
@@ -1236,7 +1283,7 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       origin = ->(routes : Bool) {
         ProbeSimOrigin.new(->(req : String) {
           named = req.match(/X-Original-URL: (\S+)/).try(&.[1])
-          body = routes && named ? "<h1>Users</h1><p>alice, bob</p>" : "<h1>Home</h1><p>Welcome to the shop.</p>"
+          body = routes && named == "/admin?id=1" ? "<h1>Users</h1><p>alice, bob</p>" : "<h1>Home</h1><p>Welcome to the shop.</p>"
           {"200 OK", "", %(<a href="/login?ReturnUrl=#{URI.encode_www_form(named || "/")}">Sign in</a>#{body})}
         })
       }
@@ -1250,7 +1297,7 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       flow = probe_capture_flow(store, "HTTP/1.1 404 Not Found\r\n\r\n", target: "/missing.png", status: 404)
       text = (1..40).map { |i| "word#{('a' + i % 26)}#{('a' + i % 7)}" }.join(' ')
       root = ->(home : Proc(String), other : String?) {
-        ProbeSimOrigin.new(->(req : String) { {"200 OK", "", req.includes?("X-Original-URL") && other ? other : home.call} })
+        ProbeSimOrigin.new(->(req : String) { {"200 OK", "", req.includes?("X-Original-URL: /missing.png\r") && other ? other : home.call} })
       }
       n = 0
       timed = -> { "#{text}<!-- generated in 0.#{"1" * (n += 1)}s --><input name=\"csrf\" value=\"#{Random::Secure.urlsafe_base64(32)}\">" }
@@ -1261,7 +1308,97 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       layout = "<nav>#{(1..400).map { |i| "<a href=/c/#{i}>#{text.split(' ')[i % 40]}</a>" }.join}</nav>"
       steady = root.call(-> { "#{layout}<h1>Welcome</h1>" }, "#{layout}<h1>Users</h1><td>alice</td><td>admin</td>")
       probe_run_only("url_rewrite_bypass", flow, steady).size.should eq(1)
-      steady.wire.size.should eq(8)
+      steady.wire.size.should eq(9)
+      # The same where a path that does not exist is one more page of it.
+      soft = ProbeSimOrigin.new(->(req : String) {
+        named = req.match(/X-Original-URL: (\S+)/).try(&.[1])
+        said = named.nil? ? "Welcome" : named == "/missing.png" ? "Users</h1><td>alice</td><td>admin</td>" : "Page not found"
+        {"200 OK", "", "#{layout}<h1>#{said}</h1>"}
+      })
+      probe_run_only("url_rewrite_bypass", flow, soft).size.should eq(1)
+      # And where only a number is another one.
+      counted = ProbeSimOrigin.new(->(req : String) {
+        named = req.match(/X-Original-URL: (\S+)/).try(&.[1])
+        {"200 OK", "", named.nil? ? %({"service":"shop"}) : %({"views":#{named == "/missing.png" ? 912 : 0}})}
+      })
+      probe_run_only("url_rewrite_bypass", flow, counted).size.should eq(1)
+      # A page for every path that is another one each time, over a root that is not.
+      turn = 0
+      queue = ProbeSimOrigin.new(->(req : String) {
+        named = req.match(/X-Original-URL: (\S+)/).try(&.[1])
+        {"200 OK", "", named.nil? ? %({"service":"shop"}) : %({"asked":"#{named}","waiting":#{turn += 1}})}
+      })
+      probe_run_only("url_rewrite_bypass", flow, queue).should be_empty
+    end
+  end
+end
+
+describe "Gori::Probe::Active (bypass rules, answers that serve nothing)" do
+  bypass = {
+    "forbidden_bypass"          => ->(req : String) { req.includes?("127.0.0.1") },
+    "forbidden_method_bypass"   => ->(req : String) { !req.starts_with?("GET /admin HTTP") },
+    "path_normalization_bypass" => ->(req : String) { !req.starts_with?("GET /admin HTTP") },
+  }
+
+  # `sent`: the answer to what comes round the check.
+  run = ->(store : Gori::Store, id : String, sent : {String, String, String}) {
+    round = bypass[id]
+    origin = ProbeSimOrigin.new(->(req : String) {
+      next_page = req.starts_with?("GET / ") ? {"200 OK", "", "<h1>Welcome</h1>"} : {"404 Not Found", "", "no such page"}
+      req.downcase.includes?("gori") || req.starts_with?("GET / ") ? next_page : (round.call(req) ? sent : {"403 Forbidden", "", "denied"})
+    })
+    probe_run_only(id, probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403, body: "denied"), origin)
+  }
+
+  bypass.each_key do |id|
+    it "#{id}: a 200 that says it failed is none" do
+      with_store do |store|
+        json = "Content-Type: application/json\r\n"
+        run.call(store, id, {"200 OK", json, %({"users":["alice","bob"]})}).size.should eq(1)
+        run.call(store, id, {"200 OK", json, %({"success":false,"message":"no"})}).should be_empty
+        run.call(store, id, {"200 OK", json, %({"code":403})}).should be_empty
+        # An object with a member of such a name is served.
+        run.call(store, id, {"200 OK", json, %({"requests":912,"errors":3})}).size.should eq(1)
+      end
+    end
+  end
+
+  # Behind the address list stands the application, which sends its visitor on.
+  it "forbidden_bypass: a redirect is a lead" do
+    with_store do |store|
+      dets = run.call(store, "forbidden_bypass", {"302 Found", "Location: /admin/\r\n", ""})
+      dets.map(&.severity).should eq([Gori::Store::Severity::Low])
+      dets.first.evidence.not_nil!.should start_with("403 → 302")
+      # Not one that the headers bring on every path, as from a site that sends a visitor to its own name.
+      moved = ProbeSimOrigin.new(->(req : String) {
+        req.includes?("X-Forwarded-For: 127.0.0.1") ? {"301 Moved Permanently", "Location: https://www.acme.test/\r\n", ""} : {"403 Forbidden", "", "denied"}
+      })
+      flow = probe_capture_flow(store, "HTTP/1.1 403 Forbidden\r\n\r\n", target: "/admin", status: 403, body: "denied")
+      probe_run_only("forbidden_bypass", flow, moved).should be_empty
+      moved.wire.size.should eq(5)
+      # Nor one to a sign-in, with a state of its own each time and the path in another spelling.
+      sign_in = ProbeSimOrigin.new(->(req : String) {
+        back = req.split(' ', 3)[1].gsub("/", "%2f")
+        location = "Location: /sso/#{Random::Secure.hex(12)}/start?state=#{Random::Secure.hex(8)}&ReturnUrl=#{back}\r\n"
+        req.includes?("X-Forwarded-For: 127.0.0.1") ? {"302 Found", location, ""} : {"403 Forbidden", "", "denied"}
+      })
+      probe_run_only("forbidden_bypass", flow, sign_in).should be_empty
+      # But one to a page that its query names.
+      routed = ProbeSimOrigin.new(->(req : String) {
+        location = "Location: /index.php?page=#{req.starts_with?("GET /admin ") ? "dashboard" : "missing"}\r\n"
+        req.includes?("X-Forwarded-For: 127.0.0.1") ? {"302 Found", location, ""} : {"403 Forbidden", "", "denied"}
+      })
+      probe_run_only("forbidden_bypass", flow, routed).size.should eq(1)
+    end
+  end
+
+  it "path_normalization_bypass: a capture that was sent to sign in is not the one of a user" do
+    with_store do |store|
+      key = ->(status : Int32) {
+        flow = probe_capture_flow(store, "HTTP/1.1 #{status} X\r\n\r\n", target: "/admin", status: status)
+        Gori::Probe::Active::PathNormalizationBypass.new.dedup_key(flow)
+      }
+      key.call(401).should_not eq(key.call(403))
     end
   end
 end

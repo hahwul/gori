@@ -23,6 +23,33 @@ module Gori
           value
         end
       end
+
+      # What origins have said no to, for a while: a rule that every resource of an origin would lead to
+      # the same question does not repeat it. Lost with the process, and never proof of anything but that
+      # asking again is a waste.
+      class Remembered(K)
+        KEEP     = 500
+        KEEP_FOR = 10.minutes
+
+        def initialize
+          @since = {} of K => Time::Instant
+        end
+
+        def includes?(key : K) : Bool
+          @since[key]?.try { |since| since.elapsed < KEEP_FOR } || false
+        end
+
+        def <<(key : K) : self
+          @since.delete(key)
+          @since[key] = Time.instant
+          @since.shift if @since.size > KEEP
+          self
+        end
+
+        def clear : Nil
+          @since.clear
+        end
+      end
     end
   end
 end

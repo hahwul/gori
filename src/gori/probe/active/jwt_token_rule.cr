@@ -29,8 +29,10 @@ module Gori
         # A value that is no token at all.
         NOT_A_TOKEN = "gori-no-jwt"
 
-        # {METHOD, path, slot} for a body-diffable request carrying a decodable, signed JWT.
+        # {METHOD, path, slot} for a body-diffable request carrying a decodable, signed JWT that was
+        # accepted. A refused capture (an expired token) would else use up the one time its path is asked.
         private def gate(detail : Store::FlowDetail, opts : Options) : {String, String, Slot}?
+          return nil unless detail.row.status.try { |status| (200..299).includes?(status) || status == 304 }
           head = detail.request_head
           return nil if Proxy::Codec::Http1.obfuscated_header?(head)
           req = Proxy::Codec::Http1.parse_request_head(head)
@@ -100,16 +102,16 @@ module Gori
         # The one parameter of a data answer whose value is a JWS.
         private def query_slot(req : Proxy::Codec::RawRequest, detail : Store::FlowDetail) : Slot?
           query = split_target(req.target)[1]
-          return nil unless query.includes?("eyJ") && query.valid_encoding? && data_answer?(detail.row)
+          return nil unless query.includes?("eyJ") && query.valid_encoding? && data_answer?(detail.row.status, detail.row.content_type)
           pairs = query.split('&').map(&.partition('='))
           name, _, token = pairs.find { |(key, _, value)| JWS.matches?(value) && cookie_rank(key) < LAST_RANK } || return nil
           Slot.new(token, "", query: name) if pairs.one?(&.[0].==(name))
         end
 
         # A 2xx that is neither a page nor a stream, which would hold each request until it times out.
-        private def data_answer?(row : Store::FlowRow) : Bool
-          return false unless (status = row.status) && (200..299).includes?(status)
-          type = row.content_type.try(&.downcase) || return false
+        private def data_answer?(status : Int32?, content_type : String?) : Bool
+          return false unless status && (200..299).includes?(status)
+          type = content_type.try(&.scrub.downcase) || return false
           !type.includes?("html") && !type.starts_with?("text/event-stream")
         end
 

@@ -189,8 +189,9 @@ end
 private def h2_results(h2cl : {Gori::Repeater::Result, Gori::Repeater::Result},
                        h2te : {Gori::Repeater::Result, Gori::Repeater::Result},
                        baseline : Gori::Repeater::Result = r_fast,
-                       baseline2 : Gori::Repeater::Result = r_fast) : Array(Gori::Repeater::Result)
-  [baseline, baseline2, h2cl[0], h2cl[1], h2te[0], h2te[1]]
+                       baseline2 : Gori::Repeater::Result = r_fast,
+                       twins : {Gori::Repeater::Result, Gori::Repeater::Result} = {r_fast, r_fast}) : Array(Gori::Repeater::Result)
+  [baseline, baseline2, h2cl[0], h2cl[1], h2te[0], h2te[1], twins[0], twins[1]]
 end
 
 # A recording backend: captures the wire bytes of every `send` (the injected-backend path in
@@ -333,8 +334,8 @@ describe Gori::Probe::Active::RequestSmuggling do
 
     it "offers H2.CL / H2.TE downgrade probes on an HTTP/2 flow (and NOT the h1 CL/TE set)" do
       plan = rule.plan(frontended_detail(http_version: "HTTP/2"), UNSAFE).not_nil!
-      # baseline2 + H2.CL×2 + H2.TE×2 = 5 followups; no differential pipeline over h2.
-      plan.followups.size.should eq(5)
+      # baseline2 + H2.CL×2 + H2.TE×2 + the complete twin of each = 7 followups; no differential pipeline over h2.
+      plan.followups.size.should eq(7)
       plan.pipeline.should be_empty
       # H2.CL: a Content-Length (6) LARGER than the 1-byte body.
       h2cl = String.new(plan.followups[1])
@@ -344,6 +345,9 @@ describe Gori::Probe::Active::RequestSmuggling do
       h2te = String.new(plan.followups[3])
       h2te.should contain("Transfer-Encoding: chunked")
       h2te.should contain("1\r\nZ\r\n")
+      # The twins have the same header and leave nothing open.
+      plan.followups.last(2).map { |r| String.new(r).partition("\r\n\r\n")[2] }.should eq(["Z", "1\r\nZ\r\n0\r\n\r\n"])
+      String.new(plan.followups[5]).should contain("Content-Length: 1\r\n")
     end
   end
 
@@ -382,6 +386,19 @@ describe Gori::Probe::Active::RequestSmuggling do
     it "fires the pre-filter on a Server: cloudflare hint too" do
       cf = frontended_detail(resp_head: "HTTP/1.1 200 OK\r\nServer: cloudflare\r\n\r\n")
       rule.plan(cf, UNSAFE).should_not be_nil
+    end
+
+    it "knows the front ends that name themselves in a header of their own" do
+      ["X-Azure-Ref: 0abc", "X-Iinfo: 1-2-3", "X-CDN: Imperva", "X-Vercel-Id: icn1::x", "X-Kong-Upstream-Latency: 3",
+       "X-Akamai-Transformed: 9", "Set-Cookie: AWSALB=x; Path=/", "Server: openresty", "Server: Vercel"].each do |line|
+        rule.plan(frontended_detail(resp_head: "HTTP/1.1 200 OK\r\n#{line}\r\n\r\n"), UNSAFE).should_not be_nil, line
+      end
+      rule.plan(frontended_detail(resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: sid=awsalb\r\n\r\n"), UNSAFE).should be_nil
+    end
+
+    it "writes an IPv6 host in its brackets" do
+      plan = rule.plan(frontended_detail(host: "::1", port: 8443), UNSAFE).not_nil!
+      String.new(plan.request).should contain("\r\nHost: [::1]:8443\r\n")
     end
 
     it "keeps dedup_key byte-identical to plan's, and tags |aggr when the differential is armed" do
@@ -713,6 +730,17 @@ describe Gori::Probe::Active::RequestSmuggling do
 
     it "DECLINES an h2 variant on jitter (only one of its two probes hung)" do
       rule.detections_all(h2_plan, h2_results(h2cl: {r_hung, r_fast}, h2te: {r_fast, r_fast}), h2_detail).should be_empty
+    end
+
+    # An edge that is slow to answer any request with such a header.
+    it "DECLINES where the complete request hangs as well" do
+      both = h2_results(h2cl: {r_hung, r_hung}, h2te: {r_hung, r_hung}, twins: {r_hung, r_fast})
+      rule.detections_all(h2_plan, both, h2_detail).map(&.code).should eq(["request_smuggling_h2te"])
+      rule.detections_all(h2_plan, both.first(6), h2_detail).should be_empty
+      # And they go out only behind a pair that hung.
+      quiet = h2_results(h2cl: {r_fast, Gori::Probe::Active::Evidence::UNSENT}, h2te: {r_hung, r_hung})
+      rule.needless?(h2_plan, quiet.first(6), h2_detail).should be_true
+      rule.needless?(h2_plan, quiet.first(7), h2_detail).should be_false
     end
 
     it "never emits an h1 code on an h2 flow" do

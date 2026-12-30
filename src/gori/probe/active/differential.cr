@@ -65,11 +65,22 @@ module Gori
           end
         end
 
-        # `exact`: both baselines had this shape. `coarse`: not even near each other, so only the
-        # status and the error message tell one answer from another. Between the two, a page that varies
-        # a little, those tell as well when they differ (`by_outcome?`): a few words drawn anew put one
-        # render in five outside the radius, and a 500 needs no look at the words.
-        record Baseline, page : Page, exact : Bool, coarse : Bool = false do
+        # `exact`: both baselines had this shape. `steady`: they were near each other too, and on an `exact`
+        # page they had one SimHash, since a new token on a short page moves it by a few bits or by many as
+        # luck has it. There the shape tells, or both measures at once. A page that varies a little is `steady` alone.
+        # One that is neither is `coarse`, so only the status and the error message tell one answer from
+        # another. Those tell on any page but an `exact` and `steady` one when they differ (`by_outcome?`):
+        # a few words drawn anew put one render in five outside the radius, and a 500 needs no look at them.
+        record Baseline, page : Page, exact : Bool, steady : Bool = true do
+          def self.between(page : Page, again : Page) : Baseline
+            exact = page.same_shape?(again)
+            new(page, exact, steady: exact ? page.simhash == again.simhash : page.near?(again))
+          end
+
+          def coarse : Bool
+            !exact && !steady
+          end
+
           # Can `unlike` be the odd leg of a pair, whatever the baselines and the other leg say?
           def self.moved?(page : Page, unlike : Page) : Bool
             !unlike.near?(page) || !unlike.same_shape?(page)
@@ -77,20 +88,22 @@ module Gori
 
           def oracle?(like : Page, unlike : Page) : Bool
             return like.same_outcome?(page) && !unlike.same_outcome?(page) if by_outcome?(unlike)
-            return true if like.near?(page) && !unlike.near?(page)
-            exact && like.same_shape?(page) && !unlike.same_shape?(page)
+            return true if exact && like.same_shape?(page) && !unlike.same_shape?(page)
+            return false unless like.near?(page) && far?(unlike)
+            # Two legs that got one page tell nothing, however near one of them came to this one.
+            exact || !like.same_shape?(unlike)
           end
 
           # The same by the measures that these baselines allow.
           def unlike?(unlike : Page) : Bool
             return !unlike.same_outcome?(page) if by_outcome?(unlike)
-            !unlike.near?(page) || (exact && !unlike.same_shape?(page))
+            (exact && !unlike.same_shape?(page)) || (steady && !unlike.near?(page))
           end
 
           # Whether `like` can be the even leg of a pair, whatever the other one says.
           def like?(like : Page) : Bool
             return true if like.near?(page) || (exact && like.same_shape?(page))
-            (coarse || !exact) && like.same_outcome?(page)
+            !(exact && steady) && like.same_outcome?(page)
           end
 
           # Whether the `unlike` legs of two of a candidate's pairs are one page, by the measure that
@@ -106,9 +119,8 @@ module Gori
           # in front of a page that varies by itself hands both baselines one stored copy, so they
           # agree, while every probe, whose URL is new, gets a render of its own. A server that
           # answers the added parameter itself (`Page#refused?`), or prints it, says nothing about
-          # that as long as all the answers are the same. Asked by the measure that told `unlike` from
-          # this page: the shape alone where nothing coarser did, since a page that prints its address
-          # or the time has a new shape under every URL.
+          # that as long as all the answers are the same. Asked by a measure that told `unlike` from
+          # this page: the shape alone where nothing coarser did.
           def held?(controls : Array(Page), unlike : Page) : Bool
             first = controls.first? || return false
             return false unless controls.all? { |other| alike?(first, other, unlike) }
@@ -116,12 +128,19 @@ module Gori
           end
 
           private def by_outcome?(unlike : Page) : Bool
-            coarse || (!exact && !unlike.same_outcome?(page))
+            coarse || (!(exact && steady) && !unlike.same_outcome?(page))
           end
 
           private def alike?(a : Page, b : Page, unlike : Page) : Bool
             return a.same_outcome?(b) if by_outcome?(unlike)
-            exact && unlike.near?(page) ? a.same_shape?(b) : a.near?(b)
+            return true if exact && !unlike.same_shape?(page) && a.same_shape?(b)
+            far?(unlike) && a.near?(b)
+          end
+
+          # Whether the SimHash tells `unlike` from this page. One that varies by itself has a word now and then
+          # that no shape folds, so it takes the shape as well there.
+          private def far?(unlike : Page) : Bool
+            !unlike.near?(page) && (steady || (exact && !unlike.same_shape?(page)))
           end
         end
 
@@ -243,7 +262,7 @@ module Gori
         # nil when the endpoint answers the same request with another status or error the second time.
         # One whose page alone varies keeps the comparison of those two.
         def self.baseline(a : Page, b : Page) : Baseline?
-          Baseline.new(a, a.same_shape?(b), coarse: !a.near?(b)) if a.same_outcome?(b)
+          Baseline.between(a, b) if a.same_outcome?(b)
         end
       end
     end

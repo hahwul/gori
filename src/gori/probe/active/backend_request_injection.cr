@@ -1,5 +1,6 @@
 require "./types"
 require "./differential"
+require "./error_based_sqli"
 require "./evidence"
 require "./insertion_points"
 require "./paired_rule"
@@ -40,6 +41,10 @@ module Gori
       # Every other order is turned round, since an endpoint that alternates by itself (two nodes behind a
       # balancer, a toggle, a flood limit) would otherwise strike the three inert legs and no other.
       #
+      # Nothing is asked about a value that nothing reads. Where the quotes of the SQL rules leave the page
+      # alone, a text of its own (`EARLY_TEXT`) goes first, and mostly is the one request. It counts for
+      # nothing else: a page that changes by itself would have one test less to fail.
+      #
       # Targets are parameters, and the last path segment where that is an id (any, when AGGRESSIVE): a
       # router that decodes `/orders/7%23…` hands the application the same kind of value. The segment is
       # asked with `#` and `?` only, since the server itself may resolve a `/.` in its own path. So is the
@@ -51,7 +56,7 @@ module Gori
       # service behind it allows to be changed. An application that parses the value as a URL itself, or
       # splits it at `&`, or opens a file or directory of that name, answers the same.
       class BackendRequestInjection < Rule
-        MAX_PROBE_PARAMS            =  3
+        MAX_PROBE_PARAMS            =  6
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
 
         # What a delimiter tried on a target looks like: the text sent in each round, and the inert text
@@ -74,11 +79,16 @@ module Gori
 
         ROUNDS   = 3
         CONTROLS = 3
-        # Where the captured requests are among the requests of a target, behind the rounds of each context.
-        CAPTURED = CONTEXTS.size * 2 * ROUNDS
-        LEGS     = CAPTURED + CONTROLS
-        # The first delimiters, the rest of the rounds of one of them, and the captured requests.
-        MOST_SENT         = CONTEXTS.size - 1 + 2 * ROUNDS + CONTROLS
+        # Among the requests of a target: the inert text that goes before the delimiters, and the captured
+        # requests, behind the rounds of each context.
+        EARLY = 0
+        # Another record to a query, and another route in a path, where a service may read the number alone.
+        EARLY_TEXT = "%2F%21%s"
+        CAPTURED   = 1 + CONTEXTS.size * 2 * ROUNDS
+        LEGS       = CAPTURED + CONTROLS
+        # The quotes and the early text, the first delimiters, the rounds of one of them, and the captured
+        # requests.
+        MOST_SENT         = 2 + CONTEXTS.size - 1 + 2 * ROUNDS + CONTROLS
         MOST_SENT_IN_PATH = 2 * ROUNDS + CONTROLS
 
         # Stands for a request that is not asked of a target.
@@ -122,7 +132,7 @@ module Gori
           params = slots.map { |slot| Param.new(slot.loc.label, slot.name, Miner::Canary.fresh, minted: true) }
           followups = slots.each_with_index.flat_map do |(slot, i)|
             contexts = file_name?(slot.value.scrub) ? {0, 1} : {0, 1, 2}
-            legs(captured, params[i].canary, contexts) do |suffix|
+            legs(captured, params[i].canary, contexts, early: true) do |suffix|
               InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(suffix: suffix)}])
             end
           end.to_a
@@ -133,7 +143,8 @@ module Gori
               rebuild_target(captured, nil, "#{path}#{suffix}#{"?#{query}" unless query.empty?}")
             end)
           end
-          Plan.new(captured, params, key_string(detail, method, path, slots, in_path), followups, shared: 1)
+          quotes = ErrorBasedSqli.quotes(detail, slots)
+          Plan.new(captured, params, key_string(detail, method, path, slots, in_path), quotes + followups, shared: 1 + quotes.size)
         end
 
         private def file_name?(value : String) : Bool
@@ -143,8 +154,9 @@ module Gori
         end
 
         # The requests of one target: the rounds of each context, and the captured request.
-        private def legs(captured : Bytes, canary : String, contexts : Tuple, & : String -> Bytes) : Array(Bytes)
+        private def legs(captured : Bytes, canary : String, contexts : Tuple, early : Bool = false, & : String -> Bytes) : Array(Bytes)
           out = Array(Bytes).new(LEGS, NOT_ASKED)
+          out[EARLY] = yield EARLY_TEXT.sub("%s", "#{canary}%3D1") if early
           contexts.each do |context|
             ROUNDS.times do |round|
               text = CONTEXTS[context]
@@ -159,7 +171,18 @@ module Gori
 
         # Where a request of a context is among those of its target: each odd round is turned round.
         private def leg(context : Int32, round : Int32, inert : Bool = false) : Int32
-          2 * ROUNDS * context + 2 * round + (inert == round.even? ? 1 : 0)
+          1 + 2 * ROUNDS * context + 2 * round + (inert == round.even? ? 1 : 0)
+        end
+
+        # Whether the inert text of a target went first, and was answered.
+        private def early?(plan : Plan, results : Array(Repeater::Result), target : Int32) : Bool
+          result = results[at(plan, target, EARLY)]? || return false
+          Evidence.complete?(result) && !PairedRule::TRANSIENT_STATUSES.includes?(probe_status(result))
+        end
+
+        # How many parameters have their quotes asked. The path has none.
+        private def quotes(plan : Plan) : Int32
+          plan.shared - 1
         end
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
@@ -169,10 +192,19 @@ module Gori
         def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
           at = results.size - 1
           return true if plan.followups[at].empty?
-          target, leg = at.divmod(LEGS)
+          return false if at < quotes(plan)
+          target, leg = (at - quotes(plan)).divmod(LEGS)
+          # The quotes are at the place of their parameter behind the captured page.
+          return !same?(results, 1 + target) if leg == EARLY
+          return true if early?(plan, results, target) && !moved?(plan, results, target, EARLY)
           found = context(plan, results, target)
           return found.nil? || !holds?(plan, results, target, found, ROUNDS) if leg >= CAPTURED
-          context, step = leg.divmod(2 * ROUNDS)
+          settled?(plan, results, target, leg, found)
+        end
+
+        # Whether the rounds so far leave nothing to ask with leg `leg`, which is one of a round.
+        private def settled?(plan : Plan, results : Array(Repeater::Result), target : Int32, leg : Int32, found : Int32?) : Bool
+          context, step = (leg - 1).divmod(2 * ROUNDS)
           return !found.nil? if step.zero?
           return true unless context == found && holds?(plan, results, target, context, step // 2)
           return false if step.even?
@@ -194,7 +226,7 @@ module Gori
           target, context = hits.min_by(&.[1])
           [Detection.new("backend_request_injection", Category::ACTIVE, detail.row.host, detail.row.url,
             "Possible backend request injection (URL delimiter acts inside a value)", Store::Severity::Medium,
-            names.join(", ")[0, 120], detail.row.id, leg: at(target, leg(context, 0)))]
+            names.join(", ")[0, 120], detail.row.id, leg: at(plan, target, leg(context, 0)))]
         rescue
           [] of Detection
         end
@@ -227,8 +259,8 @@ module Gori
         end
 
         # Where leg `leg` of target `target` is in `results`.
-        private def at(target : Int32, leg : Int32) : Int32
-          1 + LEGS * target + leg
+        private def at(plan : Plan, target : Int32, leg : Int32) : Int32
+          1 + quotes(plan) + LEGS * target + leg
         end
 
         # The delimiter that left the page alone when it was first asked.
@@ -238,17 +270,21 @@ module Gori
 
         # Whether the page of leg `leg` is the captured one.
         private def like?(plan : Plan, results : Array(Repeater::Result), target : Int32, leg : Int32) : Bool
-          result = results[at(target, leg)]? || return false
-          Evidence.complete?(result) && page(plan, result).same?(page(plan, results[0]))
+          same?(results, at(plan, target, leg))
+        end
+
+        private def same?(results : Array(Repeater::Result), at : Int32) : Bool
+          result = results[at]? || return false
+          Evidence.complete?(result) && page(result).same?(page(results[0]))
         end
 
         # The page of an inert leg that is not the captured one. A 502 counts: it is what an application
         # answers when the service behind it refuses.
         private def moved?(plan : Plan, results : Array(Repeater::Result), target : Int32, leg : Int32) : Differential::Page?
-          result = results[at(target, leg)]? || return nil
+          result = results[at(plan, target, leg)]? || return nil
           return nil if !Evidence.complete?(result) || PairedRule::TRANSIENT_STATUSES.includes?(probe_status(result))
-          other = page(plan, result)
-          other if Differential::Baseline.moved?(page(plan, results[0]), other)
+          other = page(result)
+          other if Differential::Baseline.moved?(page(results[0]), other)
         end
 
         # Whether each of the first `rounds` rounds told the delimiter from the inert text.
@@ -257,8 +293,8 @@ module Gori
           (0...rounds).all? do |round|
             next false unless like?(plan, results, target, leg(context, round))
             unlike = moved?(plan, results, target, leg(context, round, inert: true)) || next false
-            same = page(plan, results[at(target, leg(context, round))])
-            known = known(plan, results, same)
+            same = page(results[at(plan, target, leg(context, round))])
+            known = known(results, same)
             first ||= unlike
             known.oracle?(same, unlike) && ({context, round} == OTHER_ROUTE || refused_alike?(known, first, unlike))
           end
@@ -273,36 +309,32 @@ module Gori
 
         # Whether the captured request still gets its page.
         private def steady?(plan : Plan, results : Array(Repeater::Result), target : Int32, context : Int32) : Bool
-          controls = results[at(target, CAPTURED), CONTROLS]? || return false
+          controls = results[at(plan, target, CAPTURED), CONTROLS]? || return false
           return false unless controls.size == CONTROLS && controls.all? { |r| Evidence.answered?(r) }
           unlike = moved?(plan, results, target, leg(context, 0, inert: true)) || return false
-          same = page(plan, results[at(target, leg(context, 0))])
-          known(plan, results, same).held?(controls.map { |r| page(plan, r) }, unlike)
+          same = page(results[at(plan, target, leg(context, 0))])
+          known(results, same).held?(controls.map { |r| page(r) }, unlike)
         end
 
         # The captured page, and whether a second answer that shows it has its very shape.
-        private def known(plan : Plan, results : Array(Repeater::Result), same : Differential::Page) : Differential::Baseline
-          base = page(plan, results[0])
-          Differential::Baseline.new(base, same.same_shape?(base))
+        private def known(results : Array(Repeater::Result), same : Differential::Page) : Differential::Baseline
+          base = page(results[0])
+          Differential::Baseline.between(base, same)
         end
 
-        private def page(plan : Plan, result : Repeater::Result) : Differential::Page
+        private def page(result : Repeater::Result) : Differential::Page
           text = decoded_text(result)
-          canaries = plan.params.map(&.canary)
-          sent, echo = ECHOES.fetch(canaries) { {Utf8.tolerant(/#{canaries.join('|')}/i), echo(canaries)} }
-          text = SILENT.fetch({text, canaries}) { text.gsub(echo, "") } if sent.matches?(text)
+          text = SILENT.fetch(text) { text.gsub(ECHO, "") } if CANARY.matches?(text)
           Differential.answer(probe_status(result), result.head, text)
         end
 
-        private ECHOES = Recent(Array(String), {Regex, Regex}).new(4)
-        private SILENT = Recent({String, Array(String)}, String).new(8)
+        private SILENT = Recent(String, String).new(8)
 
         # What was appended, as a page prints it: one character, encoded in any way or replaced, the
         # canary, and the digit behind another such character. A search page names the term it found
         # nothing for, and else both values would be told apart by that alone.
-        private def echo(canaries : Array(String)) : Regex
-          Utf8.tolerant(/(?:#{CHARACTER}|x)?(?:#{canaries.join('|')})(?:(?:#{CHARACTER})[123](?![0-9]))?/i)
-        end
+        private ECHO   = Utf8.tolerant(/(?:#{CHARACTER}|x)?gq[0-9a-f]{8}(?:(?:#{CHARACTER})[123](?![0-9]))?/i)
+        private CANARY = Utf8.tolerant(/gq[0-9a-f]{8}/i)
 
         CHARACTER = "%(?:25)*+[0-9A-F]{2}|&(?:amp;)?#?[0-9A-Za-z]{1,8};|\\\\u[0-9A-F]{4}|\\\\x[0-9A-F]{2}|[^0-9A-Za-z\\s]"
       end

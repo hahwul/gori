@@ -24,3 +24,18 @@ describe Gori::Probe::Active::Recent do
     recent.fetch(2) { "b" }.should eq("b")
   end
 end
+
+describe Gori::Probe::Active::Remembered do
+  it "knows what it was told, up to a bound, the oldest one first to go" do
+    said = Gori::Probe::Active::Remembered(Int32).new
+    said.includes?(1).should be_false
+    said << 1 << 2
+    said.includes?(1).should be_true
+    said << 1 # again, so 2 is the oldest
+    (3..Gori::Probe::Active::Remembered::KEEP + 1).each { |i| said << i }
+    said.includes?(2).should be_false
+    said.includes?(1).should be_true
+    said.clear
+    said.includes?(1).should be_false
+  end
+end

@@ -319,7 +319,7 @@ describe A::WebSocketOriginActive do
       sock = rule.dedup_key(ws_flow(store, target: "/stomp/417/kq0vwbxr/websocket")).not_nil!
       sock.should eq(rule.dedup_key(ws_flow(store, target: "/stomp/052/x3r1p9ad/websocket")))
       sock.should eq(rule.plan(ws_flow(store, target: "/stomp/417/kq0vwbxr/websocket")).not_nil!.dedup_key)
-      rule.dedup_key(ws_flow(store, target: "/stomp/417/kq0vwbxr/xhr")).should eq("#{ID}|acme.test:443|GET|/stomp/417/kq0vwbxr/xhr")
+      rule.dedup_key(ws_flow(store, target: "/stomp/417/kq0vwbxr/xhr")).should_not eq(sock)
       rule.dedup_key(ws_flow(store, target: "/v1/2024/jobs/websocket")).should_not eq(rule.dedup_key(ws_flow(store, target: "/v1/2025/jobs/websocket")))
     end
   end

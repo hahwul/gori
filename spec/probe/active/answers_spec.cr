@@ -13,6 +13,10 @@ private def scan(detail, origin, rules : Enumerable(String)) : Array(String)
   A.analyze(detail, outbound: ungated_outbound, overrides: nil, backend: origin, disabled: off).map(&.code)
 end
 
+private def wire_value(req : String, name : String) : String
+  URI::Params.parse(req.lines.first.split(' ')[1].partition('?')[2])[name]? || ""
+end
+
 describe A::Answers do
   it "asks the server once for a request it answered" do
     asked = 0
@@ -92,5 +96,42 @@ describe A::Answers do
     answers.replayed?.should be_true
     answers.fetch("GET /a".to_slice, shared: false) { reply(status: 201) }.head.should eq(reply(status: 201).head)
     answers.replayed?.should be_false
+  end
+
+  # `ORDER BY` with a list of columns that are allowed: any other one is the default, and `dir` with it.
+  it "finds the parameter that is read only while the one beside it is valid" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?sort=id&dir=asc", body: "the list")
+      origin = ProbeSimOrigin.new(->(req : String) {
+        broken = wire_value(req, "sort") == "id" && wire_value(req, "dir").count('\'').odd?
+        broken ? {"500 Internal Server Error", "", "You have an error in your SQL syntax"} : {"200 OK", "", "the list"}
+      })
+      scan(detail, origin, {"reflected_param", "sqli_error_based", "backslash_powered", "nosql_operator_injection"})
+        .should contain("sqli_error_based")
+    end
+  end
+
+  # An unknown id is sent elsewhere, so the canaries show nothing of where `title` is printed.
+  it "takes another page than the captured one for no answer about a header" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 302 Found\r\nLocation: /p/x\r\n\r\n", target: "/p?id=7&title=red+lamp")
+      origin = ProbeSimOrigin.new(->(req : String) {
+        id = wire_value(req, "id").to_i?(strict: false)
+        {"302 Found", "Location: #{id ? "/p/#{id}-#{wire_value(req, "title").gsub(' ', '-')}" : "/"}\r\n", ""}
+      })
+      scan(detail, origin, {"reflected_param", "crlf_injection"}).should contain("crlf_injection")
+    end
+  end
+
+  # Django and Go say that they cannot parse the expression, on a page that prints no value.
+  it "asks for a template on a page that prints nothing" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=lamp", body: "on its way")
+      origin = ProbeSimOrigin.new(->(req : String) {
+        number = wire_value(req, "q").match(/\{\{(\d)\*(\d)\}\}/)
+        number ? {"500 Internal Server Error", "", "Could not parse the remainder: '*#{number[2]}' from '#{number[1]}*#{number[2]}'"} : {"200 OK", "", "on its way"}
+      })
+      scan(detail, origin, {"reflected_param", "ssti"}).should contain("ssti")
+    end
   end
 end

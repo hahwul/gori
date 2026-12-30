@@ -15,11 +15,19 @@ private def subrequest(req : String) : String?
   req.lines.find(&.downcase.starts_with?("x-middleware-subrequest:")).try(&.partition(':')[2].strip)
 end
 
+private NOT_FOUND = {"404 Not Found", "", "<h1>404</h1><p>This page could not be found.</p>"}
+
+private def known_path?(req : String) : Bool
+  req.starts_with?("GET /dashboard ")
+end
+
 # A 14.x/15.x middleware: skipped when its name occurs five times in the header, else refuses.
 private def vulnerable(refuse = {"307 Temporary Redirect", TO_LOGIN, ""}, name = "middleware")
   ProbeSimOrigin.new(->(req : String) {
     v = subrequest(req) || ""
-    v.split(':').count(name) >= 5 ? {"200 OK", "Content-Type: text/html\r\n", DASHBOARD} : refuse
+    skipped = v.split(':').count(name) >= 5
+    known = {"200 OK", "Content-Type: text/html\r\n", DASHBOARD}
+    skipped ? (known_path?(req) ? known : NOT_FOUND) : refuse
   })
 end
 
@@ -41,6 +49,26 @@ end
 
 describe R do
   describe "fires on" do
+    # A page without a trace of Next.js, whose site has a page for what it does not know.
+    it "a page whose layout outweighs what tells it from the one for unknown paths" do
+      layout = "<nav>#{(1..300).map { |i| "<a href=/c/#{i}>word#{i % 37} of #{i % 11}</a>" }.join}</nav>"
+      o = ProbeSimOrigin.new(->(req : String) {
+        skipped = (subrequest(req) || "").split(':').count("middleware") >= 5
+        said = known_path?(req) ? "<h1>Dashboard</h1><td>balance</td>" : "<h1>Page not found</h1>"
+        skipped ? {"200 OK", "", layout + said} : {"307 Temporary Redirect", TO_LOGIN, ""}
+      })
+      run(o).size.should eq(1)
+    end
+
+    # A counter for each path, which is 0 for one that nobody asked for.
+    it "a page that a number tells from the one for unknown paths" do
+      o = ProbeSimOrigin.new(->(req : String) {
+        skipped = (subrequest(req) || "").split(':').count("middleware") >= 5
+        skipped ? {"200 OK", "", %({"views":#{known_path?(req) ? 912 : 0}})} : {"307 Temporary Redirect", TO_LOGIN, ""}
+      })
+      run(o).size.should eq(1)
+    end
+
     it "a sign-in redirect the probe header skips while a random value does not" do
       o = vulnerable
       dets = run(o, req_headers: "X-Middleware-Subrequest: stale\r\nCookie: theme=dark\r\n")
@@ -49,12 +77,14 @@ describe R do
       d.code.should eq("nextjs_middleware_bypass")
       d.severity.should eq(Gori::Store::Severity::High)
       d.category.should eq(Gori::Probe::Category::ACTIVE)
-      o.wire.size.should eq(5)
-      o.wire.map(&.lines.first).uniq!.should eq(["GET /dashboard HTTP/1.1"])
+      o.wire.size.should eq(6)
+      o.wire.first(5).map(&.lines.first).uniq!.should eq(["GET /dashboard HTTP/1.1"])
+      o.wire[5].should start_with("GET /dashboard-gori-nx HTTP/1.1\r\n")
+      subrequest(o.wire[5]).should eq(R::VALUE)
       subrequest(o.wire[0]).should eq(R::VALUE)
       subrequest(o.wire[1]).should be_nil
       subrequest(o.wire[2]).not_nil!.should match(/\Agori[0-9a-f]{16}\z/)
-      o.wire[3..].should eq([o.wire[0], o.wire[2]])
+      o.wire[3..4].should eq([o.wire[0], o.wire[2]])
       o.wire.each { |r| r.scan(/x-middleware-subrequest:/i).size.should be <= 1 }
       o.wire.each(&.should(contain("Cookie: theme=dark")))
     end
@@ -62,7 +92,8 @@ describe R do
     it "the middleware under src/ and the pre-14 name test" do
       run(vulnerable(name: "src/middleware")).size.should eq(1)
       includes = ProbeSimOrigin.new(->(req : String) {
-        (subrequest(req) || "").split(':').includes?("pages/_middleware") ? {"200 OK", "", DASHBOARD} : {"307 X", TO_LOGIN, ""}
+        skipped = (subrequest(req) || "").split(':').includes?("pages/_middleware")
+        skipped ? (known_path?(req) ? {"200 OK", "", DASHBOARD} : NOT_FOUND) : {"307 X", TO_LOGIN, ""}
       })
       run(includes).size.should eq(1)
     end
@@ -76,6 +107,23 @@ describe R do
     it "a redirect that carries the request's own path back in its query" do
       to_gate = "Location: /?redirect=%2Fdashboard\r\n"
       run(vulnerable({"302 Found", to_gate, ""}), status: 302, resp_headers: to_gate).size.should eq(1)
+    end
+  end
+
+  # An edge that takes the header for an attack serves its own page, whatever the path is.
+  it "asks for a path the site does not have, unless the page is one of Next.js" do
+    edge = ->(page : String, headers : String) {
+      ProbeSimOrigin.new(->(req : String) { subrequest(req) == R::VALUE ? {"200 OK", headers, page} : {"307 X", TO_LOGIN, ""} })
+    }
+    blocked = edge.call("<h1>Request blocked</h1><p>Incident 1234</p>", "")
+    run(blocked).should be_empty
+    blocked.wire.size.should eq(6)
+    # A catch-all route of the application answers any path as well.
+    chunk = %(<script src="/_next/static/chunks/main.js"></script><h1>Dashboard</h1>)
+    { {chunk, ""}, {DASHBOARD, "X-Powered-By: Next.js\r\n"} }.each do |page, headers|
+      own = edge.call(page, headers)
+      run(own).size.should eq(1)
+      own.wire.size.should eq(5)
     end
   end
 
@@ -135,6 +183,16 @@ describe R do
       run(in_place).should be_empty
     end
 
+    it "a page for every path that prints the one asked for" do
+      {"<h1>There is nothing at %s</h1>", %({"asked":"%s","views":3})}.each do |page|
+        o = ProbeSimOrigin.new(->(req : String) {
+          skipped = (subrequest(req) || "").split(':').count("middleware") >= 5
+          skipped ? {"200 OK", "", page.sub("%s", req.split(' ', 3)[1])} : {"307 Temporary Redirect", TO_LOGIN, ""}
+        })
+        run(o, target: "/admin/users").should be_empty
+      end
+    end
+
     it "a probe answered 404 or 5xx" do
       {"404 Not Found", "500 Internal Server Error", "502 Bad Gateway"}.each do |status|
         o = ProbeSimOrigin.new(->(req : String) { subrequest(req) == R::VALUE ? {status, "", "x"} : {"307 X", TO_LOGIN, ""} })
@@ -157,12 +215,15 @@ describe R do
       with_store do |store|
         detail = flow(store)
         plan = rule.plan(detail).not_nil!
-        rule.detections_all(plan, [served, refused, refused, served, refused], detail).size.should eq(1)
+        missing = res.call(NOT_FOUND[0], "", NOT_FOUND[2], false)
+        rule.detections_all(plan, [served, refused, refused, served, refused, missing], detail).size.should eq(1)
+        rule.detections_all(plan, [served, refused, refused, served, refused, served], detail).should be_empty
+        rule.detections_all(plan, [served, refused, refused, served, refused], detail).should be_empty
         rule.detections_all(plan, [served, refused, refused], detail).should be_empty
-        rule.detections_all(plan, [served, refused, refused, refused, refused], detail).should be_empty
-        rule.detections_all(plan, [served, refused, served, served, refused], detail).should be_empty
-        rule.detections_all(plan, [served, res.call("200 OK", "", "<p>home</p>", false), refused, served, refused], detail).should be_empty
-        rule.detections_all(plan, [res.call("200 OK", "", DASHBOARD, true), refused, refused, served, refused], detail).should be_empty
+        rule.detections_all(plan, [served, refused, refused, refused, refused, missing], detail).should be_empty
+        rule.detections_all(plan, [served, refused, served, served, refused, missing], detail).should be_empty
+        rule.detections_all(plan, [served, res.call("200 OK", "", "<p>home</p>", false), refused, served, refused, missing], detail).should be_empty
+        rule.detections_all(plan, [res.call("200 OK", "", DASHBOARD, true), refused, refused, served, refused, missing], detail).should be_empty
         rule.detections_all(plan, [served, refused], detail).should be_empty
       end
     end
@@ -219,6 +280,6 @@ describe R do
       [a, b].each { |f| probe_run_only(ID, f, o, seen: seen) }
       o.wire.size.should eq(1)
     end
-    rule.requests_per_flow.should eq(1..5)
+    rule.requests_per_flow.should eq(1..6)
   end
 end
