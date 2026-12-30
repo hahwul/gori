@@ -464,3 +464,84 @@ describe "local help paths" do
     Gori::CLI::Run.local_help_args_for_spec(%w[help fuz]).should eq(%w[fuz])
   end
 end
+
+describe "gori run notes output" do
+  it "writes the same size and project fields across note summary buffers" do
+    id = "db:" + "a" * 64
+    texts = ["a" * 1023, "한" * 341 + "\n", "# Sample\r\n" + "x" * 4096, "\xff\t"]
+    entries = texts.map_with_index { |text, i| Gori::Notes::NoteEntry.new(i + 1_i64, text) }
+    doc = Gori::Notes::Doc.new(2, entries, 5_i64)
+    entries.each_with_index do |entry, i|
+      row = Gori::CLI::Output.note_row_text(i, entry.id, entry.text, i == 2)
+      row.should end_with(", #{Gori::CLI::Output.human_size(entry.text.bytesize.to_i64)})")
+    end
+    [true, false].each do |all|
+      array = JSON.parse(Gori::CLI::Output.notes_array_json(doc, all, id))
+      meta = JSON.parse(Gori::CLI::Output.notes_metadata_json(doc, all, id, "rev"))
+      meta["notes"].should eq(array)
+      entries.each_with_index do |entry, i|
+        array[i]["project_id"].should eq(id)
+        array[i].should eq(JSON.parse(Gori::CLI::Output.note_object_json(i, entry, i == 2, all, id)))
+      end
+    end
+  end
+end
+
+describe "CLI buffered note lists" do
+  it "flushes the last partial block and restores the original line policy for both formats" do
+    db = File.tempname("notes-buffer", ".db")
+    store = Gori::Store.open(db)
+    entries = Array.new(320) { |i| Gori::Notes::NoteEntry.new(1_i64 + i, "# Day #{i}\n내용\t\xff") }
+    store.set_setting("notes.docs", Gori::Notes.serialize(31, entries, 321_i64))
+    store.close
+    begin
+      previous = STDOUT.flush_on_newline?
+      text = stdout_captured { Gori::CLI::Run.dispatch(["notes", "--db", db]) }
+      STDOUT.flush_on_newline?.should eq(previous)
+      # The JSON reader replaces the malformed byte after the escapes.
+      # Compare the byte counts of the decoded bodies.
+      expected = entries.map_with_index do |entry, i|
+        Gori::CLI::Output.note_row_text(i, entry.id, entry.text.scrub, i == 31)
+      end
+      text.should eq(expected.join("\n") + "\n")
+      all = stdout_captured { Gori::CLI::Run.dispatch(["notes", "--all", "--db", db]) }
+      STDOUT.flush_on_newline?.should eq(previous)
+      bodies = entries.map_with_index do |entry, i|
+        "=== note #{i + 1}: Day #{i}#{i == 31 ? " *" : ""} ===\n#{entry.text.scrub}\n"
+      end
+      all.should eq(bodies.join("\n"))
+    ensure
+      delete_db_files(db)
+    end
+  end
+end
+
+describe "gori run notes display boundaries" do
+  it "limits cleaned titles after leading controls and complete characters" do
+    ["가" * 900, "x" + "😀" * 600, "\e" * 600 + "제목", "a" * 119 + "\u200e" * 200 + "b",
+     "z" * 119 + "\0" * 500 + "xy", "\e" * 600].each do |text|
+      label = Gori::CLI::Output.note_label(2, text)
+      preview = Gori::Notes.title_preview(label, 120)
+      row = Gori::CLI::Output.note_row_text(2, 7_i64, text, current: false)
+      row.should contain("#{preview}  (id 7,")
+      row.valid_encoding?.should be_true
+    end
+  end
+
+  it "keeps the raw heading boundary when cleaning a whole note" do
+    ["# First\rSecond", "\uFEFF# 제목 ###\nbody", "\a\e", "\t \n", "\r\na\u202eb\n\t",
+     String.new(Bytes[0xff, 0x61, 0x0d, 0x62])].each do |text|
+      label, body = Gori::CLI::Output.note_text_parts(3, text)
+      label.should eq(Gori::CLI::Output.note_label(3, text))
+      body.should eq(Gori::Markdown.scrub_controls(text))
+    end
+  end
+
+  it "keeps exactly forty characters and clips longer confirmation labels before quoting" do
+    [40, 41, 4096].each do |size|
+      title = "가" * size
+      err = Gori::CLI::Run.note_delete_confirmation_error_for_spec(1, note(title), false).not_nil!
+      err.should contain((size == 40 ? title : "가" * 39 + "…").inspect)
+    end
+  end
+end

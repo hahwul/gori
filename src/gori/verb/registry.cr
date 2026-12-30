@@ -181,6 +181,13 @@ module Gori
         select_visible(scope) { |v| Registry.in_view?(v.section, section, subtabs) }
       end
 
+      # Visit one scope's non-hidden verbs in registration order, independent
+      # of live availability. The key editor and menu use the same index.
+      def each_visible(scope : Scope, & : Definition ->) : Nil
+        ids = @visible_ids[scope]? || return
+        ids.each { |id| yield @by_id[id] }
+      end
+
       private def select_visible(scope : Scope, & : Definition -> Bool) : Array(Definition)
         ids = @visible_ids[scope]? || return [] of Definition
         ids.compact_map do |id|
@@ -579,7 +586,7 @@ module Gori
         query = q.text
         shown = displayed.try { |name| display_penalty(name, query) }
         return shown if shown && shown <= 1
-        return 1 if title.includes?(query) && title.split(/[^a-z0-9]+/).any?(&.starts_with?(query))
+        return 1 if title_word?(title, query, prefix: true)
         return 2 if keyword_hit?(verb, query)
         3 if shown || words_hit?(verb, hay, q.words)
       end
@@ -628,7 +635,28 @@ module Gori
       # "Catch direction" must not claim "Catch on" ahead of the app toggle.
       private def self.word_hit?(text : String, word : String) : Bool
         return false unless text.includes?(word)
-        !word.in?("on", "off") || text.split(/[^a-z0-9]+/).includes?(word)
+        !word.in?("on", "off") || title_word?(text, word, prefix: false)
+      end
+
+      # The palette splits on runs outside [a-z0-9]. Check the edges of
+      # literal matches instead of allocating every word of every title.
+      private def self.title_word?(text : String, word : String, *, prefix : Bool) : Bool
+        return false if word.empty?
+        word.each_byte { |b| return false unless title_byte?(b) }
+        start = 0
+        while at = text.byte_index(word, start)
+          stop = at + word.bytesize
+          if (at == 0 || !title_byte?(text.byte_at(at - 1))) &&
+             (prefix || stop == text.bytesize || !title_byte?(text.byte_at(stop)))
+            return true
+          end
+          start = at + 1
+        end
+        false
+      end
+
+      private def self.title_byte?(b : UInt8) : Bool
+        'a'.ord <= b <= 'z'.ord || '0'.ord <= b <= '9'.ord
       end
 
       # What a first session needs before anything else, in this order: the empty-state cards

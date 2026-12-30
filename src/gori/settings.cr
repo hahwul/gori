@@ -1405,7 +1405,27 @@ module Gori
     # actually has a value for. NOT the list of valid names (see SECTION_KEYS): a section
     # sitting at its factory default is absent from here on purpose.
     def self.document_keys : Array(String)
-      (JSON.parse(serialize).as_h?.try(&.keys) || [] of String)
+      serialized_keys(serialize)
+    end
+
+    # Only the immediate listing may use the snapshot just built by load.
+    # A missing grammar can trigger a migration after that snapshot, and
+    # callers of document_keys may already have edited the live settings.
+    def self.load_document_keys : Array(String)
+      load
+      base = @@loaded_raw
+      return document_keys unless base && env_syntax_origin.stated? && !load_degraded?
+      serialized_keys(base)
+    end
+
+    private def self.serialized_keys(document : String) : Array(String)
+      keys = [] of String
+      pull = JSON::PullParser.new(document)
+      pull.read_object do |key|
+        keys << key
+        pull.skip
+      end
+      keys
     end
 
     # The current settings as a JSON document. `only` narrows it to those keys (an unknown key

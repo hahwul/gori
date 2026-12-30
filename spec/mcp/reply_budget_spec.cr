@@ -236,3 +236,15 @@ describe "MCP reply budget" do
     end
   end
 end
+
+describe "history reply sizing" do
+  it "keeps a projected page valid across escaped, multibyte and oversized first rows" do
+    with_store do |store|
+      id = mcp_seed_flow(store, "h.test", "GET", "/한글\"\\\n" + "a" * BUDGET, 200)
+      page = call(store, "list_history", %({"ids":[#{id}],"fields":["target"]}))
+      page["returned"].as_i.should eq(1)
+      page["flows"][0]["target"].as_s.should eq("/한글\"\\\n" + "a" * BUDGET)
+      page["has_more"].as_bool.should be_false
+    end
+  end
+end

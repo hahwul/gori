@@ -12,6 +12,15 @@ private def with_tmp_dir(&)
 end
 
 describe Gori::Project do
+  it "uses the literal database parent for both relative and absolute project paths" do
+    ["demo.db", "a/../b/gori.db", File.join(Dir.tempdir, "작업 폴더", "test #1.db")].each do |path|
+      p = Gori::Project.new("demo", path)
+      p.dir.should eq(File.dirname(path))
+      p.db_path.should eq(path)
+      p.should eq(Gori::Project.new("demo", path))
+    end
+  end
+
   it "shares the capture lock and status marker for the registry database's Windows case aliases" do
     with_tmp_dir do |dir|
       registry_db = Gori::Project.new("p", File.join(dir, "gori.db"))

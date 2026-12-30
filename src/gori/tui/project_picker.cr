@@ -162,6 +162,8 @@ module Gori::Tui
       # ENTRIES, not `list`: the search narrows on the same spellings (and tags) the two headless
       # listings do (see `ProjectPicker.narrow`), and those live in sidecars the registry
       # reads once per project here rather than per keystroke.
+      # Count this snapshot as the first poll, even on a slow filesystem.
+      @registry_polled_at = Time.instant
       @entries = @registry.entries
       # Derived ONCE per registry read, both of them. `@projects` keeps the unfiltered array
       # allocation-free for the idle path (see `filtered_projects`), and `@discriminators` is
@@ -231,7 +233,6 @@ module Gori::Tui
       @theme_card.on_theme_scroll = -> { preview_theme }
       @theme_restore = "" # active theme name to revert to on esc (live preview)
       @running_cache = {} of String => RunningProbe
-      @registry_polled_at = nil.as(Time::Instant?)
       @art_frame = 0  # entrance-animation clock for the brand art; advances each frame until ART_ANIM_DONE
       @star_frame = 0 # starfield twinkle clock; unlike @art_frame it never freezes (wraps via &+)
       # Startup update check (see start_update_check / reconcile_update_check / the
@@ -564,9 +565,7 @@ module Gori::Tui
       entry_count_for(filtered_projects) # New, Temp, Search, then (filtered) projects
     end
 
-    # `entry_count` off a list already in hand. `filtered_projects` re-runs the whole fuzzy
-    # scoring on every call, so the mark gestures — which need both the list and its bound —
-    # would otherwise score the registry twice per keystroke.
+    # Use the list already in hand for both the gesture and its bounds.
     private def entry_count_for(fp : Array(Project)) : Int32
       3 + fp.size
     end
@@ -578,9 +577,48 @@ module Gori::Tui
     # activate, the three mark gestures, target_projects, entry_at). `narrow` already returns
     # its argument unmapped for a blank needle; the `map` that turns entries back into
     # projects is what would allocate an N-element array on every one of those calls.
+    # Share the current search across frames. Keep one small result for
+    # backspace/retype, without retaining a second full registry or a paste.
+    private record Search, value : String, filter : ProjectRegistry::Entry::Filter,
+      projects : Array(Project), indices : Array(Int32)? do
+      # All three tests (name subsequence, address substring, tag
+      # prefix/substring) only lose matches on a true extension. Check
+      # both spellings: "red team" searches for "red-team" in tags.
+      def candidates(next_filter : ProjectRegistry::Entry::Filter) : Array(Int32)?
+        return unless indices
+        return unless filter.prefix? == next_filter.prefix?
+        return unless next_filter.needle.starts_with?(filter.needle) && next_filter.tag.starts_with?(filter.tag)
+        return unless filter.needle.valid_encoding? && next_filter.needle.valid_encoding?
+        indices
+      end
+    end
+
+    @filtered : Search?
+    @previous_filter : Search?
+
     private def filtered_projects : Array(Project)
-      return @projects if ProjectRegistry.needle(query).nil?
-      ProjectPicker.narrow(@entries, query).map(&.project)
+      value = query
+      if cached = @filtered
+        return cached.projects if cached.value == value
+      elsif value.empty?
+        return @projects
+      end
+      # A previous nonblank search is already folded and ranked.
+      if (previous = @previous_filter) && previous.value == value
+        result = previous
+      else
+        unless q = ProjectRegistry.needle(value)
+          @previous_filter = @filtered = nil
+          return @projects
+        end
+        filter = ProjectRegistry::Entry::Filter.new(q)
+        within = cached.try(&.candidates(filter))
+        rows, indices = ProjectPicker.ranked(@entries, filter, within, retain: value.bytesize <= 256, &.project)
+        result = Search.new(value, filter, rows, indices)
+      end
+      @previous_filter = cached if cached && cached.indices
+      @filtered = result
+      result.projects
     end
 
     # Which projects the search keeps, and in what order.
@@ -609,22 +647,62 @@ module Gori::Tui
     def self.narrow(entries : Array(ProjectRegistry::Entry), query : String) : Array(ProjectRegistry::Entry)
       q = ProjectRegistry.needle(query)
       return entries unless q
-      named = [] of {ProjectRegistry::Entry, Int32}
-      addressed = [] of ProjectRegistry::Entry
-      entries.each do |e|
-        if score = Gori::Fuzzy.score(q, e.project.name.downcase)
-          named << {e, score}
-        elsif e.matches?(q)
-          addressed << e
+      ranked(entries, ProjectRegistry::Entry::Filter.new(q)) { |entry| entry }[0]
+    end
+
+    # The picker needs only Projects. Build the requested rows directly
+    # so a broad search never copies the full entries and their sidecars.
+    protected def self.ranked(entries : Array(ProjectRegistry::Entry), filter : ProjectRegistry::Entry::Filter,
+                              within : Array(Int32)? = nil, *, retain : Bool = false,
+                              & : ProjectRegistry::Entry -> T) : {Array(T), Array(Int32)?} forall T
+      return {[] of T, retain ? within : nil} if within.try(&.empty?)
+      # Keep the sort stable on ties, moving only indices and scores.
+      named = [] of {Int32, Int32}
+      addressed = [] of Int32
+      q = filter.needle
+      (within ? within.size : entries.size).times do |i|
+        index = within ? within[i] : i
+        e = entries[index]
+        # A tag query may still rank a literal '#' in a display name.
+        # Other names cannot match, even after Unicode downcasing.
+        score = if !filter.prefix? || e.project.name.includes?('#')
+                  Gori::Fuzzy.score_folded(q, e.project.name)
+                end
+        if score
+          named << {index, score}
+        elsif e.matches_address?(filter)
+          addressed << index
         end
       end
-      named.sort_by! { |(_, score)| -score }
-      named.map { |(e, _)| e } + addressed
+      indices = retained_indices(named, addressed, within, entries.size) if retain
+      return {[] of T, indices} if named.empty? && addressed.empty?
+      named.sort! { |a, b| b[1] <=> a[1] }
+      result = Array(T).new(named.size + addressed.size)
+      named.each { |(index, _)| result << (yield entries[index]) }
+      addressed.each { |index| result << (yield entries[index]) }
+      {result, indices}
+    end
+
+    # Restore registry order only when combining name and address hits.
+    # A subset with no dropouts already has the right indices.
+    private def self.retained_indices(named : Array({Int32, Int32}), addressed : Array(Int32),
+                                      within : Array(Int32)?, total : Int32) : Array(Int32)?
+      count = named.size + addressed.size
+      # A selective first key can still leave hundreds of projects.
+      # Bound both the extra indices and the previous result retained
+      # for backspace. For a broad result, a rescan is cheaper.
+      return if count > 256 || (count > 64 && count > total // 2)
+      return within if within && within.size == count
+      return addressed if named.empty?
+      order = named.map(&.[0])
+      addressed.empty? ? order : order.concat(addressed).sort!
     end
 
     # Each project's tags by directory, for the lines under the card. Only tagged ones.
     def self.tags_by_dir(entries : Array(ProjectRegistry::Entry)) : Hash(String, Array(String))
-      entries.reject(&.tags.empty?).to_h { |e| {e.project.dir, e.tags} }
+      by_dir = {} of String => Array(String)
+      entries.each { |e| by_dir[e.project.dir] = e.tags unless e.tags.empty? }
+      by_dir
     end
 
     # What tells a project apart from ANOTHER project on this host carrying the same display
@@ -642,10 +720,14 @@ module Gori::Tui
     # reaches marks the current search is hiding.
     def self.row_discriminators(entries : Array(ProjectRegistry::Entry)) : Hash(String, String)
       counts = Hash(String, Int32).new(0)
-      entries.each { |e| counts[e.project.name.downcase] += 1 }
+      keys = entries.map do |e|
+        key = e.project.name.downcase
+        counts[key] += 1
+        key
+      end
       out = {} of String => String
-      entries.each do |e|
-        out[e.project.dir] = discriminator(e) if counts[e.project.name.downcase] > 1
+      entries.each_with_index do |e, i|
+        out[e.project.dir] = discriminator(e) if counts[keys[i]] > 1
       end
       out
     end
@@ -1087,7 +1169,6 @@ module Gori::Tui
         set_flash(ProjectPicker.delete_blocked_flash(blocked.map { |p| name_of.call(p) }), ok: false)
         return
       end
-      # Hoisted: `filtered_projects` re-runs the fuzzy scoring on every call.
       shown = filtered_projects.map(&.dir).to_set
       hidden = deletable.count { |p| !shown.includes?(p.dir) }
       dialog = ConfirmDialog.new(deletable.size == 1 ? "DELETE PROJECT" : "DELETE PROJECTS",
@@ -1297,9 +1378,9 @@ module Gori::Tui
     private def tick_registry : Nil
       return unless @mode == :list
       now = Time.instant
-      return if (at = @registry_polled_at) && now - at < REGISTRY_POLL
+      return if now - @registry_polled_at < REGISTRY_POLL
       @registry_polled_at = now
-      return if ProjectPicker.roster(@registry.list) == ProjectPicker.roster(@projects)
+      return if ProjectPicker.same_roster?(@projects, @registry.roster)
       keep = selected_project.try(&.dir)
       reload_projects
       idx = keep.try { |dir| filtered_projects.index { |p| p.dir == dir } }
@@ -1309,7 +1390,13 @@ module Gori::Tui
 
     # What `tick_registry` compares: which projects exist and what they are called, in no order.
     def self.roster(projects : Array(Project)) : Set({String, String})
-      projects.map { |p| {p.dir, p.name} }.to_set
+      projects.to_set { |p| {p.dir, p.name} }
+    end
+
+    # Registry entries have one distinct directory per project, so we
+    # can compare with the fresh set without building a second one.
+    def self.same_roster?(projects : Array(Project), current : Set({String, String})) : Bool
+      projects.size == current.size && projects.all? { |p| current.includes?({p.dir, p.name}) }
     end
 
     # Counts the cursor project for the lines under the card: at most ONE database open per
@@ -1330,7 +1417,7 @@ module Gori::Tui
 
     # `project_census` rescues inside and answers nil (shown as `?`) for a file it cannot read.
     private def count(proj : Project) : {Int64?, Int64?}
-      census = Store.project_census(proj.db_path)
+      census = Store.project_census(proj.db_path, with_description: false)
       {census.flows, census.issues}
     end
 
@@ -1342,7 +1429,9 @@ module Gori::Tui
     end
 
     private def reload_projects : Nil
+      @registry_polled_at = Time.instant
       @entries = @registry.entries
+      @previous_filter = @filtered = nil
       @projects = @entries.map(&.project)
       @discriminators = ProjectPicker.row_discriminators(@entries)
       @tags_by_dir = ProjectPicker.tags_by_dir(@entries)
@@ -2324,6 +2413,38 @@ module Gori::Tui
       h ^ (h >> 13)
     end
 
+    # The sparse set of stars depends only on the dimensions. Colours
+    # and phase still follow the current frame and live theme preview.
+    private record Star, x : Int32, y : Int32, seed : UInt32
+    @stars : {Int32, Int32, Array(Star)}?
+
+    private def stars_for(w : Int32, h : Int32) : Array(Star)
+      if (cached = @stars) && cached[0] == w && cached[1] == h
+        return cached[2]
+      end
+      # When the width shrinks or stays put, copy the visible part of
+      # each cached row and scan only new rows. Reserve space using
+      # the density, with bounded headroom for variation in the hash.
+      expected = (w.to_i64 * h // STAR_DENSITY).clamp(0, 4096).to_i
+      stars = Array(Star).new(expected + expected // 4 + 4)
+      start_row = 0
+      if cached && cached[0] >= w
+        cached[2].each do |star|
+          break if star.y >= h
+          stars << star if star.x < w
+        end
+        start_row = cached[1]
+      end
+      (start_row...h).each do |y|
+        w.times do |x|
+          seed = star_hash(x, y)
+          stars << Star.new(x, y, seed) if seed % STAR_DENSITY == 0
+        end
+      end
+      @stars = {w, h, stars}
+      stars
+    end
+
     # Paint the starfield across the whole canvas (right after the bg fill,
     # before any content). Mostly muted '·' dots; ~1 in 8 is a gold '✦' echoing
     # the mark. Colours blend toward Theme.bg so the field stays subtle on
@@ -2333,22 +2454,15 @@ module Gori::Tui
       intro = (@art_frame / STAR_FADE.to_f).clamp(0.0, 1.0)
       return if intro <= 0
       step = @star_frame.to_u32! >> STAR_TWINKLE_SHIFT
-      y = 0
-      while y < h
-        x = 0
-        while x < w
-          hash = star_hash(x, y)
-          if hash % STAR_DENSITY == 0
-            phase = ((step &+ (hash >> 5)) % STAR_LEVELS.size.to_u32).to_i
-            gold = ((hash >> 8) & 7_u32) == 0
-            t = STAR_LEVELS[phase]
-            t += STAR_GOLD_BOOST if gold
-            hue = gold ? Theme.focus_gold : Theme.muted
-            screen.cell(x, y, gold ? '✦' : '·', Theme.blend(hue, Theme.bg, {t * intro, 1.0}.min), Theme.bg)
-          end
-          x += 1
-        end
-        y += 1
+      bg = Theme.bg
+      stars_for(w, h).each do |star|
+        hash = star.seed
+        phase = ((step &+ (hash >> 5)) % STAR_LEVELS.size.to_u32).to_i
+        gold = ((hash >> 8) & 7_u32) == 0
+        t = STAR_LEVELS[phase]
+        t += STAR_GOLD_BOOST if gold
+        hue = gold ? Theme.focus_gold : Theme.muted
+        screen.cell(star.x, star.y, gold ? '✦' : '·', Theme.blend(hue, bg, {t * intro, 1.0}.min), bg)
       end
     end
 
@@ -2501,10 +2615,12 @@ module Gori::Tui
       # The live mark count rides the divider the way the in-app mark chip rides the filter
       # row — including how much of the set the current search is hiding, since a mark
       # outlives the query that scrolled it off screen and still aims the next delete.
-      # Guarded rather than relying on hidden_count's own empty fast path: the argument is
-      # built BEFORE the call, so an unmarked picker — the overwhelmingly common state —
-      # would allocate a full dir array 20 times a second for a chip that renders as "".
-      count += ProjectPicker.mark_chip(@marks.size, @marks.hidden_count(fp.map(&.dir))) unless @marks.empty?
+      unless @marks.empty?
+        # Reload prunes marks to the current registry. A blank filter
+        # therefore shows all marks, without a scan on every frame.
+        hidden = fp.same?(@projects) ? 0 : @marks.hidden_count(fp, &.dir)
+        count += ProjectPicker.mark_chip(@marks.size, hidden)
+      end
       screen.text(box.x + 2, div_y, " #{count} ", Theme.muted, Theme.panel, width: {box.w - 4, 1}.max)
       list_top = div_y + 1
 
@@ -2682,9 +2798,23 @@ module Gori::Tui
     # Use the same fitted pairs for the centered footer and its buttons.
     # Only tokens with a click action act as buttons. Marking and clearing
     # remain keyboard gestures.
+    # A single layout serves both painting and clicks. Rows past Search
+    # share the same commands. Colours are resolved at draw time.
+    private record HintKey, width : Int32, row : Int32, empty : Bool, searching : Bool,
+      marked : Bool, ascii : Bool, alt : Bool, os : Verb::OsProfile::Os
+
+    @hint_layout : {HintKey, HintRow, HintRow::Fitted}?
+
     private def list_hint_layout(w : Int32, empty : Bool = filtered_projects.empty?) : {HintRow, HintRow::Fitted, Int32}
-      row = list_hints(empty)
-      fitted = row.fit(w)
+      key = HintKey.new(w, {@selected, 3}.min, empty, !query.empty?, !@marks.empty?,
+        ConsoleGlyphs.ascii?, Hotkeys.alias_active?, Verb::OsProfile.active)
+      if (saved = @hint_layout) && saved[0] == key
+        row, fitted = saved[1], saved[2]
+      else
+        row = list_hints(empty)
+        fitted = row.fit(w)
+        @hint_layout = {key, row, fitted}
+      end
       {row, fitted, (w - fitted.width) // 2}
     end
 
@@ -3077,16 +3207,14 @@ module Gori::Tui
     # A project row: the label, then the meta cell flush right.
     private def draw_row(screen : Screen, box : Rect, y : Int32, proj : Project, fg : Color, bg : Color) : Nil
       probe = probe_running(proj)
-      segs = ProjectPicker.row_meta(probe.held, probe.status, probe.agents, idle_phrase(proj),
+      segs, mdw = ProjectPicker.row_layout(probe.held, probe.status, probe.agents, idle_phrase(proj),
         Fmt.size(probe.size), box.w)
-      mdw = ProjectPicker.cells_width(segs)
-      name_w = {ProjectPicker.row_name_w(box.w, segs), 1}.max
+      name_w = {ProjectPicker.row_name_w(box.w, mdw), 1}.max
       label = ProjectPicker.fit_label(proj.name, @discriminators[proj.dir]?, name_w)
       screen.text(box.x + 3, y, label, fg, bg, width: name_w)
       x = box.right - mdw - 2
       segs.each do |(text, color)|
-        screen.text(x, y, text, color, bg)
-        x += Screen.display_width(text) + CELL_GAP
+        x = screen.text(x, y, text, color, bg) + CELL_GAP
       end
     end
 
@@ -3109,16 +3237,30 @@ module Gori::Tui
 
     def self.row_meta(held : Bool, status : CaptureStatus::Status?, agents : Int32, idle : String,
                       size : String, card_w : Int32) : Array({String, Color})
-      cells = meta_segments(held, status, agents, idle.rjust(IDLE_W))
-      cells.insert(cells.size - 1, {size.rjust(SIZE_W), Theme.text})
-      return cells if row_name_w(card_w, cells) >= NAME_MIN
-      meta_segments(held, status, agents, idle)
+      row_layout(held, status, agents, idle, size, card_w)[0]
+    end
+
+    # Reuse the measured width for the name budget and right alignment.
+    def self.row_layout(held : Bool, status : CaptureStatus::Status?, agents : Int32, idle : String,
+                        size : String, card_w : Int32) : {Array({String, Color}), Int32}
+      cells = meta_segments(held, status, agents, held ? idle : idle.rjust(IDLE_W), size.rjust(SIZE_W))
+      width = cells_width(cells)
+      return {cells, width} if row_name_w(card_w, width) >= NAME_MIN
+      # The compact row keeps the same chips. Drop the size and
+      # undo padding only for the idle text it was aligned with.
+      cells.delete_at(cells.size - 2)
+      cells[-1] = {idle, Theme.muted} unless held
+      {cells, cells_width(cells)}
     end
 
     # The name's columns beside `cells`: the card less its borders, gutter, right padding and
     # a one-column gap, so an ellipsized name never runs into the meta cell.
     def self.row_name_w(card_w : Int32, cells : Array({String, Color})) : Int32
-      card_w - 6 - cells_width(cells)
+      row_name_w(card_w, cells_width(cells))
+    end
+
+    def self.row_name_w(card_w : Int32, meta_width : Int32) : Int32
+      card_w - 6 - meta_width
     end
 
     # A lone first tag is cut short (rather than shown as only `+N`) from this many columns.
@@ -3139,19 +3281,37 @@ module Gori::Tui
         return kept
       end
       kept << {shown, Theme.syn_header} if count > 0
-      more = count > 0 ? " +#{hidden}" : "+#{hidden}"
-      kept << {more, Theme.muted} if hidden > 0 && Screen.display_width(shown) + more.size <= room
+      if hidden > 0
+        # whole_tags already reserved the suffix beside any shown tags.
+        more = count > 0 ? " +#{hidden}" : "+#{hidden}"
+        kept << {more, Theme.muted} if more.size <= room
+      end
       kept
     end
 
     # The longest leading run of `#tag`s that fits in `room` with the `+N` for the rest.
     private def self.whole_tags(tags : Array(String), room : Int32) : {String, Int32}
-      shown, count = "", 0
+      columns = bytes = count = 0
       tags.each_with_index do |tag, i|
-        joined = i == 0 ? "##{tag}" : "#{shown} ##{tag}"
+        # A keycap or combining mark can join '#'. Keep the following
+        # space with this tag too, in case it ends in Unicode Prepend.
+        label = Screen.printable_ascii?(tag) ? nil : "##{tag}"
+        width = label ? Screen.display_width(label) : 1 + tag.bytesize
         rest = tags.size - i - 1
-        break if Screen.display_width(joined) + (rest > 0 ? " +#{rest}".size : 0) > room
-        shown, count = joined, i + 1
+        suffix = rest > 0 ? 2 + rest.to_s.size : 0
+        break if columns + width + suffix > room
+        bytes += (i == 0 ? 1 : 2) + tag.bytesize
+        count += 1
+        break if rest == 0
+        columns += label ? Screen.display_width("#{label} ") : width + 1
+      end
+      return {"", 0} if count == 0
+      shown = String.build(bytes) do |io|
+        io << '#'
+        count.times do |i|
+          io << " #" if i > 0
+          io << tags[i]
+        end
       end
       {shown, count}
     end
@@ -3162,7 +3322,7 @@ module Gori::Tui
     # capture chip (or idle time) keeps the right-edge anchor — so a row reads
     # `mcp  ● 127.0.0.1:8070` or `mcp  3m ago`. `row_meta` builds on it.
     def self.meta_segments(held : Bool, status : CaptureStatus::Status?, agents : Int32,
-                           idle : String) : Array({String, Color})
+                           idle : String, size : String? = nil) : Array({String, Color})
       right = if held
                 if status && status.listening
                   {"● #{BindAddress.display(status.host, status.port, terse: true)}", Theme.green}
@@ -3175,7 +3335,12 @@ module Gori::Tui
                 {idle, Theme.muted}
               end
       chip = agent_chip(agents)
-      chip.empty? ? [right] : [{chip, Theme.accent}, right]
+      if size
+        middle = {size, Theme.text}
+        chip.empty? ? [middle, right] : [{chip, Theme.accent}, middle, right]
+      else
+        chip.empty? ? [right] : [{chip, Theme.accent}, right]
+      end
     end
 
     # The picker's compact agent segment: "" / "mcp" / "mcp×N". Narrower than the top bar's

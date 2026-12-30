@@ -258,3 +258,20 @@ describe "LinkPicker — Overlay contract" do
     LinkPicker.new([] of LinkPicker::Row, freezable: true).footer_text.should contain("Enter:Create & freeze")
   end
 end
+
+describe Gori::Tui::LinkPicker do
+  it "preserves pinned actions while narrowing and restoring owner rows" do
+    picker = LinkPicker.new([issue_row(1_i64, "Weekly"), note_row(2_i64, 1, "Weekly", "일정")])
+    picker.entry_count.should eq(4)
+    "WEEKLY 일".each_char { |c| picker.query_char(c) }
+    picker.entry_count.should eq(3)
+    picker.selected_row.try(&.id).should eq(2_i64)
+    picker.query_char('x')
+    picker.entry_count.should eq(2)
+    picker.selected.should eq(0)
+    picker.selected_row.should be_nil
+    2.times { picker.backspace }
+    picker.entry_count.should eq(4)
+    picker.selected_row.try(&.id).should eq(1_i64)
+  end
+end

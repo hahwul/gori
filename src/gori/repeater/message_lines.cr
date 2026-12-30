@@ -49,10 +49,11 @@ module Gori
       #
       # `tail_note` is for a caller that decoded the body itself; `decode` works it out here.
       def of(head : Bytes?, body : Bytes?, *, decode : Bool, error : String? = nil,
-             body_text : String? = nil, limit : Int32 = Int32::MAX, tail_note : String? = nil) : Array(String)
+             body_text : String? = nil, limit : Int32 = Int32::MAX, tail_note : String? = nil, reuse : Array(String)? = nil) : Array(String)
         b = decode ? display_body(head, body) : body
         lines = error ? ["error: #{error}"] : [] of String
-        return lines unless append_head_lines(lines, head, limit)
+        header = append_head_lines(lines, head, limit)
+        return lines if header.cut?
         if b && !b.empty?
           # Only when the head did not already end in one — see `append_head_lines`. A source that
           # hands the WHOLE message over as `head` (a Repeater send, a fuzz row: one wire blob,
@@ -64,11 +65,12 @@ module Gori
           if binary?(b)
             lines << "— binary body (#{b.size} bytes, sha256 #{short_digest(b)}) — not shown as text —"
           else
-            return lines unless append_lines(lines, body_text.try(&.to_slice) || b, limit)
-            append_notes(lines, "body", b, crlf_expected: false)
+            result = append_lines(lines, body_text.try(&.to_slice) || b, limit, reuse)
+            return lines if result.cut?
+            append_notes(lines, "body", b, result, crlf_expected: false, alternate: !body_text.nil?)
           end
         end
-        append_notes(lines, "head", head, crlf_expected: true) if head
+        append_notes(lines, "head", head, header, crlf_expected: true) if head
         tail = decode ? tail_note(head, body) : tail_note
         tail.try { |note| lines << note }
         lines
@@ -84,8 +86,11 @@ module Gori
       # A scrub maps every invalid byte to the same U+FFFD, so two bodies differing only in those
       # bytes, or two heads (`X-Name: caf\xE9` and `caf\xE8`), would split to identical lines. The
       # digest line is what tells them apart; valid UTF-8 never gets one.
-      private def append_notes(lines : Array(String), name : String, bytes : Bytes, *, crlf_expected : Bool) : Nil
-        unless Utf8.valid?(bytes)
+      private def append_notes(lines : Array(String), name : String, bytes : Bytes, split : SplitResult, *,
+                               crlf_expected : Bool, alternate : Bool = false) : Nil
+        # A substitute display must not change the note on the original bytes.
+        repaired = alternate ? !Utf8.valid?(bytes) : split.repaired?
+        if repaired
           lines << "— #{name} is not valid UTF-8 (shown with �), sha256 #{short_digest(bytes)} —"
         end
         eol_note(name, bytes, crlf_expected: crlf_expected).try { |n| lines << n }
@@ -102,6 +107,9 @@ module Gori
       # sequence is what pins the dropped CRs, and a digest of everything would change with
       # every content edit and count the note as one more changed line.
       private def eol_note(name : String, bytes : Bytes, *, crlf_expected : Bool) : String?
+        # LF is the usual body convention. Without a CR there can
+        # be no mixed endings or discarded carriage returns to report.
+        return if !crlf_expected && !bytes.index(0x0d_u8)
         crlf, lf, odd = eol_counts(bytes)
         if odd || (crlf > 0 && lf > 0)
           eols = String.build { |io| bytes.each { |b| io.write_byte(b) if b == 0x0Du8 || b == 0x0Au8 } }
@@ -140,22 +148,27 @@ module Gori
         Digest::SHA256.hexdigest(bytes)[0, 16]
       end
 
+      private enum SplitResult
+        Complete
+        Repaired
+        Cut
+      end
+
       # The head's lines, WITHOUT the empty trailing field `split` leaves behind for its final
       # newline. That field is an artifact of the split, not a line of the message; dropping it
       # leaves the head's own terminating BLANK LINE as the last entry, which is exactly the
       # head/body separator — so it is stated once instead of three times (blank line, split
       # artifact, appended separator).
-      private def append_head_lines(lines : Array(String), head : Bytes?, limit : Int32) : Bool
-        return true unless head
-        return false unless append_lines(lines, head, limit)
-        lines.pop if head.size > 0 && head[head.size - 1] == 0x0Au8
-        true
+      private def append_head_lines(lines : Array(String), head : Bytes?, limit : Int32) : SplitResult
+        return SplitResult::Complete unless head
+        result = append_lines(lines, head, limit)
+        lines.pop if !result.cut? && head.size > 0 && head[head.size - 1] == 0x0Au8
+        result
       end
 
       private def binary?(bytes : Bytes) : Bool
         n = {bytes.size, BINARY_SNIFF_LIMIT}.min
-        n.times { |i| return true if bytes[i] == 0u8 }
-        false
+        !bytes[0, n].index(0_u8).nil?
       end
 
       # A body decoded for display (gzip/deflate/br/zstd + de-chunk), or the raw body
@@ -171,14 +184,17 @@ module Gori
         lines
       end
 
-      # Append `bytes` split at each LF, every line without the CRs that end it. False when
-      # `limit` stopped it with bytes still unread.
+      # CR and LF cannot be part of a multibyte character. Remember
+      # repairs as we split, so a complete section needs no second check.
+      # A cut section has no notes, even when its prefix needed repair.
       #
       # Invalid UTF-8 is scrubbed to U+FFFD (width 1) so a stray non-UTF-8 byte in an
       # otherwise-text body can't smuggle a wide/emoji grapheme that desyncs the terminal cursor
       # (the same guard the History detail view applies). Line by line, since no character
       # spans an LF, and through `Utf8`, which charges a valid line only the check.
-      private def append_lines(lines : Array(String), bytes : Bytes, limit : Int32 = Int32::MAX) : Bool
+      private def append_lines(lines : Array(String), bytes : Bytes, limit : Int32 = Int32::MAX,
+                               reuse : Array(String)? = nil) : SplitResult
+        result = SplitResult::Complete
         from = 0
         while lines.size < limit
           stop = bytes.index(0x0Au8, from) || bytes.size
@@ -186,11 +202,22 @@ module Gori
           while last > from && bytes.unsafe_fetch(last - 1) == 0x0Du8
             last -= 1
           end
-          lines << (last == from ? "" : Utf8.text(bytes[from, last - from]))
-          return true if stop == bytes.size
+          part = bytes[from, last - from]
+          if part.empty?
+            lines << ""
+          elsif Utf8.valid?(part)
+            # Equality and JSON output read bytes. Let String compute
+            # the character count only for rows that need it.
+            match = reuse.try(&.[lines.size]?)
+            lines << (match && match.to_slice == part ? match : String.new(part))
+          else
+            result = SplitResult::Repaired
+            lines << Utf8.scrub(part)
+          end
+          return result if stop == bytes.size
           from = stop + 1
         end
-        false
+        SplitResult::Cut
       end
     end
   end

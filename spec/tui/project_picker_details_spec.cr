@@ -104,6 +104,21 @@ private def with_registry(names : Array(String), tags = {} of String => Array(St
 end
 
 describe "ProjectPicker.fit_tags" do
+  it "preserves the width of clusters touching a tag marker or its trailing space" do
+    tags = ["\uFE0F\u20E3", "한\u0600", "e\u0301", "끝"]
+    (1..34).each do |room|
+      shown = ""
+      tags.each_with_index do |tag, i|
+        candidate = i == 0 ? "##{tag}" : "#{shown} ##{tag}"
+        rest = tags.size - i - 1
+        break if width(candidate) + (rest > 0 ? " +#{rest}".size : 0) > room
+        shown = candidate
+      end
+      next if shown.empty?
+      ProjectPicker.fit_tags(tags, room).first[0].should eq(shown)
+    end
+  end
+
   it "shows whole tags, then the rest as +N" do
     tags = ["web", "staging", "q4"]
     cells_text(ProjectPicker.fit_tags(tags, 17)).should eq("#web #staging #q4")
@@ -147,6 +162,24 @@ describe "ProjectPicker.fit_tags" do
 end
 
 describe "ProjectPicker.row_meta" do
+  it "uses the final padded or compact row for the aligned width" do
+    status = Gori::CaptureStatus::Status.new("localhost", 8000, false)
+    [true, false].each do |held|
+      [0, 1, 12].each do |agents|
+        (22..64).each do |w|
+          cells, width = ProjectPicker.row_layout(held, status, agents, "new", "1KB", w)
+          width.should eq(ProjectPicker.cells_width(cells))
+          if cells.size == (agents == 0 ? 1 : 2)
+            cells.should eq(ProjectPicker.meta_segments(held, status, agents, "new"))
+          else
+            cells[-2][0].should eq("   1KB")
+            ProjectPicker.row_name_w(w, width).should be >= ProjectPicker::NAME_MIN
+          end
+        end
+      end
+    end
+  end
+
   it "adds the size, right-aligned, before the idle time" do
     ProjectPicker.row_meta(false, nil, 0, "3m ago", "1.2GB", 50).should eq(
       [{" 1.2GB", Theme.text}, {"  3m ago", Theme.muted}])

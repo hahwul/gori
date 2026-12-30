@@ -1,4 +1,5 @@
 require "json"
+require "../../utf8"
 require "../../store"
 require "../../repeater/message_diff"
 require "../../repeater/exchange_meta"
@@ -54,30 +55,22 @@ module Gori
         # `context` folds the unchanged runs to counted markers; `changes_only` drops them
         # outright. Folding is the one an agent wants for a long response: it keeps the
         # changes readable in place without claiming the message had nothing else in it.
-        diff = if context
-                 # The Int64 goes in as-is: `Diff.fold` clamps before narrowing. The guard above
-                 # only rejects a NEGATIVE context, so `{"context": 5000000000}` once reached a
-                 # checked `.to_i` and OverflowError'd past the INVALID_ARGUMENT arm at
-                 # `Tools#call`, coming back INTERNAL for the caller's own argument.
-                 Repeater::Diff.fold(full_diff, context)
-               elsif changes_only
-                 full_diff.reject { |dl| dl.kind == Repeater::DiffKind::Same }.map { |dl| Repeater::Diff::Folded.new(dl, 0) }
-               else
-                 full_diff.map { |dl| Repeater::Diff::Folded.new(dl, 0) }
-               end
+        # Keep Int64 until each_visible clamps the context to the row count.
+        diff = Repeater::Diff::Projection.new(full_diff, context, changes_only)
         # Bound the emitted diff by BYTES, not just MAX_LINES (a line count). A decoded
         # response body can be one enormous line (minified JS/JSON, a base64 data URI up
         # to the 32 MiB decode ceiling), so a 1500-line diff could still be tens of MiB in
         # a single JSON-RPC response. Cap each line's text and the total; flag `truncated`.
-        capped, byte_truncated = cap_diff_bytes(diff)
+        capped, byte_truncated, text_bytes = cap_diff_bytes(diff)
         # Re-indented, a long body is thousands of unchanged rows, and the budget can run out
         # before the first change. Fold them then, rather than reply with only what did not change.
         if byte_truncated && shown.layout.reindented? && !context && !changes_only
-          capped, byte_truncated = cap_diff_bytes(Repeater::Diff.fold(full_diff))
+          folded = Repeater::Diff::Projection.new(full_diff, Repeater::Diff::FOLD_CONTEXT.to_i64)
+          capped, byte_truncated, text_bytes = cap_diff_bytes(folded)
         end
         truncated ||= byte_truncated
 
-        Result.new(JSON.build do |j|
+        Result.new(compare_json(capped.size, text_bytes) do |j, io|
           j.object do
             j.field "flow_id_a", id_a
             j.field "flow_id_b", id_b
@@ -116,24 +109,40 @@ module Gori
                 j.field "delta", Repeater::ExchangeMeta.delta(meta_a, meta_b)
               end
             end
-            j.field "diff" do
-              j.array do
-                capped.each do |(kind, text, hidden)|
-                  j.object do
-                    j.field "kind", kind
-                    if kind == "fold"
-                      # A folded run is a ROW in the diff, not a gap in it: an agent has to be
-                      # able to tell "3 identical lines here" from "nothing here".
-                      j.field "hidden", hidden
-                    else
-                      j.field "text", text
-                    end
-                  end
-                end
-              end
-            end
+            j.field("diff") { j.array { write_compare_rows(io, capped) } }
           end
         end)
+      end
+
+      # The cap has already counted the text bytes. Allow space for the
+      # metadata and each fixed row envelope as well. This is a capacity
+      # hint only. Quoted text and extra notes can still grow the buffer.
+      private def compare_json(rows : Int32, text_bytes : Int32, & : JSON::Builder, String::Builder ->) : String
+        String.build(512 + rows * 27 + text_bytes) do |io|
+          JSON.build(io) { |json| yield json, io }
+        end
+      end
+
+      # The outer builder owns the array delimiters. These are the only
+      # four row shapes. Write their fixed keys once per row and leave
+      # every line, including any quotes and controls, to the JSON encoder.
+      private def write_compare_rows(io : String::Builder, rows : Array({String, String, Int32})) : Nil
+        return if rows.empty?
+        encoder = JSON::Builder.new(io)
+        rows.each_with_index do |(kind, text, hidden), i|
+          io << ',' unless i == 0
+          case kind
+          when "fold"
+            io << %({"kind":"fold","hidden":) << hidden << '}'
+            next
+          when "add"  then io << %({"kind":"add","text":)
+          when "del"  then io << %({"kind":"del","text":)
+          when "same" then io << %({"kind":"same","text":)
+          else             raise "unexpected diff kind: #{kind}"
+          end
+          encoder.document { encoder.string(text) }
+          io << '}'
+        end
       end
 
       # Total byte budget for a compare_flows diff's emitted `text` (across all lines),
@@ -149,9 +158,9 @@ module Gori
 
       # Trim the diff to the byte budget: cap each line's text (byte-safe, then scrub so a
       # cut through a multi-byte UTF-8 sequence can't emit invalid UTF-8 onto the stdio
-      # stream), stop once the total budget is spent. Returns the kept {kind, text} pairs
-      # and whether anything was trimmed.
-      private def cap_diff_bytes(diff : Array(Repeater::Diff::Folded)) : {Array({String, String, Int32}), Bool}
+      # stream), stop once the total budget is spent. Returns the kept rows,
+      # whether anything was trimmed, and the number of text bytes kept.
+      private def cap_diff_bytes(diff : Repeater::Diff::Projection) : {Array({String, String, Int32}), Bool, Int32}
         budget = COMPARE_MAX_DIFF_BYTES
         kept = [] of {String, String, Int32}
         trimmed = false
@@ -167,17 +176,33 @@ module Gori
           end
           text = dl.text
           if text.bytesize > COMPARE_MAX_LINE_BYTES
-            text = text.byte_slice(0, COMPARE_MAX_LINE_BYTES).scrub
+            text = clipped_text(text, COMPARE_MAX_LINE_BYTES)
             trimmed = true
           end
           if text.bytesize > budget
-            text = text.byte_slice(0, budget).scrub
+            text = clipped_text(text, budget)
             trimmed = true
           end
           budget -= text.bytesize
-          kept << {dl.kind.to_s.downcase, text, 0}
+          kept << {dl.kind.label, text, 0}
         end
-        {kept, trimmed}
+        {kept, trimmed, COMPARE_MAX_DIFF_BYTES - budget}
+      end
+
+      # Keep String#scrub's one replacement per incomplete byte. A
+      # prefix ending inside a character has at most three such bytes.
+      # With malformed input elsewhere keep the full scrub semantics.
+      private def clipped_text(text : String, size : Int32) : String
+        bytes = text.to_slice[0, size]
+        prefix = Utf8.trim_incomplete_end(bytes)
+        return String.new(bytes).scrub unless Utf8.valid?(prefix)
+        return String.new(prefix) if prefix.size == size
+
+        missing = size - prefix.size
+        String.build(prefix.size + missing * 3) do |io|
+          io.write(prefix)
+          missing.times { io << '�' }
+        end
       end
 
       private def compare_side(d : Store::FlowDetail, pane : Symbol) : Repeater::MessageDiff::Side

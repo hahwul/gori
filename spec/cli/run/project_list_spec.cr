@@ -12,6 +12,10 @@ require "file_utils"
 
 # Private CLI glue — reopen the module for bare-call wrappers (see project_spec.cr).
 module Gori::CLI::Run
+  def self.project_list_tags_for_spec(tags : Array(String)) : String
+    project_list_tags(tags)
+  end
+
   # `default_db` defaults to the head of `counted`, which is what the caller derived before
   # `--query` could narrow the list — so an example that passes none keeps meaning exactly
   # what it did when `project_list_rows` took the head itself.
@@ -19,12 +23,12 @@ module Gori::CLI::Run
                                       all : Bool,
                                       default_db : String? = counted.first?.try(&.[0].db_path)) : Array(ProjectListRow)
     registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
-    entries = counted.map do |project, flows|
-      {Gori::ProjectRegistry::Entry.new(project, registry.id_of(project),
-        File.basename(project.dir), registry.workspace_of(project)),
-       Gori::Store::ProjectCensus.new(flows, nil)}
+    entries = counted.map do |project, _|
+      Gori::ProjectRegistry::Entry.new(project, registry.id_of(project),
+        File.basename(project.dir), registry.workspace_of(project))
     end
-    project_list_rows(entries, default_db, active_db, all)
+    counts = counted.map { |_, flows| Gori::Store::ProjectCensus.new(flows, nil) }
+    project_list_rows(entries, counts, default_db, active_db, all)
   end
 
   def self.project_list_notes_for_spec(query : String?, entries : Array(Gori::ProjectRegistry::Entry),
@@ -158,6 +162,41 @@ describe Gori::Store do
       end
     end
 
+    it "selects just the requested fields without losing counts on older schemas" do
+      with_project_root do |registry|
+        project = registry.create("Example")
+        path = File.join(project.dir, "tables +#%.db")
+        DB.open(Gori::Store.sqlite_url(path, "busy_timeout=2000")) do |db|
+          db.exec("CREATE TABLE flows(id INTEGER PRIMARY KEY)")
+          db.exec("INSERT INTO flows(id) VALUES(1)")
+          db.exec("CREATE TABLE issues(id INTEGER PRIMARY KEY)")
+          db.exec("INSERT INTO issues(id) VALUES(1), (2)")
+        end
+        counts = Gori::Store::ProjectCensus.new(1_i64, nil, 2_i64)
+        Gori::Store.project_census(path).should eq(counts)
+        DB.open(Gori::Store.sqlite_url(path, "busy_timeout=2000")) do |db|
+          db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+          db.exec("INSERT INTO settings VALUES (?, ?)", Gori::Project::DESCRIPTION_KEY, "한국어")
+        end
+        Gori::Store.project_census(path, with_description: false).should eq(counts)
+        Gori::Store.project_census(path, with_description: false, with_issues: false)
+          .should eq(Gori::Store::ProjectCensus.new(1_i64, nil))
+        Gori::Store.project_census(path).should eq(Gori::Store::ProjectCensus.new(1_i64, "한국어", 2_i64))
+        DB.open(Gori::Store.sqlite_url(path, "busy_timeout=2000")) { |db| db.exec("DROP TABLE issues") }
+        Gori::Store.project_census(path).should eq(Gori::Store::ProjectCensus.new(1_i64, "한국어"))
+      end
+    end
+
+    it "leaves missing files absent for the census and the empty check" do
+      with_project_root do |registry|
+        project = registry.create("Example")
+        path = File.join(project.dir, "missing.db")
+        Gori::Store.project_census(path).flows.should be_nil
+        Gori::Store.project_empty?(path).should be_nil
+        File.exists?(path).should be_false
+      end
+    end
+
     it "leaves the db's mtime alone, so a census cannot re-order the projects" do
       with_project_root do |registry|
         project = registry.create("spec proj")
@@ -265,6 +304,13 @@ describe Gori::Store do
 end
 
 describe "gori run project list" do
+  it "renders listing tags in order with the terminal-safe spelling of each tag" do
+    Gori::CLI::Run.project_list_tags_for_spec([] of String).should eq("")
+    tags = ["Team", "한글", "a\u202eb"]
+    expected = "  #Team  #한글  #" + Gori::CLI::Output.term_safe(tags.last)
+    Gori::CLI::Run.project_list_tags_for_spec(tags).should eq(expected)
+  end
+
   it "marks the head of the original listing unless a pin overrides it" do
     with_project_root do |registry|
       first = registry.create("First")
@@ -478,12 +524,46 @@ describe "gori run — the defaulted project" do
 end
 
 module Gori::CLI::Run
+  def self.project_json_for_spec(rows : Array(ProjectListRow), meta : Bool) : JSON::Any
+    JSON.parse(project_list_json(rows, 0, meta))
+  end
+
   def self.empty_project_list_for_spec(hidden : Int32, meta : Bool) : JSON::Any
     JSON.parse(project_list_json([] of ProjectListRow, hidden, meta))
   end
 end
 
 describe "project list --meta" do
+  it "keeps project JSON replacement characters and local offsets byte-compatible" do
+    with_project_root do |registry|
+      project = registry.create("Example")
+      stamp = Time.unix(1_700_000_000)
+      File.touch(project.db_path, stamp)
+      bad = "서울\xff\xe2\x82"
+      source = Gori::Project.new(bad, project.db_path)
+      entry = Gori::ProjectRegistry::Entry.new(source, bad, bad, bad)
+      row = Gori::CLI::Run::ProjectListRow.new(entry, 7_i64, bad, false, false, 3_i64)
+      json = Gori::CLI::Run.project_json_for_spec([row], true)["projects"][0]
+      %w[name id slug workspace description].each { |field| json[field].should eq(bad.scrub) }
+      json["time"].should eq(Gori::LocalTime.of(stamp).to_s("%Y-%m-%dT%H:%M:%S%:z"))
+    end
+  end
+
+  it "grows long project output beyond the initial JSON capacity" do
+    with_project_root do |registry|
+      first = registry.create("ABC")
+      entry = registry.entries.first
+      note = "서울\n\"A\"" * 222
+      rows = Array.new(3) { |i| Gori::CLI::Run::ProjectListRow.new(entry, i.to_i64, note, i == 0, false) }
+      plain = Gori::CLI::Run.project_json_for_spec(rows, false)
+      meta = Gori::CLI::Run.project_json_for_spec(rows, true)
+      meta["projects"].should eq(plain)
+      plain[0]["db_path"].should eq(first.db_path)
+      plain[2]["description"].should eq(note)
+      plain.as_a.map(&.["flows"].as_i).should eq([0, 1, 2])
+    end
+  end
+
   it "distinguishes hidden matches from no match without changing the plain list" do
     Gori::CLI::Run.empty_project_list_for_spec(1, false).as_a.should be_empty
     Gori::CLI::Run.empty_project_list_for_spec(0, true)["matched"].should eq(0)
@@ -528,5 +608,26 @@ describe "gori run project metadata" do
         Gori::CLI::Run.reset_default_project_notice_for_spec
       end
     end
+  end
+end
+
+describe "Project list row ownership" do
+  it "keeps project counts aligned after filtering several empty rows" do
+    values = [0_i64, 5_i64, 0_i64, 8_i64, 0_i64, nil].map_with_index do |n, i|
+      {Gori::Project.new("item#{i}", "/p/item#{i}/gori.db"), n}
+    end
+    rows = Gori::CLI::Run.project_list_rows_for_spec(values, nil, false, default_db: nil)
+    rows.map { |r| {r.project.name, r.flows} }.should eq([{"item1", 5_i64}, {"item3", 8_i64}, {"item5", nil}])
+  end
+
+  it "keeps the original census available when hiding empty projects" do
+    values = Array.new(32) do |i|
+      n = (i.odd? ? 1_i64 : 0_i64).as(Int64?)
+      {Gori::Project.new("row#{i}", "/p/row#{i}/gori.db"), n}
+    end
+    picked = Gori::CLI::Run.project_list_rows_for_spec(values, nil, false)
+    picked.size.should eq(17)
+    picked.first.current.should be_true
+    Gori::CLI::Run.project_list_rows_for_spec(values, nil, true).size.should eq(32)
   end
 end

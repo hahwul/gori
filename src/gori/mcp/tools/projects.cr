@@ -113,7 +113,7 @@ module Gori
         current = @db_path
         # A brief page needs no per-project database reads.
         bound = current.try { |c| Paths.canonical_file(c) } unless brief || unbound?
-        parts = fit_rows(page) do |rj, e, _|
+        parts = buffered_rows(page, brief ? 128 : 384) do |rj, e, _|
           rj.object do
             rj.field "name", e.project.name
             rj.field "id", e.id
@@ -125,7 +125,7 @@ module Gori
         end
         cut = parts.size < page.size
         returned = parts.size
-        Result.new(JSON.build do |j|
+        Result.new(page_json(parts) do |j|
           j.object do
             j.field "bound", !unbound?
             j.field "current_db_path", current unless brief
@@ -161,13 +161,14 @@ module Gori
       private def emit_project_details(j : JSON::Builder, entry : ProjectRegistry::Entry, bound : String?) : Nil
         project = entry.project
         path = project.db_path
-        census = bound && Paths.canonical_file(path) == bound ? bound_census : Store.project_census(path)
+        census = bound && Paths.canonical_file(path) == bound ? bound_census : Store.project_census(path, with_description: false)
         j.field "db_path", path
-        j.field "db_size", project.db_size
+        stats = project.listing_stats
+        j.field "db_size", stats[:db_size]
         j.field "flows", census.flows
         j.field "issues", census.issues
         j.field "workspace", entry.workspace
-        if lm = project.last_modified
+        if lm = stats[:last_modified]
           j.field "last_modified", lm.to_unix
           j.field "last_modified_iso", lm.to_rfc3339
         end

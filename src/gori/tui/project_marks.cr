@@ -184,9 +184,13 @@ module Gori::Tui
     # Marks whose row the current filter does NOT show. Surfaced next to the count and again
     # in the delete confirm, so a set larger than the visible list is never a surprise.
     def hidden_count(visible : Array(K)) : Int32
+      hidden_count(visible) { |key| key }
+    end
+
+    def hidden_count(visible : Array(T), & : T -> K) : Int32 forall T
       return 0 if @marks.empty?
       shown = 0
-      visible.each { |k| shown += 1 if @marks.includes?(k) }
+      visible.each { |row| shown += 1 if @marks.includes?(yield row) }
       @marks.size - shown
     end
 

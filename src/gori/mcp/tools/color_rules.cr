@@ -25,8 +25,7 @@ module Gori
           return sc if sc.is_a?(Result)
           want = sc
         end
-        rules = Gori::Colormarker.merged(store)
-        rules = rules.select { |r| r.scope == want } if want
+        rules = Gori::Colormarker.merged(store, scope: want)
         Result.new(JSON.build do |j|
           j.object do
             j.field "count", rules.size

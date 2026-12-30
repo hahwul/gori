@@ -230,3 +230,65 @@ describe "gori mcp --usage" do
     end
   end
 end
+
+describe "MCP usage set difference" do
+  it "sorts only the missing tools and leaves the caller's set intact" do
+    names = Set{"z", "decode", "a"}
+    Gori::CLI.mcp_usage_never_called(recorded, names).should eq(["a", "z"])
+    names.should eq(Set{"z", "decode", "a"})
+  end
+end
+
+describe "MCP usage error ranking" do
+  it "breaks ties between the most frequent errors by name" do
+    summary = recorded
+    codes = summary.tools["decode"].error_codes
+    codes["Z_LAST"] = 5
+    codes["A_FIRST"] = 5
+    Gori::CLI.mcp_usage_text(summary, "all", true).should contain("A_FIRST ×5")
+  end
+end
+
+describe "MCP usage table alignment" do
+  it "omits trailing blanks for tools without arguments and aligns numbers" do
+    lines = Gori::CLI.mcp_usage_text(recorded, "all", true).lines
+    head = lines.find!(&.starts_with?("TOOL"))
+    row = lines.find!(&.starts_with?("ql_reference"))
+    row.rstrip.should eq(row)
+    row.index!("1").should eq(head.index!("CALLS") + 4)
+  end
+end
+
+describe "MCP usage report projections" do
+  it "keeps four arguments by frequency and then name with all ties in JSON" do
+    summary = recorded
+    args = summary.tools["decode"].args
+    args.clear
+    %w[z t g c b a].each { |name| args[name] = 1 }
+    args["z"] = 2
+    text = Gori::CLI.mcp_usage_text(summary, "all", true)
+    text.lines.find!(&.starts_with?("decode")).should end_with("z×2 a×1 b×1 c×1")
+    doc = JSON.parse(Gori::CLI.mcp_usage_json(summary, "all", true))
+    doc["tools"][0]["args"].as_h.keys.should eq(%w[z a b c g t])
+  end
+
+  it "counts unseen tools in text and includes each name in the JSON list" do
+    summary = recorded
+    names = Gori::CLI.mcp_usage_never_called(summary)
+    total = Gori::CLI.mcp_usage_advertised(summary).size
+    Gori::CLI.mcp_usage_text(summary, "all", true).should contain("never called: #{names.size} of #{total}")
+    JSON.parse(Gori::CLI.mcp_usage_json(summary, "all", true))["never_called"].as_a.map(&.as_s).should eq(names)
+  end
+
+  it "orders escaped client names and grows a report beyond its initial size" do
+    summary = recorded
+    summary.clients.clear
+    80.times { |i| summary.clients[%("#{"한" * 30}#{i})] = i % 5 }
+    counts = summary.clients
+    expected = counts.to_a.sort_by { |(k, n)| {-n, k} }
+    doc = JSON.parse(Gori::CLI.mcp_usage_json(summary, "all", true))
+    doc["clients"].as_h.map { |k, v| {k, v.as_i} }.should eq(expected)
+    text = Gori::CLI.mcp_usage_text(summary, "all", true)
+    text.should contain(expected.map { |k, v| "#{k} #{v}" }.join(" · "))
+  end
+end

@@ -66,16 +66,29 @@ module Gori
                           keyset : Keyset::Kind) : Bool
         keyset_overrides = Keyset.overrides_for(keyset)
         os_overrides = OsProfile.overrides_for(os)
+        return false if overrides.empty? && keyset_overrides.empty? && os_overrides.empty?
         mine = layer_of(verb.id, overrides, keyset_overrides, os_overrides)
         return false if mine == 3
         opener = !registry.opens_family(verb.id).nil?
-        {overrides, keyset_overrides, os_overrides}.any? do |rows|
-          rows.each_key.any? do |id|
-            next false if id == verb.id
-            next false unless other = registry[id]?
-            next false unless other.scope == verb.scope || (opener && other.scope.global?)
-            next false unless layer_of(id, overrides, keyset_overrides, os_overrides) > mine
-            effective_chords(other, os, overrides, keyset).includes?(chord)
+        each_candidate(chord, mine, overrides, keyset_overrides, os_overrides) do |id, listed|
+          next unless other = registry[id]?
+          next unless other.scope == verb.scope || (opener && other.scope.global?)
+          return true if listed || pinned_chords(other).includes?(chord)
+        end
+        false
+      end
+
+      # Only higher layers can displace this chord. Skip shadowed rows,
+      # and look up a verb only if it lists the chord or might pin it.
+      private def self.each_candidate(chord : Chord, mine : Int32, overrides, keyset_overrides, os_overrides, & : String, Bool ->) : Nil
+        {overrides, keyset_overrides, os_overrides}.each_with_index do |rows, index|
+          priority = 3 - index
+          break if priority <= mine
+          rows.each do |id, chords|
+            listed = chords.includes?(chord)
+            next unless listed || (priority > 1 && ctrl_only?(chord))
+            next unless layer_of(id, overrides, keyset_overrides, os_overrides) == priority
+            yield id, listed
           end
         end
       end
@@ -114,16 +127,12 @@ module Gori
                                 os : OsProfile::Os = OsProfile.active,
                                 overrides : Hash(String, Array(Chord)) = NO_OVERRIDES,
                                 keyset : Keyset::Kind = Keyset.active) : Array(Chord)
-        if overrides.has_key?(verb.id)
-          # The override replaces the REBINDABLE half only. Order matters: the user's chord
-          # stays first, because `binding_for` advertises `.first?` — the row, the palette
-          # column and every hint strip must show what the operator just bound, not the pin.
-          return (overrides[verb.id] + pinned_chords(verb)).uniq
-        end
-        # Same rule for a keyset row, and for the same reason: a keyset that moved `y` must
-        # not carry INS's `^Y` off with it and leave that pane with no way to copy at all.
-        if ks = Keyset.overrides_for(keyset)[verb.id]?
-          return (ks + pinned_chords(verb)).uniq
+        if preferred = overrides[verb.id]? || Keyset.overrides_for(keyset)[verb.id]?
+          # User and keyset rows replace only the rebindable half. A pin
+          # stays last so hints still advertise the user's preferred chord.
+          pins = pinned_chords(verb)
+          return preferred.dup if pins.empty? && preferred.size <= 1
+          return (preferred + pins).uniq
         end
         OsProfile.overrides_for(os)[verb.id]? || verb.chords
       end

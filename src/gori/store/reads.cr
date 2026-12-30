@@ -34,10 +34,15 @@ module Gori
     # MCP), a TTFB ranking, and the History rows on screen while the TTFB column is. `control` as
     # on `search`: a full page of them is worth yielding in.
     def with_late_columns(rows : Array(FlowRow), control : QueryControl? = nil) : Array(FlowRow)
-      late = {} of Int64 => {Int64?, String?}
-      rows.each_slice(500) do |slice|
-        controlled_query("SELECT id, ttfb_us, error FROM flows WHERE id IN (#{Array.new(slice.size, "?").join(',')})",
-          slice.map(&.id.as(DB::Any)), control) do |rs|
+      return [] of FlowRow if rows.empty?
+      late = Hash(Int64, {Int64?, String?}).new(initial_capacity: rows.size)
+      # Bind IDs directly. A slice of 500 full FlowRow values used to be
+      # allocated even for a one-row page.
+      0.step(to: rows.size - 1, by: 500) do |start|
+        count = Math.min(rows.size - start, 500)
+        ids = Array(DB::Any).new(count) { |i| rows[start + i].id.as(DB::Any) }
+        controlled_query("SELECT id, ttfb_us, error FROM flows WHERE id IN (#{placeholders(count)})",
+          ids, control) do |rs|
           rs.each { late[rs.read(Int64)] = {rs.read(Int64?), rs.read(String?)} }
         end
       end
@@ -59,8 +64,9 @@ module Gori
     # JSON History needs the same late columns plus the request head. Release
     # the query before yielding so custom columns can do their own store reads.
     def each_history_row(rows : Array(FlowRow), &) : Nil
+      return if rows.empty?
       index = 0
-      rows.each_slice(HISTORY_BATCH) do |slice|
+      rows.each_slice(Math.min(rows.size, HISTORY_BATCH), reuse: true) do |slice|
         details = history_details(slice)
         slice.each do |row|
           # Keep the original row with no head if a peer removed it.
@@ -76,8 +82,8 @@ module Gori
     end
 
     private def history_details(rows : Array(FlowRow)) : Hash(Int64, {Int64?, String?, Bytes?})
-      details = {} of Int64 => {Int64?, String?, Bytes?}
-      marks = Array.new(rows.size, "?").join(',')
+      details = Hash(Int64, {Int64?, String?, Bytes?}).new(initial_capacity: rows.size)
+      marks = placeholders(rows.size)
       @db.query(<<-SQL, args: rows.map(&.id)) do |rs|
         SELECT id, ttfb_us, error,
                CASE WHEN length(request_head) <= #{HISTORY_HEAD_BYTES} THEN request_head END
@@ -86,6 +92,11 @@ module Gori
         rs.each { details[rs.read(Int64)] = {rs.read(Int64?), rs.read(String?), rs.read(Bytes?)} }
       end
       details
+    end
+
+    # Nonempty IN lists. The partial final batch needs its own arity.
+    private def placeholders(count : Int32) : String
+      "?," * (count - 1) + "?"
     end
 
     # Newest-first page of the History list. `before_id` is a cursor for paging
@@ -562,10 +573,10 @@ module Gori
     # The state of each of `ids` that still exists, for a caller polling flows that may have
     # finished: one statement for up to ID_CHUNK of them.
     def flow_states(ids : Array(Int64)) : Hash(Int64, FlowState)
-      states = {} of Int64 => FlowState
+      states = Hash(Int64, FlowState).new(initial_capacity: ids.size)
       return states if ids.empty?
-      @db.query("SELECT id, state FROM flows WHERE id IN (#{Array.new(ids.size, "?").join(',')})",
-        args: ids.map(&.as(DB::Any))) do |rs|
+      @db.query("SELECT id, state FROM flows WHERE id IN (#{placeholders(ids.size)})",
+        args: ids) do |rs|
         rs.each { states[rs.read(Int64)] = FlowState.new(rs.read(Int32)) }
       end
       states

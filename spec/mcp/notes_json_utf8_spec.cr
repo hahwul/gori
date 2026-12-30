@@ -24,6 +24,13 @@ private def with_notes_store(text : String, &)
 end
 
 describe "MCP note tools — JSON-RPC UTF-8" do
+  it "checks the length of repaired bytes before rejecting a short body" do
+    with_notes_store(String.new(Bytes[255])) do |tools|
+      response = tools.call("list_notes", JSON.parse(%({"query":"�","body_only":true})))
+      JSON.parse(response.text)["notes"][0]["id"].should eq(7)
+    end
+  end
+
   it "list_notes scrubs an invalid byte res of the title" do
     with_notes_store(String.new(Bytes[0x68, 0x69, 0x80, 0x0a, 0x78])) do |tools|
       res = tools.call("list_notes", JSON.parse("{}")).text
@@ -103,6 +110,31 @@ describe "MCP issue tools — JSON-RPC UTF-8" do
       File.delete?(path)
       File.delete?("#{path}-wal")
       File.delete?("#{path}-shm")
+    end
+  end
+end
+
+describe "MCP note search" do
+  it "matches ASCII around broken bytes and still supports replacement and body-only searches" do
+    with_notes_store("# Heading\nleft\xffright 한글") do |tools|
+      {"left" => 1, "right" => 1, "leftright" => 0, "�" => 1, "한글" => 1}.each do |query, n|
+        args = JSON.parse({"query" => query}.to_json)
+        JSON.parse(tools.call("list_notes", args).text)["notes"].as_a.size.should eq(n)
+      end
+      body = JSON.parse(%({"query":"Heading","body_only":true}))
+      JSON.parse(tools.call("list_notes", body).text)["notes"].as_a.should be_empty
+    end
+  end
+end
+
+describe "MCP note line previews" do
+  it "includes a complete CRLF and handles the same boundary just beyond the byte budget" do
+    with_notes_store("abc\r\ndef\rghi\nlast") do |tools|
+      {"4" => {"abc\r", true}, "5" => {"abc\r\n", false}, "6" => {"abc\r\n", false}}.each do |n, expected|
+        args = JSON.parse(%({"id":7,"preview_lines":1,"preview_bytes":#{n}}))
+        note = JSON.parse(tools.call("get_note", args).text)
+        {note["text"].as_s, note["byte_limited"].as_bool}.should eq(expected)
+      end
     end
   end
 end

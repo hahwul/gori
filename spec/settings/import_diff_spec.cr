@@ -79,6 +79,13 @@ describe Gori::Settings, ".import_diff" do
 end
 
 describe Gori::Settings, "wallpaper profiles" do
+  it "restricts stem punctuation to the tail and keeps device names reserved" do
+    %w[0 a x__- z-1 com10 lpt1-2].each { |name| Gori::Settings.valid_wallpaper_name?(name).should be_true }
+    ["_x", "-0", "z\xFF", "a\0", "aA", "e\u0301", "prn", "aux", "com0", "lpt9"].each do |name|
+      Gori::Settings.valid_wallpaper_name?(name).should be_false
+    end
+  end
+
   it "accepts all built-in scenes in display profiles" do
     previous = Gori::Settings.picker_wallpaper
     Gori::Settings.picker_wallpaper = "stars"

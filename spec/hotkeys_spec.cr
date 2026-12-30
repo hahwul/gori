@@ -478,3 +478,39 @@ describe "Gori::Hotkeys.expand memo" do
     (Gori::Settings.keymap_revision - r0).should be >= 3_u32
   end
 end
+
+describe Gori::Hotkeys do
+  it "filters parsed bindings without rewriting saved labels or dropping explicit unbinds" do
+    before = Gori::Settings.keymap_overrides
+    begin
+      raw = {"capture.toggle" => ["ctrl-c", "bad", "alt-x"], "intercept.direction" => [] of String,
+             "unknown.command" => ["b"], "app.quit" => ["g"]}
+      Gori::Settings.keymap_overrides = raw
+      saved = Gori::Hotkeys.rebindable_overrides(Gori::Verbs.registry)
+      saved["capture.toggle"].map(&.label).should eq(["alt-x"])
+      saved["intercept.direction"].should be_empty
+      saved.has_key?("app.quit").should be_false
+      saved.has_key?("unknown.command").should be_false
+      Gori::Hotkeys.chord_overrides.has_key?("unknown.command").should be_true
+      raw["capture.toggle"].should eq(["ctrl-c", "bad", "alt-x"])
+      copy = Gori::Hotkeys.as_chord_overrides(saved.transform_values(&.first?))
+      copy.should eq(saved)
+      copy["capture.toggle"].clear
+      saved["capture.toggle"].size.should eq(1)
+    ensure
+      Gori::Settings.keymap_overrides = before
+    end
+  end
+
+  it "restricts claimed keys to a single unshifted command modifier" do
+    with_modifier("alt") do
+      Gori::Hotkeys::CLAIMED_KEYS.each do |name|
+        Gori::Hotkeys.claimed?(Gori::Verb::Chord.new(name, ctrl: true, alt: true)).should be_false
+        Gori::Hotkeys.claimed?(Gori::Verb::Chord.new(name, alt: true, shift: true)).should be_false
+        Gori::Hotkeys.claimed?(Gori::Verb::Chord.new(name, ctrl: true, shift: true)).should be_false
+      end
+      Gori::Hotkeys.retag("한글 text without a shortcut").should eq("한글 text without a shortcut")
+      Gori::Hotkeys.retag("\xff^P").should eq("\xff^P")
+    end
+  end
+end

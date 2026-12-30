@@ -528,7 +528,7 @@ module Gori
           # The over-read row is the CUT, not a row to print — drop it before anything reads
           # `rows` (the HAR writer, the per-row `--column` reads and the counts all take the
           # page).
-          rows, truncated = limit_page(rows, limit)
+          rows, truncated = limit_page(rows, limit, reuse: true)
           cursor_flag = since_id ? "--since" : before_id ? "--before-id" : nil
           cursor_note = since_id.try { |sid| "after id #{sid}" } || before_id.try { |bid| "before id #{bid}" }
           # Ad-hoc `--column` specs REPLACE the project's set rather than adding to it: the flag
@@ -802,8 +802,11 @@ module Gori
       # Split an over-read back into {the page, was there more}. Generic because the three
       # branches that fill `rows` return the same shape and none of them should have to
       # remember to drop the probe row.
-      def self.limit_page(rows : Array(T), limit : Int32) : {Array(T), Bool} forall T
-        rows.size > limit ? {rows.first(limit), true} : {rows, false}
+      def self.limit_page(rows : Array(T), limit : Int32, *, reuse : Bool = false) : {Array(T), Bool} forall T
+        return {rows, false} if rows.size <= limit
+        # The listing owns its query result. Drop the probe row in place
+        # instead of copying a page of large FlowRow values to discard it.
+        {reuse ? rows.truncate(0, limit) : rows.first(limit), true}
       end
 
       # The HAR half of the same sentence — parenthesised rather than prose because it trails a
@@ -1658,12 +1661,32 @@ module Gori
         Sse.response_window(detail.response_head, detail.response_body, limit: cap.whole? ? Sse::MAX_EVENTS : 0)
       end
 
+      # Preserve every LF, including an empty final data line. Copy
+      # printable lines directly and let the terminal renderer handle
+      # controls and malformed bytes on the remaining lines.
+      private def self.append_event_data(io : String::Builder, data : String) : Nil
+        bytes = data.to_slice
+        start = 0
+        loop do
+          stop = bytes.index(0x0a_u8, start) || bytes.size
+          line = bytes[start, stop - start]
+          io << "\n  "
+          if AsciiBytes.printable?(line)
+            io.write(line)
+          else
+            io << CLI::Output.term_safe_multiline(String.new(line))
+          end
+          break if stop == bytes.size
+          start = stop + 1
+        end
+      end
+
       private def self.sse_event_text(e : Sse::Event, idx : Int32, times : Array(Int64)? = nil) : String
         String.build do |io|
           io << "#" << (idx + 1)
           if ms = Sse.offset_ms(times, idx)
             io << " +"
-            io.printf("%.3f", ms / 1000.0)
+            Sse.write_offset(io, ms)
             io << 's'
           end
           # The origin wrote `event:` and `id:` too, so they are escaped like the data.
@@ -1671,7 +1694,7 @@ module Gori
           e.id.try { |i| io << " id=" << CLI::Output.term_safe(i) }
           io << " retry=" << e.retry if e.retry
           io << " [data truncated]" if e.data_truncated
-          e.data.split('\n') { |line| io << "\n  " << CLI::Output.term_safe_multiline(line.scrub) }
+          append_event_data(io, e.data)
         end
       end
 

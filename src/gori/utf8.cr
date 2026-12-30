@@ -48,13 +48,18 @@ module Gori
       n = bytes.size
       i = 0
       while i < n
-        stop = i &+ ASCII_BLOCK
-        if stop <= n && ascii_block?(bytes.to_unsafe + i)
-          i = stop
-          next
+        stop = n
+        if i <= n - ASCII_BLOCK
+          stop = i + ASCII_BLOCK
+          if ascii_block?(bytes.to_unsafe + i)
+            i = stop
+            next
+          end
         end
-        stop = n if stop > n
+        # A character crossing this cut can have at most three
+        # continuation bytes. Never chase an unbounded malformed tail.
         while stop < n && (bytes.unsafe_fetch(stop) & 0xC0) == 0x80
+          return false if stop - i >= ASCII_BLOCK + 3
           stop &+= 1
         end
         return false unless Unicode.valid?(bytes[i, stop - i])
@@ -65,16 +70,15 @@ module Gori
 
     private ASCII_BLOCK = 64
 
-    # No early exit and no index check, so LLVM vectorizes it (as in `AsciiBytes.index_ci`).
+    # Copy only complete blocks. The input may start at any byte offset,
+    # so a direct UInt64 pointer cast would assume too much alignment.
     @[AlwaysInline]
     private def self.ascii_block?(ptr : UInt8*) : Bool
-      seen = 0_u8
-      k = 0
-      while k < ASCII_BLOCK
-        seen |= ptr[k]
-        k &+= 1
-      end
-      seen < 0x80
+      words = uninitialized UInt64[8]
+      ptr.copy_to(words.to_unsafe.as(UInt8*), ASCII_BLOCK)
+      seen = words[0] | words[1] | words[2] | words[3] |
+             words[4] | words[5] | words[6] | words[7]
+      (seen & 0x8080808080808080_u64).zero?
     end
 
     # Characters in VALID UTF-8: its non-continuation bytes. Wrapping arithmetic and no branch,
@@ -175,43 +179,62 @@ module Gori
       ptr = bytes.to_unsafe
       len = bytes.size
       invalid = 0
-      chars = 0
-      i = 0
-      while i < len
-        w = width_at(ptr, i, len)
-        chars &+= 1
-        if w == 0
-          invalid += 1
-          i += 1
-        else
-          i += w
-        end
-      end
+      chars = each_invalid(bytes) { |_| invalid += 1 }
       return String.new(bytes) if invalid == 0
       String.new(len + invalid * 2) do |buf|
         o = 0
         run = 0
-        i = 0
-        while i < len
-          w = width_at(ptr, i, len)
-          if w == 0
+        each_invalid(bytes) do |i|
+          # Consecutive invalid bytes have no intervening run to copy.
+          # The checked allocation above bounds all three output offsets.
+          if i > run
             n = i - run
             (buf + o).copy_from(ptr + run, n)
             o += n
-            buf[o] = 0xEF_u8
-            buf[o + 1] = 0xBF_u8
-            buf[o + 2] = 0xBD_u8
-            o += 3
-            i += 1
-            run = i
-          else
-            i += w
           end
+          buf[o] = 0xEF_u8
+          buf[o &+ 1] = 0xBF_u8
+          buf[o &+ 2] = 0xBD_u8
+          o &+= 3
+          run = i + 1
         end
         n = len - run
         (buf + o).copy_from(ptr + run, n)
         {o + n, chars}
       end
+    end
+
+    # Both passes can skip complete ASCII blocks. Resume probing
+    # after the block so mixed text never pays for overlapping checks.
+    private def self.each_invalid(bytes : Bytes, & : Int32 ->) : Int32
+      ptr = bytes.to_unsafe
+      len = bytes.size
+      chars = 0
+      i = 0
+      while i < len
+        stop = len
+        if i <= len - ASCII_BLOCK
+          stop = i + ASCII_BLOCK
+          if ascii_block?(ptr + i)
+            chars &+= ASCII_BLOCK
+            i = stop
+            next
+          end
+        end
+        # A multibyte character may end past stop. The next check
+        # begins at its actual end, always on a character boundary.
+        while i < stop
+          width = width_at(ptr, i, len)
+          chars &+= 1
+          if width.zero?
+            yield i
+            i &+= 1
+          else
+            i &+= width
+          end
+        end
+      end
+      chars
     end
 
     # The width of the UTF-8 sequence starting at `i`, or 0 where `Char::Reader` would call it

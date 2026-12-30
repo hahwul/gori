@@ -310,3 +310,44 @@ describe "Diff sparse matches" do
     rebuild_b(diff).should eq(b)
   end
 end
+
+describe "line diff backtracking" do
+  it "deletes first on ties across word boundaries" do
+    [63, 64, 65, 127, 128, 129, 1500].each do |n|
+      a = Array.new(n) { |i| i.even? ? "가" : "나" }
+      b = Array.new(n) { |i| i.even? ? "나" : "가" }
+      diff = D.lines(a, b)
+      kinds(diff).should eq([DK::Del] + Array.new(n - 1, DK::Same) + [DK::Add])
+      rebuild_a(diff).should eq(a)
+      rebuild_b(diff).should eq(b)
+    end
+  end
+
+  it "carries a match across words of absent lines" do
+    a = ["alpha"] + Array.new(192, "gap") + ["omega"]
+    b = %w[left alpha omega right]
+    diff = D.lines(a, b)
+    diff.select(&.kind.same?).map(&.text).should eq(%w[alpha omega])
+    rebuild_a(diff).should eq(a)
+    rebuild_b(diff).should eq(b)
+  end
+
+  it "takes the first match of a single interior line in either direction" do
+    many = %w[first key middle key last]
+    kinds(D.lines(["key"], many)).should eq([DK::Add, DK::Same, DK::Add, DK::Add, DK::Add])
+    kinds(D.lines(many, ["key"])).should eq([DK::Del, DK::Same, DK::Del, DK::Del, DK::Del])
+  end
+
+  it "keeps the capped tail aligned past an unchanged prefix" do
+    common = Array.new(2200, "title")
+    a = Array.new(4500) { |i| "page #{i}" }
+    b = ["extra"] + a
+    rows, cut = D.lines_past_cap(common + a, common + b)
+    cut.should be_false
+    D.change_count(rows).should eq(1)
+    b[-1] = "last page"
+    rows, cut = D.lines_past_cap(common + a, common + b)
+    cut.should be_true
+    rows[common.size..].should eq(D.lines(a, b))
+  end
+end

@@ -134,6 +134,16 @@ describe "Gori::Tui::Fmt.expand_tokens" do
 end
 
 describe Gori::Tui::Fmt do
+  it "keeps duplicate previews short but expands every ambiguous owner" do
+    a = "한" * 40 + "a" * 30 + "z" * 12
+    b = a.sub("a", "b")
+    shown = Gori::Tui::Fmt.token_preview(a)
+    Gori::Tui::Fmt.token_previews([a, a]).should eq([{shown, a}, {shown, a}])
+    Gori::Tui::Fmt.token_previews([a, b, a]).should eq([{a, a}, {b, b}, {a, a}])
+  end
+end
+
+describe Gori::Tui::Fmt do
   it "zero-pads clock remainders for both units and large elapsed times" do
     Gori::Tui::Fmt.clock(60_i64).should eq("1m 00s")
     Gori::Tui::Fmt.clock(3665_i64).should eq("1h 01m")

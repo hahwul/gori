@@ -6,6 +6,7 @@ require "../store"
 require "../display_columns"
 require "../issues_export"
 require "../utf8"
+require "../ascii_bytes"
 require "../repeater/engine"
 require "../fuzz"
 require "../discover"
@@ -157,9 +158,9 @@ module Gori
       # `String.new` over raw wire bytes (no scrub), and SQLite round-trips those bytes
       # verbatim — so a request line like `GET /caf\xE9 HTTP/1.1` puts an invalid byte on
       # the wire and a strict client rejects the WHOLE response line, not just that field.
-      # `scrub` returns self (zero allocation) for the overwhelmingly common valid case.
+      # Validate in place and repair only invalid strings.
       def self.text(s : String) : String
-        s.scrub
+        Utf8.subject(s)
       end
 
       def self.text(s : Nil) : Nil
@@ -276,28 +277,30 @@ module Gori
       end
 
       # --- list projection (History) ------------------------------------------
+      # Project optional metadata while writing. Keep all context in full and
+      # projected pages so the byte budget sees exactly the row we send.
       def self.flow_row(j : JSON::Builder, row : Store::FlowRow,
-                        columns : Array({String, String})? = nil) : Nil
+                        columns : Array({String, String})? = nil, *, fields : Set(String)? = nil) : Nil
         j.object do
           j.field "id", row.id
-          j.field "created_at", row.created_at
-          j.field "created_at_iso", Gori.iso_micros(row.created_at)
-          j.field "scheme", text(row.scheme)
-          j.field "method", text(row.method)
-          j.field "host", text(row.host)
-          j.field "port", row.port
-          j.field "target", text(row.target)
+          metadata(j, fields, "created_at") { row.created_at }
+          metadata(j, fields, "created_at_iso") { Gori.iso_micros(row.created_at) }
+          metadata(j, fields, "scheme") { text(row.scheme) }
+          metadata(j, fields, "method") { text(row.method) }
+          metadata(j, fields, "host") { text(row.host) }
+          metadata(j, fields, "port") { row.port }
+          metadata(j, fields, "target") { text(row.target) }
           # The four columns above joined the way every other surface joins them (History's
           # url column, `gori run history`, the scope gate): an absolute-form target is kept
           # verbatim and a default port dropped, so an agent never rebuilds it by hand (#1560).
-          j.field "url", text(row.url)
-          j.field "status", row.status
-          j.field "state", row.state.to_s.downcase
-          j.field "size", row.size
-          j.field "response_size", row.response_size
-          j.field "duration_us", row.duration_us
-          j.field "ttfb_us", row.ttfb_us
-          j.field "content_type", text(row.content_type)
+          metadata(j, fields, "url") { text(row.url) }
+          metadata(j, fields, "status") { row.status }
+          j.field "state", row.state.label
+          metadata(j, fields, "size") { row.size }
+          metadata(j, fields, "response_size") { row.response_size }
+          metadata(j, fields, "duration_us") { row.duration_us }
+          metadata(j, fields, "ttfb_us") { row.ttfb_us }
+          metadata(j, fields, "content_type") { text(row.content_type) }
           # gori answered this one itself from a short-circuit rule — no origin was involved
           # (#511). Emitted on EVERY row, not only the true ones, because a model reading this
           # feed has no other way to tell a fabricated response from a real one, and an absent
@@ -326,9 +329,8 @@ module Gori
           # apply, a request the ORIGIN invented in a PUSH_PROMISE (`FlowRow#advisory`). An
           # array, and only when non-empty: a model has no reason to reason about `null` on
           # every ordinary row, and the absent field reads as "nothing to report".
-          advisories = row.advisories
-          unless advisories.empty?
-            j.field("advisory") { j.array { advisories.each { |a| j.string text(a) } } }
+          if row.has_advisory?
+            j.field("advisory") { j.array { row.each_advisory { |a| j.string text(a) } } }
           end
           # Why an Error/Aborted flow failed (`FlowRow#error`), null on every other row (#1680).
           # Kept in lockstep with `CLI::Output.flow_row_fields`.
@@ -339,6 +341,11 @@ module Gori
           # ordinary page is byte-identical to what it always was.
           j.field("columns") { columns_object(j, columns) } if columns && !columns.empty?
         end
+      end
+
+      # Lazily compute derived fields (notably the URL and timestamp).
+      private def self.metadata(j : JSON::Builder, fields : Set(String)?, key : String, &) : Nil
+        j.field key, yield if !fields || fields.includes?(key)
       end
 
       private def self.columns_object(j : JSON::Builder, columns : Array({String, String})) : Nil
@@ -483,13 +490,30 @@ module Gori
       # line endings preserved; only the two HTTP-shaped exemptions are dropped.
       def self.redact_message_lines(text : String, include_sensitive : Bool) : String
         return text if include_sensitive || !text.includes?(':')
-        text.split('\n').map do |line|
-          colon = line.index(':')
-          next line unless colon
-          name = line[0, colon]
-          next line unless Redact.sensitive_header?(name)
-          "#{name}: #{Redact.redacted_value(name, line[(colon + 1)..].rchop('\r').strip)}#{"\r" if line.ends_with?('\r')}"
-        end.join('\n')
+        # Only copy ranges when a replacement is needed. An empty line
+        # does not end a message, and CRs preceding LFs must survive.
+        bytes = text.to_slice
+        start = copied = 0
+        buffer = nil
+        while start < bytes.size
+          stop = bytes.index(0x0a_u8, start) || bytes.size
+          line = bytes[start, stop - start]
+          if colon = line.index(0x3a_u8)
+            name = String.new(line[0, colon])
+            if Redact.sensitive_header?(name)
+              buffer ||= String::Builder.new
+              value = String.new(line[colon + 1..]).rchop('\r').strip
+              buffer.write(bytes[copied, start + colon - copied])
+              buffer << ": " << Redact.redacted_value(name, value)
+              copied = line.last? == 0x0d_u8 ? stop - 1 : stop
+            end
+          end
+          break if stop == bytes.size
+          start = stop + 1
+        end
+        return text unless buffer
+        buffer.write(bytes[copied..])
+        buffer.to_s
       end
 
       # List projection: metadata + a redacted, truncated head preview (no body). age_seconds
@@ -982,7 +1006,7 @@ module Gori
           j.field "url", text(row.url)
           j.field "http_version", text(detail.http_version)
           j.field "status", row.status
-          j.field "state", row.state.to_s.downcase
+          j.field "state", row.state.label
           j.field "duration_us", row.duration_us
           j.field "content_type", text(row.content_type)
           # The normalised cache signal (#1247), computed from the response head in hand — the
@@ -1013,9 +1037,8 @@ module Gori
           # as evidence needs: "Match&Replace was not applied to this head" and "the origin
           # invented this request" are both statements about how much the bytes below can be
           # trusted to be the operator's test case.
-          detail_advisories = row.advisories
-          unless detail_advisories.empty?
-            j.field("advisory") { j.array { detail_advisories.each { |a| j.string text(a) } } }
+          if row.has_advisory?
+            j.field("advisory") { j.array { row.each_advisory { |a| j.string text(a) } } }
           end
           j.field "error", text(detail.error)
           j.field "request_head", redact_head_opt(head_text(detail.request_head), include_sensitive)
@@ -1367,10 +1390,30 @@ module Gori
       SSE_EVENTS_MAX =  500 # cap events serialised for an LLM client
       SSE_DATA_MAX   = 4096 # cap each event's data (chars)
 
+      # The stored event can be several MiB. Stop at the display limit,
+      # counting malformed sequences as the same replacements as String#scrub.
+      private def self.event_preview(raw : String) : {String, Bool}
+        return {Utf8.subject(raw), false} if raw.bytesize <= SSE_DATA_MAX
+        # A complete ASCII prefix already contains one scalar per byte.
+        # The suffix can be malformed without changing this boundary.
+        if raw.byte_at(0) < 0x80 && AsciiBytes.ascii_only?(raw.to_slice[0, SSE_DATA_MAX])
+          return {raw.byte_slice(0, SSE_DATA_MAX), true}
+        end
+        reader = Char::Reader.new(raw)
+        SSE_DATA_MAX.times do
+          return {Utf8.subject(raw), false} unless reader.has_next?
+          reader.next_char
+        end
+        {Utf8.text(raw.to_slice[0, reader.pos]), reader.pos < raw.bytesize}
+      end
+
       # When the response is a text/event-stream, emit a parsed `sse_events` array
       # (a derived view over the decoded body — no table). Bounded for LLM use.
       def self.emit_sse_events(j : JSON::Builder, detail : Store::FlowDetail) : Nil
-        window = Sse.response_window(detail.response_head, detail.response_body, limit: SSE_EVENTS_MAX)
+        # Four bytes per scalar suffice for the character preview. Bound
+        # each event before copying and scrubbing a potentially huge value.
+        window = Sse.response_window(detail.response_head, detail.response_body,
+          limit: SSE_EVENTS_MAX, max_data_bytes: 4 * SSE_DATA_MAX)
         return if window.total == 0
         j.field "sse_events" do
           j.object do
@@ -1386,9 +1429,8 @@ module Gori
                     # Arrival after the first event, when the capture timed it (#1631).
                     Sse.offset_ms(detail.event_times, i).try { |ms| j.field "t_ms", ms }
                     j.field "origin", "target" # the response's events, as `emit_body` labels it (#1586)
-                    data = e.data.scrub
-                    cut = data.size > SSE_DATA_MAX
-                    j.field "data", cut ? data[0, SSE_DATA_MAX] : data
+                    data, cut = event_preview(e.data)
+                    j.field "data", data
                     j.field "data_truncated", true if cut || e.data_truncated
                   end
                 end
@@ -1892,7 +1934,7 @@ module Gori
       # malformed/binary head from emitting invalid UTF-8 that would corrupt the
       # JSON-RPC line.
       def self.head_text(head : Bytes?) : String?
-        head ? String.new(head).scrub : nil
+        head ? Utf8.text(head) : nil
       end
 
       # The head's exact octets, when `head_text` above had to scrub them away. Without this
@@ -1907,7 +1949,7 @@ module Gori
       def self.emit_head_base64(j : JSON::Builder, field_name : String, head : Bytes?,
                                 include_sensitive : Bool) : Nil
         return if head.nil?
-        return if String.new(head).valid_encoding?
+        return if Utf8.valid?(head)
         j.field "#{field_name}_lossy", true
         return unless include_sensitive
         j.field "#{field_name}_base64", Base64.strict_encode(head)
@@ -1936,9 +1978,8 @@ module Gori
       end
 
       def self.header_bytes_redacted?(include_sensitive : Bool, heads : Array(Bytes?)) : Bool
-        texts = [] of String
-        heads.each { |h| texts << String.new(h).scrub if h }
-        header_values_redacted?(include_sensitive, texts)
+        return false if include_sensitive
+        heads.any? { |head| head && Redact.redact_head_with_status(Utf8.text(head), false)[1] }
       end
 
       # Set while a projection walks the heads it will emit. One object, because the envelope
@@ -1947,8 +1988,8 @@ module Gori
         getter? redacted = false
 
         def consider(include_sensitive : Bool, *texts : String) : Nil
-          return if @redacted
-          @redacted = Serialize.header_values_redacted?(include_sensitive, texts.to_a)
+          return if @redacted || include_sensitive
+          @redacted = Serialize.header_values_redacted?(false, texts.to_a)
         end
 
         # A row rendered past the reply budget is dropped, and so is the header it withheld.
@@ -2091,8 +2132,11 @@ module Gori
       # unrecoverable through MCP entirely. Emit the raw bytes beside the scrubbed text
       # whenever scrubbing actually changed something, and say that it did.
       def self.emit_lossy_text(j : JSON::Builder, field_name : String, s : String) : Nil
-        j.field field_name, text(s)
-        return if s.valid_encoding?
+        # A lossy projection has a different string. Reuse that verdict
+        # instead of validating the same field again after the write.
+        safe = text(s)
+        j.field field_name, safe
+        return if safe.same?(s)
         j.field "#{field_name}_base64", Base64.strict_encode(s.to_slice)
         j.field "#{field_name}_lossy", true
       end

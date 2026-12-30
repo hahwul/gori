@@ -61,3 +61,52 @@ describe "Store#mcp_host_grants (#1585)" do
     end
   end
 end
+
+describe Gori::Store::SettingCheck do
+  it "requires the same reader, its own writes and peer commits to agree" do
+    with_store do |store|
+      text = "A" * 65536 + "🙂"
+      check = Gori::Store::SettingCheck.new("long", text)
+      store.setting_is?(check).should be_false
+      store.set_setting("long", text).should be_true
+      3.times { store.setting_is?(check).should be_true }
+      # A write on the very same reader leaves data_version alone.
+      store.@db.using_connection do |reader|
+        version = reader.scalar("PRAGMA main.data_version")
+        reader.exec("UPDATE settings SET value = ? WHERE key = ?", text.rchop + "🙃", "long")
+        reader.scalar("PRAGMA main.data_version").should eq(version)
+      end
+      store.setting_is?(check).should be_false
+      store.set_setting("long", text).should be_true
+      store.setting_is?(check).should be_true
+      store.set_setting("unrelated", "edited").should be_true
+      store.setting_is?(check).should be_true
+      # Make the following checkout use another connection to the same file.
+      store.@db.using_connection do |_held|
+        store.set_setting("long", text + "x").should be_true
+        store.setting_is?(check).should be_false
+      end
+      store.setting_is?(check).should be_false
+      store.set_setting("long", text).should be_true
+      store.setting_is?(check).should be_true
+      store.delete_setting("long").should be_true
+      store.setting_is?(check).should be_false
+    end
+  end
+
+  it "keeps missing, empty and small values distinct across bindings" do
+    with_store do |first|
+      with_store do |second|
+        [nil, "", "A", "x" * 32767, "x" * 32768].each do |text|
+          check = Gori::Store::SettingCheck.new("key", text)
+          first.set_setting("key", text).should be_true if text
+          second.set_setting("key", "other").should be_true
+          2.times do
+            first.setting_is?(check).should be_true
+            second.setting_is?(check).should be_false
+          end
+        end
+      end
+    end
+  end
+end

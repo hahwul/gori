@@ -271,7 +271,51 @@ describe "settings profiles" do
     end
   end
 
+  describe ".load_document_keys" do
+    it "uses the normalized profile and keeps later in-memory edits visible to document_keys" do
+      with_every_section_populated do
+        with_config_home do
+          path = Gori::Settings.path
+          text = %({"env":{"syntax":"namespaced"},"user_agents":["example/1.0"],"other":"ignored"})
+          File.write(path, text)
+          keys = Gori::Settings.load_document_keys
+          keys.should eq(Gori::Settings.document_keys)
+          keys.should contain("user_agents")
+          keys.should_not contain("other")
+          File.read(path).should eq(text)
+          Gori::Settings.user_agents = [] of String
+          Gori::Settings.document_keys.should_not contain("user_agents")
+          keys.should contain("user_agents")
+        end
+      end
+    end
+
+    it "matches live settings on missing, corrupt and pre-migration documents" do
+      with_every_section_populated do
+        with_config_home do
+          Gori::Settings.load_document_keys.should eq(Gori::Settings.document_keys)
+          ["{bad", "{}", %({"env":{"syntax":null}}), %({"env":{"syntax":"bare"}})].each do |text|
+            File.write(Gori::Settings.path, text)
+            Gori::Settings.load_document_keys.should eq(Gori::Settings.document_keys)
+          end
+        end
+      end
+    end
+  end
+
   describe ".document_keys" do
+    it "keeps the serialized order after skipping nested values and escaped strings" do
+      with_every_section_populated do
+        with_config_home do
+          Gori::Settings.import_document(MAXIMAL_PROFILE)
+          Gori::Settings.user_agents = ["가나다", "line\n\"quoted\"", "nested } ] {"]
+          Gori::Settings.save.should be_true
+          expected = JSON.parse(File.read(Gori::Settings.path)).as_h.keys
+          Gori::Settings.document_keys.should eq(expected)
+        end
+      end
+    end
+
     # Derived from the live serialization rather than a hand-kept list, so a new section is
     # exportable the moment it is written.
     it "lists the keys the current settings actually serialize" do

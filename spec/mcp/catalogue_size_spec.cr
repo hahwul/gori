@@ -246,3 +246,18 @@ describe "MCP catalogue size" do
     end
   end
 end
+
+describe "MCP catalogue sizing" do
+  it "counts only visible entries and reuses the same encoded array" do
+    [true, false].each do |actions|
+      [nil, filter_for("@minimal")].each do |filter|
+        tools = Gori::MCP::Tools.new(nil, actions, true, tool_filter: filter)
+        expected = Gori::MCP::Tools.served_names(filter, actions)
+        first = tools.catalogue_json
+        tools.served_count.should eq(expected.size)
+        JSON.parse(first).as_a.map(&.["name"].as_s).sort!.should eq(expected.sort)
+        tools.catalogue_json.should be(first)
+      end
+    end
+  end
+end

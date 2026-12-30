@@ -185,12 +185,15 @@ module Gori
       # (`orange`) and nothing else — a custom colour is an operator-typed name of any length, so
       # a single `hotpink` shifted the name and condition columns on EVERY row of the listing.
       def self.colormarker_rule_row(r : Store::ColorRule, color_w : Int32 = 6) : String
-        mark = r.enabled? ? "x" : " "
         # Name and condition are operator text, possibly synced from a shared settings file.
-        name = r.name.empty? ? "" : " [#{CLI::Output.term_safe(r.name)}]"
-        scope = "#{r.scope.badge}#{r.overridden? ? "*" : ""}"
-        cond = r.match_filter.empty? ? "(every flow)" : CLI::Output.term_safe(r.match_filter)
-        "#{scope}##{r.id} [#{mark}] #{r.style.label.ljust(5)} #{CLI::Output.pad(CLI::Output.term_safe(r.color), color_w)}#{name}  #{cond}"
+        String.build do |io|
+          io << r.scope.badge
+          io << '*' if r.overridden?
+          io << '#' << r.id << " [" << (r.enabled? ? 'x' : ' ') << "] "
+          io << r.style.label.ljust(5) << ' ' << CLI::Output.pad(CLI::Output.term_safe(r.color), color_w)
+          io << " [" << CLI::Output.term_safe(r.name) << ']' unless r.name.empty?
+          io << "  " << (r.match_filter.empty? ? "(every flow)" : CLI::Output.term_safe(r.match_filter))
+        end
       end
 
       # The colour column's width for one listing: the longest colour name in it, never narrower
@@ -246,8 +249,7 @@ module Gori
 
         project = resolve_read_project(proj.name, proj.db)
         with_store(project, read_only: true) do |store|
-          rules = Gori::Colormarker.merged(store)
-          rules = rules.select { |r| r.scope == scope } if scope
+          rules = Gori::Colormarker.merged(store, scope: scope)
           if format == :json
             puts(JSON.build do |j|
               j.array do

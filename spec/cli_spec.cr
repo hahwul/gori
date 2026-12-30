@@ -97,7 +97,149 @@ module Gori::CLI
   end
 end
 
+describe Gori::CLI, ".local_reference?" do
+  it "admits only the direct help and section queries with one complete config option" do
+    [%w[run --help], %w[tui -h], %w[mcp --help], %w[settings --help], %w[settings sections]].each do |words|
+      [%w[--config profile.json], %w[--config=profile.json]].each do |flag|
+        3.times do |i|
+          args = words.first(i) + flag + words[i..]
+          before = args.dup
+          Gori::CLI.local_reference?(args).should be_true
+          args.should eq(before)
+        end
+      end
+    end
+    [%w[--config x settings --edit], %w[run --config x notes], %w[tui --config --help],
+     %w[settings sections --config=], %w[settings sections --config --help],
+     %w[--config x mcp --project], %w[tui --help --config=x --config=y],
+     %w[tui --config=x -- --help], %w[help --config=x tui], %w[--config=x help run]].each do |args|
+      Gori::CLI.local_reference?(args).should be_false
+    end
+  end
+
+  it "uses local list help for exact topics in either order" do
+    [%w[run help], %w[help run]].each do |prefix|
+      %w[notes views].each do |topic|
+        Gori::CLI.local_reference?(prefix + [topic, "list"]).should be_true
+        Gori::CLI.local_reference?(prefix + [topic, "list", "extra"]).should be_false
+        Gori::CLI.local_reference?(prefix + [topic, "create"]).should be_false
+      end
+    end
+  end
+
+  it "recognizes complete local help and section listing requests without consuming the arguments" do
+    [%w[mcp --help], %w[mcp -h], %w[tui --help], %w[tui -h], %w[settings --help], %w[settings -h],
+     %w[help mcp], %w[help tui], %w[help settings], %w[help run], %w[settings sections],
+     %w[settings sections --help], %w[settings sections -h], %w[help settings sections],
+     %w[help run history], %w[help run notes], %w[help run views],
+     %w[run help history], %w[run help notes], %w[run help views]].each do |args|
+      original = args.dup
+      Gori::CLI.local_reference?(args).should be_true
+      args.should eq(original)
+    end
+  end
+
+  it "leaves extra words, option values, separators and incomplete overrides to the full dispatcher" do
+    Gori::CLI.local_reference?([] of String).should be_false
+    [%w[help], %w[tui], %w[mcp], %w[settings], %w[settings --edit], %w[settings sections extra],
+     %w[settings sections --], %w[settings sections --config], %w[help settings import],
+     %w[--config x tui --help extra], %w[tui --db --help], %w[mcp --project --help], %w[mcp -- --help],
+     %w[run --version], %w[run help], %w[run help notes create], %w[help run notes delete],
+     %w[run notes --help], %w[run notes create], %w[help help tui], %w[--help tui]].each do |args|
+      Gori::CLI.local_reference?(args).should be_false
+    end
+  end
+end
+
+module Gori::CLI
+  def self.settings_section_list_for_spec(present : Array(String)) : String
+    settings_section_list(present)
+  end
+end
+
+describe "gori settings sections" do
+  it "prints the same rows for arbitrary serialization order, repeated and unknown keys" do
+    keys = Gori::Settings::SECTION_KEYS
+    keys.size.succ.times do |n|
+      present = keys.first(n)
+      expected = keys.map do |key|
+        labels = [] of String
+        labels << "holds secrets — excluded unless named" if Gori::Settings::SECRET_SECTIONS.includes?(key)
+        labels << "can carry commands" if Gori::Settings::COMMAND_SECTIONS.includes?(key)
+        labels << "gated on import (password_env)" if key == "upstream_rules"
+        labels << "not set — at its default" unless present.includes?(key)
+        labels.empty? ? key : "#{key}  (#{labels.join("; ")})"
+      end
+      mixed = present.reverse + ["extra"] + present
+      [present, mixed].each do |input|
+        Gori::CLI.settings_section_list_for_spec(input).should eq(expected.join("\n") + "\n")
+      end
+    end
+  end
+
+  it "keeps label order, punctuation and default markers independent between sections" do
+    rows = Gori::CLI.settings_section_list_for_spec(%w[theme editor upstream_rules])
+    rows.ends_with?('\n').should be_true
+    rows.lines.map(&.split(' ', 2).first).should eq(Gori::Settings::SECTION_KEYS)
+    rows.lines.should contain("theme")
+    rows.lines.should contain("editor  (can carry commands)")
+    rows.lines.should contain("upstream_rules  (gated on import (password_env))")
+    rows.lines.should contain("decoder  (holds secrets — excluded unless named; can carry commands; not set — at its default)")
+    rows.lines.should contain("network  (not set — at its default)")
+  end
+end
+
+describe Gori::CLI, ".local_listing?" do
+  it "recognizes local listings without consuming any arguments" do
+    [%w[run], %w[run --help], %w[run help], %w[run -h], %w[run history --json],
+     %w[run ls --db=X --limit 2], %w[run views --project X list --scope global],
+     %w[run notes list --db X], %w[run views], %w[run notes --json]].each do |args|
+      original = args.dup
+      Gori::CLI.local_listing?(args).should be_true
+      args.should eq(original)
+    end
+  end
+
+  it "leaves overrides, mutations and unrelated commands on the full startup path" do
+    [%w[run views --db X rm], %w[run notes --project=X update], %w[run ls --db X clear],
+     %w[run notes create], %w[run history delete], %w[run history show 1],
+     %w[run views --config config.json list], %w[run notes --config=X],
+     %w[run help views], %w[run --db X views], %w[mcp], %w[tui], %w[help]].each do |args|
+      Gori::CLI.local_listing?(args).should be_false
+    end
+  end
+
+  it "still gives the parser a private array when no flags need moving" do
+    args = %w[run history --format json]
+    stripped, _ = Gori::CLI.extract_config_for_spec(args)
+    stripped.clear
+    Gori::CLI::Run.hoist_target_flags(args).clear
+    args.should eq(%w[run history --format json])
+  end
+end
+
 describe "gori — global version flag" do
+  it "handles standalone version and help before application startup" do
+    %w[-v -V --version].each { |arg| Gori::CLI.standalone_info([arg]).should eq(:version) }
+    %w[-h --help help].each { |arg| Gori::CLI.standalone_info([arg]).should eq(:help) }
+    [[] of String, %w[--], %w[--config], %w[--config --help], %w[-- --version],
+     %w[run --help], %w[help run], %w[tui], %w[--version --help]].each do |args|
+      Gori::CLI.standalone_info(args).should be_nil
+    end
+  end
+
+  it "recognizes a trailing global version without stealing values or nested options" do
+    [%w[run --version], %w[mcp --read-only -V], %w[tui -v], %w[--help --version],
+     %w[--db path -v], %w[mcp --project demo --version]].each do |args|
+      Gori::CLI.standalone_info(args).should eq(:version)
+    end
+    [%w[run --db -v], %w[mcp --tools --version], %w[tui --port -V],
+     %w[--config --version], %w[--config= --version], %w[run --config x -v],
+     %w[run project list -v], %w[run -- -V], %w[tui --help]].each do |args|
+      Gori::CLI.standalone_info(args).should be_nil
+    end
+  end
+
   it "claims a version flag standing alone" do
     Gori::CLI.global_version_flag_for_spec(["-v"]).should be_true
     Gori::CLI.global_version_flag_for_spec(["-V"]).should be_true
@@ -771,5 +913,24 @@ describe "Gori::CLI.disk_refused?" do
     Gori::CLI.disk_refused?(IO::Error.from_os_error("write", Errno::EFBIG)).should be_true
     Gori::CLI.disk_refused?(IO::Error.from_os_error("write", Errno::EPIPE)).should be_false
     Gori::CLI.disk_refused?(IO::Error.new("closed stream")).should be_false
+  end
+end
+
+describe Gori::CLI, ".local_usage?" do
+  it "recognizes a leading usage report without changing its options" do
+    [%w[mcp --usage], %w[mcp --usage --since all --json], %w[mcp --usage --since=7d],
+     %w[mcp --usage --read-only], %w[mcp --usage --help]].each do |args|
+      original = args.dup
+      Gori::CLI.local_usage?(args).should be_true
+      args.should eq(original)
+    end
+  end
+
+  it "leaves other MCP forms, overrides and option values on the full route" do
+    [[] of String, %w[mcp], %w[mcp --read-only], %w[mcp -- --usage], %w[mcp --project --usage],
+     %w[mcp --usage --config=file], %w[mcp --usage --config file], %w[run --usage],
+     %w[mcp --json --usage], %w[mcp --db=--usage]].each do |args|
+      Gori::CLI.local_usage?(args).should be_false
+    end
   end
 end

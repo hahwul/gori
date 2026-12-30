@@ -179,3 +179,51 @@ describe "Gori::Utf8.char_index_after" do
     Gori::Utf8.char_index_after("abc", 9).should eq(3)
   end
 end
+
+describe Gori::Utf8 do
+  it "repairs malformed bytes beside complete and split ASCII blocks like String#scrub" do
+    (0..130).each do |offset|
+      ["\xff", "한", "\xe2\x82", "😀\x80", "\0"].each do |middle|
+        text = "x" * offset + middle + "a" * 129 + "\xed\xa0\x80"
+        Gori::Utf8.scrub(text.to_slice).should eq(text.scrub)
+      end
+    end
+  end
+end
+
+describe Gori::Utf8 do
+  it "repairs consecutive invalid bytes at the start, middle and end" do
+    [1, 2, 63, 64, 65, 4096].each do |n|
+      bad = "\xff\x80" * n
+      text = bad + "한\0a" + bad + "😀" + bad
+      Gori::Utf8.scrub(text.to_slice).should eq(text.scrub)
+    end
+  end
+end
+
+describe Gori::Utf8 do
+  it "accepts a four-byte character across a block cut and rejects a fourth continuation" do
+    (59..69).each do |i|
+      prefix = "x" * i + "😀"
+      ["", "\x80", "\x80" * 262144].each do |tail|
+        text = prefix + tail
+        Gori::Utf8.valid?(text.to_slice).should eq(text.valid_encoding?)
+      end
+    end
+  end
+end
+
+describe Gori::Utf8 do
+  it "finds high bits in every lane of an unaligned ASCII block" do
+    (0...8).each do |shift|
+      buf = Bytes.new(shift + 129, 0x41_u8)
+      bytes = buf[shift..]
+      Gori::Utf8.valid?(bytes).should be_true
+      bytes.size.times do |i|
+        bytes[i] = 0xff_u8
+        Gori::Utf8.valid?(bytes).should be_false
+        bytes[i] = 0x41_u8
+      end
+    end
+  end
+end

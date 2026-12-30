@@ -606,6 +606,25 @@ describe Gori::Colormarker do
   end
 
   describe "rule scope" do
+    it "keeps project overrides on a global listing and returns project rules in order" do
+      with_globals do
+        with_store do |store|
+          cm = Gori::Colormarker.load(store)
+          cm.add("host:acme", RED, FULL, scope: GLOBAL)
+          cm.toggle(cm.rules.first.id, GLOBAL).should be_true
+          cm.add("host:one", BLUE, FULL)
+          cm.add("host:two", RED, FULL)
+          all = Gori::Colormarker.merged(store)
+          globals = Gori::Colormarker.merged(store, scope: GLOBAL)
+          globals.should eq(all.select(&.scope.global?))
+          globals.first.overridden?.should be_true
+          globals.first.enabled?.should be_false
+          Gori::Colormarker.merged(store, scope: Gori::Store::RuleScope::Project)
+            .should eq(all.select(&.scope.project?))
+        end
+      end
+    end
+
     it "toggles a global rule per project without touching its default" do
       with_globals do
         with_store do |store|

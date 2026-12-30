@@ -32,7 +32,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     views = SavedViews.merged(store)
     active = history_controller.view.active_view
     bar = history_controller.view.query
-    lp = LibraryPicker.new("HISTORY VIEW", view_rows(views, active, bar), "view", "activate")
+    rows, selected = view_rows(views, active, bar)
+    lp = LibraryPicker.new("HISTORY VIEW", rows, "view", "activate")
     # Open ON the view that is on. This card is a MODE selector, not a "load one of your saved
     # recipes" library like the Decoder's and the Rewriter's — the two the picker was built for,
     # where nothing is currently loaded and row 0 is the only honest place to start. Here there
@@ -40,7 +41,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     # operator is not, and made `●` something they had to go find. `views` and the rows are built
     # in the same order, so the array index IS the visual position on a card with no filter typed
     # yet — plus one for the hide-static row above them.
-    lp.set_selected((views.index { |v| active_view_matches?(v, active) } || 0) + 1)
+    lp.set_selected(selected)
     install_view_hooks(lp, views, bar)
     open_overlay(lp)
   end
@@ -94,33 +95,39 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # G/P/· scope badge are the two things the list has to answer at a glance: which one is on,
   # and which store it would be edited in.
   private def view_rows(views : Array(SavedViews::View), active : SavedViews::View?,
-                        bar : String) : Array(LibraryPicker::Row)
+                        bar : String) : {Array(LibraryPicker::Row), Int32}
     # FIRST, above the views: it is not one of them. A view is exclusive — picking one drops
     # the last — while this row stacks over whichever view is on, so it reads as a switch on the
     # card rather than as a sixth choice between the others. The detail names the rule, because
     # "static" is a judgement the operator should see before trusting it with their list.
     hidden = StaticAsset.hidden?(@session.store)
-    rows = [LibraryPicker::Row.new(VIEW_ROW_STATIC,
+    rows = Array(LibraryPicker::Row).new(views.size + 2)
+    selected = nil
+    rows << LibraryPicker::Row.new(VIEW_ROW_STATIC,
       # `[x]`/`[ ]`, the checkbox every other toggle row in gori draws (Compact, the Miner
       # config), so the row reads as a switch rather than as a seventh view to pick.
       hidden ? "[x] Hide static assets" : "[ ] Hide static assets",
-      "-static:true · images, fonts, media; svg/css/js and errors stay")]
-    rows.concat(views.map_with_index do |v, i|
+      "-static:true · images, fonts, media; svg/css/js and errors stay")
+    views.each_with_index do |v, i|
       detail = v.narrowing? ? v.query : "everything — no source term"
       # The scope badge only where there IS a store to name. A builtin's `·` beside the
       # separators rendered as `· · ·`, which reads as a formatting bug rather than as "this one
       # ships with gori" — and "ships with gori" is already what having no badge says.
       detail = "#{v.badge} · #{detail}" unless v.builtin?
-      detail = "● active · #{detail}" if active_view_matches?(v, active)
-      LibraryPicker::Row.new(i, v.name, detail)
-    end)
+      if active_view_matches?(v, active)
+        # The static toggle comes first. Keep the first match on duplicate ids.
+        selected ||= i + 1
+        detail = "● active · #{detail}"
+      end
+      rows << LibraryPicker::Row.new(i, v.name, detail)
+    end
     # Only when the bar HAS something to save. An entry that opens a name prompt for an empty
     # query would only ever end in a refusal, and it is the operator's own filter — not a menu
     # item — that makes the action available.
     unless bar.blank?
       rows << LibraryPicker::Row.new(VIEW_ROW_SAVE, "+ Save current filter as a view…", bar)
     end
-    rows
+    {rows, selected || 1}
   end
 
   # The view a picker row index names, or nil for the `+ Save current filter…` and hide-static
@@ -137,7 +144,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # `active` is nil for All, and All is a row like any other — so "nothing is narrowing" has to
   # mark the All row rather than none of them.
   private def active_view_matches?(view : SavedViews::View, active : SavedViews::View?) : Bool
-    active ? view.key == active.key : view.key == SavedViews.all_view.key
+    view.marked_active?(active)
   end
 
   # ↵ — make this the project's view, and persist it. The toast names the QUERY as well as the
@@ -220,7 +227,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     end
     fresh = SavedViews.merged(store)
     bar = history_controller.view.query
-    lp.set_rows(view_rows(fresh, history_controller.view.active_view, bar))
+    lp.set_rows(view_rows(fresh, history_controller.view.active_view, bar).first)
     @toast = if left
                "deleted view #{view.name}, but another gori made it the active view meanwhile and the " \
                "project store refused the reset — pick another view"
@@ -275,23 +282,20 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   # they asked for. Each outcome names itself in the toast so the fact is never a surprise.
   private def save_view(name : String, query : String, scope : String) : Nil
     store = @session.store
-    views = SavedViews.merged(store)
-    same = views.find { |v| !v.builtin? && v.scope == scope && v.name.downcase == name.downcase }
-    other = views.find { |v| !v.builtin? && v.scope != scope && v.name.downcase == name.downcase }
-
-    if same
-      unless SavedViews.update(store, same, name, query)
+    existing = SavedViews.save_target(store, name, scope)
+    if existing && existing.scope == scope
+      unless SavedViews.update(store, existing, name, query)
         return @toast = "could not update #{name} — the store is busy"
       end
       done = "updated view #{name} (#{scope})"
-      activated_toast(activate_view(SavedViews::View.new(same.id, name, query, scope)), done)
-    elsif other
+      activated_toast(activate_view(SavedViews::View.new(existing.id, name, query, scope)), done)
+    elsif existing
       # The name exists in the OTHER scope. Re-home it and take the new query with it, rather
       # than leaving two views one `--view NAME` would silently have to choose between.
       # Name and query travel WITH the move (see `SavedViews.set_scope`), so there is no
       # follow-up edit whose refusal could leave the list filtered by a query that was never
       # persisted — and no window where the destination holds the OLD name.
-      unless moved = SavedViews.set_scope(store, other, scope, name, query)
+      unless moved = SavedViews.set_scope(store, existing, scope, name, query)
         return @toast = "could not move #{name} to #{scope} — the store is busy"
       end
       # A refused activation here also leaves a pointer that named the view at its OLD id.

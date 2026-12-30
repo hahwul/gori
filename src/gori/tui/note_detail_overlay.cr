@@ -35,22 +35,22 @@ module Gori::Tui
     # through, and being unable to put the one long message on the clipboard was the gap.
     @flash : String? = nil
 
-    @lines : Array(String)
+    @lines : Array(String)?
 
     def initialize(@body_text : String)
       @scroll = 0
-      # Seeded at the widest body this card will ever have, so `entry_count` (Home/End, the
-      # page step) answers sanely on the keypress that can land before the first frame.
-      # `render` re-wraps for the width it is actually given.
+      # Before a first frame, page keys measure the widest possible
+      # body. A narrow first frame can go straight to its actual width.
       @wrap_w = MAX_W - 4
-      @lines = TextDetailOverlay.wrap_text(@body_text, @wrap_w)
     end
 
     # The body as it will be DRAWN at `width` columns, cached: `render`, `entry_count` and
     # `page_key` must agree about how many rows there are, and re-wrapping per call would
     # walk the whole detail on every keystroke.
     def lines(width : Int32) : Array(String)
-      return @lines if width == @wrap_w
+      if cached = @lines
+        return cached if width == @wrap_w
+      end
       @wrap_w = width
       @lines = TextDetailOverlay.wrap_text(@body_text, width)
     end
@@ -96,7 +96,7 @@ module Gori::Tui
       return :cancel if box.nil? || !box.contains?(mx, my)
       # scroll_gauge_top, not scroll_gauge_row: this card's scroll is an offset the operator
       # owns, not a window derived from a selection.
-      if top = Frame.scroll_gauge_top(body_rect(box), @lines.size, mx, my)
+      if top = Frame.scroll_gauge_top(body_rect(box), entry_count, mx, my)
         @scroll = top
       end
       :stay
@@ -105,7 +105,7 @@ module Gori::Tui
     # The list contract (`Overlay#page_key`): the rows are wrapped body lines, and "put the
     # cursor on row idx" is "scroll to it" on a card with no cursor.
     def entry_count : Int32
-      @lines.size
+      lines(@wrap_w).size
     end
 
     def set_selected(idx : Int32) : Nil
@@ -124,9 +124,16 @@ module Gori::Tui
     # between the first frame and the second.
     def overlay_box(area : Rect) : Rect?
       w = {area.w - 4, MAX_W}.min
-      rows = {lines({w - 4, 1}.max).size, 4}.max
+      width = {w - 4, 1}.max
+      if w < MIN_W || area.h - 2 < MIN_H
+        # Page keys still use this width if asked before the next frame.
+        @lines = nil if @wrap_w != width
+        @wrap_w = width
+        return nil
+      end
+      rows = {lines(width).size, 4}.max
       h = {area.h - 2, list_offset + rows + 1}.min
-      return nil if w < MIN_W || h < MIN_H
+      return nil if h < MIN_H
       area.center(w, h)
     end
 
@@ -180,25 +187,46 @@ module Gori::Tui
 
     # Also used by the operator prompt for fixed-width, multiline text.
     def self.wrap_text(text : String, width : Int32) : Array(String)
+      return [""] if text.empty?
       rows = [] of String
-      text.split('\n') { |line| wrap_line(line.chomp('\r'), width, rows) }
+      # LF and CR are single bytes even in a multibyte string. Keep
+      # empty fields (including the final one) and chomp just one CR.
+      bytes = text.to_slice
+      start = 0
+      loop do
+        stop = bytes.index(0x0a_u8, start) || bytes.size
+        last = stop
+        last -= 1 if last > start && bytes[last - 1] == 0x0d_u8
+        if last == start
+          rows << ""
+        else
+          wrap_line(bytes[start, last - start], width, rows)
+        end
+        break if stop == bytes.size
+        start = stop + 1
+      end
       rows
     end
 
     # Greedy word wrap measured in terminal COLUMNS, not characters, so a CJK reply wraps
     # where it is drawn rather than where its character count happens to land.
-    private def self.wrap_line(line : String, width : Int32, into : Array(String)) : Nil
-      if width <= 0 || Screen.display_width(line) <= width
+    private def self.wrap_line(bytes : Bytes, width : Int32, into : Array(String)) : Nil
+      # Split printable text straight from the source. Copy only the rows.
+      if width > 0 && bytes.size > width && Screen.printable_ascii?(bytes)
+        wrap_ascii(bytes, width, into)
+        return
+      end
+      line = String.new(bytes)
+      if width <= 0 || fits?(line, width)
         into << line
         return
       end
       current = [] of String
       current_w = 0
       line.split(' ') do |word|
-        hard_split(word, width).each do |part|
-          pw = Screen.display_width(part)
+        each_part(word, width) do |part, pw|
           if !current.empty? && current_w + 1 + pw > width
-            into << current.join(' ')
+            into << joined(current)
             current.clear
             current_w = 0
           end
@@ -206,25 +234,88 @@ module Gori::Tui
           current << part
         end
       end
-      into << current.join(' ') unless current.empty?
+      into << joined(current) unless current.empty?
     end
 
-    # One word wider than the whole line, cut at grapheme-cluster starts. Cut rather than
-    # clipped: an over-long token is usually a URL or an identifier, and its tail is the half
-    # that identifies it. `Screen.column_for` floors to a cluster start, so a wide glyph is
-    # never split down the middle; `{cut, 1}.max` keeps a single glyph wider than the budget
-    # from looping forever.
-    private def self.hard_split(word : String, width : Int32) : Array(String)
-      return [word] if Screen.display_width(word) <= width
-      parts = [] of String
+    # Only the fit decision is needed here. The first overflowing
+    # grapheme settles it, including any expanded control label.
+    private def self.fits?(line : String, width : Int32) : Bool
+      return true if line.bytesize <= width && Screen.printable_ascii?(line)
+      used = 0
+      Screen.each_measured_grapheme(line) do |_, cols|
+        used += cols
+        return false if used > width
+      end
+      true
+    end
+
+    private def self.joined(words : Array(String)) : String
+      words.size == 1 ? words.first : words.join(' ')
+    end
+
+    # The separating space is dropped, even just beyond a full row.
+    # Earlier or later spaces stay in their own fields. An unbroken
+    # token consumes the whole width without discarding a byte.
+    private def self.wrap_ascii(bytes : Bytes, width : Int32, into : Array(String)) : Nil
+      start = 0
+      while bytes.size - start > width
+        space = bytes[start, width + 1].rindex(0x20_u8)
+        into << String.new(bytes[start, space || width])
+        start += space ? space + 1 : width
+      end
+      into << String.new(bytes[start..])
+    end
+
+    # The common case needs neither a one-element array nor a second
+    # measurement of the very same word.
+    private def self.each_part(word : String, width : Int32, &) : Nil
+      if Screen.printable_ascii?(word)
+        if word.bytesize <= width
+          yield word, word.bytesize
+          return
+        end
+        offset = 0
+        while offset < word.bytesize
+          size = {word.bytesize - offset, width}.min
+          yield word.byte_slice(offset, size), size
+          offset += size
+        end
+      else
+        each_split(word, width) { |part, pw| yield part, pw }
+      end
+    end
+
+    private def self.each_split(word : String, width : Int32, &) : Nil
+      # Measure each cluster once instead of measuring and copying the
+      # whole remaining word for each row. Positions are source bytes.
+      start = previous = used = 0
+      Screen.each_measured_grapheme(word) do |_, cols, stop, chars|
+        # A zero-width cluster advances a cell in column_for but adds
+        # none to display_width. A wider-than-row compound can require
+        # restarting inside the cluster. Preserve those cuts exactly.
+        if cols == 0 || (cols > width && chars > 1)
+          split_remainder(word.byte_slice(start), width) { |part| yield part, Screen.display_width(part) }
+          return
+        end
+        if used > 0 && cols > width - used
+          yield word.byte_slice(start, previous - start), used
+          start = previous
+          used = 0
+        end
+        used += cols
+        previous = stop
+      end
+      yield (start.zero? ? word : word.byte_slice(start)), used
+    end
+
+    private def self.split_remainder(word : String, width : Int32, &) : Nil
       rest = word
       while Screen.display_width(rest) > width
         cut = {Screen.column_for(rest, width), 1}.max
-        parts << rest[0, cut]
+        yield rest[0, cut]
         rest = rest[cut..]
       end
-      parts << rest unless rest.empty?
-      parts
+      yield rest unless rest.empty?
     end
   end
 

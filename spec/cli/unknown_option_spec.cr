@@ -88,6 +88,21 @@ describe "unknown options and subcommands (#1389)" do
     {"##58", "#", "x", ""}.each { |v| Gori::CLI::Run.id_value(v).should be_nil }
   end
 
+  it "keeps command paths in declaration order and stops at the first placeholder" do
+    paths = Gori::CLI::Run::SUBCOMMANDS.flat_map do |name, _|
+      words = name.split.take_while(&.matches?(/\A[a-z][a-z-]*\z/))
+      [words.first, words.join(' ')]
+    end
+    Gori::CLI::Run::COMMAND_PATHS.should eq(paths.uniq)
+  end
+
+  it "preserves every help row including the space after an overlong name" do
+    rows = Gori::CLI::Run::SUBCOMMANDS.map do |name, desc|
+      "  #{name.ljust(Gori::CLI::Run::SUBCMD_COL_W - 1)} #{desc}"
+    end
+    Gori::CLI::Run::HELP_ROWS.should eq(rows.join('\n'))
+  end
+
   it "suggests the nearest subcommand" do
     msg = Gori::CLI::Run.unknown_verb_message("gori run", "histroy", ["history", "fuzz", "mine"])
     msg.should start_with("gori run: unknown subcommand 'histroy' — did you mean 'history'?")

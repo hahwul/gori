@@ -7,6 +7,70 @@ private def seed_note_texts(store, texts : Array(String)) : Nil
 end
 
 describe "MCP list_notes paging" do
+  it "keeps a filtered page bounded and counts hits beyond its last row" do
+    with_store do |store|
+      entries = Array.new(256) do |i|
+        text = i.even? ? "# Other\nneedle" : "# needle\nother"
+        Gori::Notes::NoteEntry.new(i + 1_i64, text)
+      end
+      store.set_setting("notes.docs", Gori::Notes.serialize(1, entries, 257_i64)).should be_true
+      tools = tools_for(store, allow_actions: false)
+      args = {query: "needle", body_only: true, offset: 120, limit: 3, fields: ["id"]}
+      page = mcp_ok_json(tools, "list_notes", args.to_json)
+      page["total"].should eq(128)
+      page["notes"].as_a.map(&.["id"].as_i).should eq([241, 243, 245])
+      page["next_offset"].should eq(123)
+      stored = mcp_ok_json(tools, "list_notes", args.merge({sort: "stored"}).to_json)
+      stored.should eq(page)
+      tail = mcp_ok_json(tools, "list_notes", args.merge({offset: Int32::MAX}).to_json)
+      tail["total"].should eq(128)
+      tail["returned"].should eq(0)
+      tail["has_more"].as_bool.should be_false
+    end
+  end
+
+  it "breaks size ties by ID without reordering the read-only snapshot" do
+    with_store do |store|
+      entries = ["a", "한", "b", "aaaa", "abc"].map_with_index { |s, i| Gori::Notes::NoteEntry.new(i + 1_i64, s) }
+      store.set_setting("notes.docs", Gori::Notes.serialize(0, entries, 6_i64)).should be_true
+      tools = tools_for(store, allow_actions: false)
+      original = mcp_ok_json(tools, "list_notes", "{}")
+      desc = mcp_ok_json(tools, "list_notes", %({"sort":"text_bytes_desc"}))
+      desc["notes"].as_a.map(&.["id"].as_i).should eq([4, 2, 5, 1, 3])
+      asc = mcp_ok_json(tools, "list_notes", %({"sort":"text_bytes_asc","query":"a"}))
+      asc["notes"].as_a.map(&.["id"].as_i).should eq([1, 5, 4])
+      mcp_ok_json(tools, "list_notes", "{}").should eq(original)
+    end
+  end
+
+  it "counts scrubbed title characters across a multibyte probe boundary" do
+    with_store do |store|
+      first = "한"*199
+      seed_note_texts(store, [first + "🎯", first + "🎯x"*600, "a" * 199 + "\t" * 604 + "\u0080" * 5, "a" * 199 + "\t" * 605 + "b"])
+      tools = tools_for(store, allow_actions: false)
+      notes = mcp_ok_json(tools, "list_notes", "{}")["notes"].as_a
+      notes.map(&.["title_truncated"].as_bool).should eq([false, true, false, true])
+      notes[1]["title"].should eq(first + "🎯")
+      notes[3]["title"].should eq("a" * 199 + " ")
+      flags = mcp_ok_json(tools, "list_notes", %({"fields":["title_truncated"]}))["notes"].as_a
+      flags.map(&.["title_truncated"]).should eq(notes.map(&.["title_truncated"]))
+      flags.first["title"]?.should be_nil
+    end
+  end
+
+  it "matches short literal bytes, longer repeated terms and Unicode at the end of a note" do
+    with_store do |store|
+      texts = ["# Heading\r\n" + "a"*80 + "끝", "ab"*600 + "!", "🐢\0서울"]
+      seed_note_texts(store, texts)
+      tools = tools_for(store, allow_actions: false)
+      ["!", "b!", "a"*32, "a"*33, "a"*31 + "끝", "🐢", "서울", "\0서", "ababa!", "끝a"].each do |q|
+        data = mcp_ok_json(tools, "list_notes", {query: q, fields: ["id"]}.to_json)
+        expected = texts.map_with_index { |s, i| i + 1 if s.includes?(q) }.compact
+        data["notes"].as_a.map(&.["id"].as_i).should eq(expected)
+      end
+    end
+  end
+
   it "searches, sorts and counts the same UTF-8 text as get_note after a peer edit" do
     with_store do |store|
       reader = tools_for(store, allow_actions: false)
@@ -553,6 +617,154 @@ describe "MCP current note and body search" do
       page["next_offset"].should eq(2)
       page["revision"].should eq(full["revision"])
       tools.call("list_notes", JSON.parse(%({"body_only":null}))).field.should eq("body_only")
+    end
+  end
+end
+
+describe "MCP note snapshots" do
+  it "refreshes UTF-8 guarantees on peer changes before sorting, searching and previewing" do
+    with_store do |store|
+      tools = tools_for(store, allow_actions: false)
+      ["가", "\xff", "가나다"].each do |suffix|
+        body = "# Title\r\n회의" + suffix
+        entries = [Gori::Notes::NoteEntry.new(1_i64, body), Gori::Notes::NoteEntry.new(4_i64, "# Title\r\n회의ab")]
+        store.set_setting("notes.docs", Gori::Notes.serialize(0, entries, 5_i64))
+        args = {sort: "text_bytes_desc", body_only: true, query: "회의", fields: ["text_bytes"]}
+        page = mcp_ok_json(tools, "list_notes", args.to_json)
+        page["notes"][0]["id"].should eq(1)
+        page["notes"][0]["text_bytes"].should eq(body.scrub.bytesize)
+        tools.@note_snapshot.not_nil!.canonical?.should eq(body.valid_encoding?)
+        query = args.merge({query: suffix.scrub})
+        mcp_ok_json(tools, "list_notes", query.to_json)["total"].should eq(1)
+        preview = mcp_ok_json(tools, "get_note", %({"id":1,"preview_bytes":3,"preview_from":"end"}))
+        preview["text"].should eq(body.scrub[-1].to_s)
+        preview["text_bytes"].should eq(body.scrub.bytesize)
+      end
+    end
+  end
+
+  it "resolves sparse and unsorted note IDs without treating a gap as a match" do
+    with_store do |store|
+      tools = tools_for(store, allow_actions: false)
+      entries = Array.new(65) { |i| Gori::Notes::NoteEntry.new(i * 2_i64 + 1, "note #{i}") }
+      [entries, entries.reverse].each do |rows|
+        store.set_setting("notes.docs", Gori::Notes.serialize(2, rows, 131_i64))
+        [1, 3, 65, 129].each do |id|
+          note = mcp_ok_json(tools, "get_note", {id: id}.to_json)
+          note["text"].should eq("note #{id // 2}")
+          note["current"].should eq(rows[2].id == id)
+        end
+        current = mcp_ok_json(tools, "get_note", %({"id":"current"}))
+        current["id"].should eq(rows[2].id)
+        [2, 128, 130].each do |id|
+          tools.call("get_note", JSON.parse({id: id}.to_json)).error_code.should eq("NOT_FOUND")
+        end
+      end
+    end
+  end
+end
+
+describe "MCP large note reads" do
+  it "invalidates checked legacy bodies on same-size edits and never trusts a malformed sibling" do
+    with_store do |store|
+      tools = tools_for(store, allow_actions: false)
+      good = "A" * 4096 + "가"
+      bad = "B" * 4096 + "\xff"
+      long = "C" * 32768
+      seed_note_texts(store, [good, bad, long])
+      args = {fields: ["text_bytes"]}.to_json
+      first = mcp_ok_json(tools, "list_notes", args)
+      3.times do
+        page = mcp_ok_json(tools, "list_notes", args)
+        page["notes"].as_a.map(&.["text_bytes"].as_i).should eq([good.bytesize, bad.scrub.bytesize, long.bytesize])
+        mcp_ok_json(tools, "get_note", %({"id":2}))["text"].should eq(bad.scrub)
+      end
+      second = good.rchop + "\xffxx"
+      seed_note_texts(store, [second, bad, long])
+      guard = JSON.parse({id: 1, if_revision: first["revision"]}.to_json)
+      tools.call("get_note", guard).error_code.should eq("REVISION_CONFLICT")
+      mcp_ok_json(tools, "get_note", %({"id":1}))["text"].should eq(second.scrub)
+      seed_note_texts(store, [good, bad, long])
+      mcp_ok_json(tools, "get_note", %({"id":1}))["text"].should eq(good)
+    end
+  end
+
+  it "pages long titles without reusing a row or losing a byte-cut continuation" do
+    with_store do |store|
+      tools = tools_for(store, allow_actions: false)
+      texts = Array.new(200) { |i| "# #{i} " + "한"*215 + "\nbody" }
+      seed_note_texts(store, texts)
+      ids = [] of Int32
+      offset = 0
+      loop do
+        page = mcp_ok_json(tools, "list_notes", {offset: offset, limit: 500}.to_json)
+        notes = page["notes"].as_a
+        notes.should_not be_empty
+        notes.each do |row|
+          id = row["id"].as_i
+          row["title"].as_s.starts_with?("#{id - 1} ").should be_true
+          row["title_truncated"].as_bool.should be_true
+          row["line_count"].should eq(2)
+          row["current"].should eq(id == 1)
+          ids << id
+        end
+        break unless page["has_more"].as_bool
+        page["cut_by"].should eq("bytes")
+        offset = page["next_offset"].as_i
+        offset.should eq(ids.size)
+        offset.should be < 200
+      end
+      ids.should eq((1..200).to_a)
+      page = mcp_ok_json(tools, "list_notes", %({"fields":["id"],"limit":500}))
+      page["notes"].as_a.size.should eq(200)
+      page["notes"].as_a.all? { |row| row.as_h.keys == ["id"] }.should be_true
+    end
+  end
+end
+
+describe "MCP note text boundaries" do
+  it "finds a later literal after a shared heading and a long gap" do
+    with_store do |store|
+      gap = "x" * 4096
+      seed_note_texts(store, ["Day 1" + gap, "Day 2" + gap + "Day 42", "# Day 42\nDay 3" + gap, "D" * 2048 + "Day 42"])
+      tools = tools_for(store, allow_actions: false)
+      [false, true].each do |body|
+        args = {query: "Day 42", body_only: body, fields: ["id"]}
+        page = mcp_ok_json(tools, "list_notes", args.to_json)
+        page["notes"].as_a.map(&.["id"].as_i).should eq(body ? [2, 4] : [2, 3, 4])
+      end
+    end
+  end
+
+  it "preserves escape-heavy reply text and clips only the requested window" do
+    with_store do |store|
+      text = "봐\t\r\n\\\"" * 2048
+      seed_note_texts(store, [text])
+      tools = tools_for(store, allow_actions: false)
+      full = mcp_ok_json(tools, "get_note", %({"id":1,"include_title":false}))
+      full["text"].as_s.should eq(text)
+      full["title"]?.should be_nil
+      short = mcp_ok_json(tools, "get_note", %({"id":1,"preview_bytes":4}))
+      short["text"].as_s.should eq("봐\t")
+      short["text_bytes"].as_i.should eq(text.bytesize)
+    end
+  end
+
+  it "counts trailing CRLF once across blocks and returns a complete final line" do
+    with_store do |store|
+      suffix = "y" * 126 + "\r\n"
+      middle = "가" * 64 + "\r\n"
+      seed_note_texts(store, ["start\r" + middle + suffix])
+      tools = tools_for(store, allow_actions: false)
+      [suffix, middle + suffix].each_with_index do |expected, i|
+        args = {id: 1, preview_from: "end", preview_lines: i + 1, preview_bytes: expected.bytesize}
+        row = mcp_ok_json(tools, "get_note", args.to_json)
+        row["text"].as_s.should eq(expected)
+        row["byte_limited"].as_bool.should be_false
+        cut = mcp_ok_json(tools, "get_note", args.merge({preview_bytes: expected.bytesize - 1}).to_json)
+        cut["text"].as_s.valid_encoding?.should be_true
+        cut["byte_limited"].as_bool.should be_true
+      end
     end
   end
 end

@@ -2,6 +2,51 @@ require "../spec_helper"
 require "../support/mcp_harness"
 
 describe "list_history field projection" do
+  it "reports unknown fields once, in request order, without changing the next projection" do
+    with_store do |store|
+      id = mcp_seed_flow(store, "a.test", "GET", "/ok", 200)
+      tools = tools_for(store)
+      error = tools.call("list_history", JSON.parse(%({"fields":["host","z","Host","z","x"]})))
+      error.error_code.should eq("INVALID_ARGUMENT")
+      error.field.should eq("fields")
+      error.text.should eq("unknown row fields: z, Host, x")
+      next_row = mcp_ok_json(tools, "list_history", %({"fields":["host","host"]}))["flows"][0]
+      next_row["id"].as_i64.should eq(id)
+      next_row["host"].as_s.should eq("a.test")
+      next_row.as_h.has_key?("target").should be_false
+    end
+  end
+
+  it "keeps independent rows when a long JSON row is followed by shorter text" do
+    with_store do |store|
+      paths = ["/" + "a" * 4096, "/short", "/한글", "/last"]
+      ids = paths.map { |path| mcp_seed_flow(store, "a.test", "GET", path, 200) }
+      tools = tools_for(store)
+      [{ids, paths}, {ids.reverse, paths.reverse}].each do |(order, expected)|
+        page = mcp_ok_json(tools, "list_history", {ids: order, fields: ["target"]}.to_json)
+        page["flows"].as_a.map(&.["id"].as_i64).should eq(order)
+        page["flows"].as_a.map(&.["target"].as_s).should eq(expected)
+        page["has_more"].as_bool.should be_false
+      end
+    end
+  end
+
+  it "resumes at the last emitted row when the byte cut follows the extra sentinel" do
+    with_store do |store|
+      ids = Array.new(5) { |i| mcp_seed_flow(store, "a.test", "GET", "/#{i}" + "x" * 24_000, 200) }
+      tools = tools_for(store)
+      page = mcp_ok_json(tools, "list_history", %({"limit":3}))
+      page["cut_by"].as_s.should eq("bytes")
+      page["has_more"].as_bool.should be_true
+      page["returned"].as_i.should eq(1)
+      page["next_before_id"].as_i64.should eq(ids.last)
+      next_page = mcp_ok_json(tools, "list_history", {before_id: ids.last, limit: 3, fields: ["status"]}.to_json)
+      next_page["flows"].as_a.map(&.["id"].as_i64).should eq(ids.reverse[1, 3])
+      next_page["next_before_id"].as_i64.should eq(ids[1])
+      next_page["has_more"].as_bool.should be_true
+    end
+  end
+
   it "keeps provenance, errors and redacted columns while dropping unrequested metadata" do
     with_store do |store|
       id = mcp_seed_flow(store, "a.test", "GET", "/secret")
@@ -77,6 +122,40 @@ describe "list_history field projection" do
         result.error_code.should eq("INVALID_ARGUMENT")
         result.text.should contain("fields")
       end
+    end
+  end
+end
+
+describe "history metadata output" do
+  it "matches a full row filtered in place for each metadata field" do
+    row = Gori::Store::FlowRow.new(1_i64, -1_i64, "https", "GET", "h", 443, "/한\xff", nil,
+      0_i64, Gori::Store::FlowState::Error, advisory: "a\nb", error: "bad\xff")
+    columns = [{"name", "first"}, {"name", "second"}]
+    raw = JSON.build { |j| Gori::MCP::Serialize.flow_row(j, row, columns) }
+    full = JSON.parse(raw).as_h
+    Gori::MCP::Tools::HISTORY_METADATA_FIELDS.each do |name|
+      fields = Set{name}
+      expected = full.select { |key, _| key == name || Gori::MCP::Tools::HISTORY_CONTEXT_FIELDS.includes?(key) }
+      JSON.build { |j| Gori::MCP::Serialize.flow_row(j, row, columns, fields: fields) }.should eq(expected.to_json)
+    end
+  end
+end
+
+describe "history late columns" do
+  it "reads abort reasons even on an id-only projection and returns timings when requested" do
+    with_store do |store|
+      good = mcp_seed_flow(store, "a.test", "GET", "/done")
+      bad = mcp_seed_flow(store, "a.test", "GET", "/closed")
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: good, status: 200,
+        head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, ttfb_us: 42_i64))
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: bad, status: 0,
+        head: Bytes.empty, state: Gori::Store::FlowState::Aborted, error: "closed early"))
+      tools = tools_for(store)
+      rows = mcp_ok_json(tools, "list_history", %({"ids":[#{good},#{bad}],"fields":["id"]}))["flows"].as_a
+      rows[0].as_h.has_key?("ttfb_us").should be_false
+      rows[1]["error"].as_s.should eq("closed early")
+      timed = mcp_ok_json(tools, "list_history", %({"ids":[#{good}],"fields":["ttfb_us"]}))
+      timed["flows"][0]["ttfb_us"].as_i64.should eq(42)
     end
   end
 end

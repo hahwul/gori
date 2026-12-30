@@ -33,9 +33,14 @@ module Gori::Tui
       end
 
       def status_line : String
-        status = running? && paused? ? "paused" : state.to_s
-        progress = sent.try { |n| total.try { |limit| " #{n}/#{limit}" } || " #{n}" }
-        "#{status}#{progress} · #{kind} ##{id}"
+        String.build(48) do |io|
+          io << (running? && paused? ? "paused" : state.to_s)
+          if n = sent
+            io << ' ' << n
+            io << '/' << total if total
+          end
+          io << " · " << kind << " #" << id
+        end
       end
 
       def running? : Bool
@@ -90,10 +95,17 @@ module Gori::Tui
       (j = find(id)) ? j.state == :error : false
     end
 
+    def size : Int32
+      @jobs.size
+    end
+
     # Read-only overview. Keep unfinished work above the bounded recent history.
     def overview : Array(Job)
-      running, finished = @jobs.reverse.partition(&.running?)
-      running.concat(finished)
+      # Keep both groups newest-first in a single result array.
+      list = Array(Job).new(@jobs.size)
+      @jobs.reverse_each { |job| list << job if job.running? }
+      @jobs.reverse_each { |job| list << job unless job.running? }
+      list
     end
 
     def active : Array(Job)
@@ -123,11 +135,22 @@ module Gori::Tui
     # WHAT it is stopping. The inventory alone — the SENTENCE around it belongs to the
     # caller, which is also what keeps each line inside ConfirmDialog's 60-column card.
     def active_summary : String?
-      a = active
-      return nil if a.empty?
-      parts = a.group_by(&.kind).map { |kind, js| "#{KIND_LABELS.fetch(kind, "jobs")} #{js.size}" }
-      return parts.join(" · ") if parts.size <= SUMMARY_KINDS + 1
-      "#{parts.first(SUMMARY_KINDS).join(" · ")} · +#{parts.size - SUMMARY_KINDS} more"
+      return nil unless any_active?
+      counts = Hash(Symbol, Int32).new(0)
+      @jobs.each do |job|
+        counts.update(job.kind) { |count| count + 1 } if job.running?
+      end
+      # Preserve first-seen order and format only the kinds the prompt names.
+      String.build(64) do |io|
+        counts.each_with_index do |(kind, count), index|
+          io << " · " unless index.zero?
+          if index == SUMMARY_KINDS && counts.size > SUMMARY_KINDS + 1
+            io << '+' << counts.size - SUMMARY_KINDS << " more"
+            break
+          end
+          io << KIND_LABELS.fetch(kind, "jobs") << ' ' << count
+        end
+      end
     end
 
     # The status-bar chip text (the Runner prepends a spinner glyph). nil → no chip.
@@ -139,17 +162,29 @@ module Gori::Tui
     # the spinner: a paused crawl read as "discovering 1" with the spinner turning on every
     # tab but its own.
     def activity_label : String?
-      a = active
-      return nil if a.empty?
-      working = a.reject(&.paused?)
-      shown = working.empty? ? a : working
-      kinds = shown.map(&.kind).uniq!
-      label = kinds.size == 1 ? "#{KIND_LABELS.fetch(kinds.first, "jobs")} #{shown.size}" : "jobs:#{shown.size}"
-      return "#{label} paused" if working.empty?
-      working.size == a.size ? label : "#{label} +#{a.size - working.size} paused"
+      paused_only = !any_working?
+      count = paused = 0
+      kind = nil
+      mixed = false
+      @jobs.each do |job|
+        next unless job.running?
+        if !paused_only && job.paused?
+          paused += 1
+          next
+        end
+        kind ||= job.kind
+        mixed = true if job.kind != kind
+        count += 1
+      end
+      return nil unless kind
+      label = mixed ? "jobs:#{count}" : "#{KIND_LABELS.fetch(kind, "jobs")} #{count}"
+      return "#{label} paused" if paused_only
+      paused.zero? ? label : "#{label} +#{paused} paused"
     end
 
-    private def find(id : Int32) : Job?
+    # A single selection can follow its id across status changes
+    # without sorting the entire overview again.
+    def find(id : Int32) : Job?
       @jobs.find { |j| j.id == id }
     end
 
@@ -157,7 +192,13 @@ module Gori::Tui
     private def prune : Nil
       return if @jobs.size <= CAP
       excess = @jobs.size - CAP
-      @jobs.reject(&.running?).first(excess).each { |j| @jobs.delete(j) }
+      # A burst of concurrent jobs can leave many finished entries
+      # over the cap. Compact once, preserving all survivors in order.
+      @jobs.reject! do |job|
+        next false if excess.zero? || job.running?
+        excess -= 1
+        true
+      end
     end
   end
 end

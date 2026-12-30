@@ -1,6 +1,13 @@
 require "spec"
 require "file_utils"
 
+# Spec reads CRYSTAL_WORKERS and can run fibers in parallel even without
+# -Dpreview_mt. Match the application's single scheduler in each test
+# process, including when a developer runs a cached spec binary directly.
+{% if Fiber.has_constant?(:ExecutionContext) %}
+  Fiber::ExecutionContext.default.resize(1)
+{% end %}
+
 # Isolate the whole suite from the developer's real ~/.gori. Paths.home_dir falls
 # back to ~/.gori unless GORI_HOME is set, and Settings is a process-wide singleton;
 # without this, a spec that calls Settings.load / Paths.* would read and write the

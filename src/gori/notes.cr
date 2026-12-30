@@ -1,6 +1,8 @@
 require "json"
 require "digest/sha256"
 require "./project_registry"
+require "./ascii_bytes"
+require "./utf8"
 require "./store"
 require "./issues_export" # Issues::Export.scrub_controls — the shared terminal-safety helper
 
@@ -65,16 +67,24 @@ module Gori
     # Compute the revision before handing out the mutable entries. Only the
     # exact format written by serialize can supply the revision bytes directly.
     def self.load_with_revision(store : Store, project_id : String) : {Doc, String?, String}
+      doc, raw, token, _ = load_snapshot(store, project_id)
+      {doc, raw, token}
+    end
+
+    # A successful StoredReader pass also guarantees valid UTF-8 and
+    # strictly increasing IDs. These guarantees apply only to the document
+    # as read, and must not be used after an edit.
+    def self.load_snapshot(store : Store, project_id : String) : {Doc, String?, String, Bool}
       doc, raw, canonical = read_stored(store)
       token = canonical && raw ? revision_bytes(raw, project_id) : revision(doc, project_id)
-      {doc, raw, token}
+      {doc, raw, token, canonical}
     end
 
     private def self.read_stored(store : Store) : {Doc, String?, Bool}
       if raw = store.setting(DOCS_KEY)
         if doc = StoredReader.new(raw).read
           return {doc, raw, true}
-        elsif doc = parse(raw)
+        elsif doc = parse_json(raw)
           return {doc, raw, false}
         end
       end
@@ -339,6 +349,11 @@ module Gori
 
     # Parse the JSON document set; nil on malformed data so callers can fall back.
     def self.parse(raw : String) : Doc?
+      # TUI reloads and peer edits read the same stored format as load.
+      StoredReader.new(raw).read || parse_json(raw)
+    end
+
+    private def self.parse_json(raw : String) : Doc?
       # Read the root through `as_h?` rather than indexing the JSON::Any directly:
       # `JSON::Any#[]?` RAISES a bare Exception ("Expected Hash for #[]?") when the
       # root is valid JSON that is not an object (`[]`, `42`, `null`), which the
@@ -404,7 +419,7 @@ module Gori
       end
 
       def read : Doc?
-        return unless take(%({"cur":)) && @raw.valid_encoding?
+        return unless take(%({"cur":)) && Utf8.valid?(@raw.to_slice)
         cur = number || return
         return unless cur <= Int32::MAX && take(%(,"next_id":))
         next_id = number || return
@@ -436,15 +451,20 @@ module Gori
         true
       end
 
+      # Accumulate decimal digits without allocating a string for each
+      # ID. Check the next digit before multiplying so overflow and
+      # noncanonical spellings still go through the regular JSON reader.
       private def number : Int64?
         start = @pos
+        value = 0_i64
         while (b = @raw.byte_at?(@pos)) && 0x30 <= b <= 0x39
+          digit = b - 0x30
+          return if value > (Int64::MAX - digit) // 10
+          value = value * 10 + digit
           @pos += 1
         end
-        length = @pos - start
-        return unless 1 <= length <= 19
-        return if length > 1 && @raw.byte_at(start) == '0'.ord
-        @raw.byte_slice(start, length).to_i64?
+        return if @pos == start || (@pos - start > 1 && @raw.byte_at(start) == '0'.ord)
+        value
       end
 
       # Copy the runs between escapes in bulk. Leave Unicode escapes and
@@ -452,6 +472,7 @@ module Gori
       private def body : String?
         start = @pos
         buffer = nil
+        bytes = @raw.to_slice
         while b = @raw.byte_at?(@pos)
           case b
           when '"'
@@ -463,7 +484,12 @@ module Gori
           when '\\'
             escaped = @raw.byte_at?(@pos + 1) || return
             decoded = unescape(escaped) || return
-            buffer ||= String::Builder.new
+            # The next quote is only a capacity hint. An escaped quote
+            # may shorten the estimate but never ends the read early.
+            buffer ||= begin
+              stop = @raw.byte_index('"', @pos + 2) || @pos
+              String::Builder.new((stop - start).clamp(64, 1024 * 1024))
+            end
             buffer.write @raw.to_slice[start, @pos - start]
             buffer.write_byte(decoded)
             @pos += 2
@@ -471,7 +497,9 @@ module Gori
           when .<(0x20), 0x7f
             return
           else
-            @pos += 1
+            # Consecutive escapes stay on the byte path. Only look
+            # ahead when an ordinary string run has actually begun.
+            @pos = AsciiBytes.json_string_stop(bytes, @pos + 1)
           end
         end
         nil
@@ -583,26 +611,63 @@ module Gori
     # lose it. The optional closing run ("## Title ##") goes too, and a heading with no text
     # after the marker falls through to the next non-blank line rather than titling the note
     # with "".
-    # `[#]` and not a bare `#`: in a Crystal regex literal `#{` opens an interpolation.
-    ATX_OPEN = /\A[ ]{0,3}[#]{1,6}(?:[ \t]+|\z)/
+    private def self.heading_start(line : String) : Int32?
+      i = 0
+      while i < 3 && line.byte_at?(i) == ' '.ord
+        i += 1
+      end
+      start = i
+      while i - start < 6 && line.byte_at?(i) == '#'.ord
+        i += 1
+      end
+      return if i == start
+      marker_end = i
+      while heading_space?(line.byte_at?(i))
+        i += 1
+      end
+      return if i == marker_end && i < line.bytesize
+      # Keep malformed headings as ordinary text for the caller's scrubber.
+      # Short titles cannot use the 64-byte ASCII blocks in Utf8.
+      i if (line.bytesize < 64 ? line.valid_encoding? : Utf8.valid?(line.to_slice))
+    end
+
+    private def self.heading_space?(b : UInt8?) : Bool
+      b == ' '.ord || b == '\t'.ord
+    end
 
     # Walk back from the end once. The closing run can be followed by spaces
     # or tabs, and can consume the entire heading ("# ###").
     private def self.heading_text(line : String, start : Int32) : String
-      head = line.byte_slice(start).rstrip(" \t")
-      prefix = head.rstrip('#')
-      if prefix.empty? || prefix.ends_with?(' ') || prefix.ends_with?('\t')
-        head = prefix
+      stop = line.bytesize
+      while stop > start && heading_space?(line.byte_at(stop - 1))
+        stop -= 1
       end
-      head.strip
+      first_hash = stop
+      while first_hash > start && line.byte_at(first_hash - 1) == '#'.ord
+        first_hash -= 1
+      end
+      if first_hash < stop && (first_hash == start || heading_space?(line.byte_at(first_hash - 1)))
+        stop = first_hash
+      end
+      line.byte_slice(start, stop - start).strip
+    end
+
+    # Use the block form for stored strings to avoid allocating a line
+    # iterator per title. The editor already supplies an iterator.
+    private def self.each_source_line(lines : String | Iterator(String), chomp : Bool, & : String ->) : Nil
+      if lines.is_a?(String)
+        lines.each_line(chomp: chomp) { |line| yield line }
+      else
+        lines.each { |line| yield line }
+      end
     end
 
     # Markdown also accepts lone CR. Keep the original byte offsets when the
     # caller supplies line endings, so skipping a heading never rewrites the body.
-    private def self.each_markdown_line(lines : Iterator(String), & : String, Int32 ->) : Nil
+    private def self.each_markdown_line(lines : String | Iterator(String), chomp = true, & : String, Int32 ->) : Nil
       base = 0
       first = true
-      lines.each do |raw|
+      each_source_line(lines, chomp) do |raw|
         line = raw.chomp
         start = first && line.starts_with?('\uFEFF') ? 3 : 0
         first = false
@@ -624,16 +689,45 @@ module Gori
     # Search from a byte offset so a short heading does not force a copy
     # of the whole remaining document for every query.
     def self.body_offset(text : String) : Int32
-      each_markdown_line(text.each_line(chomp: false)) do |line, offset|
+      # A printable non-space ASCII character other than '#' starts
+      # an ordinary first line. BOM and whitespace still need the scan.
+      first = text.byte_at?(0) || return 0
+      return 0 if 0x21 <= first <= 0x7e && first != '#'.ord
+      each_markdown_line(text, chomp: false) do |line, offset|
         next if line.blank?
-        return offset if line.valid_encoding? && ATX_OPEN.matches?(line)
+        return offset if heading_start(line)
         break
       end
       0
     end
 
     def self.title(text : String) : String?
-      title(text.each_line)
+      scan_title(text, detail: false)[0]
+    end
+
+    # Return a byte boundary only if there are more than limit
+    # characters. With an ellipsis, reserve one character for the mark.
+    # Do not decode a whole single-line paste for a small preview.
+    def self.prefix_cut(text : String, limit : Int32, *, ellipsis = false) : Int32?
+      return if text.bytesize <= limit
+      return 0 if limit <= 0
+      reader = Char::Reader.new(text)
+      (limit - 1).times do
+        return unless reader.has_next?
+        reader.next_char
+      end
+      stop = reader.pos + reader.current_char_width
+      return if stop >= text.bytesize
+      ellipsis ? reader.pos : stop
+    end
+
+    def self.title_preview(title : String, limit : Int32) : String
+      return "" if limit <= 0
+      cut = prefix_cut(title, limit, ellipsis: true) || return title
+      String.build(cut + 3) do |io|
+        io.write(title.to_slice[0, cut])
+        io << '…'
+      end
     end
 
     # The same title, from a buffer already split into lines — the TUI editor's own shape
@@ -652,15 +746,8 @@ module Gori
     # `NotesView::Note#label` calls it for every chip, every frame — and a note is free text
     # that may hold a pasted 10k-line response. The old spelling materialised that array to
     # read line one of it.
-    #
-    # `valid_encoding?` BEFORE the regex, and it is not defensive: a note body is operator
-    # bytes (P7), the MCP and CLI note tools hand this the raw column, and PCRE2 RAISES
-    # `ArgumentError: UTF-8 error: isolated byte with 0x80 bit set` rather than failing to
-    # match. A line gori cannot decode is not a heading it can parse either, so it takes the
-    # pre-Markdown path — `line.strip`, exactly what this returned before — and the caller's
-    # own scrubber still gets its turn on the way out.
     def self.title_and_detail(text : String) : {String?, String}
-      title_and_detail(text.each_line)
+      scan_title(text, detail: true)
     end
 
     # The scan itself, over lines with their `\n` already gone — `String#each_line` for a
@@ -673,15 +760,15 @@ module Gori
       scan_title(lines, detail: true)
     end
 
-    private def self.scan_title(lines : Iterator(String), *, detail : Bool) : {String?, String}
+    private def self.scan_title(lines : String | Iterator(String), *, detail : Bool) : {String?, String}
       title = nil.as(String?)
       each_markdown_line(lines) do |line, _|
         next if line.blank?
         if found = title
           return {found, line.strip}
         end
-        head = if line.valid_encoding? && (m = ATX_OPEN.match(line))
-                 heading_text(line, m.byte_end(0))
+        head = if start = heading_start(line)
+                 heading_text(line, start)
                else
                  line.strip
                end
@@ -700,7 +787,16 @@ module Gori
       offset = 0
       while lf = text.byte_index('\n', offset)
         lines += 1
+        # Search across sparse newlines. When lines are very short,
+        # count a bounded block before the next search instead.
+        nearby = offset > 0 && lf - offset < 8
         offset = lf + 1
+        if nearby && text.bytesize - offset >= 128
+          count = 0
+          text.to_slice[offset, 128].each { |b| count &+= (b == 10).to_unsafe }
+          lines += count
+          offset += 128
+        end
       end
       lines
     end
@@ -725,12 +821,23 @@ module Gori
     # under the 255-byte limit every filesystem gori runs on enforces.
     def self.export_basename(text : String, index : Int32) : String
       raw = (title(text) || "").scrub
-      safe = raw.gsub { |c| c.control? ? ' ' : c } # NUL/ESC/BEL/CR can never reach a filename
-        .gsub(/[\/\\:*?"<>|]+/, "-")               # path separators + the Windows-hostile set
-        .gsub(/\s+/, "-")
-        .gsub(/-+/, "-")
-        .strip("-. \t") # "." / ".." / a leading dot (hidden) / a trailing dot cannot survive
-      safe = safe[0, FILENAME_MAX_CHARS].strip("-. ") if safe.size > FILENAME_MAX_CHARS
+      # Fold all separators into one dash and skip leading dots
+      # before counting the 48 visible filename characters.
+      safe = String.build(FILENAME_MAX_CHARS) do |io|
+        length = 0
+        dash = false
+        raw.each_char do |c|
+          if c.control? || c.whitespace? || "/\\:*?\"<>|-".includes?(c)
+            next if length.zero? || dash
+            c = '-'
+          end
+          next if length.zero? && c == '.'
+          io << c
+          dash = c == '-'
+          length += 1
+          break if length == FILENAME_MAX_CHARS
+        end
+      end.rstrip("-.")
       safe = "note-#{index + 1}" if safe.empty?
       # On every platform, like the hostile characters above: `con.md` is a device on Windows,
       # and a note exported on macOS may be opened there.

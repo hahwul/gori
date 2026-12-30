@@ -26,15 +26,11 @@ module Gori::Tui
     # heading and the focus badge. Intended here — but a field quietly satisfying an
     # abstract method is a real hazard in Crystal (no `override`), so it is spelled out.
     getter title : String
-    getter action : String                  # verb shown in the ↵ hint ("jump" for search, "link" when picking a link target)
-    @indexed : Array({Row, String, String}) # each row with its precomputed filter haystack + its 1-based number
+    getter action : String # verb shown in the ↵ hint ("jump" for search, "link" when picking a link target)
+    @filtered : SearchRows(Row)
 
     def initialize(@title : String, @rows : Array(Row), @action : String = "jump")
-      # Precompute each row's filter haystack ONCE (not per keystroke). The number kept
-      # beside it is the SAME one draw_row paints and the chip wears (`3:login`) — matched
-      # whole in refilter, so "3" finds session 3 without also claiming 13/30.
-      @indexed = @rows.map { |row| {row, "#{row.label} #{row.detail} #{row.extra}".downcase, (row.index + 1).to_s} }
-      @filtered = @rows
+      @filtered = SearchRows.new(@rows) { |row| "#{row.label} #{row.detail} #{row.extra}".downcase }
     end
 
     # The absolute sub-tab index of the highlighted row (nil when nothing matches).
@@ -65,11 +61,25 @@ module Gori::Tui
     # Resets the cursor to the top, or to the row a lone number names: `2` finds every tab with
     # a 2 in its URL as well, and `f 2 ↵` has to open tab 2 and not the first of those.
     protected def refilter : Nil
-      terms = query.downcase.split.map { |t| {t, (m = t.match(/\A(\d+):?\z/)) ? m[1] : nil} }
-      @filtered = terms.empty? ? @rows : @indexed.select { |(_, hay, num)| terms.all? { |(t, n)| hay.includes?(t) || n == num } }.map(&.first)
+      folded = query.downcase
+      terms = folded.split.map { |t| {t, chip_index(t)} }
+      @filtered.filter(terms.empty? ? "" : folded, narrow: terms.last?.try(&.[1]).nil?) do |row, hay|
+        terms.all? { |(t, n)| n == row.index || contains_term?(hay, t) }
+      end
       lone = terms.size == 1 ? terms[0][1] : nil
-      @selected = lone.try { |n| @filtered.index { |row| (row.index + 1).to_s == n } } || 0
+      @selected = lone.try { |n| @filtered.index { |row| row.index == n } } || 0
       @scroll = 0
+    end
+
+    # Chip numbering is decimal, one-based, with no padding or sign.
+    # Keep the original spelling for the independent substring match.
+    private def chip_index(term : String) : Int32?
+      return unless first = term.byte_at?(0)
+      return unless '1'.ord <= first <= '9'.ord
+      return if term.bytesize > 11
+      digits = term.rchop(':')
+      return unless digits.to_slice.all? { |b| '0'.ord <= b <= '9'.ord }
+      digits.to_i?.try { |n| n - 1 }
     end
 
     def render(screen : Screen, area : Rect) : Nil

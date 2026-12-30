@@ -49,6 +49,22 @@ private def add_flow(store, source : Gori::FlowSource::Kind, host : String)
 end
 
 describe "MCP saved views" do
+  it "resolves the active view before filtering and refreshes it on the next call" do
+    with_globals do
+      with_store do |store|
+        tools = tools_for(store)
+        saved = Gori::SavedViews.add(store, "Here", "host:example.test", "project").not_nil!
+        Gori::SavedViews.set_active(store, saved).should be_true
+        builtins = call_json(tools, "list_views", %({"scope":"builtin"}))["views"].as_a
+        builtins.any?(&.["active"].as_bool).should be_false
+        call_json(tools, "list_views", %({"scope":"project"}))["views"][0]["active"].as_bool.should be_true
+        store.set_setting(Gori::SavedViews::ACTIVE_KEY, "p_missing").should be_true
+        builtins = call_json(tools, "list_views", %({"scope":"builtin"}))["views"].as_a
+        builtins.select(&.["active"].as_bool).map(&.["name"].as_s).should eq(["All"])
+      end
+    end
+  end
+
   # #1713: the descriptions once claimed "three built-ins"; every built-in name must appear in
   # both list_views and list_history{view}, so a new BUILTINS row cannot leave them stale.
   it "names every built-in view in the list_views and list_history descriptions" do
@@ -341,6 +357,51 @@ describe "MCP saved views" do
     # so it belongs in the audit set beside the other in-project side effects.
     {"create_view", "update_view", "delete_view"}.each do |name|
       Gori::MCP::Tools::AGENT_ACTION_TOOLS.should contain(name)
+    end
+  end
+end
+
+describe "MCP saved view list encoding" do
+  it "retains the exact list shape for ordinary labels and after the first escaped label" do
+    with_globals do
+      with_store do |store|
+        tools = tools_for(store)
+        args = %({"scope":"project"})
+        empty = %({"count":0,"views":[]})
+        call_raw(tools, "list_views", args).should eq({empty, false})
+        id = store.insert_saved_view("가나다 👩‍💻", "title:hello")
+        store.set_setting(Gori::SavedViews::ACTIVE_KEY, "p_#{id}")
+        [{"+team", "title:한글"}, {"quoted\"name", "title:\"문서\""}, {"tab\tand\nline", "\\a\u007f"}].each do |(name, query)|
+          store.insert_saved_view(name, query)
+          rows = store.saved_views.map do |row|
+            {name: row.name, query: row.query, scope: "project", active: row.id == id, editable: true}
+          end
+          text, err = call_raw(tools, "list_views", args)
+          err.should be_false
+          text.should eq({count: rows.size, views: rows}.to_json)
+          text.includes?('\n').should be_false
+        end
+      end
+    end
+  end
+
+  it "preserves JSON escaping for every ASCII control and DEL in the last query" do
+    with_globals do
+      with_store do |store|
+        tools = tools_for(store)
+        controls = String.build do |io|
+          32.times { |i| io << i.chr }
+          io << '\u007f' << '"' << '\\'
+        end
+        Gori::Settings.saved_views = [
+          Gori::Settings::SavedView.new(1_i64, "First", "title:one"),
+          Gori::Settings::SavedView.new(2_i64, "Last", "title:two#{controls}"),
+        ]
+        text, err = call_raw(tools, "list_views", %({"scope":"global"}))
+        err.should be_false
+        text.should_not contain('\n')
+        JSON.parse(text)["views"][1]["query"].as_s.should eq("title:two#{controls}")
+      end
     end
   end
 end

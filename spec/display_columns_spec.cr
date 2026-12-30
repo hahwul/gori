@@ -316,3 +316,17 @@ describe Gori::DisplayColumns do
     end
   end
 end
+
+describe Gori::DisplayColumns do
+  it "keeps the insertion order of distinct labels and of their values" do
+    cols = [{"x", "1"}, {"한", ""}, {"X", "3"}, {"x", "4"}, {"한", "5"}]
+    Gori::DisplayColumns.fold_by_label(cols).should eq([
+      {"x", ["1", "4"]}, {"한", ["", "5"]}, {"X", ["3"]},
+    ])
+    Gori::DisplayColumns.fold_by_label([] of {String, String}).should be_empty
+    many = Array.new(10) { |i| {i.even? ? "a" : "b", i.to_s} }
+    Gori::DisplayColumns.fold_by_label(many).should eq([
+      {"a", %w[0 2 4 6 8]}, {"b", %w[1 3 5 7 9]},
+    ])
+  end
+end

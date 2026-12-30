@@ -11,13 +11,25 @@ module Gori::CLI
   # The global --config and version scans skip separate values of these options.
   private MCP_VALUE_OPTIONS = %w[--db --project --workspace --tools --since]
 
+  private def self.check_mcp_values(args : Array(String), on_arg_error : Proc(String, NoReturn)) : Nil
+    # OptionParser consumes even a following --read-only as a required value.
+    # Leave --project=--read-only and subtraction patterns like --tools -get_* intact.
+    args.each_with_index do |flag, i|
+      break if flag == "--"
+      next unless MCP_VALUE_OPTIONS.includes?(flag) && (value = args[i + 1]?)
+      if value.starts_with?("--") || value.in?("-h", "-v", "-V")
+        on_arg_error.call("gori mcp: missing value for #{flag} (use #{flag}=VALUE for a literal flag)")
+      end
+    end
+  end
+
   # `gori mcp` starts a Model Context Protocol server over stdio (JSON-RPC 2.0):
   # an AI client (Claude Desktop / Claude Code) spawns it and queries gori's
   # captured data + drives repeaters. STDOUT is the protocol channel, so EVERYTHING
   # else (logs, the resolved-db banner, errors) goes to STDERR.
 
-  private def self.run_mcp(args : Array(String), *,
-                           on_arg_error : Proc(String, NoReturn) = ->(message : String) { abort(message) }) : Nil
+  private def self.parse_mcp_options(args : Array(String), *,
+                                     on_arg_error : Proc(String, NoReturn) = ->(message : String) { abort(message) })
     db_path = nil.as(String?)
     project = nil.as(String?)
     workspace = nil.as(String?)
@@ -76,29 +88,41 @@ module Gori::CLI
       end
       p.on("--json", "With --usage: print the report as JSON") { usage_json = true }
     end
-    # OptionParser consumes even a following --read-only as a required value.
-    # Leave --project=--read-only and subtraction patterns like --tools -get_* intact.
-    args.each_with_index do |flag, i|
-      break if flag == "--"
-      next unless MCP_VALUE_OPTIONS.includes?(flag) && (value = args[i + 1]?)
-      if value.starts_with?("--") || value.in?("-h", "-v", "-V")
-        on_arg_error.call("gori mcp: missing value for #{flag} (use #{flag}=VALUE for a literal flag)")
-      end
-    end
+    check_mcp_values(args, on_arg_error)
     if error = extra_args_error("mcp", stray_args(parser, args), parser)
       on_arg_error.call(error)
     end
 
+    server = {db_path: db_path, project: project, workspace: workspace,
+              insecure_upstream: insecure_upstream, read_only: read_only, tools_spec: tools_spec,
+              use_active_project: use_active_project, no_project: no_project, pin_project: pin_project}
     # A report, not a server: every serving and install flag beside it would be accepted and
     # then quietly discarded, which is the failure `install_targets` above was made a list for.
     if usage
-      serving = db_path || project || workspace || tools_spec || use_active_project || no_project ||
-                insecure_upstream || read_only || pin_project || !install_targets.empty?
+      serving = server.values.any? { |flag| flag } || !install_targets.empty?
       abort "gori mcp: --usage prints a report and starts no server; it takes only --since and --json" if serving
-      return run_mcp_usage(usage_since.try(&.itself) || MCP_USAGE_DEFAULT_SINCE, usage_json)
+      run_mcp_usage(usage_since.try(&.itself) || MCP_USAGE_DEFAULT_SINCE, usage_json)
+      return
     elsif usage_since || usage_json
       abort "gori mcp: --since and --json apply to --usage"
     end
+
+    server.merge(install_targets: install_targets)
+  end
+
+  private def self.run_mcp(args : Array(String), *,
+                           on_arg_error : Proc(String, NoReturn) = ->(message : String) { abort(message) }) : Nil
+    opts = parse_mcp_options(args, on_arg_error: on_arg_error) || return
+    db_path = opts[:db_path]
+    project = opts[:project]
+    workspace = opts[:workspace]
+    insecure_upstream = opts[:insecure_upstream]
+    read_only = opts[:read_only]
+    tools_spec = opts[:tools_spec]
+    use_active_project = opts[:use_active_project]
+    no_project = opts[:no_project]
+    pin_project = opts[:pin_project]
+    install_targets = opts[:install_targets]
 
     if conflict = mcp_workspace_conflict(workspace, db_path, project, use_active_project, no_project)
       abort conflict

@@ -1,3 +1,4 @@
+require "json"
 require "./ql"
 require "./store"
 require "./settings"
@@ -46,6 +47,40 @@ module Gori
       # Split back with `split('_', 2)` — a builtin id may itself contain '_'.
       def key : String
         "#{scope[0]}_#{id}"
+      end
+
+      # All three scope prefixes are a single ASCII byte. Compare the
+      # entire suffix so ids containing underscores remain unambiguous.
+      # Keep the JSON builder for labels and queries needing any escaping.
+      # Non-ASCII UTF-8 is emitted unchanged, as in JSON::Builder#string.
+      private def plain_view_text?(s : String) : Bool
+        s.to_slice.each do |byte|
+          return false if byte < 0x20 || byte == 0x7f || byte == '"'.ord || byte == '\\'.ord
+        end
+        s.valid_encoding?
+      end
+
+      def plain_json_fields?(*, with_key : Bool = false) : Bool
+        plain_view_text?(name) && plain_view_text?(query) && plain_view_text?(scope) &&
+          (!with_key || plain_view_text?(id))
+      end
+
+      # The caller must check plain_json_fields? for the same set of fields.
+      def write_plain_json_fields(io : IO, *, with_key : Bool = false) : Nil
+        io << %("name":") << name << %(","query":") << query << %(","scope":") << scope << '"'
+        io << %(,"key":") << scope[0] << '_' << id << '"' if with_key
+      end
+
+      def matches_key?(key : String) : Bool
+        key.bytesize == id.bytesize + 2 && key.byte_at(0) == scope.byte_at(0) &&
+          key.byte_at(1) == '_'.ord && key.ends_with?(id)
+      end
+
+      # A missing selection displays All. Names and queries can change
+      # between opening a picker and repainting the same view.
+      def marked_active?(active : View?) : Bool
+        selected = active || SavedViews.all_view
+        scope == selected.scope && id == selected.id
       end
 
       def builtin? : Bool
@@ -141,6 +176,17 @@ module Gori
       View.new("errors", "Errors", "status:>=400", "builtin"),
     ]
 
+    # Reserve space for the labels, queries and fixed fields in the CLI
+    # and MCP listings. Escapes can still grow the builder as needed.
+    def self.list_json(views : Array(View), &) : String
+      size = views.sum(64_i64) do |view|
+        view.name.bytesize.to_i64 + view.query.bytesize + view.id.bytesize + 96
+      end
+      String.build(size.clamp(64, 16 * 1024 * 1024).to_i) do |io|
+        JSON.build(io) { |json| yield json }
+      end
+    end
+
     # The built-in names for a tool/help description, each annotated with its lens query —
     # generated so a new BUILTINS row cannot leave the MCP descriptions saying "three" (#1713).
     def self.builtin_names : String
@@ -176,14 +222,34 @@ module Gori
     # project's own. Global-before-project mirrors `Probe.custom_rules` / `Oast.provider_configs`;
     # here the order is display order only, since selection keys off `key`.
     def self.merged(store : Store) : Array(View)
-      out = BUILTINS.dup
-      Settings.saved_views.each do |v|
+      global = Settings.saved_views
+      project = store.saved_views
+      out = Array(View).new(BUILTINS.size + global.size + project.size)
+      out.concat(BUILTINS)
+      global.each do |v|
         out << View.new(v.id.to_s, v.name, v.query, "global")
       end
-      store.saved_views.each do |v|
+      project.each do |v|
         out << View.new(v.id.to_s, v.name, v.query, "project")
       end
       out
+    end
+
+    # The second value is for marking these rows only. A missing key marks
+    # All, so a builtin-only list must distinguish a live selection in
+    # another scope from one that was deleted. Resolve just that one key.
+    def self.listing(store : Store, scope : String?) : {Array(View), View?}
+      case scope
+      when "builtin"
+        return {BUILTINS.dup, active(store)}
+      when "global"
+        views = Settings.saved_views.map { |v| View.new(v.id.to_s, v.name, v.query, "global") }
+      when "project"
+        views = store.saved_views.map { |v| View.new(v.id.to_s, v.name, v.query, "project") }
+      else
+        views = merged(store)
+      end
+      {views, active(store, views: views)}
     end
 
     # The view a `key` names, or nil when it no longer exists — a peer may have deleted it, or
@@ -191,7 +257,24 @@ module Gori
     # must treat nil as "fall back to All and SAY so": a filter silently applied by a view that
     # is gone, or silently dropped, are both worse than a sentence.
     def self.find(store : Store, key : String) : View?
-      merged(store).find { |v| v.key == key }
+      return find_by_key(BUILTINS, key) if key.starts_with?("b_")
+      return unless key.starts_with?("p_") || key.starts_with?("g_")
+
+      # Only canonical decimal ids can be keys. A malformed pointer such
+      # as p_01 must still be reported missing, never silently select p_1.
+      return if key.bytesize > 22 # prefix plus the longest signed Int64
+      raw = key.byte_slice(2)
+      return unless id = raw.to_i64?
+      return unless raw == id.to_s
+      if key.starts_with?("p_")
+        store.saved_view(id).try { |v| View.new(raw, v.name, v.query, "project") }
+      else
+        Settings.saved_views.find { |v| v.id == id }.try { |v| View.new(raw, v.name, v.query, "global") }
+      end
+    end
+
+    private def self.find_by_key(views : Array(View), key : String) : View?
+      views.find(&.matches_key?(key))
     end
 
     # Resolve a view by NAME — the address the CLI's `--view` and MCP's `view` take, because a
@@ -204,16 +287,54 @@ module Gori
     def self.resolve_by_name(store : Store, name : String) : View?
       want = name.strip.downcase
       return nil if want.empty?
-      views = merged(store)
-      views.find { |v| v.project? && v.name.downcase == want } ||
-        views.find { |v| v.global? && v.name.downcase == want } ||
-        views.find { |v| v.builtin? && v.name.downcase == want }
+      project_named(store, want) || global_named(want) || BUILTINS.find { |v| v.name.downcase == want }
+    end
+
+    private def self.project_named(store : Store, want : String, except_id : String? = nil) : View?
+      if v = store.saved_view_named(want, except_id)
+        View.new(v.id.to_s, v.name, v.query, "project")
+      end
+    end
+
+    private def self.global_named(want : String, except_id : String? = nil) : View?
+      Settings.saved_views.each do |v|
+        next unless v.name.downcase == want
+        next if except_id && v.id.to_s == except_id
+        return View.new(v.id.to_s, v.name, v.query, "global")
+      end
+      nil
+    end
+
+    # A save updates the requested scope first, otherwise it moves a
+    # writable match. Builtins never participate in that choice.
+    def self.save_target(store : Store, name : String, scope : String) : View?
+      want = name.downcase
+      case scope
+      when "project" then project_named(store, want) || global_named(want)
+      when "global"  then global_named(want) || project_named(store, want)
+      end
+    end
+
+    # Resolve a writable scope without substituting a view in another.
+    # The builtin diagnostic takes priority over the other-scope hint.
+    def self.resolve_for_edit(store : Store, name : String, scope : String) : View | Symbol
+      want = name.strip.downcase
+      return :missing unless scope == "project" || scope == "global"
+      project = scope == "project"
+      found = project ? project_named(store, want) : global_named(want)
+      return found if found
+      return :builtin if BUILTINS.any? { |v| v.name.downcase == want }
+      other = project ? global_named(want) : project_named(store, want)
+      other ? :other_scope : :missing
     end
 
     # Every view name, for an error message that names what IS available rather than only what
     # is not (a refusal an agent cannot act on is a refusal that gets retried verbatim).
     def self.names(store : Store) : Array(String)
-      merged(store).map(&.name)
+      names = BUILTINS.map(&.name)
+      Settings.saved_views.each { |v| names << v.name }
+      store.each_saved_view_name { |name| names << name }
+      names
     end
 
     # --- validation ------------------------------------------------------------------------
@@ -316,10 +437,12 @@ module Gori
     # This project's active view. Falls back to `default_view` for an absent key — nobody has
     # chosen yet — and returns nil for a key that no longer resolves, so the caller can tell "no
     # view" from "the view you had is gone" and say the second one out loud.
-    def self.active(store : Store) : View?
+    # A listing already has the complete library. Resolve against those
+    # same rows before narrowing to the requested scope.
+    def self.active(store : Store, *, views : Array(View)? = nil) : View?
       key = store.setting(ACTIVE_KEY)
       return default_view(store) if key.nil? || key.empty?
-      find(store, key)
+      views ? find_by_key(views, key) : find(store, key)
     end
 
     # Persist the active view. Returns whether the write committed — the same contract every
@@ -441,8 +564,12 @@ module Gori
     # neither store can express "unique within this scope" for the settings half.
     def self.name_taken?(store : Store, name : String, scope : String, except : View? = nil) : Bool
       want = name.strip.downcase
-      merged(store).any? do |v|
-        v.scope == scope && v.name.downcase == want && v.key != except.try(&.key)
+      skip = except.id if except && except.scope == scope
+      case scope
+      when "project" then !store.saved_view_named(want, skip).nil?
+      when "global"  then !global_named(want, skip).nil?
+      when "builtin" then BUILTINS.any? { |v| v.name.downcase == want && v.id != skip }
+      else                false
       end
     end
   end

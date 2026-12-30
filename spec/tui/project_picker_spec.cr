@@ -69,6 +69,29 @@ describe "ProjectPicker wallpaper selection" do
     end
   end
 
+  it "matches a fresh field when resizing back to the same twinkle phase" do
+    root = File.tempname("gori-stars-restore")
+    saved = Gori::Settings.picker_wallpaper
+    begin
+      Gori::Settings.picker_wallpaper = "stars"
+      registry = Gori::ProjectRegistry.new(root)
+      picker = ResizedProjectPicker.new(registry, 80, 26)
+      picker.settled_frame(39)
+      picker.resize(160, 48)
+      picker.settled_frame(9)
+      [{80, 26}, {80, 38}, {75, 41}, {120, 32}, {80, 26}].each do |(w, h)|
+        picker.resize(w, h)
+        restored = picker.settled_frame(39)
+        fresh = ResizedProjectPicker.new(registry, w, h).settled_frame(39)
+        restored.grid.should eq(fresh.grid)
+        restored.fg_grid.should eq(fresh.fg_grid)
+      end
+    ensure
+      Gori::Settings.picker_wallpaper = saved
+      FileUtils.rm_rf(root)
+    end
+  end
+
   it "caches a drawing across repaints and size changes, and refreshes after browsing" do
     with_wallpapers do |dir|
       path = File.join(dir, "cat.txt")
@@ -269,6 +292,16 @@ end
 # The picker re-reads the registry on a poll (`tick_registry`) and reloads only when this moves:
 # a peer's create or rename does, the mtime order a capture elsewhere shuffles does not.
 describe "ProjectPicker.roster" do
+  it "checks a registry snapshot by directory and display name regardless of order" do
+    a = Gori::Project.new("same", "/a/gori.db")
+    b = Gori::Project.new("same", "/b/gori.db")
+    current = ProjectPicker.roster([a, b])
+    ProjectPicker.same_roster?([b, a], current).should be_true
+    ProjectPicker.same_roster?([a], current).should be_false
+    ProjectPicker.same_roster?([a, Gori::Project.new("changed", b.db_path)], current).should be_false
+    ProjectPicker.same_roster?([a, Gori::Project.new("same", "/c/gori.db")], current).should be_false
+  end
+
   it "moves on a create or a rename, not on a reorder" do
     a = Gori::Project.new("a", "/r/a/gori.db")
     b = Gori::Project.new("b", "/r/b/gori.db")

@@ -60,3 +60,15 @@ describe Gori::Repeater::SideBySide do
     rows.map { |row| {row.left, row.right} }.should eq([{"x", "a"}, {nil, "b"}, {"", ""}, {"z", nil}])
   end
 end
+
+describe Gori::Repeater::SideBySide do
+  it "starts new alignment slots after a run with surplus additions" do
+    rows = SideBySide.rows([
+      DiffLine.new(DiffKind::Add, "a"), DiffLine.new(DiffKind::Add, "b"),
+      DiffLine.new(DiffKind::Del, "x"), DiffLine.new(DiffKind::Same, "divider"),
+      DiffLine.new(DiffKind::Del, "y"), DiffLine.new(DiffKind::Del, "z"),
+      DiffLine.new(DiffKind::Add, "c"),
+    ])
+    rows.map { |r| {r.left, r.right} }.should eq([{"x", "a"}, {nil, "b"}, {"divider", "divider"}, {"y", "c"}, {"z", nil}])
+  end
+end

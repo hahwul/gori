@@ -251,8 +251,12 @@ module Gori::Settings
   # A portable filename stem. Profiles keep the selection even on machines
   # where the drawing hasn't been installed yet.
   def self.valid_wallpaper_name?(name : String) : Bool
-    name.valid_encoding? && /\A[a-z0-9][a-z0-9_-]{0,63}\z/.matches?(name) &&
-      !Paths.device_name?(name, windows: true)
+    return false unless 1 <= name.bytesize <= 64
+    name.to_slice.each_with_index do |byte, i|
+      next if 'a'.ord <= byte <= 'z'.ord || '0'.ord <= byte <= '9'.ord
+      return false unless i > 0 && (byte == '_'.ord || byte == '-'.ord)
+    end
+    !Paths.device_name?(name, windows: true)
   end
 
   def self.custom_wallpaper_name(value : String) : String?

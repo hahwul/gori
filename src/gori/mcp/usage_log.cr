@@ -1,6 +1,7 @@
 require "json"
 require "log"
 require "../paths"
+require "../ascii_bytes"
 
 module Gori
   module MCP
@@ -175,14 +176,33 @@ module Gori
       # A name the model made up, reduced to the alphabet a tool name is spelled in. Whatever
       # else was in it — a path, a sentence, a control character — does not reach the file.
       def self.token(name : String) : String
-        kept = name.scrub.downcase.gsub(/[^a-z0-9_]/, "")
-        kept.empty? ? "?" : kept[0, NAME_MAX]
+        # Unicode case folding can produce ASCII (e.g. Kelvin sign).
+        source = name.ascii_only? ? name : name.scrub.downcase
+        kept = String.build(NAME_MAX) do |io|
+          source.each_byte do |byte|
+            b = AsciiBytes.downcase(byte)
+            next unless 97 <= b <= 122 || 48 <= b <= 57 || b == 95
+            io.write_byte(b)
+            break if io.bytesize == NAME_MAX
+          end
+        end
+        kept.empty? ? "?" : kept
       end
 
       # A string a peer or the operator chose, for a line a human may paste elsewhere: no
       # control characters, single spaces, capped. nil when nothing printable is left.
       def self.clean(text : String?, max : Int32) : String?
         return nil unless text
+        # Tool and argument names dominate the summary. They are already
+        # clean when every byte is printable and spaces need no folding.
+        if AsciiBytes.printable?(text.to_slice)
+          return nil if text.empty?
+          return text if text.bytesize <= max && !text.byte_index(0x20_u8)
+          unless text.includes?("  ")
+            value = text.strip
+            return value.empty? ? nil : value[0, max]
+          end
+        end
         kept = text.scrub.gsub(/\p{C}/, "").gsub(/\s+/, " ").strip
         kept.empty? ? nil : kept[0, max]
       end
@@ -207,12 +227,12 @@ module Gori
           now = file.info
           session = @session
           if kind != "s" && session && moved?(now)
-            line = "#{entry("s") { |j| session_fields(j, session) }}\n#{line}"
+            line = entry("s") { |j| session_fields(j, session) } + line
           end
-          file.print("#{line}\n")
+          file.print(line)
           file.flush
           @written = now
-          @written_end = now.size + line.bytesize + 1
+          @written_end = now.size + line.bytesize
         end
       rescue ex
         # Everything, not `IO::Error` alone: this runs inside a tool call's handler, and an
@@ -222,13 +242,18 @@ module Gori
       end
 
       private def entry(kind : String, & : JSON::Builder ->) : String
-        JSON.build do |j|
-          j.object do
-            j.field "t", kind
-            j.field "at", @clock.call.to_unix
-            j.field "sid", @sid
-            yield j
+        # Include the terminator in the same buffer as the JSON so a
+        # write (even one with a repeated session) stays a single append.
+        String.build(kind == "l" ? 96 : 192) do |io|
+          JSON.build(io) do |j|
+            j.object do
+              j.field "t", kind
+              j.field "at", @clock.call.to_unix
+              j.field "sid", @sid
+              yield j
+            end
           end
+          io << '\n'
         end
       end
 
@@ -296,6 +321,15 @@ module Gori
           getter args = Hash(String, Int32).new(0)
           getter bytes = [] of Int64
           getter ms = [] of Int64
+
+          def record(result : String, field : String?, size : Int64?, elapsed : Int64?) : Nil
+            @calls += 1
+            @bytes << size if size && size <= Int32::MAX
+            @ms << elapsed if elapsed && elapsed <= Int32::MAX
+            return if result == "ok"
+            @errors += 1
+            @error_codes[field ? "#{result}:#{field}" : result] += 1
+          end
         end
 
         # A served catalogue as a session described it: the `--tools` spec (nil for the whole
@@ -341,12 +375,84 @@ module Gori
         end
 
         @meta = {} of String => Hash(String, JSON::Any)
-        @active = Set(String).new
-        @called = Set(String).new
+        # A call always belongs to an active session. Remember whether
+        # each session called anything, including unknown and refused tools.
+        @active = {} of String => Bool
+
+        private CALL_PREFIX = %({"t":"c","at":)
+
+        # Only discard calls with an unambiguous timestamp. A second
+        # "at" or "t" key can override the first one. Escapes can spell a
+        # key too. Session records always reach the regular reader.
+        private def expired_call?(line : String, cutoff : Int64) : Bool
+          return false unless line.starts_with?(CALL_PREFIX)
+          from = CALL_PREFIX.bytesize
+          stop = line.byte_index(0x2c_u8, from) || return false
+          return false unless (stop - from).in?(1..10)
+          at = 0_i64
+          line.to_slice[from, stop - from].each do |c|
+            return false unless '0'.ord <= c <= '9'.ord
+            at = at * 10 + (c - '0'.ord)
+          end
+          at < cutoff && !line.byte_index(0x5c_u8, stop) &&
+            !line.byte_index(%("at"), stop) && !line.byte_index(%("t"), stop)
+        end
+
+        # The ordinary lines emitted by call, in full and in field order.
+        # Only short literal names (unchanged by clean) and decimal counts.
+        # Escapes, extra fields and newer or edited shapes use record_event.
+        private CALL_LINE = /
+          \A\{"t":"c","at":(0|[1-9][0-9]{0,9}),
+          "sid":"([0-9a-f]{8})","tool":"([A-Za-z0-9_]{1,64})",
+          "args":\[((?:"[A-Za-z0-9_]{1,64}"(?:,"[A-Za-z0-9_]{1,64}")*)?)\],
+          "result":"(ok|error|[A-Z][A-Z0-9_]{0,47})",(?: "field":"([A-Za-z0-9_]{1,64})", )?
+          "bytes":(0|[1-9][0-9]{0,9}),"ms":(0|[1-9][0-9]{0,9})\}\z
+        /x
+
+        # CALL_LINE already guarantees one to ten ASCII digits. Read the
+        # counter from the original line without making a temporary string.
+        private def count_at(line : String, match : Regex::MatchData, group : Int32) : Int64
+          start = match.byte_begin(group)
+          count = 0_i64
+          line.to_slice[start, match.byte_end(group) - start].each do |byte|
+            count = count * 10 + (byte - '0'.ord)
+          end
+          count
+        end
+
+        private def record_call?(line : String, cutoff : Int64?) : Bool
+          return false unless line.bytesize <= 2048 && line.starts_with?(CALL_PREFIX)
+          return false unless AsciiBytes.printable?(line.to_slice)
+          match = CALL_LINE.match(line) || return false
+          return true if cutoff && count_at(line, match, 1) < cutoff
+          result = match[5]
+          return false if result == NOT_SERVED
+          @active[match[2]] = true
+          stat = @tools[match[3]]
+          # The match guarantees pairs of quotes separated by one comma.
+          pos = match.byte_begin(4)
+          stop = match.byte_end(4)
+          while pos < stop
+            from = pos + 1
+            last = from
+            until line.byte_at(last) == '"'.ord
+              last += 1
+            end
+            stat.args[line.byte_slice(from, last - from)] += 1
+            pos = last + 2
+          end
+          stat.record(result, match[6]?, count_at(line, match, 7), count_at(line, match, 8))
+          true
+        end
 
         protected def add(line : String, cutoff : Int64?) : Nil
+          return if cutoff && expired_call?(line, cutoff)
+          return if record_call?(line, cutoff)
           row = (JSON.parse(line) rescue nil).try(&.as_h?)
-          return unless row
+          record_event(row, cutoff) if row
+        end
+
+        private def record_event(row : Hash(String, JSON::Any), cutoff : Int64?) : Nil
           kind = row["t"]?.try(&.as_s?)
           sid = row["sid"]?.try(&.as_s?)
           return unless kind && sid
@@ -355,15 +461,14 @@ module Gori
           @meta[sid] = row if kind == "s"
           at = row["at"]?.try(&.raw.as?(Int64))
           return if cutoff && (at.nil? || at < cutoff)
-          @active << sid
+          @active[sid] ||= kind == "c"
           case kind
           when "l" then int(row, "bytes").try { |b| @catalogue_bytes << b }
-          when "c" then add_call(row, sid)
+          when "c" then add_call(row)
           end
         end
 
-        private def add_call(row : Hash(String, JSON::Any), sid : String) : Nil
-          @called << sid
+        private def add_call(row : Hash(String, JSON::Any)) : Nil
           result = text(row, "result") || "ok"
           if name = row["unknown"]?.try(&.as_s?)
             @unknown[UsageLog.token(name)] += 1
@@ -375,22 +480,21 @@ module Gori
             return
           end
           stat = @tools[tool]
-          stat.calls += 1
           stat.undelivered += 1 if row["undelivered"]?.try(&.as_bool?)
           stat.extra_args += int(row, "extra") || 0_i64
-          names(row, "args").each { |n| stat.args[n] += 1 }
-          int(row, "bytes").try { |b| stat.bytes << b }
-          int(row, "ms").try { |m| stat.ms << m }
-          return if result == "ok"
-          stat.errors += 1
-          field = text(row, "field")
-          stat.error_codes[field ? "#{result}:#{field}" : result] += 1
+          row["args"]?.try(&.as_a?).try &.each do |value|
+            if arg = UsageLog.clean(value.as_s?, NAME_MAX)
+              stat.args[arg] += 1
+            end
+          end
+          field = text(row, "field") unless result == "ok"
+          stat.record(result, field, int(row, "bytes"), int(row, "ms"))
         end
 
         protected def finish : Nil
           @sessions = @active.size
-          @idle_sessions = (@active - @called).size
-          @active.each do |sid|
+          @active.each do |sid, called|
+            @idle_sessions += 1 unless called
             meta = @meta[sid]?
             @clients[meta.try { |m| text(m, "client", CLIENT_MAX) } || "(unnamed)"] += 1
             next unless meta
@@ -426,9 +530,65 @@ module Gori
           row[key]?.try(&.raw.as?(Int64)).try { |v| v if 0 <= v <= Int32::MAX }
         end
 
+        # Large groups of short timings tend to repeat the same few
+        # millisecond values. A fixed histogram needs no copy or sort.
+        private def self.small_median(values : Array(Int64), rank : Int32) : Int64?
+          return if values.size < 256
+          return if values.first >= 256 && values.last >= 256
+          counts = StaticArray(Int32, 256).new(0)
+          values.each do |value|
+            return if value < 0
+            # An occasional slow call cannot lower the median. If the
+            # requested rank lies above the bins, fall back to sorting.
+            counts[value.to_i] += 1 if value < counts.size
+          end
+          counts.each_with_index do |count, i|
+            return i.to_i64 if rank < count
+            rank -= count
+          end
+          nil
+        end
+
+        # A wider median needs just the 256-value band containing the requested
+        # rank. Out-of-range values keep the general sorting path.
+        private def self.banded_median(values : Array(Int64), rank : Int32) : Int64?
+          return if values.size < 256
+          return if values.first >= 65536 || values.last >= 65536
+          counts = StaticArray(Int32, 256).new(0)
+          values.each do |v|
+            return unless 0 <= v < 65536
+            counts[(v >> 8).to_i] += 1
+          end
+          # Every sample is in the histogram, so the rank is guaranteed
+          # to land in a group. Reuse the array to count its low bytes.
+          group = 0
+          while rank >= counts[group]
+            rank -= counts[group]
+            group += 1
+          end
+          counts.fill(0)
+          values.each do |v|
+            counts[(v & 255).to_i] += 1 if v >> 8 == group
+          end
+          counts.each_with_index do |n, i|
+            return (group * 256 + i).to_i64 if rank < n
+            rank -= n
+          end
+          nil
+        end
+
         # The upper median, or nil for no samples.
         def self.median(values : Array(Int64)) : Int64?
-          values.empty? ? nil : values.sort[values.size // 2]
+          return nil if values.empty?
+          mid = values.size // 2
+          # Repeated catalog sizes and sub-millisecond calls often
+          # form constant runs. Only copy and sort on an inversion.
+          values.each_cons_pair do |a, b|
+            if a > b
+              return small_median(values, mid) || banded_median(values, mid) || values.sort[mid]
+            end
+          end
+          values[mid]
         end
       end
     end

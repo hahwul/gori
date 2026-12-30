@@ -342,13 +342,24 @@ module Gori
     # value `display_safe` had already repaired. The label is matched EXACTLY, not
     # case-insensitively: unlike a header name it is operator text with no RFC folding it.
     def self.fold_by_label(columns : Array({String, String})) : Array({String, Array(String)})
-      order = [] of String
-      by_label = {} of String => Array(String)
-      columns.each do |(label, value)|
-        order << label unless by_label.has_key?(label)
-        (by_label[label] ||= [] of String) << value
+      # Both the editor and parse_specs limit rows to eight columns. Scan
+      # the output directly, keeping first-seen order without a hash per row.
+      # Use a hash for larger sets read from existing projects.
+      if columns.size > MAX_COLUMNS
+        by_label = {} of String => Array(String)
+        columns.each { |label, value| (by_label[label] ||= [] of String) << value }
+        return by_label.to_a
       end
-      order.map { |label| {label, by_label[label]} }
+
+      groups = Array({String, Array(String)}).new(columns.size)
+      columns.each do |label, value|
+        if group = groups.find { |entry| entry[0] == label }
+          group[1] << value
+        else
+          groups << {label, [value]}
+        end
+      end
+      groups
     end
 
     # The header a spec with no explicit label gets: the selector itself, which is what the

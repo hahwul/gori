@@ -50,12 +50,18 @@ module Gori::Tui
       @bytes.size
     end
 
+    # This view stays local to the comparison or copy. A later edit can
+    # move the array, and exported snapshots must own their storage.
+    private def byte_view : Bytes
+      Bytes.new(@bytes.to_unsafe, @bytes.size, read_only: true)
+    end
+
     def to_bytes : Bytes
-      Bytes.new(@bytes.size) { |i| @bytes[i] }
+      byte_view.dup
     end
 
     def holds?(raw : Bytes) : Bool
-      @bytes.equals?(raw) { |a, b| a == b }
+      byte_view == raw
     end
 
     def at_top? : Bool

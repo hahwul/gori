@@ -38,11 +38,12 @@ module Gori
     getter db_path : String
     getter? ephemeral : Bool
 
-    def initialize(@name : String, @db_path : String, @ephemeral : Bool = false)
-    end
+    # The database path is immutable. Registry entries and picker rows use
+    # this same parent for every sidecar, sort key and display lookup.
+    getter dir : String
 
-    def dir : String
-      File.dirname(@db_path)
+    def initialize(@name : String, @db_path : String, @ephemeral : Bool = false)
+      @dir = File.dirname(@db_path)
     end
 
     # Path of this project's advisory capture lock — keyed on the DB FILE, not the parent
@@ -148,15 +149,22 @@ module Gori
     # journal_mode that never made one) is simply nil rather than an error.
     # `disk_size` below already takes exactly this stance per entry.
     def last_modified : Time?
-      db = mtime_of(@db_path)
-      wal = mtime_of("#{@db_path}-wal")
-      return db unless wal
-      return wal unless db
-      db > wal ? db : wal
+      listing_stats[:last_modified]
     end
 
-    private def mtime_of(path : String) : Time?
-      File.info?(path).try(&.modification_time)
+    # One stat per file for all the metadata on a listing row. Report the
+    # main file's size and the latest activity of either file, without caching.
+    def listing_stats : NamedTuple(db_size: Int64, last_modified: Time?)
+      db = file_info?(@db_path)
+      modified = db.try(&.modification_time)
+      if wal = file_info?("#{@db_path}-wal").try(&.modification_time)
+        modified = wal if !modified || wal > modified
+      end
+      {db_size: db.try(&.size) || 0_i64, last_modified: modified}
+    end
+
+    private def file_info?(path : String) : File::Info?
+      File.info?(path)
     rescue File::Error
       nil
     end
@@ -167,9 +175,7 @@ module Gori
     # operator wants to read as "how much room is this project taking" is `disk_size` below,
     # which counts the WAL and the sidecars; the Project tab's overview row uses that one.
     def db_size : Int64
-      File.info?(@db_path).try(&.size) || 0_i64
-    rescue File::Error
-      0_i64
+      file_info?(@db_path).try(&.size) || 0_i64
     end
 
     # The database as it stands right now: the main file PLUS its write-ahead log.

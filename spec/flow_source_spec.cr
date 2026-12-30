@@ -77,3 +77,23 @@ describe Gori::FlowSource do
     end
   end
 end
+
+describe Gori::FlowSource do
+  it "recognizes every mixed-case stored spelling and rejects unknown surfaces" do
+    FS::Kind.values.each do |kind|
+      FS::Kind.parse?(kind.label.capitalize).should eq(kind)
+      FS::Kind.parse?(kind.token.upcase).should eq(kind)
+    end
+    FS::Surface.values.each do |surface|
+      FS::Surface.parse?(surface.token.capitalize).should eq(surface)
+    end
+    FS::Surface.parse?("future").should be_nil
+  end
+end
+
+describe Gori::FlowSource do
+  it "derives every exported spelling from the enum, including future numeric values" do
+    (FS::Kind.values + [FS::Kind.new(300)]).each { |v| v.token.should eq(v.to_s.underscore) }
+    (FS::Surface.values + [FS::Surface.new(300)]).each { |v| v.token.should eq(v.to_s.underscore) }
+  end
+end

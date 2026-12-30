@@ -43,6 +43,59 @@ private def with_future_version_db(&)
 end
 
 describe "Gori::Store.open failure handling" do
+  it "releases one-shot listing statements on successful and missing-table reads" do
+    dir = File.tempname("gori-census-fd")
+    Dir.mkdir_p(dir)
+    begin
+      path = File.join(dir, "sample.db")
+      DB.open(Gori::Store.sqlite_url(path, "busy_timeout=50")) do |db|
+        db.exec("CREATE TABLE flows(id INTEGER PRIMARY KEY)")
+        db.exec("CREATE TABLE settings(key TEXT, value TEXT)")
+        db.exec("INSERT INTO settings VALUES ('description', 'Plan')")
+      end
+      expected = Gori::Store::ProjectCensus.new(0_i64, "Plan", nil)
+      Gori::Store.project_census(path).should eq(expected)
+      Gori::Store.project_empty?(path).should be_false
+      baseline = open_fd_count
+      20.times do
+        Gori::Store.project_census(path).should eq(expected)
+        Gori::Store.project_empty?(path).should be_false
+      end
+      (open_fd_count - baseline).should be < 4
+      DB.open(Gori::Store.sqlite_url(path, "busy_timeout=50")) do |db|
+        db.exec("INSERT INTO flows VALUES (1)")
+        db.exec("CREATE TABLE issues(id INTEGER PRIMARY KEY)")
+      end
+      Gori::Store.project_census(path).should eq(Gori::Store::ProjectCensus.new(1_i64, "Plan", 0_i64))
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "reads census counts from the literal filename without touching its timestamp" do
+    dir = File.tempname("gori-census")
+    Dir.mkdir_p(dir)
+    begin
+      plain = File.join(dir, "original.db")
+      DB.open(Gori::Store.sqlite_url(plain, "busy_timeout=50")) do |db|
+        db.exec("CREATE TABLE flows(id INTEGER PRIMARY KEY)")
+        db.exec("INSERT INTO flows VALUES (1), (2)")
+        db.exec("CREATE TABLE issues(id INTEGER PRIMARY KEY)")
+        db.exec("INSERT INTO issues VALUES (1)")
+      end
+      target = File.join(dir, "a+%20 서울#data.db")
+      File.rename(plain, target)
+      File.touch(target, Time.utc(2025, 10, 12))
+      stamp = File.info(target).modification_time
+      Gori::Store.project_census(target).should eq(Gori::Store::ProjectCensus.new(2_i64, nil, 1_i64))
+      Gori::Store.project_census(target, with_issues: false).issues.should be_nil
+      File.info(target).modification_time.should eq(stamp)
+      Dir.children(dir).should eq([File.basename(target)])
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   it "preserves SQLite's in-memory filename" do
     DB.open(Gori::Store.sqlite_url(":memory:", "busy_timeout=50")) do |db|
       db.scalar("SELECT file FROM pragma_database_list WHERE name = 'main'").should eq("")
@@ -77,6 +130,21 @@ describe "Gori::Store.open failure handling" do
       ex = expect_raises(Gori::Error) { Gori::Store.open(path) }
       ex.message.to_s.should contain("not a valid SQLite database")
       ex.message.to_s.should contain(path)
+    end
+  end
+
+  it "checks the complete signature and leaves short files untouched" do
+    with_corrupt_db do |path|
+      header = Gori::Store::SQLITE_MAGIC
+      (1...header.size).each do |size|
+        File.write(path, header[0, size])
+        expect_raises(Gori::Error, /wrong file header/) { Gori::Store.open(path) }
+        File.read(path).to_slice.should eq(header[0, size])
+      end
+      wrong = header.dup
+      wrong[-1] = 1_u8
+      File.write(path, wrong)
+      expect_raises(Gori::Error, /wrong file header/) { Gori::Store.open(path) }
     end
   end
 

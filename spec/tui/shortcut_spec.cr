@@ -74,3 +74,47 @@ describe Shortcut do
     Gori::Settings.keymap_overrides = previous if previous
   end
 end
+
+describe Shortcut do
+  it "accepts mixed modifier spellings but never counts the final caret as a modifier" do
+    {"Ctrl+Option-⇧^", "⇧⌥^^", "ALT-CTRL+Shift+^"}.each do |query|
+      Shortcut.search_chord(query).should eq(Gori::Verb::Chord.new("^", ctrl: true, alt: true, shift: true))
+    end
+    Shortcut.search_chord("^").should eq(Gori::Verb::Chord.new("^"))
+    Shortcut.search_chord("Ctrl-⇧⌥↵").should eq(Gori::Verb::Chord.new("enter", ctrl: true, alt: true, shift: true))
+    {"^Ctrl+L", "Alt+Option+X", "⇧shift-space", "⌥", "Ctrl+⌥⇧", "shift-⌥한"}.each do |query|
+      Shortcut.search_chord(query).should be_nil
+    end
+  end
+end
+
+describe Gori::Tui::Shortcut do
+  it "fits binding rows exactly like the full and compact spellings" do
+    saved = ENV["GORI_ASCII"]?
+    begin
+      %w[0 1].each do |mode|
+        ENV["GORI_ASCII"] = mode
+        os = Gori::Verb::OsProfile::Os::Darwin
+        %w[a alt-x ctrl-shift-alt-p shift-up escape tab ctrl-+ alt--].each do |name|
+          key = Gori::Verb::Chord.parse(name).not_nil!
+          pair = Shortcut.chord(key, os: os)
+          [-1, 0, 1, 3, 5, 16, Int32::MAX].each do |room|
+            Shortcut.fit_chord(key, room, os).should eq(pair.fit(room))
+          end
+        end
+      end
+    ensure
+      ENV["GORI_ASCII"] = saved
+    end
+  end
+end
+
+describe Shortcut do
+  it "keeps ordinary text and expands standalone keys and modified keys together" do
+    Shortcut.legend("Select a line").should eq("Select a line")
+    Shortcut.legend("한글 ↵ ↹ ⇥ ⌫").should eq("한글 Enter Tab Tab Backspace")
+    Shortcut.legend("^V ^Aword ^⇧↵ ⇧↹").should eq("Ctrl+V ^Aword Ctrl+Shift+Enter Shift+Tab")
+    Shortcut.legend("^^A").should eq("Ctrl+Ctrl+A")
+    Shortcut.legend("⇧⇧⇧⇧⇧X").should eq("Shift+" * 5 + "X")
+  end
+end

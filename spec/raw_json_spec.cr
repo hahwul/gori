@@ -213,3 +213,51 @@ describe Gori::RawJson do
     end
   end
 end
+
+describe Gori::RawJson do
+  it "charges indentation at the maximum depth down to the last byte" do
+    doc = "[" * 256 + "0" + "]" * 256
+    ["  ", "\t", "", "☆"].each do |unit|
+      expected = String.build do |io|
+        256.times { |i| io << "[\n" << unit * (i + 1) }
+        io << '0'
+        255.downto(0) { |i| io << '\n' << unit * i << ']' }
+      end
+      Gori::RawJson.reindent(doc, unit, expected.bytesize).should eq(expected)
+      Gori::RawJson.reindent(doc, unit, expected.bytesize - 1).should be_nil
+    end
+  end
+end
+
+describe "JSON display input slices" do
+  it "reads an offset byte slice without modifying its storage" do
+    doc = %({"v":[1,1.0,18446744073709551616],"v":"한글"})
+    bytes = ("prefix" + doc + "suffix").to_slice.dup
+    input = bytes[6, doc.bytesize]
+    expected = Gori::RawJson.reindent(doc).should_not be_nil
+    Gori::RawJson.reindent(input, "  ", expected.bytesize).should eq(expected)
+    Gori::RawJson.reindent(input, "  ", expected.bytesize - 1).should be_nil
+    input.should eq(doc.to_slice)
+    input.fill(0_u8)
+    expected.should contain("한글")
+    Gori::RawJson.reindent(doc.to_slice).should eq(expected)
+  end
+
+  it "resumes the correct state after alternating nested objects and arrays" do
+    json = %({"a":[{"b":[{},[],true]},false,{"c":1}],"d":[]})
+    Gori::RawJson.valid?(json).should be_true
+    Gori::RawJson.reindent(json.to_slice).should eq(JSON.parse(json).to_pretty_json)
+    [%({"a":[{}:0]}), %([{"x":1},]), %({"x":[],"y":[0}]), %({"k":{} "x":1})].each do |broken|
+      Gori::RawJson.valid?(broken).should be_false
+      Gori::RawJson.reindent(broken.to_slice).should be_nil
+    end
+  end
+
+  it "retains both nesting limits with a single stack" do
+    json = ->(n : Int32) { %({"k":[) * n + "1" + "]}" * n }
+    Gori::RawJson.reindent(json.call(128).to_slice).should_not be_nil
+    Gori::RawJson.reindent(json.call(129).to_slice).should be_nil
+    Gori::RawJson.valid?(json.call(256)).should be_true
+    Gori::RawJson.valid?(json.call(257)).should be_false
+  end
+end

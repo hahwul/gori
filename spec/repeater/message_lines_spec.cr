@@ -177,3 +177,34 @@ describe Gori::Repeater::MessageLines do
     Gori::Repeater::MessageLines.of(head, body, decode: false, limit: 5).should eq all
   end
 end
+
+describe "Message line boundaries" do
+  it "checks for NUL exactly up to the binary sniff limit" do
+    cap = MessageLines::BINARY_SNIFF_LIMIT
+    within = ("x" * (cap - 1) + "\0").to_slice
+    beyond = "x" * cap + "\0"
+    MessageLines.of(nil, within, decode: false).last.should contain("binary body")
+    MessageLines.of(nil, beyond.to_slice, decode: false).last.should eq(beyond)
+  end
+
+  it "keeps LF-only bodies quiet while retaining the head convention" do
+    body = "α\n한글\n📝\n".to_slice
+    rows = MessageLines.of("heading\n".to_slice, body, decode: false)
+    rows.should eq(["heading", "", "α", "한글", "📝", "", "— head line endings are bare LF —"])
+    rows[2, 3].map(&.size).should eq([1, 2, 1])
+    MessageLines.of(nil, "x\ny\r".to_slice, decode: false).last.should contain("mixed line endings")
+  end
+
+  it "reports repaired source bytes even with a valid display substitute" do
+    original = Bytes[0x61, 0xff, 0x0a]
+    lines = MessageLines.of(nil, original, decode: false, body_text: "ok")
+    lines.last.should contain("body is not valid UTF-8")
+    lines = MessageLines.of(nil, "ok".to_slice, decode: false, body_text: String.new(original))
+    lines.should eq(["", "a�", ""])
+  end
+
+  it "drops the repair and tail notes on a line limit" do
+    rows = MessageLines.of("heading\r\n".to_slice, "a\xff\nlast".to_slice, decode: false, limit: 3, tail_note: "tail")
+    rows.should eq(["heading", "", "a�"])
+  end
+end

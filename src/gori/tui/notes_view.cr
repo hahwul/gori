@@ -46,6 +46,7 @@ module Gori::Tui
       @open_edits = 0 # the editor's own counter when it was built
       @label_edits = -1
       @label : String?
+      @chip : {Int32, Int32, String}?
       @blank_edits = -1
       @blank = true
 
@@ -105,13 +106,22 @@ module Gori::Tui
         # a peer reload without a corresponding editor change.
         if @label_edits != edits
           title = (ed = @area) ? Notes.title(ed.each_line) : Notes.title(@text)
-          @label = title.try do |t|
-            max = Chrome::SUBTAB_LABEL_MAX
-            t.size > max ? "#{t[0, max - 1]}…" : t
-          end
+          @label = title.try { |t| Notes.title_preview(t, Chrome::SUBTAB_LABEL_MAX) }
           @label_edits = edits
         end
         @label || "note #{idx + 1}"
+      end
+
+      # The strip requests numbered labels several times per frame.
+      # Reordering notes changes the number even without an edit.
+      def subtab_label(idx : Int32) : String
+        version = edits
+        if (chip = @chip) && chip[0] == idx && chip[1] == version
+          return chip[2]
+        end
+        text = "#{idx + 1}:#{label(idx)}"
+        @chip = {idx, version, text}
+        text
       end
 
       # Whether this note passes `filter`, asked again only for another filter or after an
@@ -128,7 +138,7 @@ module Gori::Tui
       # Count the LF separators too, without joining an oversized editor
       # just to rule it out of the closed-note history.
       def fits?(limit : Int32) : Bool
-        return TextArea.normalize_lf(@text).bytesize <= limit unless ed = @area
+        return TextArea.normalized_lf_fits?(@text, limit) unless ed = @area
         remaining = limit - (ed.line_count - 1)
         ed.each_line.each do |line|
           return false if line.bytesize > remaining
@@ -242,10 +252,22 @@ module Gori::Tui
       current.id
     end
 
-    private record MergedRows, raw : String?, legacy : String?, fallback : Bool do
+    # A view-only store has no writer edit_mark. Reuse the comparison
+    # of the document on unchanged polls, still checking any legacy row.
+    private struct MergedRows
+      @check : Store::SettingCheck
+      getter legacy : String?
+
+      def initialize(raw : String?, @legacy : String?, @fallback : Bool)
+        @check = Store::SettingCheck.new(Notes::DOCS_KEY, raw)
+      end
+
+      def raw : String?
+        @check.value
+      end
+
       def unchanged?(store : Store) : Bool
-        store.setting_is?(Notes::DOCS_KEY, raw) &&
-          (!fallback || store.setting_is?(Notes::LEGACY_KEY, legacy))
+        store.setting_is?(@check) && (!@fallback || store.setting_is?(Notes::LEGACY_KEY, @legacy))
       end
     end
 
@@ -292,15 +314,20 @@ module Gori::Tui
 
     # Apply a loaded Doc onto the live note list by stable note id.
     private def soft_merge_from(doc : Notes::Doc, cur_id : Int64?) : Nil
-      by_id = {} of Int64 => Note
+      by_id = Hash(Int64, Note).new(initial_capacity: @notes.size > 8 ? @notes.size : 0)
       @notes.each { |n| by_id[n.id] = n }
 
-      merged = [] of Note
+      merged = Array(Note).new(doc.notes.size)
       # Reuse the stored String when it is already LF. Normalizing once
       # also lets a CRLF-only change keep the editor, its caret and undo.
-      baseline = {} of Int64 => String
+      baseline = Hash(Int64, String).new(initial_capacity: doc.notes.size > 8 ? doc.notes.size : 0)
       doc.notes.each do |e|
-        text = TextArea.normalize_lf(e.text)
+        # The saved bytes describe the baseline, even when an open
+        # editor has since changed. Avoid normalizing every CRLF note
+        # again when a peer edited just one of them.
+        text = TextArea.normalize_lf(e.text) do
+          @baseline[e.id]? if @saved_texts[e.id]? == e.text
+        end
         if existing = by_id[e.id]?
           existing.text = e.text unless note_text(existing) == text
           note = existing
@@ -870,17 +897,19 @@ module Gori::Tui
     # Sub-tab chip labels (one per note), sourced by the Runner's shared strip: each
     # note's title (`Notes.title`), with a positional fallback for empty notes.
     def subtab_labels : Array(String)
-      @notes.map_with_index { |note, i| "#{i + 1}:#{note.label(i)}" }
+      @notes.map_with_index { |note, i| note.subtab_label(i) }
     end
 
     # The sub-tab filter's searchable projection (one per note, in chip order): the note's
     # title (nil when blank) + its full body text, so a note is findable by title or by
     # any content it holds. See NotesController#filter_subjects.
     def filter_rows : Array({String?, String})
-      @notes.map do |note|
-        text = note_text(note)
-        {Notes.title(text), text}
-      end
+      map_texts { |text| {Notes.title(text), text} }
+    end
+
+    # Picker extras need the bodies alone, in the same order as the chips.
+    def map_texts(& : String -> T) : Array(T) forall T
+      @notes.map { |note| yield note_text(note) }
     end
 
     # Whether each note passes the strip filter `query`, in chip order.

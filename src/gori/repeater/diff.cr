@@ -4,6 +4,15 @@ module Gori
       Same
       Add # present only in the new (repeater) response
       Del # present only in the original response
+
+      # Stable spellings shared by the CLI and MCP JSON projections.
+      def label : String
+        case self
+        in .same? then "same"
+        in .add?  then "add"
+        in .del?  then "del"
+        end
+      end
     end
 
     record DiffLine, kind : DiffKind, text : String
@@ -14,9 +23,8 @@ module Gori
     #
     # Two similar messages share long identical runs, so the table is kept small by
     # (1) peeling the common prefix/suffix — the bulk of the lines for a near-match —
-    # down to just the changed middle, and (2) interning lines to Int32 ids so the DP
-    # compares integers on one flat, cache-friendly buffer instead of re-comparing
-    # strings across an array-of-arrays. The result is still a minimal (optimal) diff.
+    # down to just the changed middle, and (2) interning lines to build a bit mask of
+    # matches for each distinct line. Each cell of the backtrack table costs one bit.
     module Diff
       MAX_LINES = 1500
 
@@ -34,6 +42,22 @@ module Gori
       # A folded diff row: a real line, or the count of unchanged lines collapsed in its place.
       record Folded, line : DiffLine?, hidden : Int32
 
+      # Stream the selected rows to the writer. In particular a capped
+      # consumer can stop without materializing the rest of a long diff.
+      record Projection, rows : Array(DiffLine), context : Int64? = nil, changes_only : Bool = false do
+        include Enumerable(Folded)
+
+        def each(& : Folded ->) : Nil
+          if @changes_only
+            @rows.each { |line| yield Folded.new(line, 0) unless line.kind.same? }
+          else
+            Diff.each_visible(@rows, @context) do |index, hidden|
+              yield Folded.new(hidden > 0 ? nil : @rows[index], hidden)
+            end
+          end
+        end
+      end
+
       # Collapse the runs of unchanged lines that are more than `context` away from any
       # change. A run of ONE is left alone: the marker that replaces it is a row too, so
       # collapsing it saves nothing and only costs the reader the line's content.
@@ -42,11 +66,7 @@ module Gori
       # nothing, so the ceiling is exact, and it keeps `i + context` from overflowing on a caller's
       # `--context 2147483647` (#1691).
       def self.fold(diff : Array(DiffLine), context : Int = FOLD_CONTEXT) : Array(Folded)
-        acc = [] of Folded
-        each_visible(diff, context) do |index, hidden|
-          acc << Folded.new(hidden > 0 ? nil : diff[index], hidden)
-        end
-        acc
+        Projection.new(diff, context.clamp(0, diff.size).to_i64).to_a
       end
 
       # Unified and side-by-side rows share the same fold rule. Emit each
@@ -117,13 +137,37 @@ module Gori
       # it off. The table stays bounded, since the equal ends never enter it. A cut diff keeps
       # no common suffix, so its rows stay contiguous from the first line.
       def self.lines_past_cap(a : Array(String), b : Array(String)) : {Array(DiffLine), Bool}
+        lines_past_cap(a, b) { }
+      end
+
+      # Give the caller a chance to use a complete alternative before
+      # allocating rows for a comparison it would have to discard.
+      def self.lines_past_cap(a : Array(String), b : Array(String), &) : {Array(DiffLine), Bool}
         return {lines(a, b), false} unless truncated?(a, b)
         p, s = common_ends(a, b, a.size, b.size)
+        if p == a.size && p == b.size
+          return {Array(DiffLine).new(p) { |k| DiffLine.new(DiffKind::Same, a[k]) }, false}
+        end
         cut = a.size - p - s > MAX_LINES || b.size - p - s > MAX_LINES
-        s = 0 if cut
-        acc = Array(DiffLine).new(p) { |k| DiffLine.new(DiffKind::Same, a[k]) }
-        acc.concat(lines(a[p, a.size - p - s], b[p, b.size - p - s]))
-        s.times { |k| acc << DiffLine.new(DiffKind::Same, a[a.size - s + k]) }
+        if cut
+          yield
+          # The capped window peels its own ends. It can look ahead
+          # LINES_READ lines at most, even for a very large document.
+          return {lines(a, b), true} if p == 0
+          middle = lines(a[p, LINES_READ], b[p, LINES_READ])
+          acc = Array(DiffLine).new(p + middle.size)
+          p.times { |k| acc << DiffLine.new(DiffKind::Same, a[k]) }
+          acc.concat(middle)
+        else
+          # Both equal ends have already been peeled. Build directly
+          # in the final buffer, even when only a single line changed.
+          ma = a.size - p - s
+          mb = b.size - p - s
+          acc = Array(DiffLine).new(a.size + mb)
+          p.times { |k| acc << DiffLine.new(DiffKind::Same, a[k]) }
+          emit_middle(acc, a, b, p, ma, mb)
+          s.times { |k| acc << DiffLine.new(DiffKind::Same, a[a.size - s + k]) }
+        end
         {acc, cut}
       end
 
@@ -160,15 +204,19 @@ module Gori
       # appending its del/add/same rows to `acc`. A one-sided middle is a pure run.
       private def self.emit_middle(acc : Array(DiffLine), a : Array(String), b : Array(String),
                                    p : Int32, mm : Int32, nn : Int32) : Nil
-        if mm > 0 && nn > 0 && (mm > 1 || nn > 1)
-          # Intern only the middle. IDs only need to match across sides, so
-          # every line absent from A can share one sentinel on B.
-          ids = Hash(String, Int32).new(initial_capacity: mm)
-          aid = Array.new(mm) { |i| ids.put_if_absent(a[p + i]) { ids.size } }
-          bid = Array.new(nn) { |j| ids[b[p + j]]? || -1 }
-          if bid.any? { |id| id >= 0 }
-            w = nn + 1
-            backtrack(acc, a, b, aid, bid, lcs_table(aid, bid, mm, nn, w), p, mm, nn, w)
+        if mm == 1 && nn > 1
+          return if emit_single?(acc, b, a[p], p, nn, DiffKind::Add)
+        elsif nn == 1 && mm > 1
+          return if emit_single?(acc, a, b[p], p, mm, DiffKind::Del)
+        elsif mm > 1 && nn > 1
+          # Only ids on B need a mask. All lines missing from B can
+          # share a sentinel on A, including the disjoint case below.
+          ids = Hash(String, Int32).new(initial_capacity: nn)
+          bid = Array.new(nn) { |j| ids.put_if_absent(b[p + j]) { ids.size } }
+          aid = Array.new(mm) { |i| ids[a[p + i]]? || -1 }
+          if aid.any? { |id| id >= 0 }
+            w = (mm + 63) // 64
+            backtrack(acc, a, b, aid, bid, lcs_table(aid, bid, ids.size, w), p, mm, nn, w)
             return
           end
         end
@@ -179,48 +227,68 @@ module Gori
         nn.times { |j| acc << DiffLine.new(DiffKind::Add, b[p + j]) }
       end
 
-      # Each length is at most MAX_LINES (1500), so UInt16 halves the table.
-      # dp[i*w + j] = LCS length of amid[i..] and bmid[j..], filled
-      # bottom-up in one flat zeroed buffer — the boundary row/col stay 0 — so the DP is
-      # one contiguous allocation the CPU can stream, not an array-of-arrays.
-      private def self.lcs_table(aid : Array(Int32), bid : Array(Int32),
-                                 mm : Int32, nn : Int32, w : Int32) : Slice(UInt16)
-        dp = Slice(UInt16).new((mm + 1) * w, 0_u16)
-        present = Slice(Bool).new(mm, false)
-        bid.each { |id| present[id] = true if id >= 0 }
-        i = mm - 1
-        while i >= 0
-          ai = aid[i]
-          row = i * w
-          nxt = row + w
-          # Without a matching token anywhere on B, skipping this A
-          # line preserves every suffix length, including the tie rule.
-          unless present[ai]
-            dp[row, w].copy_from(dp[nxt, w])
-            i -= 1
-            next
+      # Only one possible match. Take the first occurrence, as the
+      # backtrack would, and use the A line for Same in either direction.
+      private def self.emit_single?(acc : Array(DiffLine), many : Array(String), single : String,
+                                    p : Int32, length : Int32, kind : DiffKind) : Bool
+        at = (0...length).find { |k| many[p + k] == single } || return false
+        length.times do |k|
+          if k == at
+            acc << DiffLine.new(DiffKind::Same, kind.add? ? single : many[p + k])
+          else
+            acc << DiffLine.new(kind, many[p + k])
           end
-          j = nn - 1
-          while j >= 0
-            dp[row + j] = ai == bid[j] ? dp[nxt + j + 1] + 1_u16 : Math.max(dp[nxt + j], dp[row + j + 1])
-            j -= 1
-          end
-          i -= 1
         end
-        dp
+        true
+      end
+
+      # Each column for B[j..] stores the *difference* between consecutive
+      # suffix lengths down A. A set bit means L(i,j) == L(i+1,j), a clear
+      # bit means it grew by one. The last A line is the low bit. This gives
+      # the backtrack its tie decision directly, without counting set bits.
+      private def self.lcs_table(aid : Array(Int32), bid : Array(Int32),
+                                 distinct : Int32, w : Int32) : Slice(UInt64)
+        masks = Slice(UInt64).new(distinct * w, 0_u64)
+        aid.each_with_index do |id, i|
+          next if id < 0
+          bit = aid.size - 1 - i
+          masks[id * w + bit // 64] |= 1_u64 << (bit % 64)
+        end
+
+        # The empty suffix of B has length zero everywhere. For each new
+        # B line, add the matching set bits to the previous column. A match
+        # starts a carry through the plateau up to the next increase in
+        # length. Unmatched set bits stay set. Carry crosses word boundaries
+        # but never columns (bit-parallel LCS, Crochemore et al.).
+        table = Slice(UInt64).new((bid.size + 1) * w)
+        table[bid.size * w, w].fill(UInt64::MAX)
+        (bid.size - 1).downto(0) do |j|
+          base = j * w
+          mask = bid[j] * w
+          carry = 0_u128
+          w.times do |k|
+            prev = table[base + w + k]
+            match = masks[mask + k]
+            sum = prev.to_u128 &+ (prev & match) &+ carry
+            table[base + k] = sum.to_u64! | (prev & ~match)
+            carry = sum >> 64
+          end
+        end
+        table
       end
 
       # Walk the filled table top-down, emitting Same/Del/Add with the same tie-break as
       # the classic backtrack (prefer Del on a length tie), then drain either surplus side.
       private def self.backtrack(acc : Array(DiffLine), a : Array(String), b : Array(String),
-                                 aid : Array(Int32), bid : Array(Int32), dp : Slice(UInt16),
+                                 aid : Array(Int32), bid : Array(Int32), dp : Slice(UInt64),
                                  p : Int32, mm : Int32, nn : Int32, w : Int32) : Nil
         i = 0
         j = 0
         while i < mm && j < nn
+          bit = mm - 1 - i
           if aid[i] == bid[j]
             acc << DiffLine.new(DiffKind::Same, a[p + i]); i += 1; j += 1
-          elsif dp[(i + 1) * w + j] >= dp[i * w + j + 1]
+          elsif dp[j * w + bit // 64].bit(bit % 64) == 1
             acc << DiffLine.new(DiffKind::Del, a[p + i]); i += 1
           else
             acc << DiffLine.new(DiffKind::Add, b[p + j]); j += 1

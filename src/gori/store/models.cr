@@ -30,6 +30,18 @@ module Gori
       Complete # response captured
       Error    # upstream/parse/tls failure (captured anyway, P7)
       Aborted  # connection died mid-flow
+
+      # These wire values occur on every JSON history row. Keep the
+      # existing fallback for unrecognised integer states in a stored DB.
+      def label : String
+        case self
+        when .pending?  then "pending"
+        when .complete? then "complete"
+        when .error?    then "error"
+        when .aborted?  then "aborted"
+        else                 to_s.downcase
+        end
+      end
     end
 
     # Persist-time DTO produced by a proxy fiber for the request side.
@@ -381,7 +393,21 @@ module Gori
 
       # The advisory as a list of statements, empty when there is none.
       def advisories : Array(String)
-        @advisory.try { |a| a.split('\n').reject(&.empty?) } || [] of String
+        lines = [] of String
+        each_advisory { |line| lines << line }
+        lines
+      end
+
+      # A listing needs only the marker. A missing or LF-only value
+      # contains no nonempty statements, just as in each_advisory.
+      def has_advisory? : Bool
+        return false unless text = @advisory
+        text.to_slice.any? { |byte| byte != '\n'.ord }
+      end
+
+      def each_advisory(& : String ->) : Nil
+        return unless text = @advisory
+        text.split('\n') { |line| yield line unless line.empty? }
       end
 
       # True when `target` already carries its own scheme+authority — an ABSOLUTE-FORM

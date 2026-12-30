@@ -279,7 +279,7 @@ module Gori::Tui
                            overrides : Hash(String, Array(Verb::Chord))) : Nil
       verb = @results[idx]
       active = idx == @selected
-      bg = Frame.row_band(screen, box, ry, active)
+      bg = Frame.row_band(screen, box, ry, active, prefilled: true)
       # Category sigil — a colour-coded glyph grouping the command by kind
       # (navigation »/action ▸/settings ≡/system ×) so the list reads at a glance.
       # Drawn at a fixed column with the title one cell past it, so a width-1 or

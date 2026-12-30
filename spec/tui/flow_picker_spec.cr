@@ -216,3 +216,17 @@ describe "FlowPicker — Overlay contract" do
     scrolled.selected.should eq(2)
   end
 end
+
+describe Gori::Tui::FlowPicker do
+  it "restores snapshot order after filtering and clearing a multi-term query" do
+    picker = sample_picker
+    h = OverlayHarness.new(picker)
+    h.type("GET t")
+    picker.entry_count.should eq(2)
+    picker.move(1)
+    picker.selected_row.try(&.id).should eq(3_i64)
+    5.times { h.press(Termisu::Input::Key::Backspace) }
+    picker.entry_count.should eq(3)
+    picker.selected_row.try(&.id).should eq(1_i64)
+  end
+end

@@ -700,3 +700,12 @@ describe "Gori::Issues::Export.issue_markdown" do
     end
   end
 end
+
+describe Gori::Issues::Export do
+  it "uses the same cleaned bytes for report notes and Markdown fences" do
+    raw = "a\r\n\x00\xff\t한\e"
+    cleaned = Gori::Issues::Export.scrub_controls(raw)
+    cleaned.should eq("a\n�\t한")
+    Gori::Markdown.block(raw).should contain(cleaned)
+  end
+end

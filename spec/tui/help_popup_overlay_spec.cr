@@ -680,3 +680,98 @@ describe "Help scrollbar" do
     popup.scroll.should eq(0)
   end
 end
+
+private class CountedGuideForSpec < Gori::Tui::HelpView
+  getter reads = 0
+
+  def actions : Array(Gori::Tui::HelpView::Row)
+    @reads += 1
+    super
+  end
+end
+
+describe HelpPopupOverlay do
+  it "waits for a text search before loading the action list" do
+    guide = CountedGuideForSpec.new
+    overlay = HelpPopupOverlay.shortcuts(guide, :notes)
+    overlay.handle_key(ev('/'))
+    overlay.handle_key(ev('n'))
+    guide.reads.should eq(0)
+    overlay.handle_key(ev('o'))
+    guide.reads.should eq(1)
+    overlay.backspace
+    guide.reads.should eq(1)
+    HelpView.search_rows(guide.rows, "NOTES", shortcuts: true, help: guide)
+    HelpView.search_rows(guide.rows, "Page Down", shortcuts: true, help: guide)
+    guide.reads.should eq(1)
+  end
+
+  it "counts matching items separately from headings, gaps and actions" do
+    entries = [
+      HelpView::Row.new(:head, "HELP", ""),
+      HelpView::Row.new(:item, "a", "Open"),
+      HelpView::Row.new(:gap, "", ""),
+      HelpView::Row.new(:item, "b", "Open document"),
+      HelpView::Row.new(:head, HelpView::ACTIONS_HEAD, ""),
+      HelpView::Row.new(:item, "c", "Open folder"),
+    ]
+    overlay = HelpPopupOverlay.query_reference("HELP", entries)
+    harness = OverlayHarness.new(overlay, area: Rect.new(0, 0, 90, 18))
+    harness.render.contains?("3 rows").should be_true
+    begin_search(harness)
+    harness.type("open")
+    harness.render.contains?("2 of 3 · 1 action").should be_true
+    harness.type(" xyz")
+    harness.render.contains?("0 of 3").should be_true
+  end
+
+  it "clears only the covered pane margins and preserves context outside a capped card" do
+    overlay = HelpPopupOverlay.query_reference("HELP", [HelpView::Row.new(:item, "k", "Edit")])
+    output = MemoryBackend.new(160, 22)
+    screen = Screen.new(output)
+    [80, 130, 131, 144].each do |width|
+      area = Rect.new(3, 1, width, 18)
+      screen.fill(Rect.new(0, 0, 160, 22), Theme.accent_bg)
+      overlay.render(screen, area)
+      expected = width <= 130 ? Theme.bg : Theme.accent_bg
+      output.bg_at(area.x, area.y).should eq(expected)
+      output.bg_at(area.x + 1, area.y + 4).should eq(expected)
+      output.bg_at(area.right - 1, area.y + 3).should eq(expected)
+      output.bg_at(area.x + 4, area.bottom - 1).should eq(expected)
+      output.bg_at(area.x - 1, area.y).should eq(Theme.accent_bg)
+      output.bg_at(area.right, area.bottom - 1).should eq(Theme.accent_bg)
+    end
+  end
+end
+
+describe HelpPopupOverlay do
+  it "restores the full shortcut count after a filtered popup and cancellation" do
+    popup = shortcuts(:notes)
+    total = popup.rows.count { |row| row.kind == :item }
+    backend = MemoryBackend.new(126, 28)
+    screen = Screen.new(backend)
+    rect = Rect.new(0, 0, 126, 28)
+    popup.render(screen, rect)
+    backend.row(1).should contain("#{total} rows")
+    popup.handle_key(ev('/'))
+    popup.handle_key(ev('e'))
+    popup.render(screen, rect)
+    backend.row(1).should contain(" of #{total}")
+    popup.handle_key(Termisu::Event::Key.new(Termisu::Input::Key::Escape))
+    popup.render(screen, rect)
+    backend.row(1).should contain("#{total} rows")
+  end
+
+  it "recounts a supplied reference table if its caller edits it" do
+    rows = [HelpView::Row.new(:item, "a", "A")]
+    popup = HelpPopupOverlay.query_reference("Guide", rows)
+    backend = MemoryBackend.new(80, 18)
+    screen = Screen.new(backend)
+    rect = Rect.new(0, 0, 80, 18)
+    popup.render(screen, rect)
+    backend.row(1).should contain("1 rows")
+    rows << HelpView::Row.new(:item, "b", "B")
+    popup.render(screen, rect)
+    backend.row(1).should contain("2 rows")
+  end
+end

@@ -761,3 +761,186 @@ describe "Help search over the actions" do
     view.actions.uniq { |r| {r.a, r.b} }.size.should eq(view.actions.size)
   end
 end
+
+describe HelpView::Lookup do
+  it "indexes single keys, shifted arrow pairs, grouped labels and aliases" do
+    row = HelpView::Lookup.new(Shortcut.new("Ctrl+K / Ctrl+J", "⇧←/→ · /"), "move", ["alias"])
+    ["⇧←", "⇧→", "ctrl+k", "ctrl+j", "/", "alias"].each do |key|
+      row.exact?(key, key).should be_true
+    end
+    row.exact?("→", "→").should be_false
+  end
+end
+
+describe "Help action ordering" do
+  it "keeps order within each tab group and skips actions already shown" do
+    actions = ["History", "Notes", "History", "Notes"].map_with_index do |tab, i|
+      keys = Shortcut.new("f", "f")
+      lookup = HelpView::Lookup.new(keys, "view result", ids: ["id#{i}"], place: tab)
+      HelpView::Row.new(:item, "f", "row#{i}", lookup: lookup)
+    end
+    rows = [HelpView::Row.new(:head, "GLOBAL", ""), actions[1]]
+    result = HelpView.search_rows(rows, "view result", shortcuts: true, preferred: "NOTES", actions: actions)
+    result.select { |row| row.kind == :item }.map(&.b).should eq(["row1", "row3", "row0", "row2"])
+  end
+end
+
+describe HelpView do
+  it "preserves literal matches across the column boundary and Unicode case changes" do
+    group = HelpView::Row.new(:head, "Help", "")
+    plain = HelpView::Row.new(:item, "Next", "PAGE title")
+    wide = HelpView::Row.new(:item, "İ", "메모 K")
+    other = HelpView::Row.new(:head, "Other", "")
+    entries = [group, plain, wide, other, HelpView::Row.new(:item, "End", "Stop")]
+    ["NExt", "Title", "XT pa", "next PAGE"].each do |term|
+      HelpView.search_rows(entries, term).should eq([group, plain])
+    end
+    ["i\u0307", "메모", "k"].each do |term|
+      HelpView.search_rows(entries, term).should eq([group, wide])
+    end
+    HelpView.search_rows(entries, "tpa").should be_empty
+  end
+
+  it "keeps exact fitting words beside keys and moves an unbroken long word below them" do
+    key = Shortcut.new("K", "k")
+    exact = HelpView::Row.new(:item, "k", "one two three x next word", key, "k")
+    long = exact.copy_with(b: "abcdefghijklmnop next")
+    lines, _ = HelpView::ShortcutLines.new.layout([exact, long], 30, 0)
+    lines.map(&.b).should eq(["one two three x", "next word", "", "abcdefghijklmnop next"])
+    lines.map(&.kind).should eq([:item, :continuation, :item, :continuation])
+  end
+
+  it "retains section order and excludes already listed actions with matching ids" do
+    keys = Shortcut.new("F1", "F1")
+    build = ->(title : String, id : String, place : String?) {
+      lookup = HelpView::Lookup.new(keys, title, ids: [id], place: place)
+      HelpView::Row.new(:item, "F1", title, keys, "F1", lookup)
+    }
+    item = build.call("Open page", "a", nil)
+    entry = build.call("Open notes", "b", "Notes")
+    rows = [HelpView::Row.new(:head, "HELP", ""), item, HelpView::Row.new(:head, "NOTES", ""), entry]
+    local = build.call("Open draft", "c", "Notes")
+    shared = build.call("Open folder", "d", nil)
+    actions = [local, item, shared, entry]
+    all = HelpView.search_rows(rows, "open", shortcuts: true, actions: actions)
+    all.map(&.a).should eq(["HELP", "F1", "NOTES", "F1", "ACTIONS", "F1", "F1"])
+    all.last(2).should eq([shared, local])
+    current = HelpView.search_rows(rows, "open", shortcuts: true, preferred: "NOTES", actions: actions)
+    current.first(2).should eq([rows[2], entry])
+    current.last(2).should eq([local, shared])
+    actions.should eq([local, item, shared, entry])
+  end
+end
+
+describe HelpView do
+  it "keeps the matching Unicode column when the other column is ASCII" do
+    head = HelpView::Row.new(:head, "GUIDE", "")
+    lhs = HelpView::Row.new(:item, "한글 메모", "Next")
+    rhs = HelpView::Row.new(:item, "Back", "메모")
+    both = HelpView::Row.new(:item, "메모", "메모")
+    latin = HelpView::Row.new(:item, "menu", "Next")
+    rows = [head, lhs, latin, rhs, both]
+    HelpView.search_rows(rows, "메모").should eq([head, lhs, rhs, both])
+    HelpView.search_rows(rows, "nEXt").should eq([head, lhs, latin])
+    HelpView.search_rows(rows, "편집").should be_empty
+  end
+
+  it "matches Unicode case expansions and phrases with the literal column separator" do
+    left = HelpView::Row.new(:item, "İ", "Plain")
+    right = HelpView::Row.new(:item, "Key", "Kelvin")
+    joined = HelpView::Row.new(:item, "한글 ", " Help")
+    rows = [left, right, joined]
+    HelpView.search_rows(rows, "i\u0307").should eq([left])
+    HelpView.search_rows(rows, "kelvin").should eq([right])
+    HelpView.search_rows(rows, "이 름").should be_empty
+    HelpView.search_rows(rows, "글   hel").should eq([joined])
+    HelpView.search_rows(rows, "글 hel").should be_empty
+    HelpView.search_rows(rows, "Y k").should eq([right])
+  end
+
+  it "assembles broad reference hits in original order without carrying empty headings" do
+    rows = [] of HelpView::Row
+    expected = [] of HelpView::Row
+    64.times do |i|
+      rows << HelpView::Row.new(:head, "Empty", "")
+      rows << HelpView::Row.new(:gap, "", "")
+      group = HelpView::Row.new(:head, "Group #{i}", "")
+      matches = [HelpView::Row.new(:item, "Title", "Part #{i}"), HelpView::Row.new(:item, "X", "title")]
+      rows << group
+      rows.concat(matches)
+      expected << group
+      expected.concat(matches)
+    end
+    result = HelpView.search_rows(rows, "title")
+    result.should eq(expected)
+    result.clear
+    HelpView.search_rows(rows, "title").should eq(expected)
+    HelpView.search_rows(rows, "").same?(rows).should be_true
+  end
+
+  it "keeps single key checks exact and still handles aliases, navigation pairs and shortcuts" do
+    label = Shortcut.new("Enter", "Enter")
+    simple = HelpView::Lookup.new(label, "Accept")
+    simple.exact?("n", "n").should be_false
+    simple.exact?("enter", "enter").should be_true
+    simple.exact?("x", "y", "enter").should be_true
+    HelpView::Lookup.new(label, "Accept", ["return"]).exact?("return", "return").should be_true
+    pair = HelpView::Lookup.new(Shortcut.new("⇧←/→", "⇧←/→"), "Select")
+    pair.exact?("⇧→", "⇧→").should be_true
+    pair.exact?("→", "→").should be_false
+    menu = HelpView::Lookup.new(Shortcut.new("a · b", "a · b"), "Menu")
+    menu.exact?("b", "b").should be_true
+    menu.exact?("·", "·").should be_false
+  end
+
+  it "matches every word in a Unicode action title and its keywords" do
+    key = Shortcut.new("A", "A")
+    lookup = HelpView::Lookup.new(key, "문서 열기", keywords: ["메모", "Open"])
+    action = HelpView::Row.new(:item, "A", "문서 열기", key, "A", lookup)
+    rows = [] of HelpView::Row
+    ["메모 열기", "oPeN\t문서", "서  메모", "  열기  "].each do |term|
+      results = HelpView.search_rows(rows, term, shortcuts: true, actions: [action])
+      results.last?.should eq(action)
+    end
+    HelpView.search_rows(rows, "열기 닫기", shortcuts: true, actions: [action]).should be_empty
+  end
+
+  it "reuses action titles across tabs without reusing a tab's result order" do
+    key = Shortcut.new("X", "X")
+    rows = [] of HelpView::Row
+    actions = ["Editor", nil, "Notes", "Notes", "İ", nil].map_with_index do |place, i|
+      lookup = HelpView::Lookup.new(key, "Open document", ids: ["entry#{i}"], place: place)
+      HelpView::Row.new(:item, "X", i.to_s, key, "X", lookup)
+    end
+    original = actions.dup
+    {"NOTES" => %w[2 3 0 1 4 5], "EDITOR" => %w[0 1 2 3 4 5], nil => %w[1 5 0 2 3 4], "İ" => %w[4 0 1 2 3 5]}.each do |pref, expected|
+      hits = HelpView.search_rows(rows, "open", shortcuts: true, preferred: pref, actions: actions)
+      hits.first.a.should eq(HelpView::ACTIONS_HEAD)
+      hits[1..].map(&.b).should eq(expected)
+      actions.should eq(original)
+    end
+  end
+
+  it "keeps a short ASCII continuation intact and preserves explicit newlines" do
+    key = Shortcut.new("K", "k")
+    row = HelpView::Row.new(:item, "k", "one two three x next word", key, "k")
+    split = row.copy_with(b: "one two three x next\nword")
+    lines, _ = HelpView::ShortcutLines.new.layout([row, split], 30, 0)
+    lines.map(&.b).should eq(["one two three x", "next word", "one two three x", "next", "word"])
+  end
+end
+
+describe HelpView::ShortcutLines do
+  it "keeps first layout anchors after an empty page and a later resize" do
+    layout = HelpView::ShortcutLines.new
+    layout.layout([] of HelpView::Row, 72, 0)[0].should be_empty
+    key = Shortcut.new("Enter", "Enter")
+    rows = Array.new(50) { |i| HelpView::Row.new(:item, "Enter", "Choose one of the listed items in this row #{i}", key, "Enter") }
+    lines, _ = layout.layout(rows, 31, 0)
+    lines.size.should be > rows.size
+    first = layout.landing(23)
+    wider, top = layout.layout(rows, 120, first)
+    top.should eq(23)
+    wider[top].b.should eq(rows[23].b)
+  end
+end

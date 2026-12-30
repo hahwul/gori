@@ -564,7 +564,9 @@ module Gori::Tui
     # what keeps the popup honest: the key column is resolved from the live keymap below, so a
     # rebind (or the ⌥ alias) reaches both surfaces or neither.
     def self.shortcut_rows(registry : Verb::Registry?) : Array(Row)
-      rows = [] of Row
+      # One heading and at most one gap per section. Some optional
+      # shortcuts may be hidden in the current keyset.
+      rows = Array(Row).new(SECTIONS.sum { |_, items| items.size + 2 })
       SECTIONS.each_with_index do |(title, items), si|
         rows << Row.new(:gap, "", "") if si > 0
         rows << Row.new(:head, title, "")
@@ -612,11 +614,14 @@ module Gori::Tui
 
     # The verbs a row already names, so a search does not list one of them again as an action.
     private def self.named_ids(item : Item) : Array(String)
-      ids = [item.verb_id].compact
+      ids = [] of String
+      if id = item.verb_id
+        ids << id
+      end
       {item.key, item.desc}.each do |text|
-        {Hotkeys::SPACE_TOKEN_RE, Hotkeys::VERB_TOKEN_RE}.each do |token|
-          text.scan(token) { |m| ids << m[1] }
-        end
+        next unless text.byte_index('{')
+        text.scan(Hotkeys::SPACE_TOKEN_RE) { |m| ids << m[1] } if text.byte_index("{space:")
+        text.scan(Hotkeys::VERB_TOKEN_RE) { |m| ids << m[1] }
       end
       ids
     end
@@ -651,16 +656,17 @@ module Gori::Tui
         arrow = ConsoleGlyphs.ascii? ? " ->" : " →"
         Shortcut.new(key.full + arrow, key.compact + arrow)
       end
-      rows = registry.to_a.compact_map do |verb|
+      rows = Array(Row).new(registry.size)
+      registry.each do |verb|
         next if verb.hidden? || verb.scope.palette_open?
         keys = Hotkeys.binding_for(registry, verb.id) || registry.menu_keys(verb.id) ? Shortcut.guide(registry, verb.id) : palette
         next unless keys
         place = ACTION_PLACE[verb.scope]? || verb.scope.to_s unless verb.scope.global?
         desc = place ? "#{verb.title} (#{place})" : verb.title
         lookup = Lookup.new(keys, verb.title, nil, verb.keywords, [verb.id], place)
-        Row.new(:item, keys.compact, desc, keys, keys.fit(KEY_W), lookup)
+        rows << Row.new(:item, keys.compact, desc, keys, keys.fit(KEY_W), lookup)
       end
-      rows.uniq { |row| {row.a, row.b} }
+      rows.uniq! { |row| {row.a, row.b} }
     end
 
     # INS handles Ctrl+Z before the keymap. READ can use a different key,
@@ -739,35 +745,66 @@ module Gori::Tui
         "#{@desc} #{@keywords.try(&.join(' '))}".downcase
       end
 
+      # Only used when sorting matching actions for a particular tab.
+      getter place_title : String? { @place.try(&.upcase) }
+
       def_equals_and_hash @shortcut, @desc, @aliases, @keywords
 
       getter text : String do
         "#{@shortcut.compact} #{@desc} #{@shortcut.full} #{Shortcut.legend(@desc)} #{@aliases.try(&.join(' '))} #{@keywords.try(&.join(' '))}".downcase
       end
 
-      private getter keys : Array(String) do
+      # An ordinary key needs only its normalized spelling. Keep the
+      # array for bindings with aliases, distinct labels or separators.
+      private getter keys : String | Array(String) do
+        compact = @shortcut.compact.downcase
+        if !@aliases && @shortcut.compact == @shortcut.full && !compact.byte_index('/') && !compact.byte_index(" · ")
+          compact
+        else
+          binding_keys(compact)
+        end
+      end
+
+      private def binding_keys(compact : String) : Array(String)
         # A slash between arrows isn't a binding for the slash key. A menu
         # path is likewise one route, never a set of stand-alone letters.
-        compact = @shortcut.compact.downcase
-        full = @shortcut.full.downcase
+        full = @shortcut.full == @shortcut.compact ? compact : @shortcut.full.downcase
         parts = [] of String
         # In ⇧←/→, Shift applies to both directions. Only split the
         # compact navigation pairs, never a literal slash or a route.
-        compact.split(/ · | \/ /).each do |part|
+        each_binding(compact) do |part|
+          unless part.includes?('/')
+            parts << part
+            next
+          end
           if pair = /\A(⇧?)([↑↓←→↵])\/([↑↓←→↵e])\z/.match(part)
             parts << pair[1] + pair[2] << pair[1] + pair[3]
           else
             parts << part
           end
         end
-        parts.concat(full.split(/ · | \/ /)) unless compact == full
-        parts.concat(aliases) if aliases = @aliases
+        each_binding(full) { |part| parts << part } unless compact == full
+        if aliases = @aliases
+          parts.concat(aliases)
+        end
         parts
       end
 
+      private def each_binding(text : String, & : String ->) : Nil
+        if text.includes?(" · ") || text.includes?(" / ")
+          text.split(/ · | \/ /) { |part| yield part }
+        else
+          yield text
+        end
+      end
+
       def exact?(compact : String, full : String, alternate : String? = nil) : Bool
-        keys.includes?(compact) || (compact != full && keys.includes?(full)) ||
-          (!alternate.nil? && keys.includes?(alternate))
+        values = keys
+        if values.is_a?(String)
+          return values == compact || values == full || values == alternate
+        end
+        values.includes?(compact) || (compact != full && values.includes?(full)) ||
+          (!alternate.nil? && values.includes?(alternate))
       end
     end
 
@@ -816,16 +853,21 @@ module Gori::Tui
       def select(rows : Array(Row)) : Array(Row)
         groups = StaticArray(Array({Int32, Int32}), 4).new { [] of {Int32, Int32} }
         head = 0
+        capacity = 0
         rows.each_with_index do |row, i|
           case row.kind
           when :head then head = i
           when :item
             if priority = rank(row, rows[head].a)
-              groups[priority] << {head, i}
+              group = groups[priority]
+              # Reserve space for the heading only when the section
+              # changes. Adjacent groups may share their boundary heading.
+              capacity += group.empty? || group.last[0] != head ? 2 : 1
+              group << {head, i}
             end
           end
         end
-        result = [] of Row
+        result = Array(Row).new(capacity)
         last = -1
         groups.each do |group|
           group.each do |h, i|
@@ -839,16 +881,45 @@ module Gori::Tui
 
       # The actions the query names, for the end of the results: the sheet's own rows explain
       # more. None for a key or a section name, which those rows answer completely.
-      def actions(rows : Array(Row), shown : Array(Row)) : Array(Row)
-        return [] of Row if @key || @section || @needle.strip.size < 2
+      def with_actions(shown : Array(Row), rows : Array(Row)?, help : HelpView?) : Array(Row)
+        # Only resolve the registry after ruling out shortcut-only searches.
+        return shown if @key || @section || @needle.strip.size < 2
+        rows ||= help.try(&.actions)
+        return shown unless rows && !rows.empty?
         words = @needle.split
-        named = shown.flat_map { |row| row.lookup.try(&.ids) || [] of String }.to_set
-        found = rows.select do |row|
+        named = Set(String).new
+        shown.each { |row| row.lookup.try { |lookup| named.concat(lookup.ids) } }
+        # Keep both groups in sheet order as we match. No intermediate
+        # array of every hit or flattened list of already visible ids.
+        here = [] of Int32
+        elsewhere = [] of Int32
+        rows.each_with_index do |row, i|
           next unless lookup = row.lookup
-          words.all? { |word| lookup.action_text.includes?(word) } && !lookup.ids.any? { |id| named.includes?(id) }
+          text = lookup.action_text
+          # split yields nonempty words. Both operands are already
+          # lowercased, so this is an exact byte search, even for Unicode.
+          next unless words.all? { |word| AsciiBytes.index(text.to_slice, word.to_slice) }
+          next if lookup.ids.any? { |id| named.includes?(id) }
+          (preferred_place?(lookup) ? here : elsewhere) << i
         end
-        here, elsewhere = found.partition { |row| row.lookup.try(&.place).try(&.upcase) == @preferred }
-        here + elsewhere
+        return shown if here.empty? && elsewhere.empty?
+        result = Array(Row).new(shown.size + 1 + here.size + elsewhere.size)
+        result.concat(shown)
+        result << Row.new(:head, ACTIONS_HEAD, "")
+        here.each { |i| result << rows[i] }
+        elsewhere.each { |i| result << rows[i] }
+        result
+      end
+
+      # In full Help only global actions are preferred, so there is no
+      # need to uppercase every matching tab name.
+      private def preferred_place?(lookup : Lookup) : Bool
+        @preferred ? lookup.place_title == @preferred : lookup.place.nil?
+      end
+
+      private def mentions_key?(text : String, key : String) : Bool
+        return true if text.byte_index(@needle)
+        key != @needle && !text.byte_index(key).nil?
       end
 
       private def rank(row, section)
@@ -861,47 +932,68 @@ module Gori::Tui
             return 1 if section == @secondary
             return 2
           end
-          return unless lookup.text.includes?(@needle) || lookup.text.includes?(key)
+          return unless mentions_key?(lookup.text, key)
           # An incidental letter in the current tab must not bury the
           # actual key in another tab.
           return 3
         end
-        return unless lookup.text.includes?(@needle)
+        return unless lookup.text.byte_index(@needle)
         here ? 1 : 3
       end
     end
 
     def self.search_rows(rows : Array(Row), query : String, *, shortcuts : Bool = false, preferred : String? = nil,
-                         actions : Array(Row) = [] of Row) : Array(Row)
+                         actions : Array(Row)? = nil, help : HelpView? = nil) : Array(Row)
       return rows if query.empty?
       if shortcuts
         title = query.upcase
         section = title if rows.any? { |row| row.kind == :head && row.a == title }
         search = Search.new(query, preferred, section)
         shown = search.select(rows)
-        more = search.actions(actions, shown)
-        shown << Row.new(:head, ACTIONS_HEAD, "") unless more.empty?
-        return shown.concat(more)
+        return search.with_actions(shown, actions, help) if actions || help
+        return shown
       end
 
       # The Query reference is literal text, even for a field that looks
       # like a chord or a tab name.
-      needle = query.downcase
-      matches = [] of Row
-      head = nil.as(Row?)
-      rows.each do |row|
+      reference_rows(rows, query.downcase)
+    end
+
+    # Folding ASCII cannot produce a non-ASCII character. A Unicode
+    # column still needs full case conversion (e.g. K can match k).
+    private def self.column_match?(text : String, needle : String, ascii : Bool) : Bool
+      if AsciiBytes.ascii_only?(text.to_slice)
+        ascii && AsciiBytes.contains_ci?(text.to_slice, needle.to_slice)
+      else
+        !text.downcase.byte_index(needle).nil?
+      end
+    end
+
+    private def self.reference_rows(rows : Array(Row), needle : String) : Array(Row)
+      # Only a search containing a space can span the column separator.
+      single = !needle.byte_index(' ')
+      ascii = AsciiBytes.ascii_only?(needle.to_slice)
+      # Collect small indices first so a broad search copies each row
+      # once, even when almost the entire reference matches.
+      indices = [] of Int32
+      head = nil.as(Int32?)
+      rows.each_with_index do |row, i|
         case row.kind
-        when :head then head = row
+        when :head then head = i
         when :item
-          next unless "#{row.a} #{row.b}".downcase.includes?(needle)
+          if single
+            next unless column_match?(row.a, needle, ascii) || column_match?(row.b, needle, ascii)
+          else
+            next unless "#{row.a} #{row.b}".downcase.includes?(needle)
+          end
           if h = head
-            matches << h
+            indices << h
             head = nil
           end
-          matches << row
+          indices << i
         end
       end
-      matches
+      Array(Row).new(indices.size) { |i| rows[indices[i]] }
     end
 
     def searching? : Bool
@@ -1095,8 +1187,14 @@ module Gori::Tui
         first = @source.nil?
         @source = rows
         @width = width
-        @starts.clear
-        @lines.clear
+        if first
+          # At least one output line and exactly one start per row.
+          @starts = Array(Int32).new(rows.size)
+          @lines = Array(Row).new(rows.size)
+        else
+          @starts.clear
+          @lines.clear
+        end
         rows.each do |row|
           @starts << @lines.size
           append(row, width)
@@ -1146,6 +1244,12 @@ module Gori::Tui
       # Keep the first words beside the key without splitting a shortcut.
       # The rest can use the wider continuation on a narrow screen.
       private def leading_words(text : String, room : Int32) : {String, String}
+        # A printable ASCII column is one byte. The space just beyond
+        # the last fitting word can be the delimiter, even on an exact fit.
+        if 0 <= room < text.bytesize && Screen.printable_ascii?(text)
+          split = text.rindex(' ', room) || return {"", text}
+          return {text.byte_slice(0, split), text.byte_slice(split + 1..)}
+        end
         used = 0
         bytes = 0
         text.split(' ') do |word|
@@ -1172,6 +1276,12 @@ module Gori::Tui
             @lines << row.copy_with(b: current)
             row = Row.new(:continuation, "", "")
             room = remaining
+          end
+          # The rest of a short instruction often fits the full line.
+          # Save the split and copy, leaving line breaks to wrap_text.
+          if part.bytesize <= room && Screen.printable_ascii?(part)
+            current = part
+            next
           end
           fragments = NoteDetailOverlay.wrap_text(part, room)
           current = fragments.pop? || ""
@@ -1247,9 +1357,7 @@ module Gori::Tui
       if (hit = @matches) && rows.same?(hit[0]) && @search_query == hit[1]
         return hit[2]
       end
-      shortcuts = page == :shortcuts
-      matches = HelpView.search_rows(rows, @search_query, shortcuts: shortcuts,
-        actions: shortcuts ? actions : [] of Row)
+      matches = HelpView.search_rows(rows, @search_query, shortcuts: page == :shortcuts, help: self)
       @matches = {rows, @search_query, matches}
       matches
     end

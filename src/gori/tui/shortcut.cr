@@ -31,8 +31,26 @@ module Gori::Tui
       end
       full = key_name(key, os)
       return new(full, full) if ascii
+      new(full, compact_name(key))
+    end
+
+    private def self.compact_name(key : Verb::Chord) : String
       short = Hotkeys.display_label(key)
-      new(full, key.ctrl && key.alt ? "⌥#{short}" : short)
+      key.ctrl && key.alt ? "⌥#{short}" : short
+    end
+
+    # The binding editor usually has room for the full label. Only format
+    # the fallback when a narrow cell actually needs it.
+    def self.fit_chord(key : Verb::Chord, room : Int32, os : Verb::OsProfile::Os) : String?
+      if key.key.bytesize == 1 && !key.ctrl && !key.alt && !key.shift
+        return key.key if room == Int32::MAX || Screen.draw_width(key.key) <= room
+        return
+      end
+      full = key_name(key, os)
+      return full if room == Int32::MAX || Screen.draw_width(full) <= room
+      return if ConsoleGlyphs.ascii?
+      compact = compact_name(key)
+      compact if Screen.draw_width(compact) <= room
     end
 
     # Search accepts display, compact and settings spellings. Only translate
@@ -40,21 +58,31 @@ module Gori::Tui
     def self.search_chord(query : String) : Verb::Chord?
       return unless query.valid_encoding?
       rest = query.downcase
-      return Verb::Chord.parse(rest) if rest.bytesize == 1
-      prefix = String.build do |io|
-        3.times do
-          break if rest.size == 1
-          break unless match = /\A(?:(ctrl|alt|option|shift)[+-]|([⇧⌥^]))/.match(rest)
-          io << case match[1]? || match[2]
-          when "ctrl", "^"  then "ctrl-"
-          when "shift", "⇧" then "shift-"
-          else                   "alt-"
-          end
-          rest = match.post_match
+      ctrl = alt = shift = false
+      # Keep the last character literal, including +, - and ^.
+      while rest.bytesize > 1
+        prefix, modifier = SEARCH_MODIFIERS.find { |(p, _)| rest.starts_with?(p) } || break
+        case modifier
+        when :ctrl
+          return if ctrl
+          ctrl = true
+        when :alt
+          return if alt
+          alt = true
+        when :shift
+          return if shift
+          shift = true
         end
+        rest = rest.byte_slice(prefix.bytesize)
       end
-      Verb::Chord.parse(prefix + (SEARCH_KEYS[rest]? || rest))
+      Verb::Chord.from_key(SEARCH_KEYS[rest]? || rest, ctrl, alt, shift)
     end
+
+    private SEARCH_MODIFIERS = [
+      {"ctrl+", :ctrl}, {"ctrl-", :ctrl}, {"^", :ctrl},
+      {"alt+", :alt}, {"alt-", :alt}, {"option+", :alt}, {"option-", :alt}, {"⌥", :alt},
+      {"shift+", :shift}, {"shift-", :shift}, {"⇧", :shift},
+    ]
 
     private SEARCH_KEYS = {
       "↹" => "tab", "⇥" => "tab", "↵" => "enter", "esc" => "escape", "⌫" => "backspace",
@@ -62,14 +90,20 @@ module Gori::Tui
     }
 
     private def self.key_name(key : Verb::Chord, os : Verb::OsProfile::Os) : String
-      String.build do |io|
+      String.build(key.key.bytesize + "Ctrl+Option+Shift+".bytesize) do |io|
         io << "Ctrl+" if key.ctrl
         io << Hotkeys.alt_key_name(os) << '+' if key.alt
         io << "Shift+" if key.shift
         if key.key.size > 1
-          io << (key.key == "escape" ? "Esc" : key.key.capitalize)
+          if key.key == "escape"
+            io << "Esc"
+          else
+            key.key.capitalize(io)
+          end
+        elsif key.ctrl || key.alt || key.shift
+          key.key.upcase(io)
         else
-          io << (key.ctrl || key.alt || key.shift ? key.key.upcase : key.key)
+          io << key.key
         end
       end
     end
@@ -157,17 +191,24 @@ module Gori::Tui
     # Only for application-authored shortcut legends. Never feed a user's
     # input, a toast, a search result or a saved binding through this parser.
     def self.legend(text : String) : String
+      # Every token below starts with ^ or a glyph whose UTF-8
+      # encoding starts with 0xe2. Let the regexp decide possible matches.
+      return text unless text.byte_index('^') || text.byte_index(0xe2)
       text.gsub(/([⌥⇧^]+)([A-Z0-9,]|↹|↵)(?![a-z])|[↵↹⇥⌫]/) do |token|
-        String.build do |io|
+        # Standalone keys need no builder. Reserve space for
+        # Ctrl+Option+Shift+Enter without resizing on the last key.
+        next "Enter" if token == "↵"
+        next "Tab" if token == "↹" || token == "⇥"
+        next "Backspace" if token == "⌫"
+        String.build(24) do |io|
           token.each_char do |ch|
             case ch
-            when '⌥'      then io << Hotkeys.alt_key_name(Verb::OsProfile.active) << '+'
-            when '⇧'      then io << "Shift+"
-            when '^'      then io << "Ctrl+"
-            when '↵'      then io << "Enter"
-            when '↹', '⇥' then io << "Tab"
-            when '⌫'      then io << "Backspace"
-            else               io << ch
+            when '⌥' then io << Hotkeys.alt_key_name(Verb::OsProfile.active) << '+'
+            when '⇧' then io << "Shift+"
+            when '^' then io << "Ctrl+"
+            when '↵' then io << "Enter"
+            when '↹' then io << "Tab"
+            else          io << ch
             end
           end
         end

@@ -307,3 +307,71 @@ describe Gori::Sse do
     end
   end
 end
+
+describe Gori::Sse::Arrivals do
+  it "appends complete signed little-endian timestamps and ignores a partial tail" do
+    values = [-1_i64, 256_i64, Int64::MAX]
+    bytes = Gori::Sse::Arrivals.pack(values, from: 1)
+    bytes[0, 8].should eq(Bytes[0, 1, 0, 0, 0, 0, 0, 0])
+    into = [5_i64]
+    Gori::Sse::Arrivals.unpack(bytes[0, 15], into).should be(into)
+    into.should eq([5_i64, 256_i64])
+    Gori::Sse::Arrivals.unpack(bytes).should eq(values[1..])
+  end
+end
+
+describe Gori::Sse do
+  it "preserves mixed CR, LF and CRLF boundaries around word-sized runs" do
+    (0..24).each do |n|
+      line = "x" * n
+      parse("data: #{line}\rdata: b\r\n\ndata: c").map(&.data).should eq(["#{line}\nb", "c"])
+    end
+  end
+end
+
+describe Gori::Sse do
+  it "prints exact millisecond offsets and preserves extreme and negative spellings" do
+    [-1_i64, 0_i64, 1_i64, 999_i64, 3001_i64, Int64::MAX].each do |ms|
+      String.build { |io| Gori::Sse.write_offset(io, ms) }.should eq("%.3f" % (ms / 1000.0))
+    end
+  end
+end
+
+describe Gori::Sse do
+  it "owns event data after parsing alternating single and multiline blocks" do
+    body = "id: one\ndata: a\n\ndata:\ndata: b\ndata:\n\ndata: 한글\n\ndata:\n\n".to_slice.dup
+    events = Gori::Sse.events(body)
+    body.fill(0_u8)
+    events.map(&.data).should eq(["a", "\nb\n", "한글", ""])
+    events.all? { |event| event.id == "one" }.should be_true
+  end
+
+  it "keeps a first data field exactly at the cap when even the next separator would overflow" do
+    full = "a" * Gori::Sse::MAX_EVENT_DATA
+    events = parse("data: #{full}\ndata:\n\ndata: ok")
+    events.first.data.should eq(full)
+    events.first.data_truncated.should be_true
+    events.last.data.should eq("ok")
+  end
+end
+
+describe Gori::Sse do
+  it "counts omitted rows including a trailing empty row after multibyte data" do
+    cap = Gori::Sse::EVENT_DATA_LINE_CAP
+    data = "한글😀\n" * (cap + 9)
+    rows = Gori::Sse.display_lines([Gori::Sse::Event.new(nil, data, nil, nil)])
+    rows.size.should eq(cap + 2)
+    rows.last.should eq("    … (10 more lines)")
+  end
+end
+
+describe Gori::Sse::Counter do
+  it "retains the prefix across long fragments and stops before the next event" do
+    c = Gori::Sse::Counter.new
+    c.feed("\ufeffdat".to_slice, 1).should be_nil
+    c.feed(("a: " + "한" * 50_000).to_slice, 1).should be_nil
+    c.feed(("x" * 4096 + "\r").to_slice, 1).should be_nil
+    c.feed("\n\r\ndata: next\n\n".to_slice, 1).should eq(3)
+    c.count.should eq(1)
+  end
+end

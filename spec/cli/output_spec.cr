@@ -135,6 +135,31 @@ end
 
 describe Gori::CLI::Output do
   describe ".notes_array_json" do
+    it "escapes the repeated project identifier once without changing array rows" do
+      id = "db:한글\t\"\\\n" + "x" * 64
+      [15, 16, 128].each do |n|
+        entries = Array.new(n) { |i| Gori::Notes::NoteEntry.new(i + 1_i64, "# Day #{i}\n🗓") }
+        doc = Gori::Notes::Doc.new(1, entries, n + 1_i64)
+        [true, false].each do |full|
+          array = Gori::CLI::Output.notes_array_json(doc, full, id)
+          rows = entries.map_with_index { |row, i| Gori::CLI::Output.note_object_json(i, row, i == 1, full, id) }
+          array.should eq("[#{rows.join(',')}]")
+          meta = Gori::CLI::Output.notes_metadata_json(doc, full, id, "r")
+          JSON.parse(meta)["notes"].as_a.map(&.["project_id"].as_s).should eq(Array.new(n, id))
+        end
+      end
+    end
+
+    it "keeps both copies of a large standalone title with and without line breaks" do
+      first = "한글🎯"*1024
+      ["", "\nbody", "\rbody", "\r\nbody"].each do |tail|
+        entry = Gori::Notes::NoteEntry.new(9_i64, first + tail)
+        row = JSON.parse(Gori::CLI::Output.note_object_json(0, entry, true, true, "pid"))
+        row["title"].should eq(first)
+        row["text"].should eq(entry.text)
+      end
+    end
+
     it "reserves space for large bodies only when exporting them" do
       text = "# Weekly plan\n" + "x" * (64 * 1024)
       notes = Array.new(8) { |i| Gori::Notes::NoteEntry.new(i.to_i64 + 1, text) }
@@ -394,5 +419,124 @@ describe "client tags in machine and text rows (Gori::ClientTag)" do
   it "names the tag in a text listing as the client: value" do
     Gori::CLI::Output.flow_row_text(tagged).should contain("[client agent-1]")
     Gori::CLI::Output.flow_row_text(plain).should_not contain("[client")
+  end
+end
+
+describe Gori::CLI::Output do
+  it "preserves multiline badge and newline semantics on both sides of the ASCII boundary" do
+    ["", "👩‍💻", "한글", "a\u0301", "\xff", "a" * 1024].each do |prefix|
+      input = prefix + "a\t\r\n\n\r\r\nb\u007f\u0000"
+      Gori::CLI::Output.term_safe_multiline(input).should eq(prefix.scrub + "a⟨TAB⟩\n\n⟨CR⟩\nb⟨DEL⟩⟨NUL⟩")
+      Gori::CLI::Output.term_safe(input).should eq(prefix.scrub + "a⟨TAB⟩⟨CR⟩⟨LF⟩⟨LF⟩⟨CR⟩⟨CR⟩⟨LF⟩b⟨DEL⟩⟨NUL⟩")
+    end
+  end
+end
+
+describe Gori::CLI::Output do
+  it "clips long Note labels at 120 code points including the ellipsis" do
+    [118, 119, 120, 121, 5000].each do |n|
+      row = Gori::CLI::Output.note_row_text(0, 7_i64, "한" * n, true)
+      row.should contain("  " + (n <= 120 ? "한" * n : "한" * 119 + "…") + "  (id 7,")
+    end
+  end
+end
+
+describe Gori::CLI::Output do
+  it "escapes every C1 value in a dense JSON string without changing its decoded text" do
+    chars = (0x7f..0xa0).join(&.chr)
+    json = Gori::CLI::Output.json_safe(chars.to_json)
+    JSON.parse(json).as_s.should eq(chars)
+    (0x80..0x9f).each { |cp| json.should contain("\\u00#{cp.to_s(16)}") }
+  end
+end
+
+describe Gori::CLI::Output do
+  it "keeps exactly one fractional digit after rounding across unit boundaries" do
+    Gori::CLI::Output.human_us(59_999_999_i64).should eq("1.0m")
+    Gori::CLI::Output.human_us(3_599_999_999_i64).should eq("1.0h")
+    Gori::CLI::Output.human_size(1_099_511_627_775_i64).should eq("1.0TB")
+  end
+end
+
+describe Gori::CLI::Output do
+  it "serializes a standalone note with and without its large multiline body" do
+    entry = Gori::Notes::NoteEntry.new(7_i64, "# heading\n" + "한\t글\n" * 2000)
+    full = JSON.parse(Gori::CLI::Output.note_object_json(1, entry, true, true, "project"))
+    brief = JSON.parse(Gori::CLI::Output.note_object_json(1, entry, true, false, "project"))
+    full["text"].as_s.should eq(entry.text)
+    brief.as_h.has_key?("text").should be_false
+    full["title"].should eq(brief["title"])
+  end
+end
+
+describe "CLI::Output.flow_row_text location" do
+  it "keeps IPv6, non-default ports, special targets and absolute form" do
+    {"*" => "[::1]:9443/*", "" => "[::1]:9443", "/한" => "[::1]:9443/한",
+     "HTTP://other.test/x" => "HTTP://other.test/x"}.each do |target, expected|
+      row = Gori::Store::FlowRow.new(1_i64, 0_i64, "https", "GET", "::1", 9443,
+        target, 200, 1_i64, Gori::Store::FlowState::Complete)
+      Gori::CLI::Output.flow_row_text(row).should contain("https #{expected}  -> 200")
+    end
+  end
+end
+
+describe "CLI::Output column padding" do
+  it "uses the cell deficit for spaces and preserves full width values" do
+    ["", "한글", "a\u0301", "😀", "\t", "abc"].each do |text|
+      width = cells(text)
+      Gori::CLI::Output.pad(text, width).should eq(text)
+      Gori::CLI::Output.pad_cell(text, width).should eq(text + " ")
+      Gori::CLI::Output.pad(text, width + 3).should eq(text + "   ")
+      Gori::CLI::Output.pad_cell(text, width + 300).should eq(text + " " * 300)
+    end
+  end
+end
+
+describe Gori::CLI::Output do
+  it "repairs malformed bytes in repeated long request headers and preserves key casing" do
+    row = Gori::Store::FlowRow.new(
+      id: 1_i64, created_at: 0_i64, scheme: "https", method: "GET", host: "h", port: 443,
+      target: "/", status: 200, size: 0_i64, state: Gori::Store::FlowState::Complete)
+    long = "a" * 4096
+    head = "GET / HTTP/1.1\r\nHost: h\r\nX-Long: #{long}\xff\r\nX-long: 한글\r\n\r\n".to_slice
+    values = JSON.parse(Gori::CLI::Output.flow_row_json(row, head))["headers"]["X-Long"]
+    values.as_a.map(&.as_s).should eq([long + "�", "한글"])
+  end
+end
+
+describe Gori::CLI::Output do
+  it "preserves grapheme boundaries when plain text, controls and CRLF alternate" do
+    text = "a한\xff\tX\r\n👩‍💻e\u0301\n日\rZ"
+    Gori::CLI::Output.term_safe_multiline(text).should eq("a한�⟨TAB⟩X\n👩‍💻e\u0301\n日⟨CR⟩Z")
+  end
+end
+
+describe "History text prefix" do
+  it "streams the same sizes and timings into a row across unit transitions" do
+    [{0_i64, 0_i64}, {1023_i64, 999_i64}, {1024_i64, 1000_i64},
+     {1_048_570_i64, 59_999_999_i64}, {1_099_511_627_775_i64, 3_600_000_000_i64}].each do |size, duration|
+      row = Gori::Store::FlowRow.new(7_i64, 1_i64, "https", "GET", "a.test", 443,
+        "/", 200, size, Gori::Store::FlowState::Complete, duration_us: duration)
+      label = Gori::CLI::Output.human_size(size)
+      elapsed = Gori::CLI::Output.human_us(duration)
+      Gori::CLI::Output.flow_row_text(row).should end_with("  #{label} #{elapsed}")
+    end
+  end
+
+  it "pads short ids, separates wide ids and preserves scheme character padding" do
+    {7_i64 => "#7     ", 123456_i64 => "#123456 ", Int64::MIN => "##{Int64::MIN} "}.each do |id, prefix|
+      row = Gori::Store::FlowRow.new(id, 0_i64, "한글", "GET", "a.test", 80, "/",
+        200, 31_i64, Gori::Store::FlowState::Complete)
+      Gori::CLI::Output.flow_row_text(row).should start_with(prefix + "GET    한글    a.test/")
+    end
+  end
+end
+
+describe "Single-line terminal output" do
+  it "trims printable lines and retains the shared control and Unicode handling" do
+    ["", " ", "  one  two ", "\t title\r\nbody", "A\xffB", "a\u202eb", "한글\u{00a0}"].each do |text|
+      expected = Gori::CLI::Output.term_safe(Gori::Issues::Export.one_line(text))
+      Gori::CLI::Output.term_line(text).should eq(expected)
+    end
   end
 end

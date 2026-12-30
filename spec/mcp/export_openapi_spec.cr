@@ -73,8 +73,19 @@ describe "MCP export_openapi" do
           File.write(path, %({"openapi":"3.0.3","info":{},"paths":{}})) if overwrite
           args = JSON.parse({output_path: path, overwrite: overwrite}.to_json)
           # The first selected flow yields to other fibers during the build.
-          spawn { File.write(path, "a peer's document") }
+          written = Channel(Exception?).new(1)
+          spawn do
+            File.write(path, "a peer's document")
+            written.send(nil)
+          rescue ex
+            written.send(ex)
+          end
           result = tools.call("export_openapi", args)
+          # An asynchronous file write can yield after opening the path.
+          # Check its contents only after the peer has finished writing.
+          if error = written.receive
+            raise error
+          end
           File.read(path).should eq("a peer's document")
           result.is_error.should be_true
           result.field.should eq("output_path")

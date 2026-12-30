@@ -87,6 +87,22 @@ describe "Gori::MCP::Tools project lifecycle" do
 end
 
 describe "Gori::MCP::Tools project description receipts" do
+  it "keeps the two counts independent of description data on a legacy project" do
+    with_isolated_projects do |tools|
+      registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+      project = registry.create("Docs", "Local description", tags: ["Blue Team"])
+      DB.open(Gori::Store.sqlite_url(project.db_path, "busy_timeout=2000")) { |db| db.exec("DROP TABLE settings") }
+
+      listed = mcp_ok_json(tools, "list_projects", %({"query":"#Blue T"}))
+      listed["total"].as_i.should eq(1)
+      row = listed["projects"].as_a.first
+      row["flows"].as_i.should eq(0)
+      row["issues"].as_i.should eq(0)
+      row["description"]?.should be_nil
+      row["tags"].as_a.map(&.as_s).should eq(["Blue-Team"])
+    end
+  end
+
   # #2021: `db_size` cannot say which projects hold traffic, so each row of the PAGE is counted.
   it "counts flows and issues on each listed row, null where the read failed" do
     root = File.tempname("gori-projhome")
@@ -851,6 +867,35 @@ end
 # narrowing that replaced it, and — just as important — the two places where a shortened
 # listing must not read as a finding about the host.
 describe "Gori::MCP::Tools list_projects narrowing" do
+  it "keeps separate project JSON rows across a byte cut and an oversized next row" do
+    with_isolated_projects do |tools|
+      reg = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)
+      names = ["서울 \"one\"", "two", "큰" * 15000, "four"]
+      names.each_with_index do |value, i|
+        project = reg.create("project-#{i}")
+        File.write(File.join(project.dir, ".name"), value)
+        File.touch(project.db_path, Time.utc(2025, 1, 4 - i))
+      end
+      [true, false].each do |brief|
+        results = [] of String
+        [0, 2, 3].each do |offset|
+          page = mcp_ok_json(tools, "list_projects", {brief: brief, offset: offset}.to_json)
+          page["total"].should eq(4)
+          page["returned"].should eq(offset == 0 ? 2 : 1)
+          results.concat(page["projects"].as_a.map(&.["name"].as_s))
+          if offset < 3
+            page["cut_by"].should eq("bytes")
+            page["next_offset"].should eq(results.size)
+          else
+            page["has_more"].as_bool.should be_false
+            page["next_offset"].raw.should be_nil
+          end
+        end
+        results.should eq(names)
+      end
+    end
+  end
+
   it "keeps host totals past the last page and searches hidden workspace paths in brief mode" do
     with_isolated_projects do |tools|
       registry = Gori::ProjectRegistry.new(Gori::Paths.projects_dir)

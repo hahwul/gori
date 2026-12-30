@@ -207,3 +207,35 @@ describe "SubtabPicker — Overlay contract" do
     away.overlay.handle_click(away.area, 0, 0).should eq(:cancel)
   end
 end
+
+describe Gori::Tui::SubtabPicker do
+  it "restores a previously hidden chip when a numeric prefix grows" do
+    rows = Array.new(22) { |i| SubtabPicker::Row.new(i, "weekly", i == 0 ? "room 21" : "plan") }
+    picker = SubtabPicker.new("Find", rows)
+    picker.query_char('2')
+    picker.selected_index.should eq(1)
+    picker.query_char('1')
+    picker.selected_index.should eq(20)
+    picker.entry_count.should eq(2)
+    picker.query_char(':')
+    picker.entry_count.should eq(1)
+    picker.selected_index.should eq(20)
+    2.times { picker.backspace }
+    picker.selected_index.should eq(1)
+    picker.backspace
+    picker.entry_count.should eq(rows.size)
+    "weekly 02".each_char { |c| picker.query_char(c) }
+    picker.entry_count.should eq(0)
+  end
+
+  it "widens a multilingual search after deleting a second term" do
+    rows = [SubtabPicker::Row.new(8, "RÉSUMÉ", "", "한글 일정"),
+            SubtabPicker::Row.new(3, "Résumé", "", "메모")]
+    picker = SubtabPicker.new("Find", rows)
+    "résumé 메".each_char { |c| picker.query_char(c) }
+    picker.selected_index.should eq(3)
+    picker.backspace
+    picker.entry_count.should eq(2)
+    picker.selected_index.should eq(8)
+  end
+end

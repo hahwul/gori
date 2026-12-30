@@ -54,3 +54,26 @@ describe "Gori::Store::Severity.stored / Status.stored" do
     Gori::Store::Status.stored(2).label.should eq("false-positive")
   end
 end
+
+describe Gori::Store::FlowRow do
+  it "emits exactly the nonempty advisory statements, preserving their bytes and order" do
+    [nil, "", "\n\n", " \n", "\n한글\n\n둘\n", "\r\n", "\xff"].each do |text|
+      row = Gori::Store::FlowRow.new(1_i64, 0_i64, "https", "GET", "h", 443,
+        "/", 200, 0_i64, Gori::Store::FlowState::Complete, advisory: text)
+      expected = text.try(&.split('\n').reject(&.empty?)) || [] of String
+      row.has_advisory?.should eq(!expected.empty?)
+      lines = [] of String
+      row.each_advisory { |s| lines << s }
+      lines.should eq(expected)
+      row.advisories.should eq(expected)
+    end
+  end
+end
+
+describe Gori::Store::FlowState do
+  it "preserves the lowercase JSON label, including unknown stored values" do
+    Gori::Store::FlowState.values.map(&.label).should eq(%w[pending complete error aborted])
+    unknown = Gori::Store::FlowState.new(99)
+    unknown.label.should eq(unknown.to_s.downcase)
+  end
+end

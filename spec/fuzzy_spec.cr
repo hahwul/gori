@@ -2,6 +2,46 @@ require "./support/unit"
 require "../src/gori/fuzzy"
 
 describe Gori::Fuzzy do
+  it "preserves the first folded letter position across a multilingual boundary" do
+    ["X한글", "abcX한글", "한글x", "İX", "KK", "Iİ", "한İa", "\xffX", "X\xff", "한İİZKk", "İKİI", "X\0İ", "K\x80K"].each do |name|
+      ["i", "k", "a", "x", "z"].each do |key|
+        Gori::Fuzzy.score_folded(key, name).should eq(Gori::Fuzzy.score(key, name.downcase))
+      end
+    end
+  end
+
+  it "covers every non-ASCII source of an ASCII lowercase letter" do
+    (128..0x10ffff).each do |scalar|
+      next if 0xd800 <= scalar <= 0xdfff
+      width = 0
+      scalar.chr.downcase do |char|
+        width += 1
+        next unless 'a' <= char <= 'z'
+        Gori::AsciiBytes.unicode_lowercase_source(char.ord.to_u8).should eq(scalar.chr.to_s)
+      end
+      scalar.chr.should eq('İ') if width != 1
+    end
+  end
+
+  it "counts Unicode expansions in the folded name without changing the query position" do
+    ["İstanbul", "Kelvin", "한글İ", "Σς", "X\xffZ", "\x90", "A\0B", "İ" * 40].each do |name|
+      ["i", "\u0307", "i\u0307s", "k", "한i", "σς", "�", "�z", "\0b", "z"].each do |query|
+        Gori::Fuzzy.score_folded(query, name).should eq(Gori::Fuzzy.score(query, name.downcase))
+      end
+    end
+    Gori::Fuzzy.score_folded("i\u0307" * 20_000, "İ" * 20_000).should eq(Int32::MAX)
+  end
+
+  it "scores folded names like a full downcase across byte boundaries and Unicode expansions" do
+    names = ["", "Aa-a", "bBaAa", "1234567Aa", "12345678Aa", "----ABc-D", "한글Z", "İpek", "A\0B", "x\xffZ"]
+    ["", "a", "b", "aa", "abc", "z", "i\u0307p", "한z", "\0b", "�z", "a" * 16].each do |query|
+      names.each do |name|
+        Gori::Fuzzy.score_folded(query, name).should eq(Gori::Fuzzy.score(query, name.downcase))
+      end
+    end
+    Gori::Fuzzy.score_folded("a" * 40_000, "A" * 40_000).should eq(Int32::MAX)
+  end
+
   it "scores an empty query as a neutral match" do
     Gori::Fuzzy.score("", "anything").should eq(0)
   end
@@ -49,5 +89,26 @@ describe Gori::Fuzzy do
     score = Gori::Fuzzy.score(s, s)
     score.should_not be_nil
     score.not_nil!.should eq(Int32::MAX) # clamped, not crashed
+  end
+end
+
+describe Gori::Fuzzy do
+  it "keeps character-based scores after Unicode prefixes and malformed filenames" do
+    Gori::Fuzzy.score("x", "xyz").should eq(14)
+    Gori::Fuzzy.score("xy", "한🙂xy").should eq(28)
+    Gori::Fuzzy.score("y", "\xff한y").should eq(12)
+    Gori::Fuzzy.score("\0z", "한\0z").should eq(30)
+    Gori::Fuzzy.score("\0", "글\0").should eq(13)
+    Gori::Fuzzy.score("x", "한🙂").should be_nil
+  end
+end
+
+describe "Folded project suffixes" do
+  it "keeps suffix scores for Unicode sources, mixed case and malformed names" do
+    ["AK", "한글 Aİ", "aBcD", "x\xffZ", "漢字\0K", "a\u0307", "AB 끝", "Z"].each do |value|
+      ["ak", "ai", "ai\u0307", "az", "xz", "ac", "ab", "a끝", "漢k", "zQ"].each do |q|
+        Gori::Fuzzy.score_folded(q, value).should eq(Gori::Fuzzy.score(q, value.downcase))
+      end
+    end
   end
 end

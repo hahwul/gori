@@ -103,3 +103,94 @@ describe "Jobs overview" do
     jobs.overview.first.id.should eq(live)
   end
 end
+
+describe Gori::Tui::Jobs do
+  it "counts only working kinds until the last worker is paused" do
+    jobs = Jobs.new
+    jobs.pause(jobs.start(:scan, "first"), true)
+    a = jobs.start(:other, "second")
+    b = jobs.start(:other, "third")
+    jobs.activity_label.should eq("jobs 2 +1 paused")
+    jobs.pause(a, true)
+    jobs.pause(b, true)
+    jobs.activity_label.should eq("jobs:3 paused")
+    jobs.finish(a, :done)
+    jobs.finish(b, :done)
+    jobs.activity_label.should eq("scanning 1 paused")
+  end
+end
+
+describe Gori::Tui::Jobs do
+  it "prunes the oldest finished jobs after a burst without dropping live jobs" do
+    jobs = Jobs.new
+    ids = Array.new(Jobs::CAP + 10) { jobs.start(:other, "item") }
+    finished = ids.select(&.even?)
+    finished.each { |id| jobs.finish(id, :done) }
+    latest = jobs.start(:other, "new")
+    jobs.active.map(&.id).should eq(ids.select(&.odd?) + [latest])
+    jobs.overview.reject(&.running?).map(&.id).should eq(finished[11..].reverse)
+    jobs.overview.size.should eq(Jobs::CAP)
+  end
+end
+
+describe Gori::Tui::Jobs do
+  it "returns a detached overview in live-first order across state changes" do
+    jobs = Jobs.new
+    ids = Array.new(5) { |i| jobs.start(:book, "document #{i}") }
+    jobs.finish(ids[1], :done)
+    jobs.finish(ids[3], :error)
+    jobs.pause(ids[2], true)
+    first = jobs.overview
+    first.map(&.id).should eq([5, 3, 1, 4, 2])
+    first.clear
+    jobs.size.should eq(5)
+    jobs.finish(ids[2], :stopped)
+    jobs.overview.map(&.id).should eq([5, 1, 4, 3, 2])
+  end
+
+  it "formats a status with and without progress and ignores a stale pause on completion" do
+    j = Jobs::Job.new(42, :book, "read")
+    j.status_line.should eq("running · book #42")
+    j.total = 24
+    j.status_line.should eq("running · book #42")
+    j.sent = 0
+    j.paused = true
+    j.status_line.should eq("paused 0/24 · book #42")
+    j.total = nil
+    j.state = :done
+    j.status_line.should eq("done 0 · book #42")
+  end
+end
+
+describe Gori::Tui::Jobs do
+  it "counts paused work in first live order and folds only a fourth distinct kind" do
+    jobs = Jobs.new
+    jobs.finish(jobs.start(:scan, "old"), :done)
+    first = jobs.start(:book, "one")
+    second = jobs.start(:copy, "two")
+    jobs.pause(first, true)
+    jobs.start(:book, "three")
+    jobs.start(:import, "four")
+    jobs.active_summary.should eq("jobs 2 · jobs 1 · importing 1")
+    jobs.start(:scan, "five")
+    jobs.start(:scan, "six")
+    jobs.active_summary.should eq("jobs 2 · jobs 1 · +2 more")
+    jobs.finish(second, :stopped)
+    jobs.active_summary.should eq("jobs 2 · importing 1 · scanning 2")
+    jobs.active.each { |job| jobs.finish(job.id, :done) }
+    jobs.active_summary.should be_nil
+  end
+end
+
+describe Gori::Tui::Jobs do
+  it "increments the first and last kinds across long runs of repeated jobs" do
+    jobs = Jobs.new
+    60.times do |index|
+      id = jobs.start(index.even? ? :book : :import, "item")
+      jobs.pause(id, true) if index % 3 == 0
+    end
+    jobs.active_summary.should eq("jobs 30 · importing 30")
+    jobs.finish(1, :done)
+    jobs.active_summary.should eq("importing 30 · jobs 29")
+  end
+end
