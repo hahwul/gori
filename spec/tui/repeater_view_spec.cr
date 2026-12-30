@@ -498,6 +498,17 @@ describe Gori::Tui::RepeaterView do
     backend.row(ry).should_not contain(" diff ")
   end
 
+  it "passes the shown response's completeness to the desktop preview" do
+    view = RepeaterView.new
+    view.load_blank
+    head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_slice
+    body = "hello".to_slice
+    [true, false].each do |cut|
+      view.apply(Gori::Repeater::Result.new(head, body, nil, 0_i64, incomplete: cut))
+      view.response_wire.should eq({head, body, cut})
+    end
+  end
+
   it "renders received response head next to the error on an errored send (#1428)" do
     view = RepeaterView.new
     view.load_blank

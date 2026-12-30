@@ -186,8 +186,24 @@ module Gori::Tui
       @suggestion = if @results.empty? && q.size >= 2
                       @registry.rank(@other_panes, query, titles: @tab_titles).find(&said)
                     end
-      @selected = (@results.index { |v| !v.group.in?(:danger, :wipe) } || 0) if scattered && @selected == 0
+      @selected = initial_selection(q, scattered) if @selected.zero?
       @selected = @selected.clamp(0, {@results.size - 1, 0}.max)
+    end
+
+    private def initial_selection(query : String, scattered : Bool) : Int32
+      if scattered
+        return @results.index { |v| !v.group.in?(:danger, :wipe) } || 0
+      end
+      # Preserve tab priority for single words and literal phrases. When the
+      # tab matches only separated words ("Open response in browser"), start
+      # on an exact app title ("Open browser") without moving either group.
+      return 0 unless query.includes?(' ') && 0 < @tab_count < @results.size
+      @results.each_with_index do |v, i|
+        title = (@tab_titles[v.id]? || v.title).downcase
+        return 0 if i < @tab_count && title.includes?(query)
+        return i if title == query
+      end
+      0
     end
 
     private def app_rows(ctx : Verb::ExecContext, query : String) : Array(Verb::Definition)

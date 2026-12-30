@@ -353,6 +353,36 @@ end
 describe Gori::Tui::PaletteState, "tab actions" do
   history_body = Gori::Tui::ActionContext.new(Gori::Verb::Scope::Body, :common)
 
+  it "selects the full Open browser title across groups without moving the preview row" do
+    {Gori::Verb::Scope::Body          => "history.open-browser",
+     Gori::Verb::Scope::HistoryDetail => "detail.open-browser",
+     Gori::Verb::Scope::Repeater      => "repeater.open-browser"}.each do |scope, preview|
+      ctx = FakeExecContext.new
+      ctx.selected = 5_i64
+      ctx.current_tab = :repeater if scope == Gori::Verb::Scope::Repeater
+      palette = PaletteState.new(Gori::Verbs.registry)
+      palette.capture(ActionContext.new(scope, :common), ctx)
+      palette.reset(ctx)
+      "Open Browser".each_char { |c| palette.append(c, ctx) }
+      palette.results.first.id.should eq(preview)
+      palette.selected_verb.try(&.id).should eq("browser.open")
+      palette.move(-1)
+      palette.selected_verb.try(&.id).should eq(preview)
+      palette.backspace(ctx)
+      palette.selected_verb.try(&.id).should eq(preview)
+    end
+  end
+
+  it "keeps the tab first for identical Open browser titles" do
+    ctx = FakeExecContext.new
+    ctx.history_awaiting_traffic = true
+    palette = PaletteState.new(Gori::Verbs.registry)
+    palette.capture(history_body, ctx)
+    palette.reset(ctx)
+    "open browser".each_char { |c| palette.append(c, ctx) }
+    palette.selected_verb.try(&.id).should eq("history.proxied-browser")
+  end
+
   it "evaluates the focused scope once per capture and clears tab matches on an unscoped reopen" do
     registry = Gori::Verb::Registry.new
     ctx = FakeExecContext.new

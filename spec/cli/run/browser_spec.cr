@@ -12,6 +12,17 @@ end
 describe "gori run browser" do
   detected = [found("chrome"), found("firefox", Gori::Browser::Kind::Firefox), found("brave")]
 
+  it "prints a launch warning once, and stays quiet about ordinary success" do
+    target = Gori::CLI::Run::CaptureTarget.new("127.0.0.1", 8070, "", "demo", [] of String)
+    output = IO::Memory.new
+    started = Gori::Browser::Started.new("CA import failed", ok: true, warning: true)
+    Gori::CLI::Run.browser_notice(detected[1], target, started, output)
+    output.to_s.scan("warning: CA import failed").size.should eq(1)
+    output.clear
+    Gori::CLI::Run.browser_notice(detected[1], target, started.copy_with(warning: false), output)
+    output.to_s.should_not contain("warning")
+  end
+
   it "picks --browser among the detected ones, else the first" do
     Gori::CLI::Run.browser_choice(detected, "brave", nil).as(Gori::Browser::Found).id.should eq("brave")
     Gori::CLI::Run.browser_choice(detected, nil, nil).as(Gori::Browser::Found).id.should eq("chrome")

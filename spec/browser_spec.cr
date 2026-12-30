@@ -304,7 +304,7 @@ describe Gori::Browser do
 
     it "reports success once the browser survives the grace window" do
       status = Gori::Browser.launch(bin.call("lives", "sleep 30"), spec, grace: 100.milliseconds)
-      status.should contain("opened Chromium")
+      status.should contain("started Chromium")
       status.should contain("proxy → 127.0.0.1:8070")
     end
 
@@ -420,7 +420,7 @@ describe Gori::Browser do
       File.write(path, "#!/bin/sh\necho \"$@\" | grep -q -- --test-type && exit 133\nsleep 30\n")
       File.chmod(path, 0o755)
       found = Gori::Browser::Found.new("brave", "Brave", Gori::Browser::Kind::Chromium, path)
-      Gori::Browser.launch(found, spec, grace: 100.milliseconds).should contain("opened Brave")
+      Gori::Browser.launch(found, spec, grace: 100.milliseconds).should contain("started Brave")
     end
   end
 
