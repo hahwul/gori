@@ -8,7 +8,7 @@ module Gori
       # The body tables (`Secrets.patterns`, `BodyLeaks.error_signatures`) hold some 150 patterns, and
       # nearly every one names a literal of its own (`_live_`, `Traceback (most recent call last):`)
       # that nearly no body has. PCRE looks for each of them in a pass of its own, fast as each pass
-      # is. `read` makes one pass over the text and notes every run of three bytes it holds in a
+      # is. `read` makes one pass over the text and notes every run of four bytes it holds in a
       # Bloom filter; a pattern whose literal has a run the text has not is never started
       # (359 MB of captured bodies: 0.14 s against 0.58 s for the secrets alone).
       #
@@ -17,9 +17,11 @@ module Gori
       module TextSieve
         extend self
 
-        # 2^18 bits in 32 KB, which stays in the CPU's nearest cache. A 2 MB bundle fills a fifth.
-        BITS  = 18
+        # 2^19 bits in 64 KB. Over the scripts and pages of 60 sites a pattern got past a filter of this
+        # size 26 times in 100, against 32 for runs of three bytes in half of it; 18 hold its literal.
+        BITS  = 19
         BYTES = 1 << (BITS - 3)
+        RUN   = 4
 
         # What a pattern needs of a text: of each entry one literal, given as the bits of all its runs.
         # Empty when nothing can be told.
@@ -62,8 +64,17 @@ module Gori
           bits.fill(0_u8)
           marks, bytes, size = bits.to_unsafe, text.to_unsafe, text.bytesize
           i = 0
-          # Four bytes are loaded for three: past the end of the last run stands the String's own NUL.
-          while i < size - 2
+          # Eight bytes are loaded for the seven that four runs span: behind the last stands the String's
+          # own NUL.
+          while i < size - 6
+            word = (bytes + i).as(UInt64*).value
+            {% for shift in [0, 8, 16, 24] %}
+              bit = bit_of((word >> {{shift}}).to_u32!)
+              marks[bit >> 3] |= 1_u8 << (bit & 7)
+            {% end %}
+            i += 4
+          end
+          while i <= size - RUN
             bit = bit_of((bytes + i).as(UInt32*).value)
             marks[bit >> 3] |= 1_u8 << (bit & 7)
             i += 1
@@ -81,14 +92,11 @@ module Gori
         end
 
         private def runs(literal : Bytes) : Array(UInt32)
-          (0..literal.size - 3).map do |i|
-            bit_of(literal[i].to_u32 | literal[i + 1].to_u32 << 8 | literal[i + 2].to_u32 << 16)
-          end.uniq!
+          (0..literal.size - RUN).map { |i| bit_of(IO::ByteFormat::LittleEndian.decode(UInt32, literal[i, RUN])) }.uniq!
         end
 
-        # Little-endian: the first three bytes are the low ones.
         private def bit_of(word : UInt32) : UInt32
-          ((word & 0xffffff_u32) &* 0x9E3779B1_u32) >> (32 - BITS)
+          (word &* 0x9E3779B1_u32) >> (32 - BITS)
         end
 
         # Reads the literals off a pattern's source: of a sequence every piece that is always there, of an
@@ -98,7 +106,7 @@ module Gori
           class Unknown < Exception
           end
 
-          MIN  = 3                  # bytes of a literal worth asking for
+          MIN  = RUN                # bytes of a literal worth asking for
           alias Need = Array(Bytes) # one of these
           NONE = [] of Need
 
