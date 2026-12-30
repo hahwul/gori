@@ -177,4 +177,23 @@ describe Gori::Probe::Passive::ClientStateUnsigned do
       state(store, "sdk=#{enc(%({"user_id":"18f1a2b3-c4d5-6e7f-8a9b-0c1d2e3f4a5b","name":"Ann"}))}").should eq([{LOW, "sdk (user_id)"}])
     end
   end
+
+  it "keeps a flag, a level and a right that is no word a visitor would write" do
+    with_store do |store|
+      {
+        %({"isAdmin":"true","theme":"dark"}) => "isAdmin", %({"userLevel":"9","theme":"dark"}) => "userLevel", %({"role":"2","lang":"ko"}) => "role",
+        %({"role":"관리자"}) => "role", %({"permissions":"orders.read"}) => "permissions", %({"permissions":"read:all"}) => "permissions",
+      }.each { |json, key| {json, state(store, "p=#{enc(json)}")}.should eq({json, [{MEDIUM, "p (#{key})"}]}) }
+      # The role of a widget, whose id is the widget's.
+      state(store, "ui=#{enc(%({"id":"modal-3","role":{"type":"dialog"}}))}").should eq([{LOW, "ui (role)"}])
+    end
+  end
+
+  it "takes the session that an answer opens for somebody who signed in" do
+    with_store do |store|
+      visitor = enc(%({"userId":"18f1a2b3-c4d5-6e7f-8a9b-0c1d2e3f4a5b","lang":"en"}))
+      state(store, "a=1", "user=#{visitor}; Path=/").should be_empty
+      state(store, "a=1", "user=#{visitor}; Path=/\r\nSet-Cookie: PHPSESSID=8d1f0c2b7a6e5d4c3b2a19; Path=/").should eq([{LOW, "user (userId)"}])
+    end
+  end
 end

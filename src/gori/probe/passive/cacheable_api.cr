@@ -75,12 +75,14 @@ module Gori
         # asked for with a session too, and are kept for all on purpose. An answer that the server itself
         # calls private is one's own whatever it says.
         private def someones?(ctx : Context) : Bool
-          CacheableApi.own_path.matches?(ctx.req.target.partition('?')[0]) ||
+          CacheableApi.own_path.matches?(ctx.req.target.partition('?')[0].gsub(CacheableApi.hump, "-")) ||
             ctx.body_text.try { |text| CacheableApi.own_field.matches?(text) } || false
         end
 
-        class_getter own_path : Regex { Utf8.tolerant(/[\/_\-](?:me|my|mine|self|whoami|viewer|(?:current[_\-]?)?user(?:s|info|data)?|accounts?|profiles?|members?|customers?|patients?|carts?|baskets?|orders?|checkout|wallets?|balances?|invoices?|billing|payments?|transactions?|subscriptions?|messages?|inbox|notifications?|favou?rites?|wish-?lists?|sessions?|tokens?|addresses|cards?)(?![a-z])/i) }
-        class_getter own_field : Regex { Utf8.tolerant(/"(?:(?:user|customer|member|account|patient|contact|billing|shipping)?_?(?:e-?mail(?:_?address)?|(?:first|last|full|user|nick)_?name|phone(?:_?number)?|birth_?da(?:y|te)|address_?(?:line_?)?1|balance)|(?:current_?|logged_?in_?)?user(?:_?(?:id|info|data))?|me|viewer|my_?\w+|profile|(?:customer|member|patient)(?:_?id)?|(?:cart|basket|order|invoice|subscription|session|conversation)(?:_?id)?|orders|cart_?items|(?:access|refresh|id|csrf|auth|session)_?token|ssn|iban|roles|permissions)"\s*+:\s*+(?!null|false|""|\[\s*+\]|\{\s*+\})/i) }
+        # `/api/getMyInfo`
+        class_getter hump : Regex { Utf8.tolerant(/(?<=[a-z\d])(?=[A-Z])/) }
+        class_getter own_path : Regex { Utf8.tolerant(/[\/_\-](?:my-?page|pay-?slips?|salar(?:y|ies)|bookings?|reservations?|contacts|api-?keys?|credentials|me|my|mine|self|whoami|viewer|(?:current[_\-]?)?user(?:s|info|data)?|accounts?|profiles?|members?|customers?|patients?|carts?|baskets?|orders?|checkout|wallets?|balances?|invoices?|billing|payments?|transactions?|subscriptions?|messages?|inbox|notifications?|favou?rites?|wish-?lists?|sessions?|tokens?|addresses|cards?)(?![a-z])/i) }
+        class_getter own_field : Regex { Utf8.tolerant(/"(?:(?:user|customer|member|account|patient|contact|billing|shipping)?_?(?:e-?mail(?:_?address)?|(?:first|last|full|user|nick|cust(?:omer)?|member|patient|guest|employee|recipient|receiver)_?(?:name|nm)|phone(?:_?number)?|birth_?da(?:y|te)|address_?(?:line_?)?1|balance)|(?:current_?|logged_?in_?)?user(?:_?(?:id|info|data))?|me|viewer|my_?\w+|profile|(?:customer|member|patient)(?:_?id)?|(?:cart|basket|order|invoice|subscription|session|conversation)(?:_?id)?|orders|cart_?items|(?:access|refresh|id|csrf|auth|session)_?token|ssn|iban|roles|permissions|dob|diagnosis|api_?keys)"\s*+:\s*+(?!null|false|""|\[\s*+\]|\{\s*+\})|"(?:mobile|cell|tel)(?:_?(?:no|num(?:ber)?|phone))?"\s*+:\s*+"[+(]?\d/i) }
 
         # Only an answer to GET or HEAD is reused without the server naming both a lifetime and the
         # URL it stands for (RFC 9110 §9.3.3): a GraphQL POST or a JSON write is not kept.
@@ -246,7 +248,7 @@ module Gori
           path = ctx.req.target.partition('?')[0]
           return true if public_path?(path) || CacheableApi.key_set?(ctx.body_text)
           said = {ctx.cache_control, document_control(ctx)}
-          return true if said.any? { |parts| named_by_content?(parts, path) }
+          return true if said.any? { |parts| named_by_content?(ctx, parts, path) }
           return false unless STATIC_JSON.any? { |ext| path.ends_with?(ext) }
           return true if path.starts_with?("/_next/data/") && said.any? { |parts| CacheControl.int(parts, "s-maxage").try(&.>(0)) }
           return false unless modified = resp.headers.get?("Last-Modified")
@@ -260,8 +262,8 @@ module Gori
           CacheControl.directive?(own, "private") || CacheControl.directive?(own, "no-store") ? own : ctx.shared_cache_control
         end
 
-        private def named_by_content?(parts : Array(String), path : String) : Bool
-          return true if a_year?(parts, path) && CacheableApi.hashed_file.matches?(path)
+        private def named_by_content?(ctx : Context, parts : Array(String), path : String) : Bool
+          return true if a_year?(ctx, parts, path) && CacheableApi.hashed_file.matches?(path)
           parts.includes?("immutable") && !CacheControl.directive?(parts, "private") &&
             (parts.includes?("public") || CacheableApi.data_file.matches?(path))
         end
@@ -271,10 +273,14 @@ module Gori
         # MongoDB, which has 24 digits.
         class_getter hashed_file : Regex { /(?<!-[0-9a-f]{4}-[0-9a-f]{4})[.\-_](?=[a-f]*\d)(?=\d*[a-f])(?![0-9a-f]{24}\.)[0-9a-f]{8,64}(?:\.(?:min|[a-z]{2}(?:-[A-Za-z]{2,4})?)){0,2}\.(?:json|map)(?:\.(?:br|gz))?\z/ }
 
+        # An export has one, and a file of the application's no person's.
+        class_getter address : Regex { Utf8.tolerant(/"[\w.+\-]{1,64}@[\w\-]{1,63}(?:\.[\w\-]{1,63}){1,4}"/) }
+
         # One that was compressed ahead (`auth-fece0d784f570c85.min.en.json.br`) is a file, whoever may keep it.
-        private def a_year?(parts : Array(String), path : String) : Bool
-          packed = path.ends_with?(".br") || path.ends_with?(".gz")
-          (packed || CacheControl.directive?(parts, "public")) && (CacheControl.int(parts, "max-age") || 0) >= 31_536_000
+        private def a_year?(ctx : Context, parts : Array(String), path : String) : Bool
+          return false unless (CacheControl.int(parts, "max-age") || 0) >= 31_536_000
+          return true if CacheControl.directive?(parts, "public")
+          (path.ends_with?(".br") || path.ends_with?(".gz")) && !ctx.body_text.try { |text| CacheableApi.address.matches?(text) }
         end
 
         # `/api/users/john.doe` is none.

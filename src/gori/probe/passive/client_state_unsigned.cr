@@ -57,7 +57,7 @@ module Gori
         ROLE_NAMES = {"name", "code", "slug", "type", "key"}
         # What roles are called. Any other word, beside nobody's name or id, may be what a visitor said of
         # their work: `{"role":"Marketing","companySize":"11-50"}`.
-        class_getter role_word : Regex { /admin|root|super|owner|staff|manag|moderat|editor|author|viewer|reader|writer|member|user|customer|client|sell|vendor|merchant|operat|agent|employee|student|teacher|parent|doctor|patient|subscri|premium|basic|free|vip|partner|supplier|role|contribut|maintain|tenant|driver|buyer|trial|paid|internal|support|\A[A-Z]+_[A-Z_]+\z/i }
+        class_getter role_word : Regex { /admin|root|super|owner|staff|manag|moderat|editor|author|viewer|reader|writer|member|user|customer|client|sell|vendor|merchant|operat|agent|employee|student|teacher|parent|doctor|patient|subscri|premium|basic|free|vip|partner|supplier|role|contribut|maintain|tenant|driver|buyer|trial|paid|internal|support|\A[A-Z]+_[A-Z_]+\z|\A\d+\z|\A\w+[.:][\w.:*]+\z|관리|회원|직원|管理|会員|会员/i }
         # A long id with digits in it, a UUID among them, which visitors get as well.
         class_getter opaque : Regex { /\A(?=[^\d]{0,64}\d)[A-Za-z0-9_\-]{16,}\z/ }
 
@@ -141,7 +141,11 @@ module Gori
 
         # Does a session or a name say that somebody signed in?
         private def named?(ctx : Context, members : Hash(String, JSON::Any)) : Bool
-          any?(members, NAMES) { |member| !member.as_s?.presence.nil? } || ctx.session_sent?
+          any?(members, NAMES) { |member| !member.as_s?.presence.nil? } || ctx.session_sent? || session_set?(ctx)
+        end
+
+        private def session_set?(ctx : Context) : Bool
+          ctx.response.try(&.headers.get_all("Set-Cookie").any? { |line| CacheableApi.session_cookie?(line.partition(';')[0]) }) || false
         end
 
         # An id that nobody could guess says somebody signed in only beside a name or a session.
@@ -152,7 +156,9 @@ module Gori
         # Roles that nobody knows, and no number of a user beside them.
         private def hearsay?(members : Hash(String, JSON::Any), rights : Array(String)) : Bool
           return false if members["id"]?.try(&.raw).is_a?(Int64)
-          rights.all? { |key| members[key].as_s?.try { |word| !ClientStateUnsigned.role_word.matches?(word) } }
+          rights.all? do |key|
+            NAMED.includes?(bare(key)) && (members[key].as_s? || role_name(members[key])).try { |word| !ClientStateUnsigned.role_word.matches?(word) }
+          end
         end
 
         private def report(ctx : Context, acc : Array(Detection), name : String, rights : Array(String), ids : Array(String),
@@ -227,8 +233,12 @@ module Gori
 
         # `"role":{"id":2,"name":"member"}`
         private def role_object?(member : JSON::Any) : Bool
-          return false unless role = member.as_h?
-          ROLE_NAMES.any? { |name| role[name]?.try(&.as_s?).try { |text| !text.blank? && !NO_RIGHT.includes?(text.downcase) } }
+          role_name(member).try { |text| !NO_RIGHT.includes?(text.downcase) } || false
+        end
+
+        private def role_name(member : JSON::Any) : String?
+          return unless role = member.as_h?
+          ROLE_NAMES.each { |name| role[name]?.try(&.as_s?).presence.try { |text| return text } }
         end
 
         # A name, or a list of them. Consent keeps an object under `permissions`.

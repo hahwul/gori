@@ -94,7 +94,8 @@ describe Gori::Probe::Passive::SharedCache do
     it "is Low for settings alone, whoever sent the answer" do
       with_store do |store|
         stored = "Cache-Control: public, max-age=60\r\n"
-        {"geo=KR" => Gori::Store::Severity::Low, "x-location=kr\r\nSet-Cookie: consent=1" => Gori::Store::Severity::Low,
+        {"geo=KR" => Gori::Store::Severity::Low, "is_admin=1" => Gori::Store::Severity::Medium, "role=no" => Gori::Store::Severity::Medium, "tier=2" => Gori::Store::Severity::Medium,
+         "x-location=kr\r\nSet-Cookie: consent=1" => Gori::Store::Severity::Low,
          "geo=KR\r\nSet-Cookie: visitor=8f14e45f-ceea-467f-9f0b-3a1c5d7e9b20" => Gori::Store::Severity::Medium,
          "geo=KR\r\nSet-Cookie: sid=1" => Gori::Store::Severity::High, "uid=17" => Gori::Store::Severity::Medium,
         }.each do |cookie, severity|

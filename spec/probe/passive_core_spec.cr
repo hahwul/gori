@@ -981,9 +981,12 @@ describe "Gori::Probe::Passive (new patterns)" do
         medium, low = Gori::Store::Severity::Medium, Gori::Store::Severity::Low
         [{"/api/features", %({"flags":{"new_nav":true},"user":null})}, {"/api/news?user=1", %([{"title":"Storm","region":"north"}])},
          {"/api/teams", %({"teams":[{"name":"Lions","city":"Metz"}]})}, {"/api/status", %({"signedIn":false,"email":""})},
+         {"/api/layout", %({"mobile":true})}, {"/api/contact", %({"text":"Write to us"})},
         ].each { |(target, body)| {target, severity.call(target, body)}.should eq({target, low}) }
         [{"/api/me", %({"id":17})}, {"/api/v2/orders/17", %({"items":[]})}, {"/api/user-info", %({"id":17})}, {"/api/bootstrap", %({"currentUser":{"id":17}})},
          {"/api/page", %({"page":{"contact":{"email": "ann@example.com"}}})}, {"/api/init", %({"csrf_token":"9f8e7d6c5b4a3928"})},
+         {"/api/getMyInfo", %({"point":17})}, {"/api/accountSummary", %({"total":17})}, {"/api/payslips", %({"list":[]})}, {"/api/x", %({"customerName":"Ann"})},
+         {"/api/x", %({"name":"Ann","mobile":"010-1234-5678"})}, {"/export/report-fece0d784f570c85.json.gz", %({"email":"ann@example.com"})},
         ].each { |(target, body)| {target, severity.call(target, body)}.should eq({target, medium}) }
       end
     end
