@@ -25,6 +25,28 @@ module Gori
       b >= 0x41_u8 && b <= 0x5a_u8 ? b | 0x20_u8 : b
     end
 
+    # For default Unicode downcase, only İ (i + combining dot) and
+    # K (k) can contribute an ASCII letter from outside ASCII. Keep
+    # those two needles on the Unicode path when a byte search misses.
+    def self.unicode_lowercase_source?(letter : UInt8) : Bool
+      !unicode_lowercase_source(letter).nil?
+    end
+
+    def self.unicode_lowercase_source(letter : UInt8) : String?
+      case letter
+      when 'i'.ord then "İ"
+      when 'k'.ord then "K"
+      end
+    end
+
+    # The last letter typed can rule out both a substring and a
+    # subsequence before we downcase a whole name, path or tag. Only
+    # answer for a letter with no possible non-ASCII source.
+    def self.missing_letter?(bytes : Bytes, letter : UInt8) : Bool
+      0x61 <= letter <= 0x7a && !unicode_lowercase_source?(letter) &&
+        !bytes.index(letter) && !bytes.index(letter - 0x20_u8)
+    end
+
     # Does `hay` contain `needle` (ASCII case-insensitive)? `needle` MUST already be
     # lowercase. Non-allocating, and allocation-free callers lean on that.
     #
@@ -86,17 +108,17 @@ module Gori
       end
     end
 
-    # The first offset at or after `from` of any of four bytes, or `hay.size`. For a lexer that
+    # The first offset at or after `from` of any of two to four bytes, or `hay.size`. For a lexer that
     # skips to its next delimiter (`JsScan`): eight bytes at a time, where one test per byte was
     # most of the lex (12.7µs against 2.7µs over an 11 KB script). `x - ONES & ~x & HIGHS` is
     # non-zero exactly when `x` holds a zero byte, and its LOWEST set bit marks the first one.
     # Bytes load little-endian, as on every target gori builds for, so that is the first in memory.
-    def self.index_any(hay : Bytes, from : Int32, a : UInt8, b : UInt8, c : UInt8, d : UInt8) : Int32
+    def self.index_any(hay : Bytes, from : Int32, a : UInt8, b : UInt8, c : UInt8 = a, d : UInt8 = b) : Int32
       ptr = hay.to_unsafe
       n = hay.size
       wa, wb, wc, wd = ONES &* a, ONES &* b, ONES &* c, ONES &* d
       i = from
-      while i &+ 8 <= n
+      while i <= n - 8
         word = uninitialized UInt64
         (ptr + i).copy_to(pointerof(word).as(UInt8*), 8)
         found = (zero_bytes(word ^ wa) | zero_bytes(word ^ wb) | zero_bytes(word ^ wc) | zero_bytes(word ^ wd))
@@ -117,6 +139,27 @@ module Gori
     @[AlwaysInline]
     private def self.zero_bytes(x : UInt64) : UInt64
       (x &- ONES) & ~x & HIGHS
+    end
+
+    # First quote, backslash, C0 control or DEL in a stored JSON string.
+    # Only skip whole words when no byte needs a closer look. A borrow
+    # between lanes can only originate at a byte below the threshold.
+    def self.json_string_stop(bytes : Bytes, start : Int32) : Int32
+      rest = bytes + start
+      while rest.size >= 8
+        word = IO::ByteFormat::SystemEndian.decode(UInt64, rest)
+        control = (word &- (ONES &* 0x20)) & ~word & HIGHS
+        special = zero_bytes(word ^ (ONES &* 0x22)) | zero_bytes(word ^ (ONES &* 0x5c)) | zero_bytes(word ^ (ONES &* 0x7f))
+        break unless (control | special).zero?
+        rest += 8
+      end
+      i = bytes.size - rest.size
+      while i < bytes.size
+        b = bytes[i]
+        break if b < 0x20 || b == 0x22 || b == 0x5c || b == 0x7f
+        i += 1
+      end
+      i
     end
 
     private CI_BLOCK = 32

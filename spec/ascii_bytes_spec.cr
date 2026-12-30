@@ -14,6 +14,14 @@ private def starts?(hay : String, needle : String) : Bool
 end
 
 describe Gori::AsciiBytes do
+  it "keeps the ASCII letters with non-ASCII sources on the Unicode path" do
+    letters = ('a'..'z').select { |char| Gori::AsciiBytes.unicode_lowercase_source?(char.ord.to_u8) }
+    letters.should eq(['i', 'k'])
+    Gori::AsciiBytes.unicode_lowercase_source('i'.ord.to_u8).should eq("İ")
+    Gori::AsciiBytes.unicode_lowercase_source('k'.ord.to_u8).should eq("K")
+    Gori::AsciiBytes.unicode_lowercase_source('x'.ord.to_u8).should be_nil
+  end
+
   describe ".at?" do
     it "compares the whole needle, whichever end differs" do
       needle = "[" * 40
@@ -318,6 +326,45 @@ describe Gori::AsciiBytes do
         Gori::AsciiBytes.printable?(bytes[1..]).should eq(0x20 <= value <= 0x7e)
       end
       bytes[index] = 0x41_u8
+    end
+  end
+end
+
+describe Gori::AsciiBytes do
+  it "finds the earlier of two delimiters at all alignments" do
+    (0..24).each do |offset|
+      bytes = ("a" * offset + "\r\nz\r").to_slice
+      Gori::AsciiBytes.index_any(bytes, 0, 10_u8, 13_u8).should eq(offset)
+      Gori::AsciiBytes.index_any(bytes, offset + 1, 10_u8, 13_u8).should eq(offset + 1)
+    end
+  end
+end
+
+describe Gori::AsciiBytes do
+  it "finds JSON string boundaries at each byte position, including unaligned starts" do
+    bytes = Bytes.new(35, 0x41_u8)
+    bytes[0] = 0x22_u8
+    (1..34).each do |i|
+      (0..255).each do |value|
+        bytes[i] = value.to_u8
+        stop = value < 0x20 || value == 0x22 || value == 0x5c || value == 0x7f
+        Gori::AsciiBytes.json_string_stop(bytes, 1).should eq(stop ? i : bytes.size)
+      end
+      bytes[i] = 0x41_u8
+    end
+    Gori::AsciiBytes.json_string_stop(bytes, bytes.size).should eq(bytes.size)
+  end
+end
+
+describe "Missing ASCII letters" do
+  it "rules out a missing letter only when Unicode cannot supply it" do
+    source = "서울/Project".to_slice
+    ('a'..'z').each do |letter|
+      missing = !"projectik".includes?(letter)
+      Gori::AsciiBytes.missing_letter?(source, letter.ord.to_u8).should eq(missing)
+    end
+    [0, 32, 65, 91, 123, 255].each do |b|
+      Gori::AsciiBytes.missing_letter?(source, b.to_u8).should be_false
     end
   end
 end

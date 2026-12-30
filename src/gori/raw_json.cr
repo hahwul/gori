@@ -123,7 +123,7 @@ module Gori
     # (an SSE event, a WebSocket frame) asks this before it parses: a raise costs tens of
     # microseconds, and 100,000 broken records were seconds of a stopped scheduler.
     def valid?(json : String) : Bool
-      !Reindenter.new(json, "", nil, check_only: true).run.nil?
+      !Reindenter.new(json.to_slice, "", nil, check_only: true).run.nil?
     end
 
     # `json` re-emitted — pretty when `indent` is given, compact otherwise — with every number
@@ -176,35 +176,32 @@ module Gori
     # spellings), numbers, duplicate members and invalid UTF-8 bytes inside strings are copied
     # directly from the source. Invalid JSON and output past `max_output_bytes` return nil.
     # Unlike `reformat`, this is safe for a request editor's write-back path (P7).
-    def reindent(json : String, indent : String = "  ", max_output_bytes : Int32? = nil) : String?
-      Reindenter.new(json, indent, max_output_bytes).run
+    def reindent(json : String | Bytes, indent : String = "  ", max_output_bytes : Int32? = nil) : String?
+      Reindenter.new(json.to_slice, indent, max_output_bytes).run
     end
 
     # A streaming JSON lexer/parser that also writes the pretty whitespace. It does not build a
     # value tree or decode strings/numbers, so parser differentials stay available to the user.
     private class Reindenter
-      OBJECT = 0_u8
-      ARRAY  = 1_u8
-
+      # Keep object and array states disjoint so the top state also
+      # identifies the current container. One byte per nesting level.
       OBJECT_KEY_OR_END = 0_u8
       OBJECT_KEY        = 1_u8
       OBJECT_COLON      = 2_u8
       OBJECT_VALUE      = 3_u8
       OBJECT_END        = 4_u8
 
-      ARRAY_VALUE_OR_END = 0_u8
-      ARRAY_VALUE        = 1_u8
-      ARRAY_END          = 2_u8
+      ARRAY_VALUE_OR_END = 5_u8
+      ARRAY_VALUE        = 6_u8
+      ARRAY_END          = 7_u8
       MAX_DEPTH          =  256
       # `valid?`'s cap: the stdlib pull parser's default `max_nesting`, which it answered before.
       CHECK_MAX_DEPTH = 512
 
       @source : Bytes
-      @json : String
       @indent : Bytes
-      @out : IO::Memory
+      @out : String::Builder
       @max_output_bytes : Int32?
-      @kinds : Array(UInt8)
       @states : Array(UInt8)
       @index : Int32
       @root_done : Bool
@@ -212,11 +209,11 @@ module Gori
       @check_only : Bool
 
       # `check_only`: validate without writing anything; `run` then returns "" for valid input.
-      def initialize(@json : String, indent : String, @max_output_bytes : Int32?, @check_only : Bool = false)
-        @source = @json.to_slice
+      def initialize(@source : Bytes, indent : String, @max_output_bytes : Int32?, @check_only : Bool = false)
         @indent = indent.to_slice
-        @out = IO::Memory.new
-        @kinds = [] of UInt8
+        @default_indent = indent == "  "
+        # This buffer is handed off once at the end of a valid document.
+        @out = String::Builder.new
         @states = [] of UInt8
         @index = 0
         @root_done = false
@@ -230,7 +227,7 @@ module Gori
         @index = first
 
         loop do
-          return finish_document if @kinds.empty? && @root_done
+          return finish_document if @states.empty? && @root_done
           return nil unless step
           return nil if @overflow
         end
@@ -239,13 +236,9 @@ module Gori
       private def step : Bool
         @index = skip_space(@index)
         return false if @index >= @source.size
-        return value if @kinds.empty?
+        return value if @states.empty?
 
-        case @kinds[-1]
-        when OBJECT then object_step
-        when ARRAY  then array_step
-        else             false
-        end
+        @states[-1] <= OBJECT_END ? object_step : array_step
       end
 
       private def finish_document : String?
@@ -254,11 +247,11 @@ module Gori
         return "" if @check_only
         return nil unless append_slice(@index, @source.size)
         return nil if @overflow
-        String.new(@out.to_slice)
+        @out.to_s
       end
 
       private def object_step : Bool
-        depth = @kinds.size
+        depth = @states.size
         case @states[-1]
         when OBJECT_KEY_OR_END then object_key_or_end(depth)
         when OBJECT_KEY
@@ -318,7 +311,7 @@ module Gori
       end
 
       private def array_step : Bool
-        depth = @kinds.size
+        depth = @states.size
         case @states[-1]
         when ARRAY_VALUE_OR_END
           if byte?(']')
@@ -356,8 +349,8 @@ module Gori
       private def value : Bool
         return false if @index >= @source.size
         case @source[@index]
-        when 0x7b_u8 then container_value(OBJECT, OBJECT_KEY_OR_END, 0x7d_u8)
-        when 0x5b_u8 then container_value(ARRAY, ARRAY_VALUE_OR_END, 0x5d_u8)
+        when 0x7b_u8 then container_value(OBJECT_KEY_OR_END, 0x7d_u8)
+        when 0x5b_u8 then container_value(ARRAY_VALUE_OR_END, 0x5d_u8)
         when 0x22_u8 then string_value
         when 0x74_u8 then literal_value("true")
         when 0x66_u8 then literal_value("false")
@@ -366,7 +359,7 @@ module Gori
         end
       end
 
-      private def container_value(kind : UInt8, initial_state : UInt8, closing : UInt8) : Bool
+      private def container_value(initial_state : UInt8, closing : UInt8) : Bool
         append_byte(@source[@index])
         @index += 1
         @index = skip_space(@index)
@@ -376,9 +369,8 @@ module Gori
           complete_parent
           return !@overflow
         end
-        return false if @kinds.size >= (@check_only ? CHECK_MAX_DEPTH : MAX_DEPTH)
+        return false if @states.size >= (@check_only ? CHECK_MAX_DEPTH : MAX_DEPTH)
         complete_parent
-        @kinds << kind
         @states << initial_state
         !@overflow
       end
@@ -406,9 +398,9 @@ module Gori
       end
 
       private def complete_parent : Nil
-        if @kinds.empty?
+        if @states.empty?
           @root_done = true
-        elsif @kinds[-1] == OBJECT
+        elsif @states[-1] == OBJECT_VALUE
           @states[-1] = OBJECT_END
         else
           @states[-1] = ARRAY_END
@@ -416,7 +408,6 @@ module Gori
       end
 
       private def close_container : Bool
-        @kinds.pop
         @states.pop
         !@overflow
       end
@@ -518,11 +509,18 @@ module Gori
         at
       end
 
+      # A default indentation fits in one slice even at maximum depth.
+      private NEWLINE_SPACES = ("\n" + "  " * MAX_DEPTH).to_slice
+
       private def newline_indent(depth : Int32) : Bool
         return true if @check_only
         return false unless ensure_capacity(1 + depth * @indent.size)
-        append_byte(0x0a_u8)
-        depth.times { @out.write(@indent) }
+        if @default_indent
+          @out.write(NEWLINE_SPACES[0, 1 + depth * 2])
+        else
+          @out.write_byte(0x0a_u8)
+          depth.times { @out.write(@indent) }
+        end
         !@overflow
       end
 
@@ -541,7 +539,7 @@ module Gori
 
       private def ensure_capacity(additional : Int32) : Bool
         if limit = @max_output_bytes
-          if @out.size + additional > limit
+          if @out.bytesize + additional > limit
             @overflow = true
             return false
           end

@@ -206,25 +206,7 @@ module Gori
       # printed to STDOUT/a TTY — unlike one_line it does NOT collapse to a single line, and
       # unlike a bare `scrub` it does NOT leave ESC/BEL intact.
       def self.scrub_controls(s : String) : String
-        # The same reader as String#scrub. Copy unchanged runs only when there is a
-        # control to drop or a malformed byte to replace. Keep Unicode's control?
-        # verdict for format characters and private-use code points too.
-        reader = Char::Reader.new(s)
-        result = nil
-        from = 0
-        while reader.has_next?
-          ch = reader.current_char
-          if reader.error || (ch.control? && ch != '\n' && ch != '\t')
-            io = result ||= String::Builder.new(s.bytesize)
-            io.write s.to_slice[from, reader.pos - from]
-            io << Char::REPLACEMENT if reader.error
-            from = reader.pos + reader.current_char_width
-          end
-          reader.next_char
-        end
-        return s unless result
-        result.write s.to_slice[from..]
-        result.to_s
+        Markdown.scrub_controls(s)
       end
 
       NOTE_HEADING = /\A( {0,3})(\#{1,6})(?=[ \t\r\n]|\z)/
