@@ -51,21 +51,22 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && resp.status == 200
-          return unless (text = ctx.body_text) && (label = listing(text))
+          return unless (text = ctx.body_text) && (label = CloudBucketListing.listing(text))
           return if signed?(ctx)
           acc << Detection.new("cloud_bucket_listing", Category::INFOLEAK, ctx.host, ctx.url,
             "Cloud storage bucket lists its objects anonymously", Store::Severity::Medium, label, ctx.fid)
         end
 
-        private def listing(text : String) : String?
-          unless m = CloudBucketListing.root.match(text)
-            return CloudBucketListing.firebase.matches?(text) ? "Firebase Storage list" : nil
+        # Which provider's listing a body is, with at least one entry. Shared with `cloud_bucket_listing_active`.
+        def self.listing(text : String) : String?
+          unless m = root.match(text)
+            return firebase.matches?(text) ? "Firebase Storage list" : nil
           end
           case m[1]?
-          when "ListBucketResult"   then "S3-compatible ListBucketResult" if CloudBucketListing.s3_entry.matches?(text)
-          when "ListVersionsResult" then "S3-compatible ListVersionsResult" if CloudBucketListing.s3_entry.matches?(text)
-          when "EnumerationResults" then "Azure Blob EnumerationResults" if CloudBucketListing.azure_entry.matches?(text)
-          else                           "GCS JSON object list" if CloudBucketListing.gcs_entry.matches?(text)
+          when "ListBucketResult"   then "S3-compatible ListBucketResult" if s3_entry.matches?(text)
+          when "ListVersionsResult" then "S3-compatible ListVersionsResult" if s3_entry.matches?(text)
+          when "EnumerationResults" then "Azure Blob EnumerationResults" if azure_entry.matches?(text)
+          else                           "GCS JSON object list" if gcs_entry.matches?(text)
           end
         end
 

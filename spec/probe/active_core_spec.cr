@@ -691,7 +691,7 @@ describe "Gori::Probe::Active (manual run estimate)" do
     # forbidden_bypass probe+control, both again and each on an unknown path, url_rewrite_bypass probe+control+control2, an unknown path and two more
     # rounds (each goes out only while the ones before it show another page),
     # path_normalization_bypass 8-10 variants, + their controls once a variant is served.
-    by_id["forbidden_bypass"].should eq(1..6)
+    by_id["forbidden_bypass"].should eq(1..7)
     by_id["url_rewrite_bypass"].should eq(1..9)
     by_id["forbidden_method_bypass"].should eq(1..14)
     by_id["jwt_signature_not_verified"].should eq(2..7)
@@ -714,6 +714,15 @@ describe "Gori::Probe::Active (manual run estimate)" do
     # `null` once per host, in cors_null_active.
     by_id["cors_reflection"].should eq(1..2)
     by_id["cors_null_active"].should eq(1..1)
+    # One request where nothing is wrong; the controls follow what looks like a hit.
+    by_id["reflected_context"].should eq(1..6)
+    by_id["reflected_query"].should eq(1..1)
+    by_id["ssrf_error"].should eq(1..2)
+    by_id["identity_header_bypass"].should eq(1..7)
+    by_id["api_version_bypass"].should eq(1..8)
+    by_id["signed_url_unchecked"].should eq(1..4)
+    by_id["directory_listing_active"].should eq(1..1)
+    by_id["cloud_bucket_listing_active"].should eq(1..2)
   end
 
   it "estimate_label renders a fixed count and a range" do
@@ -892,8 +901,9 @@ describe "Gori::Probe::Active early stops" do
   # {rule, capture status, target, what the origin answers in order (the last one repeats), requests}
   [
     {"forbidden_bypass", 403, "/admin", [denied], 1},
-    {"forbidden_bypass", 403, "/admin", [ok, denied], 3}, # the second probe was denied
-    {"forbidden_bypass", 403, "/admin", [ok], 2},         # the gate is open
+    {"forbidden_bypass", 403, "/admin", [ok, denied], 4},     # the second probe was denied
+    {"forbidden_bypass", 403, "/admin", [ok, denied, ok], 3}, # a pool that takes turns
+    {"forbidden_bypass", 403, "/admin", [ok], 2},             # the gate is open
     {"forbidden_method_bypass", 403, "/admin", [denied], 1},
     {"forbidden_method_bypass", 403, "/admin", [ok, denied], 4}, # then the leg on an unknown path, and again
     {"forbidden_method_bypass", 403, "/admin", [ok], 2},         # the gate is open
