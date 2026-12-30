@@ -2,6 +2,8 @@ require "json"
 require "log"
 require "../store"
 require "../hangup"
+require "../utf8"
+require "../ascii_bytes"
 require "./protocol"
 require "./tools"
 require "./courier"
@@ -200,7 +202,7 @@ module Gori
       private def read_line(line : String, work : Channel(Proc(Nil))) : Nil
         # Crystal accepts invalid bytes inside quoted strings. Reject the frame
         # before dispatch so a write cannot persist text the client can't read back.
-        unless line.valid_encoding?
+        unless Utf8.valid?(line.to_slice)
           bad_id = (recover_id(line) rescue nil)
           return work.send(-> { write_error(bad_id, -32700, "Parse error: invalid UTF-8") })
         end
@@ -459,7 +461,7 @@ module Gori
         # All-notification batches get no response at all — sending `[]` back is explicitly
         # forbidden, and a client that reads one as a malformed frame drops the connection.
         return if collected.empty?
-        delivered = send("[#{collected.join(',')}]")
+        delivered = send_batch(collected)
         batch_notes.each { |note| @tools.commit_operator_note(note) } if delivered
         batch_usage.try &.each(&.call(delivered))
       ensure
@@ -1153,7 +1155,7 @@ module Gori
             "tools/list: unknown cursor #{cursor.to_json} — this server returns the whole " \
             "catalogue in one page and never issues a nextCursor")
         end
-        written = write_result(id, era) do |j|
+        written = write_result(id, era, capacity: catalogue_bytes + 256) do |j|
           j.field("tools") { @tools.list(j) }
           # Cache hints are REQUIRED on a modern `tools/list`. A flat constant is honest only
           # because the catalogue cannot move: it is a function of `--read-only` and `--tools`
@@ -1346,7 +1348,144 @@ module Gori
       def self.reply_text(result : Tools::Result) : String
         text = result.text
         return text if !result.is_error || text.starts_with?('{') || text.starts_with?('[')
-        text.scrub.gsub(/\s*[\r\n\x{2028}\x{2029}]\s*/, " ").gsub { |c| c.control? ? '·' : c }
+        return text if AsciiBytes.printable?(text.to_slice)
+        Utf8.subject(text).gsub(/\s*[\r\n\x{2028}\x{2029}]\s*/, " ").gsub { |c| c.control? ? '·' : c }
+      end
+
+      # A bounded subset common to list replies. Accept one whole UTF-8 object
+      # with literal strings, short unsigned integers, booleans and null. Stop
+      # on escapes, pretty output, deep nesting or any uncertainty. Those
+      # results still go through the full parser in emit_structured.
+      private struct CompactObject
+        @pos = 0
+        @quotes = 0
+
+        @bytes : Bytes
+
+        def initialize(@text : String)
+          @bytes = @text.to_slice
+        end
+
+        def quotes? : Int32?
+          return unless @bytes.size.in?(128..1_048_576) && @bytes[0] == '{'.ord && @bytes.last == '}'.ord
+          return if @text.byte_index(0x5c_u8)
+          return unless value(0) && @pos == @bytes.size && Utf8.valid?(@bytes)
+          @quotes
+        end
+
+        # Only for validated compact objects. Unescaped quotes are the only
+        # bytes that need protection when the object is itself JSON text.
+        def write_text(io : String::Builder) : Nil
+          buf = uninitialized UInt8[4096]
+          n = 0
+          @bytes.each do |byte|
+            if n >= buf.size - 1
+              io.write(buf.to_slice[0, n])
+              n = 0
+            end
+            if byte == '"'.ord
+              buf[n] = '\\'.ord.to_u8
+              n &+= 1
+            end
+            buf[n] = byte
+            n &+= 1
+          end
+          io.write(buf.to_slice[0, n])
+        end
+
+        @[AlwaysInline]
+        private def peek : UInt8
+          @pos < @bytes.size ? @bytes.unsafe_fetch(@pos) : 0_u8
+        end
+
+        @[AlwaysInline]
+        private def take(byte : Int32) : Bool
+          return false unless peek == byte
+          @pos &+= 1
+          true
+        end
+
+        private def value(depth : Int32) : Bool
+          case peek
+          when '{'.ord, '['.ord
+            container(depth)
+          when '"'.ord then string
+          when 't'.ord then token("true")
+          when 'f'.ord then token("false")
+          when 'n'.ord then token("null")
+          when '0'.ord
+            @pos &+= 1
+            true
+          when '1'.ord..'9'.ord
+            start = @pos
+            @pos &+= 1
+            while '0'.ord <= peek <= '9'.ord
+              @pos &+= 1
+            end
+            @pos - start <= 18
+          else
+            false
+          end
+        end
+
+        private def container(depth : Int32) : Bool
+          return false if depth >= 16
+          obj = peek == '{'.ord
+          close = obj ? '}'.ord : ']'.ord
+          @pos &+= 1
+          return true if take(close)
+          loop do
+            return false if obj && !(string && take(':'.ord))
+            return false unless value(depth + 1)
+            return true if take(close)
+            return false unless take(','.ord)
+          end
+        end
+
+        private def string : Bool
+          return false unless take('"'.ord)
+          loop do
+            byte = peek
+            return false if byte < 0x20 || byte == 0x7f || byte == '\\'.ord
+            @pos &+= 1
+            if byte == '"'.ord
+              @quotes &+= 2
+              return true
+            end
+          end
+        end
+
+        private def token(name : String) : Bool
+          return false unless @bytes.size - @pos >= name.bytesize && @bytes[@pos, name.bytesize] == name.to_slice
+          @pos &+= name.bytesize
+          true
+        end
+      end
+
+      # Return whether the text was validated as one compact object, so
+      # structuredContent can reuse it without another pass over the reply.
+      private def emit_content(j : JSON::Builder, io : String::Builder, result : Tools::Result,
+                               pending : Tools::PendingNote?) : Bool
+        compact = CompactObject.new(result.text)
+        quotes = compact.quotes? unless result.is_error
+        j.field("content") do
+          j.array do
+            j.object do
+              j.field "type", "text"
+              if quotes && quotes > result.text.bytesize // 32
+                # Builder owns the field and the enclosing quotes. Write the
+                # already escaped chunks into the same frame exactly once.
+                j.field("text") { j.string { |_| compact.write_text(io) } }
+              else
+                j.field "text", Server.reply_text(result)
+              end
+            end
+            if (p = pending) && !p.text.empty?
+              j.object { j.field "type", "text"; j.field "text", p.text }
+            end
+          end
+        end
+        !quotes.nil?
       end
 
       # The result frame and its operator note. A buffered note keeps its claim until
@@ -1354,19 +1493,18 @@ module Gori
       private def emit_tool_result(id : JSON::Any, era : String?, result : Tools::Result,
                                    pending : Tools::PendingNote?) : Bool
         deferred = false
-        emitted = write_result(id, era) do |j|
-          j.field("content") do
-            j.array do
-              j.object { j.field "type", "text"; j.field "text", Server.reply_text(result) }
-              if (p = pending) && !p.text.empty?
-                j.object { j.field "type", "text"; j.field "text", p.text }
-              end
-            end
-          end
+        # JSON answers usually carry both escaped text and structuredContent.
+        # Cap the estimate so a large plain error cannot force a huge reserve.
+        bytes = Math.min(result.text.bytesize, 1024 * 1024)
+        capacity = 192 + bytes * 2 + bytes // 4
+        emitted = write_result(id, era, capacity: capacity) do |j, io|
+          compact = emit_content(j, io, result, pending)
           if result.is_error && (code = result.error_code)
             # Machine-processable error alongside the human `text` (the tools
             # layer guarantees a stable code on every plain-message error).
             j.field("structuredContent") { emit_error_object(j, result, code) }
+          elsif compact
+            j.field("structuredContent") { j.raw(result.text) }
           else
             emit_structured(j, result.text)
           end
@@ -1461,7 +1599,19 @@ module Gori
         return unless kind
         # Raw JSON can contain formatting newlines. After validation, literal
         # CR/LF can only be whitespace outside strings. Keep the stdio frame whole.
-        text = text.tr("\r\n", "  ") if text.includes?('\n') || text.includes?('\r')
+        if text.byte_index(10_u8) || text.byte_index(13_u8)
+          # Both replacements are single bytes. Escaped newlines contain
+          # neither byte and multibyte characters are copied intact.
+          text = String.new(text.bytesize) do |buf|
+            i = 0
+            while i < text.bytesize
+              byte = text.to_unsafe[i]
+              buf[i] = byte == 10 || byte == 13 ? 32_u8 : byte
+              i &+= 1
+            end
+            {text.bytesize, 0}
+          end
+        end
         j.field("structuredContent") do
           case kind
           when .begin_object? then j.raw(text)
@@ -1497,25 +1647,27 @@ module Gori
       # — which a legacy result must NOT, and does not need to: the spec's own rule is that
       # a missing `resultType` reads as `complete`.
       private def write_result(id : JSON::Any?, era : String? = nil,
-                               meta : Proc(JSON::Builder, Nil)? = nil,
-                               &block : JSON::Builder ->) : Bool
+                               meta : Proc(JSON::Builder, Nil)? = nil, *, capacity : Int32 = 64,
+                               &block : JSON::Builder, String::Builder ->) : Bool
         return false if cancelled?(id)
-        send(JSON.build do |j|
-          j.object do
-            j.field "jsonrpc", "2.0"
-            emit_id(j, id)
-            j.field("result") do
-              j.object do
-                # First, because it is what a client reads to decide how to parse the rest.
-                j.field "resultType", Protocol::RESULT_COMPLETE if era
-                block.call(j)
-                # ONE `_meta`, whoever contributes to it: two `j.field("_meta")` calls would
-                # emit a duplicate key, which is a frame some clients reject outright.
-                if era || meta
-                  j.field("_meta") do
-                    j.object do
-                      meta.try(&.call(j))
-                      j.field(Protocol::META_SERVER_INFO) { emit_implementation(j) } if era
+        send(String.build(capacity) do |io|
+          JSON.build(io) do |j|
+            j.object do
+              j.field "jsonrpc", "2.0"
+              emit_id(j, id)
+              j.field("result") do
+                j.object do
+                  # First, because it is what a client reads to decide how to parse the rest.
+                  j.field "resultType", Protocol::RESULT_COMPLETE if era
+                  block.call(j, io)
+                  # ONE `_meta`, whoever contributes to it: two `j.field("_meta")` calls would
+                  # emit a duplicate key, which is a frame some clients reject outright.
+                  if era || meta
+                    j.field("_meta") do
+                      j.object do
+                        meta.try(&.call(j))
+                        j.field(Protocol::META_SERVER_INFO) { emit_implementation(j) } if era
+                      end
                     end
                   end
                 end
@@ -1625,12 +1777,11 @@ module Gori
       # touches outside-origin text already routes through `Serialize.text`; this catches
       # the one a future change forgets. A single invalid byte anywhere in the payload
       # makes a strict client reject the WHOLE line, so a lossy U+FFFD in one field beats
-      # losing the response. `valid_encoding?` is ~13x cheaper than `scrub` and the
-      # overwhelmingly common case, so the scrub only runs when something slipped through.
+      # losing the response. Validate each payload once, skipping ASCII blocks.
       private def wire_safe(payload : String) : String
-        return payload if payload.valid_encoding?
+        return payload if Utf8.valid?(payload.to_slice)
         Log.warn { "mcp: response carried invalid UTF-8; scrubbed at the transport (an emit site is missing Serialize.text)" }
-        payload.scrub
+        Utf8.scrub(payload.to_slice)
       end
 
       # `true` when the payload was written (or buffered into an open batch), `false` when the
@@ -1638,11 +1789,9 @@ module Gori
       private def send(payload : String) : Bool
         return false if @closed
         # Inside a batch this is one member's response, not a frame: buffer it for
-        # handle_batch, which emits the array through this same method once. Deliberately
-        # NOT wire_safe'd here — the joined array gets one pass below, and `[`, `,` and `]`
-        # cannot introduce invalid UTF-8, so scanning each member too would walk a
-        # multi-megabyte batch twice for the same answer.
-        # …and only for the fiber that OPENED the batch: the reader answering a `ping` while
+        # handle_batch. Validation waits until the worker sends the batch, as `[`, `,` and `]`
+        # cannot introduce invalid UTF-8 or complete a truncated sequence.
+        # Buffer only for the fiber that OPENED the batch: the reader answering a `ping` while
         # the worker is mid-batch would otherwise have its frame swept into that array, and
         # the client would get a ping reply it can only find by walking a batch it did not
         # send.
@@ -1650,11 +1799,38 @@ module Gori
           batch << payload
           return true
         end
+        write_frame { @output.puts(wire_safe(payload)) }
+      end
+
+      private def send_batch(members : Array(String)) : Bool
+        return false if @closed
+        bytes = members.sum(0_i64, &.bytesize)
+        # Coalesce small replies for synchronous pipes. With large members
+        # a second, contiguous copy of the entire array can double peak use.
+        if bytes < members.size.to_i64 * 4096 && bytes + members.size < Int32::MAX
+          frame = String.build((bytes + members.size + 1).to_i) do |io|
+            io << '['
+            members.join(io, ',')
+            io << ']'
+          end
+          return send(frame)
+        end
+
+        # No client can observe a partial frame due to a validation error.
+        members.map! { |member| wire_safe(member) }
+        write_frame do
+          @output << '['
+          members.join(@output, ',')
+          @output.puts(']')
+        end
+      end
+
+      private def write_frame(&) : Bool
         # One writer at a time. A payload larger than the pipe buffer yields mid-write, and
         # a second fiber's line landing in that gap would corrupt both frames.
         @write_lock.synchronize do
-          @output.puts(wire_safe(payload)) # newline framing
-          @output.flush                    # or the client blocks on the unterminated line
+          yield
+          @output.flush # or the client blocks on the unterminated line
         end
         true
       rescue ex : IO::Error

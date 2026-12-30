@@ -1024,3 +1024,97 @@ describe "MCP ws_messages shape projection" do
     json.should contain("\"type\":\"close\"")
   end
 end
+
+describe Gori::MCP::Server do
+  it "frames a mixed batch with a large catalogue, escaped IDs and no notification reply" do
+    with_store do |store|
+      requests = [
+        {jsonrpc: "2.0", id: "한\n글", method: "tools/list"},
+        {jsonrpc: "2.0", method: "notifications/initialized"},
+        {jsonrpc: "2.0", id: 2, method: "ping"},
+      ]
+      messages = mcp_drive(store, requests.to_json, %({"jsonrpc":"2.0","id":3,"method":"ping"}))
+      batch = messages.find(&.as_a?).not_nil!.as_a
+      batch.map(&.["id"].raw).should eq(["한\n글", 2_i64])
+      batch.first["result"]["tools"].as_a.should_not be_empty
+      messages.size.should eq(2)
+    end
+  end
+end
+
+class Gori::MCP::Server
+  def spec_send_batch(parts : Array(String)) : Bool
+    send_batch(parts)
+  end
+end
+
+describe Gori::MCP::Server do
+  it "validates large batch members independently and emits one newline" do
+    output = IO::Memory.new
+    server = Gori::MCP::Server.new(allow_actions: false, verify_upstream: false,
+      input: IO::Memory.new, output: output)
+    parts = [("한" * 4096).to_json, "\"\xff\"", "2"]
+    expected = "[" + parts.join(",").scrub + "]\n"
+    server.spec_send_batch(parts).should be_true
+    output.to_s.should eq(expected)
+    JSON.parse(output.to_s)[1].as_s.should eq("�")
+  end
+
+  it "stops batch delivery on a closed output" do
+    sink = BrokenOutput.new
+    server = Gori::MCP::Server.new(allow_actions: false, verify_upstream: false,
+      input: IO::Memory.new, output: sink)
+    server.spec_send_batch([("a" * 8192).to_json]).should be_false
+    server.spec_send_batch(["1"]).should be_false
+    sink.writes.should eq(1)
+  end
+end
+
+describe Gori::MCP::Server do
+  it "flattens CR, LF and CRLF only after validating the full document" do
+    server = Gori::MCP::Server.new(nil, allow_actions: false, verify_upstream: false)
+    text = "\r{\n\"a\":\r\n\"😀\\r\\n\\t한\"\r}\n"
+    server.spec_structured(text).should eq("{\"structuredContent\": #{text.strip.tr("\r\n", "  ")} }")
+    server.spec_structured(text + "[]").should eq("{}")
+  end
+end
+
+class Gori::MCP::Server
+  def spec_result_frame(text : String) : Bool
+    emit_tool_result(JSON::Any.new(12_i64), nil, Gori::MCP::Tools::Result.new(text), nil)
+  end
+end
+
+describe Gori::MCP::Server do
+  it "preserves both copies of compact results across output chunk boundaries" do
+    output = IO::Memory.new
+    server = Gori::MCP::Server.new(allow_actions: false, verify_upstream: false,
+      input: IO::Memory.new, output: output)
+    [0, 1, 2, 4093, 4094, 4095, 4096, 8191].each do |n|
+      text = {padding: "x" * n, rows: Array.new(350) { |i| {id: i, name: "한글😀", checked: i.odd?, missing: nil, items: [0, i]} }}.to_json
+      output.clear
+      server.spec_result_frame(text).should be_true
+      expected = {jsonrpc: "2.0", id: 12, result: {content: [{type: "text", text: text}], structuredContent: JSON.parse(text), isError: false}}
+      output.to_s.should eq(expected.to_json + "\n")
+    end
+  end
+
+  it "requires a complete document before copying a compact reply" do
+    output = IO::Memory.new
+    server = Gori::MCP::Server.new(allow_actions: false, verify_upstream: false,
+      input: IO::Memory.new, output: output)
+    head = %({"pad":"#{"😀" * 64}","k":)
+    ["true", "null", "false", "123456789012345678", "-1", "1.5", "1e2", "[]", "{}",
+     "plain", "trux", "00", "[]{}", "[false}", %("line\\nbreak"), %("control\u007f"),
+     %("first\r\nlast"), %({"bad":}), "[" * 18 + "]" * 18, "0}\n{"].each do |value|
+      text = head + value + "}"
+      output.clear
+      server.spec_result_frame(text).should be_true
+      output.to_s.count('\n').should eq(1)
+      actual = JSON.parse(output.to_s)["result"]
+      actual["content"][0]["text"].as_s.should eq(text)
+      reference = JSON.parse(server.spec_structured(text))
+      actual["structuredContent"]?.should eq(reference["structuredContent"]?)
+    end
+  end
+end
