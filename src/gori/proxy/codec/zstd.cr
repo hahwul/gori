@@ -1,3 +1,5 @@
+require "./scratch"
+
 module Gori::Proxy::Codec
   # Zstandard (`Content-Encoding: zstd`) decode for the DISPLAY view, via libzstd
   # (Chrome/CDNs increasingly use it; no stdlib support). Linked by default;
@@ -26,7 +28,7 @@ module Gori::Proxy::Codec
         raise Gori::Error.new("zstd: failed to create dctx") if dctx.null?
         begin
           LibZstd.dctx_set_parameter(dctx, WINDOW_LOG_MAX, 31)
-          out = IO::Memory.new(ContentDecode.text_size_hint(input.size, max_out))
+          out = Scratch.io(ContentDecode.text_size_hint(input.size, max_out), input)
           stack = uninitialized UInt8[32768]
           buf = stack.to_slice
           inb = LibZstd::InBuffer.new

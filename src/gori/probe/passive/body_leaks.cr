@@ -89,20 +89,22 @@ module Gori
             {/Traceback \(most recent call last\):[\s\S]{0,40}?File \\?"[^"]*", line \d+/, "Python traceback", Shown::OnError},
             # A real CPython frame (`File "x.py", line N`) — the exact shape, so a bare
             # "app.py:42" path reference (the old colon form's false positive) stays out.
-            {/File "[^"]*\.py", line \d+/, "Python stack frame", Shown::OnError},
+            {/File \\?"[^"\r\n]*\.py\\?", line \d+/, "Python stack frame", Shown::OnError, /\.py\\?", line \d/},
             # The same frame through an HTML escaper, as aiohttp's and CherryPy's error pages print it.
             {/File &(?:quot|#34);[^&]*&(?:quot|#34);, line \d+/, "Python stack frame", Shown::ErrorOnly},
             # Ruby backtrace frame: the `:in ` distinguishes a real frame from a config path.
             {/\.rb:\d+:in /, "Ruby backtrace frame", Shown::OnError},
             # Tomcat's own error page leaves the `at` out, and a module or a class loader stands in
             # front of a `/`.
-            {/(?:\bat |^\t)[\w.$\/@\-]+\([\w$]+\.(?:java|kt):\d+\)/m, "Java stack frame", Shown::OnError, /\.(?:java|kt):\d+\)/},
+            {/(?:\bat |^\t)[\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/m, "Java stack frame", Shown::OnError, /(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/},
             # The same frame inside a JSON string, as Spring Boot's `trace` member prints it: the
             # escaped tab puts a `t` right before `at`, so the `\b` above never holds there.
-            {/\\tat [\w.$\/@\-]+\([\w$]+\.(?:java|kt):\d+\)/, "Java stack frame", Shown::OnError},
+            {/\\tat [\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/, "Java stack frame", Shown::OnError},
             # One of the objects Jackson writes a `Throwable` as.
             {/"fileName"\s*:\s*"[\w$]+\.(?:java|kt|scala|groovy)"\s*,\s*"lineNumber"\s*:\s*-?\d/, "Java stack frame", Shown::OnError},
             {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError, /at [\w.$<>]+ \(/},
+            # An awaited call, a constructor and a frame with no function in it, which a trace may hold alone.
+            {/^ {0,4}    at (?:(?:async |new )[^()\r\n]{1,200} \(|(?:async )?(?=(?:file:\/\/)?(?:[A-Z]:)?[\/\\]))[^()\r\n]{1,300}:\d+:\d+\)?\r?$/m, "Node.js stack frame", Shown::OnError, /^ {0,4}    at /m},
             # The same frame inside JSON: one string with escaped newlines (Express and Nest error
             # bodies) or one string per frame (Apollo's `extensions.stacktrace`).
             {/(?:\\n|") {0,6}  at (?:async )?(?:[\w.$<>\[\] ]{1,200} \()?[^\s"()]{1,300}:\d+:\d+\)?(?=\\n|")/, "Node.js stack frame", Shown::OnError, %r{  at }},
@@ -142,7 +144,7 @@ module Gori
             {/Microsoft OLE DB Provider for [\s\S]{1,90}?error '/, "OLE DB error", Shown::OnError},
             # A Java/.NET exception only counts as a disclosure when error-shaped: followed by a
             # `: message` or a newline-`at` frame — not when merely named in prose.
-            {/\bjava\.lang\.[A-Z]\w+(?:Error|Exception)(?::|\r?\n\s*at )/, "Java exception", Shown::OnError},
+            {/\bjava\.lang\.(?:[A-Z]\w+)?(?:Error|Exception)(?::|\r?\n\s*at )/, "Java exception", Shown::OnError},
             # The same for any other package (`org.postgresql.util.PSQLException: ERROR: …`), and the
             # member Spring Boot 1 names the class in. Documentation prints both, so only an error
             # response counts. The depth is bounded for the reason the .NET one is.
@@ -292,6 +294,18 @@ module Gori
             {/\[Errno \d+\] No such file or directory: /, "Python exception message", Shown::Message},
             {/\bI\/O error on (?:GET|POST|PUT|DELETE|PATCH) request for /, "Java exception message", Shown::Message},
             {/\bdial tcp(?:: lookup)? [\w.:\-\[\]]+/, "Go exception message", Shown::Message},
+            # The runtimes and libraries that print an error in words of their own: a panic, a frame with its
+            # arity, `die` with its file, a template that did not render, a driver's class with its message.
+            {/\bthread '[^'\r\n]{1,80}' (?:\(\d{1,10}\) )?panicked at /, "Rust panic", Shown::OnError, /panicked at /},
+            {/(?:\.ex:|\.exs:)\d+: (?:anonymous fn\/\d|[A-Z][\w.]{1,200}\.[a-z_][\w?!]*\/\d)/, "Elixir stack frame", Shown::OnError, /(?:\.ex:|\.exs:)\d+: /},
+            {/ at [^\s<>"']{1,300}\.(?:pl|pm|cgi) line \d+[.,]/, "Perl error", Shown::ErrorOnly, /\.(?:pl|pm|cgi) line \d/},
+            {/The error occurred in (?:<b>)?[^<>\r\n]{1,300}\.cf[mc]: line \d/, "ColdFusion error", Shown::OnError},
+            {/\.lua:\d+: (?:attempt to |bad argument #)/, "Lua error", Shown::OnError},
+            {/\b(?:django\.db\.utils|psycopg\.errors|psycopg2\.errors|pymysql\.err|sqlalchemy\.exc|asyncpg\.exceptions|jinja2\.exceptions|requests\.exceptions|botocore\.exceptions|redis\.exceptions|cx_Oracle|oracledb\.exceptions)\.[A-Z]\w{2,60}: /, "Python exception", Shown::OnError},
+            {/\bTwig[\\]{1,2}Error[\\]{1,2}[A-Z]\w{1,30}Error(?::| with message | in \\?["\'])/, "Twig error", Shown::OnError},
+            {/FreeMarker template error(?: \(|:)/, "FreeMarker error", Shown::OnError},
+            {/\bSQLCODE[:=] ?-\d{1,5}, SQLSTATE[:=]/, "DB2 error", Shown::OnError},
+            {/\bQueryFailedError: |"driverError"\s*:\s*\{\s*"(?:length"\s*:\s*\d|errno"|errorNum"|sqlState"|code"\s*:\s*"(?:ER_|SQLITE_|\d))|"name"\s*:\s*"(?:QueryFailed|Sequelize(?:Database|UniqueConstraint|ForeignKeyConstraint))Error"/, "SQL error", Shown::OnError},
             # CGI::Carp's `fatalsToBrowser`.
             {/<h1>Software error:<\/h1>/, "Perl error", Shown::OnError},
           ] of {Regex, String, Shown} | {Regex, String, Shown, Regex}).map do |entry|
@@ -376,20 +390,17 @@ module Gori
           return unless resp = ctx.response
           content_type = ctx.ct_low
           return check_served_file(ctx, acc, content_type) unless texty?(content_type)
-          text = ctx.body_text.presence || return
-          check_private_ip(ctx, acc, text) unless scripty?(content_type)
           # The larger prefix, as `check_html_sinks` reads: a bundle's configuration is as often in
           # its second 64 KiB as in its first, and past the client cap in a long one.
-          client = ctx.client_body_text || text
+          client = (ctx.client_body_text || ctx.body_text).presence || return
+          check_private_ip(ctx, acc, ctx.body_text || client) unless scripty?(content_type)
           whole = ctx.long_script_text || client
-          # `text` is the front of `whole`, so what is not in there is not in `text` either.
+          # `body_text` is the front of `whole`, so what is not in there is not in `body_text` either. The
+          # checks that read it ask the sieve first: of a long script it is one more copy.
           sieve = ctx.sieve
-          check_errors(ctx, acc, text, sieve, error_status(ctx, resp.status, text))
+          check_errors(ctx, acc, sieve, error_status(ctx, resp.status))
           check_values(ctx, acc, whole, whole.same?(client) ? nil : client, sieve)
-          # The tag-shaped checks read the LARGER prefix (client_body_text, CLIENT_BODY_CAP) —
-          # see check_html_sinks. It is nil only when the body is empty, which `text` above has
-          # already ruled out for this branch, so the fallback is belt-and-braces.
-          check_html_sinks(ctx, acc, ctx.client_body_text || text) if ctx.html?
+          check_html_sinks(ctx, acc, client) if ctx.html?
         end
 
         # GraphQL and JSON-RPC answer an error with a 200, and say so in the body.
@@ -397,12 +408,12 @@ module Gori
           Utf8.tolerant(/\A\s*+\{\s*+(?:"errors"\s*+:\s*+\[\s*+\{|"data"\s*+:[\s\S]*?,\s*+"errors"\s*+:\s*+\[\s*+\{\s*+"(?:message|path|locations|extensions)"|(?:"(?:jsonrpc|id)"\s*+:\s*+[^,{\[]{1,80},\s*+){1,2}"error"\s*+:\s*+\{)/)
         end
 
-        private def error_status(ctx : Context, status : Int32, text : String) : Int32
+        private def error_status(ctx : Context, status : Int32) : Int32
           return status unless status < 400 && Gori::MediaType.json_document?(ctx.content_type)
-          ctx.sieve.may?(BodyLeaks.json_error) && BodyLeaks.json_error.matches?(text) ? 500 : status
+          ctx.sieve.may?(BodyLeaks.json_error) && BodyLeaks.json_error.matches?(ctx.body_text || "") ? 500 : status
         end
 
-        private def check_errors(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve, status : Int32) : Nil
+        private def check_errors(ctx : Context, acc : Array(Detection), sieve : TextSieve::Sieve, status : Int32) : Nil
           # Report EVERY distinct error-signature / secret TYPE present, not just the
           # first: a body leaking both a Java exception and a Go panic (or an AWS key
           # AND a GitHub token) previously surfaced only the earliest array entry, so
@@ -417,8 +428,8 @@ module Gori
           scripty = scripty?(ctx.ct_low)
           BodyLeaks.error_signatures.each do |(pat, label, shown, gate, needs)|
             next unless sieve.admits?(needs)
-            next if (status < 400 && (shown.error_only? || shown.message?)) || seen.try(&.includes?(label))
-            next if scripty && shown.message?
+            next if !shows?(shown, status, scripty) || seen.try(&.includes?(label))
+            text = ctx.body_text || return
             next unless disclosed?(pat, gate, text)
             next if shown.message? && ctx.html? && !pat.matches?(Passive.without_scripts(text))
             (seen ||= [] of String) << label
@@ -426,7 +437,15 @@ module Gori
           end
         end
 
+        # Would an answer of this status and type show what a signature of the kind `shown` finds? A script
+        # carries messages of its own.
+        private def shows?(shown : Shown, status : Int32, scripty : Bool) : Bool
+          return !shown.error_only? && !shown.message? if status < 400
+          !(scripty && shown.message?)
+        end
+
         class_getter named_needs : TextSieve::Needs { TextSieve.needs(NamedSecret.literal) }
+        class_getter basic_needs : TextSieve::Needs { TextSieve.needs(NamedSecret.basic) }
         class_getter google_needs : TextSieve::Needs { TextSieve.needs(Secrets.google_api_key[0]) }
         class_getter jwt_needs : TextSieve::Needs { TextSieve.needs(Secrets.jwt[0]) }
 
@@ -479,6 +498,7 @@ module Gori
         # that is shorter.
         private def check_values(ctx : Context, acc : Array(Detection), whole : String, client : String?, sieve : TextSieve::Sieve) : Nil
           names = sieve.admits?(BodyLeaks.named_needs) ? NamedSecret.names(ctx, whole) : [] of String
+          names << NamedSecret::BASIC if sieve.admits?(BodyLeaks.basic_needs) && NamedSecret.basic?(ctx, whole)
           if sieve.may?(BodyLeaks.escaped_quote) && BodyLeaks.escaped_quote.matches?(whole)
             # A quote put back into a string (`"55\u0022 TV"`) turns code and strings around behind it, so the
             # ones that were not escaped are left out for a name, and the code sample of a guide with them.

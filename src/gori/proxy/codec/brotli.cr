@@ -1,3 +1,5 @@
+require "./scratch"
+
 module Gori::Proxy::Codec
   # Brotli (`Content-Encoding: br`) decode for the DISPLAY view, via libbrotlidec
   # (the dominant CDN encoding; Crystal has no stdlib brotli). Linked by default;
@@ -31,7 +33,7 @@ module Gori::Proxy::Codec
         state = LibBrotliDec.create_instance(Pointer(Void).null, Pointer(Void).null, Pointer(Void).null)
         raise Gori::Error.new("brotli: failed to create decoder") if state.null?
         begin
-          out = IO::Memory.new(ContentDecode.text_size_hint(input.size, max_out))
+          out = Scratch.io(ContentDecode.text_size_hint(input.size, max_out), input)
           stack = uninitialized UInt8[32768]
           buf = stack.to_slice
           avail_in = LibC::SizeT.new(input.size)

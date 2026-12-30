@@ -79,7 +79,7 @@ module Gori
 
     # Characters in VALID UTF-8: its non-continuation bytes. Wrapping arithmetic and no branch,
     # so the loop vectorizes; a checked `+=` made it slower than the validation pass itself.
-    private def self.char_count(bytes : Bytes) : Int32
+    def self.char_count(bytes : Bytes) : Int32
       ptr = bytes.to_unsafe
       n = bytes.size
       count = 0
@@ -169,15 +169,17 @@ module Gori
     # copies valid runs whole into a String of exactly the right size. "Invalid" is exactly
     # `Char::Reader`'s verdict, which is what `String#scrub` walks: a sequence it would decode
     # is kept at its width, anything else is ONE byte replaced, and a sequence cut off by the
-    # end of the buffer is invalid byte by byte. `spec/utf8_spec.cr` holds the two together on
+    # end of the buffer is invalid byte by byte. Each of them is one character of the result. `spec/utf8_spec.cr` holds the two together on
     # random input.
     def self.scrub(bytes : Bytes) : String
       ptr = bytes.to_unsafe
       len = bytes.size
       invalid = 0
+      chars = 0
       i = 0
       while i < len
         w = width_at(ptr, i, len)
+        chars &+= 1
         if w == 0
           invalid += 1
           i += 1
@@ -208,7 +210,7 @@ module Gori
         end
         n = len - run
         (buf + o).copy_from(ptr + run, n)
-        {o + n, 0}
+        {o + n, chars}
       end
     end
 

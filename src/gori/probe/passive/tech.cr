@@ -254,10 +254,10 @@ module Gori
 
         private def check_frameworks(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.html? || ctx.js?
-          text = ctx.body_text
-          return if text.nil? || text.empty?
           Tech.framework_markers.each do |(markers, code, label, has_version)|
-            next unless re = markers.find { |marker| ctx.sieve.may?(marker) && marker.matches?(text) }
+            # The text is asked for behind the sieve: of a long script it is one more copy.
+            next unless re = markers.find { |marker| ctx.sieve.may?(marker) && ctx.body_text.try { |body| marker.matches?(body) } }
+            text = ctx.body_text || next
             ver = has_version ? version_in(text, re) : nil
             next if ver.nil? && code == "tech_wordpress" && !own_wordpress?(ctx, text)
             title = ver ? "#{label} #{ver}" : label
