@@ -24,7 +24,6 @@ module Gori
         def self.of(host : String) : String
           host = host.downcase.rchop('.')
           return host if Socket::IPAddress.valid?(host) || host.starts_with?('[')
-          return host if host.ends_with?(".amazonaws.com") # a bucket's or an API's, each its own
           labels = host.split('.')
           return host if labels.size <= 2
           pair = labels.last(2).join('.')

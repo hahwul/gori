@@ -94,7 +94,7 @@ describe Gori::Probe::Passive::SharedCache do
     it "is Low for settings alone, whoever sent the answer" do
       with_store do |store|
         stored = "Cache-Control: public, max-age=60\r\n"
-        {"geo=KR" => Gori::Store::Severity::Low, "is_admin=1" => Gori::Store::Severity::Medium, "role=no" => Gori::Store::Severity::Medium, "tier=2" => Gori::Store::Severity::Medium,
+        {"geo=KR" => Gori::Store::Severity::Low, "is_admin=1" => Gori::Store::Severity::Medium, "role=no" => Gori::Store::Severity::Medium, "tier=2" => Gori::Store::Severity::Medium, "zoom_level=3" => Gori::Store::Severity::Low, "push_permission=1" => Gori::Store::Severity::Low,
          "x-location=kr\r\nSet-Cookie: consent=1" => Gori::Store::Severity::Low,
          "geo=KR\r\nSet-Cookie: visitor=8f14e45f-ceea-467f-9f0b-3a1c5d7e9b20" => Gori::Store::Severity::Medium,
          "geo=KR\r\nSet-Cookie: sid=1" => Gori::Store::Severity::High, "uid=17" => Gori::Store::Severity::Medium,
@@ -354,6 +354,17 @@ describe Gori::Probe::Passive::SharedCache do
       # The browser's own copy is a matter of `Cache-Control`.
       cors = "Cache-Control: max-age=600\r\nCDN-Cache-Control: no-store\r\nAccess-Control-Allow-Origin: https://app.other.test\r\n"
       dets(store, "cors_no_vary_origin", origin: "https://app.other.test", resp_headers: cors).size.should eq(1)
+    end
+  end
+
+  it "knows a bucket and an API of Amazon's for a site of its own" do
+    with_store do |store|
+      found = ->(origin : String, host : String) do
+        dets(store, "cors_no_vary_origin", origin: origin, host: host, resp_headers: "Access-Control-Allow-Origin: #{origin}\r\nCache-Control: public, max-age=60\r\n").size
+      end
+      found.call("https://shop.s3.amazonaws.com", "a1b2c3.execute-api.us-east-1.amazonaws.com").should eq(1)
+      found.call("https://shop.s3.cn-north-1.amazonaws.com.cn", "a1b2c3.execute-api.cn-north-1.amazonaws.com.cn").should eq(1)
+      found.call("https://shop.s3.amazonaws.com", "shop.s3.amazonaws.com").should eq(0)
     end
   end
 end

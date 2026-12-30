@@ -93,7 +93,7 @@ module Gori
           Cookies.setting_value?(pair) && !SharedCache.personal.matches?(Utf8.subject(pair.partition('=')[0]))
         end
 
-        class_getter personal : Regex { /(?:\A|[_\-.])(?:is_?)?(?:admin|staff|role|vip|premium|tier|plan|level|perm(?:ission)?)s?\z|user|(?:\A|[_\-.])u?id\z|account|member|customer|cart|basket|order|profile|email/i }
+        class_getter personal : Regex { /(?:\A|[_\-.])(?:is_?)?(?:admin|staff|role|vip|premium)s?\z|\A(?:is_?)?(?:tier|plan|level|perm(?:ission)?)s?\z|user|(?:\A|[_\-.])u?id\z|account|member|customer|cart|basket|order|profile|email/i }
 
         # The cookies a CDN or a load balancer adds (`__cf_bm`, `AWSALB`) are put on the answer
         # after its own cache, on every static file of the site.
@@ -167,8 +167,16 @@ module Gori
         # with.
         private def echoed?(ctx : Context, acao : String) : Bool
           origin = ctx.request_origin.try(&.strip)
-          !origin.nil? && !origin.empty? && acao == origin && Site.host(origin).try { |host| Site.of(host) } != Site.of(ctx.host)
+          return false unless origin && !origin.empty? && acao == origin
+          Site.host(origin).try { |host| whose(host) } != whose(ctx.host)
         end
+
+        # Each bucket and each API of Amazon's is somebody's own.
+        private def whose(host : String) : String
+          SharedCache.amazon.matches?(host) ? host.downcase : Site.of(host)
+        end
+
+        class_getter amazon : Regex { /\.amazonaws\.com(?:\.cn)?\z/i }
 
         private def check_cors_vary(ctx : Context, resp : Proxy::Codec::RawResponse,
                                     parts : Array(String), acc : Array(Detection)) : Nil
