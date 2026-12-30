@@ -6,7 +6,7 @@ module Gori::Tui
   #
   # `String#[]` and `char_index_to_byte_index` count from byte zero, and a drawn frame asks once
   # per row: 44 rows near the end of a one-line 2 MB Korean JSON body walked it 44 times, every
-  # frame, on the thread the proxy runs on. Here the string is walked once, keeping the offset
+  # frame, on the thread the proxy runs on. Walk only as far as needed, keeping the offset
   # of every `STEP`th character, and each question walks less than one step from there.
   #
   # The last few strings asked about are remembered by identity, and weakly: a closed detail's
@@ -24,24 +24,28 @@ module Gori::Tui
 
     def self.byte_offset(string : String, index : Int32) : Int32
       raise IndexError.new unless 0 <= index <= string.size
-      at = marks(string)[index // STEP]
+      at = checkpoint(string, index // STEP)
       (index % STEP).times { at += width(string, at) }
       at
     end
 
-    private def self.marks(string : String) : Array(Int32)
+    private def self.checkpoint(string : String, slot : Int32) : Int32
       if table = @@tables.find(&.string.value.same?(string))
-        return table.marks
+        marks = table.marks
+        return marks[slot] if slot < marks.size
+      else
+        marks = Array(Int32).new(slot + 1) << 0
+        @@tables.shift if @@tables.size >= SLOTS
+        @@tables << Table.new(WeakRef.new(string), marks)
       end
-      marks = Array(Int32).new(string.size // STEP + 1)
-      at = 0
-      (0..string.size).step(STEP) do |i|
+      # Advance only by complete steps, resuming at the last known offset.
+      # byte_offset has checked that this checkpoint is inside the string.
+      at = marks.last
+      while marks.size <= slot
+        STEP.times { at += width(string, at) }
         marks << at
-        {STEP, string.size - i}.min.times { at += width(string, at) }
       end
-      @@tables.shift if @@tables.size >= SLOTS
-      @@tables << Table.new(WeakRef.new(string), marks)
-      marks
+      at
     end
 
     # Counted as `String#size` counts: each byte of an invalid sequence is its own character.

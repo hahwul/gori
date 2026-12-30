@@ -1,10 +1,13 @@
 require "termisu"
+require "./ascii_bytes"
 
 module Gori::UnicodeReveal
   # Codepoints that may draw as one glyph; `⟨…⟩` stands for the rest. A letter with a million
   # accents is one grapheme, and all 2 MiB of it went into one cell on every frame. The longest
   # emoji sequence has 10.
   GLYPH_MAX = 64
+
+  OVERFLOW_MARKER = "⟨…⟩"
 
   # Codepoints of one grapheme worth classifying for the screen. Badges are 3 columns or more, so
   # what comes after these is past the edge of any terminal, and a grapheme is never scrolled into.
@@ -38,14 +41,33 @@ module Gori::UnicodeReveal
   # even when the terminal would otherwise combine them with a neighbour. The caller decides
   # whether to display a badge or keep the codepoint in its wire representation.
   def self.label(codepoint : Int32) : String?
+    label(codepoint, nil)
+  end
+
+  # Width measurement also needs the same zero-width verdict as label.
+  def self.label_and_width(ch : Char) : {String?, Int32}
+    width = Termisu::UnicodeWidth.codepoint_width(ch.ord)
+    {label(ch.ord, width), width.to_i32}
+  end
+
+  private def self.label(codepoint : Int32, width : UInt8?) : String?
     return nil if codepoint < 0 || codepoint > 0x10ffff
     return C0_NAMES[codepoint]? if codepoint < 0x20
     return nil if codepoint < 0x7f # Every printable ASCII cell reaches this from Screen#cell.
     return "DEL" if codepoint == 0x7f
     return "TAG #{(codepoint - 0xe0000).unsafe_chr}" if (0xe0020..0xe007e).includes?(codepoint)
 
+    # Supplementary planes below the tags and variation selectors have
+    # no named spaces or format labels here. Standalone zero-width marks
+    # still take the usual fallback.
+    return fallback_label(codepoint, width) if 0x10000 <= codepoint < 0xe0000
+
+    named_label(codepoint) || fallback_label(codepoint, width)
+  end
+
+  private def self.named_label(codepoint : Int32) : String?
     format_label(codepoint) || bidi_label(codepoint) || special_label(codepoint) ||
-      variation_label(codepoint) || SPACE_NAMES[codepoint]? || fallback_label(codepoint)
+      variation_label(codepoint) || SPACE_NAMES[codepoint]?
   end
 
   private def self.format_label(codepoint : Int32) : String?
@@ -89,17 +111,21 @@ module Gori::UnicodeReveal
     end
   end
 
+  # The common emoji presentation selectors are usually kept attached.
+  # Do not build a temporary name on every occurrence.
+  private VARIATION_NAMES = %w[VS1 VS2 VS3 VS4 VS5 VS6 VS7 VS8 VS9 VS10 VS11 VS12 VS13 VS14 VS15 VS16]
+
   private def self.variation_label(codepoint : Int32) : String?
     if (0xfe00..0xfe0f).includes?(codepoint)
-      "VS#{codepoint - 0xfe00 + 1}"
+      VARIATION_NAMES[codepoint - 0xfe00]
     elsif (0xe0100..0xe01ef).includes?(codepoint)
       "VS#{codepoint - 0xe0100 + 17}"
     end
   end
 
-  private def self.fallback_label(codepoint : Int32) : String?
+  private def self.fallback_label(codepoint : Int32, width : UInt8?) : String?
     char = codepoint.unsafe_chr
-    return unless char.control? || Termisu::UnicodeWidth.codepoint_width(codepoint) == 0
+    return unless char.control? || (width || Termisu::UnicodeWidth.codepoint_width(codepoint)) == 0
     "U+#{codepoint.to_s(16).upcase.rjust(4, '0')}"
   end
 
@@ -109,37 +135,139 @@ module Gori::UnicodeReveal
     # Most screen cells and terminal strings are printable ASCII. Avoid a builder (and a grapheme
     # walk) for that common case; captured controls still fall through to the classifier below.
     bytes = text.to_slice
-    if bytes.all? { |byte| byte >= 0x20_u8 && byte <= 0x7e_u8 }
-      return nil
-    end
+    return nil if AsciiBytes.printable?(bytes)
+    return ascii_visible(text, multiline: false) if bytes.size > 1 && AsciiBytes.ascii_only?(bytes)
 
-    needs_badge = false
-    text.each_grapheme do |grapheme|
-      next unless grapheme.size > GLYPH_MAX || badged?(grapheme.to_s)
-      needs_badge = true
-      break
+    offset = 0
+    output = nil.as(String::Builder?)
+    text.each_grapheme do |glyph|
+      if io = output
+        append_cluster(io, text, offset, glyph)
+      elsif needs_badge?(text, offset, glyph)
+        # Copy the unmodified prefix once. On malformed input the decoded
+        # prefix can differ from its bytes, so render from the beginning.
+        return render_all(text) if offset > 0 && !text.valid_encoding?
+        # Leave room for the first label. A long cluster may be capped
+        # at GLYPH_MAX characters even if the input has megabytes of marks.
+        reserve = glyph.size > GLYPH_MAX ? GLYPH_MAX * 4 : 64 * 1024
+        output = String::Builder.new(Math.min(text.bytesize, reserve) + 16)
+        output.write(bytes[0, offset])
+        append_cluster(output, text, offset, glyph)
+      end
+      offset += glyph.bytesize
     end
-    return nil unless needs_badge
+    output.try(&.to_s)
+  end
 
+  private def self.render_all(text : String) : String
     String.build do |io|
-      text.each_grapheme do |grapheme|
+      text.each_grapheme { |g| append_glyph(io, g.to_s) }
+    end
+  end
+
+  # Crystal keeps individual scalars inline in String::Grapheme. Calling
+  # to_s for every one would allocate even on a line with no replacements.
+  # A malformed cluster can have the byte size of a replacement character,
+  # so only read a complete, valid scalar directly from the source.
+  private def self.scalar(text : String, offset : Int32, glyph : String::Grapheme) : Char?
+    return unless glyph.size == 1
+    byte = text.byte_at(offset)
+    return byte.chr if byte < 0x80
+    reader = Char::Reader.new(text, offset)
+    reader.current_char if reader.current_char_width == glyph.bytesize && reader.error.nil?
+  end
+
+  private def self.needs_badge?(text : String, offset : Int32, glyph : String::Grapheme) : Bool
+    if ch = scalar(text, offset, glyph)
+      !label(ch.ord).nil?
+    else
+      glyph.size > GLYPH_MAX || badged?(glyph.to_s)
+    end
+  end
+
+  private def self.append_cluster(io : String::Builder, text : String, offset : Int32, glyph : String::Grapheme) : Nil
+    if ch = scalar(text, offset, glyph)
+      if name = label(ch.ord)
+        io << '⟨' << name << '⟩'
+      else
+        io << ch
+      end
+    else
+      append_glyph(io, glyph.to_s)
+    end
+  end
+
+  # ASCII has just one compound grapheme, CRLF. Copy printable runs in
+  # bulk. A line-oriented display preserves LF and normalizes CRLF.
+  def self.ascii_visible(text : String, *, multiline : Bool) : String?
+    bytes = text.to_slice
+    start = 0
+    io = nil.as(String::Builder?)
+    bytes.each_with_index do |b, i|
+      next if b >= 0x20 && b < 0x7f
+      next if multiline && b == 0x0a
+      io ||= String::Builder.new(bytes.size)
+      io.write(bytes[start, i - start])
+      unless multiline && b == 0x0d && bytes[i + 1]? == 0x0a
+        io << '⟨' << label(b.to_i) << '⟩'
+      end
+      start = i + 1
+    end
+    return unless io
+    io.write(bytes[start..])
+    io.to_s
+  end
+
+  # The multi-line CLI has already split out line breaks. Emit directly
+  # into its builder without segmenting each glyph a second time.
+  def self.append_glyph(io : String::Builder, grapheme : String) : Nil
+    append_glyph(io, grapheme, Termisu::UnicodeWidth.grapheme_width(grapheme))
+  end
+
+  private def self.append_glyph(io : String::Builder, grapheme : String, width : UInt8) : Nil
+    run = 0
+    each_verdict(grapheme, width) do |char, badge|
+      if badge
+        io << '⟨' << badge << '⟩'
         run = 0
-        each_verdict(grapheme.to_s) do |char, badge|
-          if badge
-            io << '⟨' << badge << '⟩'
-            run = 0
-          elsif (run += 1) <= GLYPH_MAX
-            io << char
-          elsif run == GLYPH_MAX + 1
-            io << "⟨…⟩"
-          end
-        end
+      elsif (run += 1) <= GLYPH_MAX
+        io << char
+      elsif run == GLYPH_MAX + 1
+        io << OVERFLOW_MARKER
       end
     end
   end
 
-  private def self.badged?(grapheme : String) : Bool
-    each_verdict(grapheme) { |_, badge| return true if badge }
+  # The caller has already segmented one grapheme. Preserve the same
+  # length cap and contextual labels without finding its boundaries again.
+  def self.measure_glyph(grapheme : String, chars : Int32) : {String?, Int32}
+    width = Termisu::UnicodeWidth.grapheme_width(grapheme)
+    return {nil, width.to_i32} if chars == 2 && width > 0 && emoji_pair?(grapheme)
+    visible = if chars > GLYPH_MAX || badged?(grapheme, width)
+                # Most two-scalar clusters show one short name.
+                # The builder can still grow if both codepoints
+                # need long labels.
+                String.build(chars == 2 ? 32 : 64) { |io| append_glyph(io, grapheme, width) }
+              end
+    {visible, width.to_i32}
+  end
+
+  # With exactly two scalars there is no keycap or joiner sequence.
+  # Only an unlabelled emoji base can keep its presentation selector.
+  private def self.emoji_pair?(grapheme : String) : Bool
+    reader = Char::Reader.new(grapheme)
+    cp = reader.current_char.ord
+    mark = reader.next_char.ord
+    return false unless mark == 0xfe0e || mark == 0xfe0f
+    unlabelled_emoji?(cp)
+  end
+
+  private def self.unlabelled_emoji?(cp : Int32) : Bool
+    emoji_base?(cp) && label(cp).nil?
+  end
+
+  private def self.badged?(grapheme : String, width = Termisu::UnicodeWidth.grapheme_width(grapheme)) : Bool
+    each_verdict(grapheme, width) { |_, badge| return true if badge }
     false
   end
 
@@ -151,15 +279,17 @@ module Gori::UnicodeReveal
   # computed at most once per grapheme, and only once a named codepoint asks: recomputing them
   # per codepoint made one long cluster (an emoji ZWJ chain, `a` + ZWJ×n, or a base followed by
   # (SpacingMark VS16)×n, each a single grapheme under UAX #29) quadratic to classify.
-  private def self.each_verdict(grapheme : String, &) : Nil
-    width = Termisu::UnicodeWidth.grapheme_width(grapheme)
+  private def self.each_verdict(grapheme : String, width : UInt8, &) : Nil
+    # A zero-width mark attached to a visible base keeps its shape.
+    # Use the cluster's positive width for the fallback so we never have
+    # to build a U+ label just to discard it. Named controls still win.
+    attached = width if width > 0
     cluster = nil.as(Cluster?)
     prev = nil.as(Char?)
     grapheme.each_char do |char|
-      name = label(char.ord)
+      name = label(char.ord, attached)
       if name && width > 0
-        cluster ||= cluster_of(grapheme)
-        name = nil if contextual_invisible?(char, cluster, name, prev)
+        name = nil if contextual_invisible?(char, prev) { cluster ||= cluster_of(grapheme) }
       end
       yield char, name
       prev = char
@@ -182,27 +312,15 @@ module Gori::UnicodeReveal
     Cluster.new(bases >= 2, keycap && keycap_base)
   end
 
-  private def self.contextual_invisible?(char : Char, cluster : Cluster, name : String, prev : Char?) : Bool
+  # Only a joiner or a keycap needs information about the entire glyph.
+  # VS15/VS16 must follow their base directly. A repeated selector has
+  # a named predecessor, so it stays visible along with other selectors.
+  private def self.contextual_invisible?(char : Char, prev : Char?, & : -> Cluster) : Bool
     cp = char.ord
-    return false if (0xe0020..0xe007f).includes?(cp)
-    return cluster.emoji if cp == 0x200d
-    return presentation_selector?(cp, cluster, prev) if variation_selector?(cp)
-    # Only unnamed combining/emoji extenders may stay attached to a visible grapheme. Explicitly
-    # named format controls such as CGJ must remain visible even when grapheme segmentation
-    # attaches them to a printable neighbor.
-    return false unless name.starts_with?("U+")
-    # A combining mark attached to a visible base is already rendered as part of that
-    # grapheme. A standalone one still gets a badge through the zero-width fallback.
-    !char.control? && Termisu::UnicodeWidth.codepoint_width(cp) == 0
-  end
-
-  # Only VS15/VS16 choose how an emoji draws, and only ONE, directly after its base. Every
-  # other selector — VS1-14, VS17-256, or a repeat — changes nothing on screen, which is what
-  # makes a run of them after an emoji a place to hide bytes ("emoji smuggling"); it is named.
-  private def self.presentation_selector?(cp : Int32, cluster : Cluster, prev : Char?) : Bool
-    return false unless cp == 0xfe0e || cp == 0xfe0f
-    return false unless prev && label(prev.ord).nil?
-    emoji_base?(prev.ord) || (cluster.keycap && keycap_base?(prev))
+    return yield.emoji if cp == 0x200d
+    return false unless (cp == 0xfe0e || cp == 0xfe0f) && prev
+    return yield.keycap if keycap_base?(prev)
+    unlabelled_emoji?(prev.ord)
   end
 
   private def self.keycap_base?(char : Char) : Bool
@@ -221,9 +339,5 @@ module Gori::UnicodeReveal
     else
       false
     end
-  end
-
-  private def self.variation_selector?(codepoint : Int32) : Bool
-    (0xfe00..0xfe0f).includes?(codepoint) || (0xe0100..0xe01ef).includes?(codepoint)
   end
 end

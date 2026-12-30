@@ -308,3 +308,16 @@ describe Gori::AsciiBytes do
     end
   end
 end
+
+describe Gori::AsciiBytes do
+  it "detects controls and high bytes in unaligned printable runs" do
+    bytes = Bytes.new(21, 0x41_u8)
+    (1..20).each do |index|
+      (0..255).each do |value|
+        bytes[index] = value.to_u8
+        Gori::AsciiBytes.printable?(bytes[1..]).should eq(0x20 <= value <= 0x7e)
+      end
+      bytes[index] = 0x41_u8
+    end
+  end
+end
