@@ -30,7 +30,7 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 
 패시브 룰은 이미 캡처한 트래픽(History 플로우와 Repeater 전송 결과)을 읽기만 하고 아무것도 보내지 않습니다. 모두 켜진 채 출하됩니다.
 
-일부 룰은 *애플리케이션*이 무엇을 보내는지를 보고하므로, 테스터가 직접 넣은 값은 오탐이 됩니다. `sql_in_param`, `orm_filter_param`, `reset_link_from_client`, `internal_address_in_param`, `html_render_input`, `client_decides`, `search_dsl_in_param`, `client_identity_param`이 그런 룰입니다. 이 룰들은 프록시가 캡처했거나 가져오기로 읽은 요청만 봅니다. gori의 도구(Repeater, Fuzzer, MCP 등)가 보낸 요청, Intercept에서 고친 요청, 브라우저 주소창에 입력한 주소, `User-Agent`에 이름을 밝히는 도구(curl, sqlmap, Postman)의 요청은 건너뜁니다. Match&Replace 룰이 바꾼 요청은 바꾸기 전 내용으로 읽습니다. 브라우저인 척하는 도구를 프록시에 연결해 쓰거나 애플리케이션의 입력란에 직접 값을 넣은 경우는 애플리케이션의 요청과 구분할 수 없습니다. 캡처 파일에는 요청을 누가 보냈는지 적혀 있지 않으므로 가져온 요청은 모두 봅니다. gori에서 내보낸 HAR에 들어 있는 테스터의 요청도 마찬가지입니다.
+일부 룰은 *애플리케이션*이 무엇을 보내는지를 보고하므로, 테스터가 직접 넣은 값은 오탐이 됩니다. `sql_in_param`, `orm_filter_param`, `reset_link_from_client`, `internal_address_in_param`, `html_render_input`, `client_decides`, `search_dsl_in_param`, `client_identity_param`, `account_role_param`, `signed_url_client_key`, `sql_order_in_param`, `template_in_param`, `social_login_unverified`가 그런 룰입니다. 이 룰들은 프록시가 캡처했거나 가져오기로 읽은 요청만 봅니다. gori의 도구(Repeater, Fuzzer, MCP 등)가 보낸 요청, Intercept에서 고친 요청, 브라우저 주소창에 입력한 주소, `User-Agent`에 이름을 밝히는 도구(curl, sqlmap, Postman)의 요청은 건너뜁니다. Match&Replace 룰이 바꾼 요청은 바꾸기 전 내용으로 읽습니다. 브라우저인 척하는 도구를 프록시에 연결해 쓰거나 애플리케이션의 입력란에 직접 값을 넣은 경우는 애플리케이션의 요청과 구분할 수 없습니다. 캡처 파일에는 요청을 누가 보냈는지 적혀 있지 않으므로 가져온 요청은 모두 봅니다. gori에서 내보낸 HAR에 들어 있는 테스터의 요청도 마찬가지입니다.
 
 | ID | 이름 | 범주 | 검사 내용 |
 |----|------|----------|----------------|
@@ -103,6 +103,13 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `search_dsl_in_param` | Search or database query written by the client | `infoleak` | Elasticsearch 쿼리, MongoDB 파이프라인, MongoDB 조건을 클라이언트가 통째로 작성해 보내면 표시합니다. Low입니다. Algolia, Typesense, Firestore, Kibana, OpenSearch Dashboards, Grafana, Parse는 브라우저가 직접 쿼리하도록 만든 서비스라 제외합니다. |
 | `client_identity_param` | User identity or role in a request header or cookie | `headers` | `X-User-Id: 48213`, `X-User-Role: customer` 같은 헤더나 `role=user` 같은 쿠키로 사용자나 역할을 보내면 표시합니다. Low입니다. 무작위 ID는 로그인한 요청에서만 표시합니다. |
 | `image_gps_metadata` | GPS position in an image | `infoleak` | JPEG의 Exif에 촬영 위치가 남아 있으면 표시합니다. 업로드나 사용자와 관련된 경로면 Low, 나머지는 Info입니다. |
+| `account_role_param` | User's own role in a sign-up or profile request | `infoleak` | 회원가입이나 본인 프로필 수정 요청이 역할이나 관리자 여부를 함께 보내면 표시합니다(`role: user`, `isAdmin: false`). mass assignment를 시험해 볼 자리입니다. Low입니다. 직무 이름, 사용자가 고르는 유형(구매자·판매자), 회사 정보를 묻는 양식, 관리자가 다른 사용자를 관리하는 요청은 제외합니다. |
+| `signed_url_client_key` | Client names the file of a signed storage URL | `infoleak` | 응답에 있는 서명된 S3, Google Cloud Storage, Azure, OSS, COS, CloudFront URL의 객체 이름 전체를 요청이 보냈으면 표시합니다. 다른 사용자의 파일 이름을 넣어 볼 수 있습니다. Low입니다. 서버가 정한 폴더 뒤에 파일 이름만 붙는 경우와 이름에 무작위 값이 들어간 경우는 제외합니다. |
+| `sql_order_in_param` | SQL ORDER BY clause in request parameter | `infoleak` | 정렬 파라미터의 값이 SQL `ORDER BY` 목록이면 표시합니다(`sort=created_at desc`, `orderBy=p.price ASC`). Low입니다. 일반 단어(`price desc`)는 제외합니다. OData, Solr, ArcGIS, Google API, ABP처럼 원래 이런 문법을 받는 인터페이스도 제외합니다. |
+| `template_in_param` | Server-side template in request parameter | `infoleak` | 서버가 값을 채워 넣을 템플릿을 애플리케이션이 보내면 표시합니다(`Hi {{ user.name }}`, `<%= user.name %>`). 템플릿 인젝션을 시험해 볼 자리입니다. Low입니다. 단순히 치환되는 단어(`{{first_name}}`), 댓글, 번역, 워크플로, 프롬프트, 브라우저가 채우는 템플릿은 제외합니다. |
+| `social_login_unverified` | Social login without the provider's token | `infoleak` | 소셜 로그인 요청이 증명이 될 만한 값 없이 누구인지만(제공자의 사용자 ID, 또는 이름과 함께 보낸 이메일) 알렸는데 세션 토큰이 발급되면 표시합니다. 다른 사용자로 로그인할 수 있을 가능성이 큽니다. Medium입니다. |
+| `personal_data_anonymous` | Personal data of several people readable without sign-in | `infoleak` | 로그인하지 않은 요청에 여러 사람의 이메일과 함께 생년월일, 로그인 기록, 신분 번호, 계정 상태가 담긴 목록이 돌아오면 표시합니다. 전화번호와 주소는 고객, 주문, 리뷰 목록에서만 봅니다. 요청에 이메일이 들어 있던 사람은 제외합니다. JSON 응답과 렌더링된 페이지에 들어 있는 JSON 상태를 읽습니다. Medium입니다. |
+| `crypto_key_in_js` | Hard-coded signing or encryption key in JavaScript | `infoleak` | 스크립트가 HMAC이나 암호화 함수에 문자열로 적힌 키를 넘기면 표시합니다(CryptoJS, WebCrypto, `createHmac`). 증거에는 키가 아니라 길이만 남깁니다. Low입니다. |
 
 ## 액티브 룰 {#active}
 

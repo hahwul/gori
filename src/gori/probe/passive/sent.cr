@@ -51,6 +51,16 @@ module Gori
           Gori::Url.origin_path(Utf8.subject(ctx.req.target)).partition('?')[0]
         end
 
+        # `/Account/signUp` as `/account/sign-up`, for the rules that look for a word in an address.
+        def self.plain(address : String) : String
+          address.gsub(/(?<=[a-z0-9])(?=[A-Z])/, "-").downcase
+        end
+
+        # The path of the page that sent the request.
+        def self.page(ctx : Context) : String?
+          ctx.req.headers.get?("Referer").try { |page| Gori::Url.origin_path(Utf8.subject(page)).partition(/[?#]/)[0] }
+        end
+
         class_getter address : Regex { /\A([a-z][a-z0-9+.\-]{0,20}:\/\/)(?:[^\/?#\s]{0,256}@)?(\[[^\]\s]{0,45}\]|[^\/?#:,;@\s]{0,253})(:\d{1,5}(?![^\/?#,;\s]))?(\/[^?#;\s]{0,512})?/i }
 
         # An address as a finding may show it: no login, no query, no fragment, nothing behind a `;`, where SQL
