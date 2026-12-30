@@ -372,6 +372,10 @@ describe Gori::Probe::Passive::PostMessage do
         handler.call("a" * 130_000 + ",e.origin" * 16),
         handler.call("e.origin#{" " * 60_000}x"),
         "p.postMessage(a,'*'#{" " * 100_000}x)",
+        "onmessage=e=>{x.innerHTML=e.data;" * 8 + "e.origin==" * 16 + "\n" * 60_000 + "a}",
+        "onmessage=e=>{x.innerHTML=e.data;" * 8 + "e.origin==" * 16 + "=/[" * 20_000 + "}",
+        ("x=function #{"1" * 2600};" + "addEventListener('message',e=>onMsg(e));" * 32 + "x=function #{"1" * 3900};") * 10,
+        "onmessage=e=>{" * 4_000 + "x.innerHTML=e.data",
       }.each do |code|
         Time.measure { js(store, code) }.should be < 1.second, code[0, 60]
       end

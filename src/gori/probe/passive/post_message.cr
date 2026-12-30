@@ -157,8 +157,9 @@ module Gori
           scripts = ctx.client_scripts_nocomment # keep string literals, drop comments (no commented-out-code FPs)
           return if scripts.empty?
           emitted = Set(String).new
+          budget = Budget.new
           scripts.each_with_index do |code, i|
-            check_handlers(ctx, code, ctx.client_code[i], emitted, acc)
+            check_handlers(ctx, code, ctx.client_code[i], budget, emitted, acc)
             if !emitted.includes?("wildcard") && ctx.sieve.may?(PostMessage.post_call) && wildcard_post?(code, ctx.client_code[i], ctx.html?) && emitted.add?("wildcard")
               acc << pm(ctx, "postmessage_wildcard", "postMessage to a wildcard target origin",
                 Store::Severity::Low, %(postMessage(..., "*")))
@@ -170,10 +171,10 @@ module Gori
           end
         end
 
-        private def check_handlers(ctx : Context, code : String, stripped : String, emitted : Set(String),
+        private def check_handlers(ctx : Context, code : String, stripped : String, budget : Budget, emitted : Set(String),
                                    acc : Array(Detection)) : Nil
           return if emitted.includes?("no_origin") && emitted.includes?("weak_origin")
-          unchecked, weak = judge_handlers(code, ctx, stripped)
+          unchecked, weak = judge_handlers(code, ctx, stripped, budget)
           if unchecked && emitted.add?("no_origin")
             acc << pm(ctx, "postmessage_no_origin", "postMessage handler without origin check",
               Store::Severity::Medium, "message listener, no .origin or .source check")
@@ -193,10 +194,10 @@ module Gori
         # or its body, and one whose check is weak? Scans every handler in
         # the fragment: a bundle can register several, and one that checks its sender must not
         # vouch for one that does not.
-        private def judge_handlers(code : String, ctx : Context, stripped : String) : {Bool, Bool}
+        private def judge_handlers(code : String, ctx : Context, stripped : String, budget : Budget) : {Bool, Bool}
           unchecked = weak = false
           worker = nil # read once per script, and only for a handler it can decide
-          PostMessage.each_handler(code, stripped, ctx.sieve) do |handler|
+          PostMessage.each_handler(code, stripped, budget, ctx.sieve) do |handler|
             if PostMessage.own_scope?(handler.receiver)
               worker = PostMessage.worker?(stripped, ctx) if worker.nil?
               next if worker
@@ -234,6 +235,17 @@ module Gori
           end
         end
 
+        # What one rule reads of a response at most. The limits per script do not hold a page of several
+        # hundred scripts.
+        class Budget
+          property checks = 512
+          @handlers = 256
+
+          def handler? : Bool
+            (@handlers -= 1) >= 0
+          end
+        end
+
         # Yields the handlers `code` registers on a window, those written in place first.
         #
         # BYTE offsets: `m.end(0)` and a char slice each re-walk a non-ASCII script from its
@@ -242,7 +254,7 @@ module Gori
         #
         # `stripped` is the same script with string contents blanked: a handler that is blank there
         # is text, such as the source of a worker the page starts from a `Blob`.
-        def self.each_handler(code : String, stripped : String, sieve : TextSieve::Sieve? = nil, & : Handler ->) : Nil
+        def self.each_handler(code : String, stripped : String, budget : Budget, sieve : TextSieve::Sieve? = nil, & : Handler ->) : Nil
           bytes = code.to_slice
           live = live_bytes(code, stripped)
           judged = lookups = 0
@@ -256,7 +268,7 @@ module Gori
                 next if receiver.nil? || receiver.empty? || (lookups += 1) > MAX_LOOKUPS
                 next unless JsScan.window_named?(live, m.byte_begin(0), receiver)
               end
-              return if (judged += 1) > MAX_HANDLERS
+              return if (judged += 1) > MAX_HANDLERS || !budget.handler?
               yield in_place(bytes, live, m, receiver, methods)
             end
           end
@@ -270,7 +282,7 @@ module Gori
               next if receiver.nil? || receiver.empty? || (lookups += 1) > MAX_LOOKUPS
               next unless JsScan.window_named?(live, at, receiver)
             end
-            return if (judged += 1) > MAX_NAMED
+            return if (judged += 1) > MAX_NAMED || !budget.handler?
             if m[1]?
               methods[m[2]] = method(live, m[2]) unless methods.has_key?(m[2])
               found = methods[m[2]]
@@ -310,15 +322,17 @@ module Gori
         end
 
         # Where the handlers of `code` act only on a sender they know, in the order they are read.
-        def self.trusted_spans(code : String, stripped : String) : Array({Int32, Int32})
+        def self.trusted_spans(code : String, stripped : String, budget : Budget, sieve : TextSieve::Sieve? = nil) : Array({Int32, Int32})
           live = live_bytes(code, stripped)
           spans = [] of {Int32, Int32}
           left = MAX_SCRIPT_CHECKS
-          each_handler(code, stripped) do |handler|
-            break if left <= 0
-            found, checks = handler.guarded(live, code.to_slice, left)
+          each_handler(code, stripped, budget, sieve) do |handler|
+            limit = {left, budget.checks}.min
+            break if limit <= 0
+            found, checks = handler.guarded(live, code.to_slice, limit)
             spans.concat(found)
             left -= checks
+            budget.checks -= checks
           end
           spans
         end

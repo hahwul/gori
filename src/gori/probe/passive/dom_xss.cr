@@ -31,9 +31,10 @@ module Gori
           scripts = ctx.client_code
           return if scripts.empty?
           seen = Set(String).new
+          budget = PostMessage::Budget.new
           scripts.each_with_index do |code, i|
             kept = ctx.client_scripts_nocomment[i]
-            trusted = -> { PostMessage.trusted_spans(kept, code) }
+            trusted = -> { PostMessage.trusted_spans(kept, code, budget, ctx.sieve) }
             JsScan.source_sink_pairs(code, ctx.client_taint_index[i], kept, trusted, ctx.sieve).each do |(src, sink)|
               # One detection per distinct source->sink shape on the host (grouping is by
               # (code, host); the pair only needs to surface once).

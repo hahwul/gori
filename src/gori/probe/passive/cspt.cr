@@ -69,9 +69,10 @@ module Gori
           scripts = ctx.client_code
           return if scripts.empty? # before the Set: most flows carry no script
           seen = Set({String, String}).new
+          budget = PostMessage::Budget.new
           scripts.each_with_index do |code, i|
             kept = ctx.client_scripts_nocomment[i]
-            trusted = -> { PostMessage.trusted_spans(kept, code) }
+            trusted = -> { PostMessage.trusted_spans(kept, code, budget, ctx.sieve) }
             JsScan.request_source_pairs(code, ctx.client_taint_index[i], true, kept, trusted, ctx.sieve).each do |(src, sink)|
               next unless seen.add?({src, sink})
               acc << Detection.new("cspt_suspected", Category::CLIENT, ctx.host, ctx.url,

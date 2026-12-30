@@ -33,7 +33,10 @@ module Gori
         # quotes the key.
         class_getter proto_assignment : Regex { Utf8.tolerant(/\.__proto__\s*=(?!=)\s*([\w$]*)/) }
         class_getter key_assignment : Regex { Utf8.tolerant(/\[\s*["'`]__proto__["'`]\s*\]\s*=(?!=)\s*([\w$]*)/) }
-        class_getter inherits_helper : Regex { Utf8.tolerant(/\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\)\s*(?:=>|\{)[\s\S]*(?<![\w$.])(?:\1|[\w$]++\(\s*\1\s*,\s*\2\s*\))\s*(?:\.__proto__|\[\s*["'`]__proto__["'`]\s*\])\s*=\s*\2\z/) }
+        # Told in two steps, the link at its end first: read as one, every head in the window is tried
+        # against all that follows it.
+        class_getter helper_link : Regex { Utf8.tolerant(/(?<![\w$.])(?:([\w$]++)|[\w$]++\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\))\s*(?:\.__proto__|\[\s*["'`]__proto__["'`]\s*\])\s*=\s*([\w$]++)\z/) }
+        class_getter helper_head : Regex { Utf8.tolerant(/\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\)\s*(?:=>|\{)/) }
         HELPER_WINDOW = 800
         # Assignments read before the script is reported as it stands.
         MAX_ASSIGNMENTS = 64
@@ -98,7 +101,14 @@ module Gori
           end
           return true if paired_link.matches?(Utf8.text(bytes[name, {PAIR_WINDOW, bytes.size - name}.min]))
           from = {at - HELPER_WINDOW, 0}.max
-          inherits_helper.matches?(Utf8.text(bytes[from, stop - from]))
+          inherits?(Utf8.text(bytes[from, stop - from]))
+        end
+
+        private def self.inherits?(window : String) : Bool
+          return false unless link = helper_link.match(window)
+          child, parent = link[1]? || link[2], link[4]
+          return false if link[3]?.try(&.!=(parent))
+          link.pre_match.scan(helper_head).any? { |m| m[1] == child && m[2] == parent }
         end
 
         LODASH = "lodash deep merge/set"
