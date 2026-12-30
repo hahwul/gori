@@ -6,8 +6,8 @@ module Gori
       # A message handler with everything it takes from its event written out: `({data:t,origin:n})=>{…t.type…n…}`
       # and `var t=JSON.parse(e.data)` read as `e.data.type` and `e.origin`. What a name stands for is then told
       # by one pattern and not by one per way of spelling it. `known` is false where a name of the sender could
-      # not be followed.
-      record MessageEvent, body : String, param : String, known : Bool do
+      # not be followed, and `renamed` true where one was.
+      record MessageEvent, body : String, param : String, known : Bool, renamed : Bool do
         # The event of a handler that takes it apart in its parameter.
         EVENT = "$ev"
 
@@ -30,6 +30,8 @@ module Gori
         class_getter apart : Regex { Utf8.tolerant(/(\{(?:[^{}()]|\{[^{}()]*+\}){0,200}+\})\s*+=(?![=>])\s*+([\w$]++)(\s*+\??\.\s*+data\b)?\s*+(?=[;,\n}]|\z)/) }
         class_getter one : Regex { Utf8.tolerant(/\A\s*+([\w$]++)\s*+(?::\s*+([\w$]++)\s*+)?(?:=(?!=)[\s\S]*+)?\z/) }
         class_getter nested : Regex { Utf8.tolerant(/(?<![\w$])data\s*+:\s*+(\{[^{}]*+\})/) }
+        # What is left of a declaration whose names are written out.
+        class_getter emptied : Regex { /\b(?:var|let|const)\s[\s0,]*+;/ }
         MAX_NAMES = 12
 
         # Does the body keep the origin or the window of an event under another name?
@@ -43,42 +45,114 @@ module Gori
           Reader.new(body, param || "").read
         end
 
+        # The names of a handler: those it declares, how often it gives each one a value, and those that a
+        # function in there has for a parameter. Read once, where a handler has a dozen of them to ask about.
+        private class NamesIn
+          getter declared : Set(String) { read_declared }
+          @given : Hash(String, Int32)?
+          @parameters : Set(String)?
+
+          def initialize(@body : String)
+          end
+
+          # Is `name` given a value `times` over, and is it no parameter?
+          def one_value?(name : String, times : Int32) : Bool
+            given = @given ||= @body.scan(NamesIn.value).map(&.[1]).tally
+            given.fetch(name, 0) <= times && !(@parameters ||= read_parameters).includes?(name)
+          end
+
+          class_getter value : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=(?![=>])/) }
+          class_getter arrow : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=>/) }
+          class_getter parameters : Regex { Utf8.tolerant(/(?:\bfunction\b\s*[\w$]*\s*|(?<=[,(=]))\(([^()]{1,200})\)\s*(?:=>|\{)/) }
+          class_getter word : Regex { Utf8.tolerant(/(?<![\w$.])[\w$]++/) }
+          class_getter declaration : Regex { Utf8.tolerant(/(?<![\w$.])(?:var|let|const)\s++/) }
+          class_getter declares : Regex { Utf8.tolerant(/\A\s*+([\w$]++)\s*+(?=[=,;\n)]|\z)/) }
+
+          private def read_parameters : Set(String)
+            found = @body.scan(NamesIn.arrow).map(&.[1]).to_set
+            @body.scan(NamesIn.parameters) { |m| m[1].scan(NamesIn.word) { |name| found << name[0] } }
+            found
+          end
+
+          # `t` and `n` of `var t=f(a,b),n;`.
+          private def read_declared : Set(String)
+            found = Set(String).new
+            bytes = @body.to_slice
+            @body.scan(NamesIn.declaration) do |m|
+              start = m.byte_end(0)
+              each_member(bytes, start) { |from, to| NamesIn.declares.match(Utf8.text(bytes[from, to - from])).try { |name| found << name[1] } }
+            end
+            found
+          end
+
+          # Yields each `t=…` of the declaration at `start`, as far as its brackets tell.
+          private def each_member(bytes : Bytes, start : Int32, & : Int32, Int32 ->) : Nil
+            depth = 0
+            i = start
+            while i < bytes.size
+              case bytes[i]
+              when '('.ord, '['.ord, '{'.ord then depth += 1
+              when ')'.ord, ']'.ord, '}'.ord then depth -= 1
+              when ','.ord
+                if depth == 0
+                  yield start, i
+                  start = i + 1
+                end
+              when ';'.ord then break if depth == 0
+              end
+              break if depth < 0
+              i += 1
+            end
+            yield start, {i + 1, bytes.size}.min
+          end
+        end
+
         # Follows the names of one handler.
         private class Reader
           def initialize(@body : String, @param : String)
             @names = {} of String => String
             @refused = Set(String).new
             @known = true
+            @names_in = nil.as(NamesIn?)
           end
 
           def read : MessageEvent
-            return MessageEvent.new(@body, @param, true) if @param.empty?
+            return MessageEvent.new(@body, @param, true, false) if @param.empty?
             if @param.starts_with?('{')
-              take_apart(@param, EVENT, 0)
+              @known = false unless take_apart(@param, EVENT, 0)
               @param = EVENT
             end
             undo_lowering if @body.includes?("void 0")
             follow_given
             follow_apart
             write_out unless @names.empty?
-            MessageEvent.new(@body.gsub(MessageEvent.bracketed) { |text, m| m[1]? ? text : text.sub('(', ' ').rchop(')') }, @param, @known)
+            body = @body.gsub(MessageEvent.bracketed) { |text, m| m[1]? ? text : text.sub('(', ' ').rchop(')') }
+            MessageEvent.new(body, @param, @known, !@names.empty?)
           end
 
           private def undo_lowering : Nil
             @body = @body.gsub(MessageGuard.lowered) { |_, m| m[2]? || m[4] }.gsub(MessageEvent.lowered_name, "")
+            @names_in = nil
           end
 
+          private def names_in : NamesIn
+            @names_in ||= NamesIn.new(@body)
+          end
+
+          # Only what the handler declares. A name from outside of it, `token=e.data.token`, keeps the message for
+          # whoever reads it there.
           private def follow_given : Nil
             @body = @body.gsub(MessageEvent.given) do |text, m|
-              m["event"] == @param && add(m["name"], "#{@param}.#{m["what"]}#{(m["of"]? || m["then"]?).try(&.gsub(/[\s?]/, ""))}", 1) ? " " : text
+              m["event"] == @param && names_in.declared.includes?(m["name"]) && add(m["name"], "#{@param}.#{m["what"]}#{(m["of"]? || m["then"]?).try(&.gsub(/[\s?]/, ""))}", 1) ? " " : text
             end
           end
 
           private def follow_apart : Nil
             @body = @body.gsub(MessageEvent.apart) do |text, m|
               next text unless m[2] == @param
-              take_apart(m[1], m[3]? ? "#{@param}.data" : @param, 0) ? "0" : text
+              take_apart(m[1], m[3]? ? "#{@param}.data" : @param, 0) ? " 0" : text
             end
+            @body = @body.gsub(MessageEvent.emptied, "") unless @names.empty?
           end
 
           # Every name of the pattern, or none.
@@ -102,7 +176,7 @@ module Gori
           private def add(name : String, value : String, assigned : Int32) : Bool
             return true if name == "_"
             ok = !@refused.includes?(name) && @refused.size < MAX_NAMES && @names.size < MAX_NAMES && !@names.has_key?(name) &&
-                 MessageGuard.one_value?(@body, name, assigned)
+                 names_in.one_value?(name, assigned)
             if ok
               @names[name] = value
             else

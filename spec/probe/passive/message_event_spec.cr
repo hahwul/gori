@@ -30,4 +30,22 @@ describe MessageEvent do
     body = "{#{"var t=e.data;" * 2_000}#{"let{a:b}=e.data;" * 2_000}}"
     Time.measure { MessageEvent.read(body, "e") }.should be < 250.milliseconds
   end
+
+  it "keeps what a name from outside of the handler is given" do
+    [%q({token=e.data.token}), %q({n=e.data,r()}), %q({try{state=JSON.parse(e.data)}catch(x){}}), %q({for(var i=0;;);n=e.data})]
+      .each { |body| written_out(body)[0].should contain("e.data"), body }
+    # In one list with others, and over two lines.
+    {
+      %q({var a=f(1,2),t=e.data;run(t)})       => "run(e.data)",
+      %q({var t,n=e.origin;t=e.data;run(t,n)}) => "run(e.data,e.origin)",
+      "{const a = 1,\n t = e.data;\n run(t)}"  => "run(e.data)",
+    }.each { |body, part| written_out(body)[0].should contain(part), body }
+  end
+
+  it "says when a part of a pattern could not be followed" do
+    {
+      "{data:t,origin:n}" => true, "{data:{type:t}}" => true, "{data:{type:t,...r}}" => false,
+      "{data:[t,n]}" => false, "{data:{a:{b:t}}}" => false,
+    }.each { |param, known| {param, written_out("{t===1&&f()}", param)[1]}.should eq({param, known}) }
+  end
 end

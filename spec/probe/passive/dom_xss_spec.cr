@@ -839,6 +839,10 @@ describe Gori::Probe::Passive::DomXss do
         %q(window.addEventListener("message",e=>{if(dataSource.kind(e)==="nav")el.innerHTML=e.data});),
         %q(window.addEventListener("message",e=>{if(validate(e)==="nav")el.innerHTML=e.data});),
         %q(window.addEventListener("message",e=>{if(invalidate(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(isResourceEvent(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(isAllowedType(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(isUntrusted(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{logSource(e)&&(el.innerHTML=e.data)});),
         %q(eventer(messageEvent,function(t){el.innerHTML=t.data},false);),
       }.each { |code| js.call(code).map(&.[1]).should eq([medium]), code }
     end

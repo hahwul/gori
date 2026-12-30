@@ -6,6 +6,10 @@ private def js(store, code : String, target = "/app.js") : Array(String)
     content_type: "application/javascript", body: code, target: target))
 end
 
+private def messages(store, code : String) : Array(String)
+  js(store, code).select(&.starts_with?("postmessage"))
+end
+
 describe Gori::Probe::Passive::PostMessage do
   it "reads the handler forms a minifier writes" do
     with_store do |store|
@@ -831,6 +835,64 @@ describe Gori::Probe::Passive::PostMessage do
       }.each { |code| js(store, code).should_not contain("postmessage_wildcard"), code }
       [%q(window.parent.postMessage(`token:${session.token}`,"*");), %q(window.parent.postMessage({type:c.READY,user:u},"*");)]
         .each { |code| js(store, code).should contain("postmessage_wildcard"), code }
+    end
+  end
+
+  it "reports a message that a handler keeps for the rest of the script" do
+    with_store do |store|
+      seen = ->(code : String) { messages(store, code) }
+      listen = ->(handler : String) { "window.addEventListener(\"message\",#{handler});" }
+      taken = "message listener, no .origin or .source check"
+      signal = "message listener that takes a fixed signal, no .origin or .source check"
+      found = ->(code : String) { probe_check(Gori::Probe::Passive::PostMessage.new, probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", content_type: "application/javascript", body: code)).map(&.evidence) }
+      [
+        %q(e=>{if(e.data&&e.data.type==="AUTH"){t=e.data.token,i=e.data.user}}), %q(function(e){options=e.data||{};init()}),
+        %q(function(e){try{state=JSON.parse(e.data)}catch(e){}}), %q(e=>i=e.data.token),
+        # A part of the pattern that cannot be followed.
+        %q(({data})=>{if(typeof data==="string")data=JSON.parse(data);if(data.type==="go")router.push(data.path)}),
+        %q(({data:{type:e,...t}})=>{"SET"===e&&store.set(t)}), %q(({data:[type,payload]})=>{if(type==="render")draw(payload)}),
+        # One that goes on out of sight.
+        %q(function(e){var t=e.data;if("a"===t.type){) + "f(\"aaaaaaaaaaaaaaaaaa\");" * 100 + %q(}run(t.html)}),
+        # What a constant says is a secret.
+        %q(e=>{"get-token"===e.data&&e.source.postMessage({token:config.AUTH_TOKEN},e.origin)}),
+      ].each { |handler| {handler, found.call(listen.call(handler))}.should eq({handler, [taken]}) }
+      found.call(listen.call(%q(function(e){var a=1,t=e.data;"close"===t&&m.hide()}))).should eq([signal])
+      [
+        # Checked, in a pattern that cannot be followed.
+        %q(({origin:t,data:{type:n,payload:{id:r}}})=>{t===A&&"x"===n&&o(r)}), %q(({data:e,origin:t}={})=>{t===A&&n(e)}),
+        %q(e=>{lastOrigin=e.origin;if(!okOrigin())return;go(e.data)}),
+        # A fixed answer.
+        %q(e=>{const{data:t,origin:n,source:r}=e;"ping"===t&&r.postMessage("pong",n)}),
+        %q(({data,origin,source})=>{if(data!=="ping")return;source.postMessage("pong",origin)}),
+      ].each { |handler| {handler, seen.call(listen.call(handler))}.should eq({handler, [] of String}) }
+    end
+  end
+
+  it "takes a comparison with an id of the script's own for one only where it decides alone" do
+    with_store do |store|
+      own = ->(body : String) { messages(store, "const n=crypto.randomUUID();window.addEventListener(\"message\",e=>{#{body}});") }
+      [%q(if(e.data.to==="*"||e.data.to===n)draw(e.data.html)), %q(if(e.data.type!=="cfg"&&e.data.id!==n)return;run(e.data.code)),
+       %q(if(e.data==="close")modal.hide();if(e.data.id===n)t(e.data))].each { |body| {body, own.call(body)}.should eq({body, ["postmessage_no_origin"]}) }
+      [%q(if(e.data.type!=="cfg"||e.data.id!==n)return;run(e.data.code)), %q(if(!e.data)return;if(e.data.id===n)t(e.data)), %q(e.data&&e.data.id===n&&t(e.data))]
+        .each { |body| {body, own.call(body)}.should eq({body, [] of String}) }
+    end
+  end
+
+  it "reads a method by its name where a bundle has that in quotes as well" do
+    with_store do |store|
+      own = "class B{c(){window.addEventListener(\"message\",this.onMessage)}onMessage(e){this.store.set(e.data)}}"
+      ["", "n.d(t,\"onMessage\",(function(){return r}));", "bus.on(a,\"onMessage\",e=>{q(e)});"].each { |front| messages(store, front + own).should eq(["postmessage_no_origin"]), front }
+      field = "constructor(){(0,o.default)(this,\"onMessage\",e=>{this.store.set(e.data)});window.addEventListener(\"message\",this.onMessage)}"
+      messages(store, "n.d(t,\"onMessage\",(function(){return r}));class B{#{field}}").should eq(["postmessage_no_origin"])
+    end
+  end
+
+  it "tells a constant's name that is a secret's from a message's kind" do
+    with_store do |store|
+      [%q({type:"auth",token:window.APP.CSRF_TOKEN}), %q(window.__ENV.ACCESS_TOKEN), %q({key:CONFIG.API_KEY}), %q({jwt:n.default.JWT})]
+        .each { |payload| {payload, messages(store, "parent.postMessage(#{payload},\"*\");")}.should eq({payload, ["postmessage_wildcard"]}) }
+      [%q({type:E.TOKEN_READY}), %q(c.READY), %q({type:c.READY,height:h})]
+        .each { |payload| {payload, messages(store, "parent.postMessage(#{payload},\"*\");")}.should eq({payload, [] of String}) }
     end
   end
 end
