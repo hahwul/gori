@@ -477,19 +477,25 @@ module Gori
           pairs.each do |(name, value)|
             next unless SecretInUrl.inner_url.matches?(value)
             break if (looked += 1) > INNER_MAX
-            url = decode(value)
-            at = url.index(/[?#]/) || next
-            site, slash, path = url[0, at].partition("://")[2].partition('/')
-            host = site.partition(':')[0]
-            inner = url[at + 1..].split(/[&#]/, remove_empty: true).map do |pair|
-              n, _, v = pair.partition('=')
-              {n, v}
-            end
-            query = Query.new(inner, host.empty? ? ctx.host : host, "#{slash}#{path}")
-            found = jwt_param(ctx, query) || named_param(query, nil) || next
-            return {"#{found[0]} in #{name}", Store::Severity::Medium} if found[1] >= Store::Severity::Medium
+            found = credential_in(ctx, decode(value)) || next
+            return {"#{found[0]} in #{name}", Store::Severity::Medium}
           end
           nil
+        end
+
+        # The parameter of `url`, an address that stands in some other text, that is a credential worth
+        # Medium or more there.
+        def credential_in(ctx : Context, url : String) : {String, Store::Severity}?
+          at = url.index(/[?#]/) || return
+          site, slash, path = url[0, at].partition("://")[2].partition('/')
+          host = site.partition(':')[0]
+          inner = url[at + 1..].split(/[&#]/, remove_empty: true).map do |pair|
+            n, _, v = pair.partition('=')
+            {n, v}
+          end
+          query = Query.new(inner, host.empty? ? ctx.host : host, "#{slash}#{path}")
+          found = jwt_param(ctx, query) || named_param(query, nil) || return
+          found if found[1] >= Store::Severity::Medium
         end
 
         INNER_MAX = 8

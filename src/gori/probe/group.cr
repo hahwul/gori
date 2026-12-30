@@ -55,14 +55,15 @@ module Gori
             # adopt the incoming title only when it RAISES severity, so an escalated group never
             # shows a lower-severity title (reflected_param: non-HTML Low vs HTML Medium). A
             # fixed-title code is unaffected.
-            title = d.severity.value > g.severity.value ? d.title : g.title
+            raises = d.severity.value > g.severity.value
+            title = raises ? d.title : g.title
             # Type-labeled codes accumulate every distinct label seen (so a host leaking several
             # secret/error types, or shipping several unflagged cookies, surfaces them all);
             # others keep the first representative sample. Both the decision and the merge come
             # from Store so this in-memory fold and the SQL upsert CANNOT drift — they did once,
             # when missing_sri/jwt_sensitive_claims were added to Store's list and not to a copy
             # that used to live here, which made a headless scan report one third-party host.
-            evidence = Store.accumulate_evidence?(d.code) ? Store.merge_evidence(g.evidence, d.evidence) : (g.evidence || d.evidence)
+            evidence = Store.accumulate_evidence?(d.code) ? Store.merge_evidence(g.evidence, d.evidence, raises) : (g.evidence || d.evidence)
             acc[key] = Group.new(g.code, g.category, g.host, title, sev, g.hit_count + 1,
               urls, evidence, g.sample_flow_id, g.sample_repeater_id)
           else

@@ -2085,7 +2085,7 @@ module Gori
         rec = Store::RepeaterRecord.new(
           repeater_id, target, request.to_slice, http2, true, flow_id, 0,
           head, body, nil, duration_us, nil, nil, http3: http3)
-        return unless detail = Probe.detail_from_repeater(rec)
+        return unless detail = Probe.detail_from_repeater(rec, sent_at: Time.utc)
         # The operator's Rules config, as every other scan surface reads it: a built-in they
         # switched off stays off here, and their custom rules run.
         rules = Probe::Scan::RuleConfig.load(store)
