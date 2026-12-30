@@ -120,7 +120,7 @@ module Gori
         # blanks there. Another event of seven letters has no `data`. The groups are its parameter.
         # Two patterns, each with a literal PCRE skips ahead on.
         class_getter message_handlers : Array({Regex, Regex?}) do
-          function = /[\s(]*(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]+)[^)]{0,500}\)|([\w$]+)\s*(?:\)\s*)?=>)/
+          function = /[\s(]*+(?:async\b\s*+)?(?:function\b[^(]{0,80}\(\s*+([\w$]++)[^)]{0,500}\)|([\w$]++)\s*+(?:\)\s*+)?=>)/
           [{Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`] {7}["'`]\s*,#{function}/), nil}, {Utf8.tolerant(/onmessage\s*=(?!=)#{function}/), on_message},
            {Utf8.tolerant(/attachEvent\s*\(\s*["'`] {9}["'`]\s*,#{function}/), old_event}, {Utf8.tolerant(/\bmessageEvent\s*,#{function}/), old_event}]
         end

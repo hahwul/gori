@@ -91,6 +91,7 @@ module Gori
           @names = {} of String => Bool
           @named = nil.as(Regex?)
           @tried = 0
+          @unended = 0
           read_names
         end
 
@@ -429,6 +430,7 @@ module Gori
         private def regex_end(i : Int32, to : Int32) : Int32
           before = skip_space_back(i)
           return i unless before == @from || word_before?(before, "return") || @code[before - 1].unsafe_chr.in?('(', '!', '&', '|', '=', ',')
+          return i if @unended > MAX_UNENDED
           k = i + 1
           in_class = false
           while k < to && (in_class || @code[k] != '/'.ord)
@@ -436,12 +438,18 @@ module Gori
             when '\\'.ord then k += 1
             when '['.ord  then in_class = true
             when ']'.ord  then in_class = false
-            when '\n'.ord then return i
+            when '\n'.ord then break
             end
             k += 1
           end
-          k < to ? k : i
+          return k if k < to && @code[k] == '/'.ord
+          # The next `/` reads the same bytes again.
+          @unended += k - i
+          i
         end
+
+        # Bytes of a handler read for patterns that do not end.
+        MAX_UNENDED = 16_384
 
         # Where the expression from `i` ends: at a `;`, a bracket it does not open, or the end of a line that
         # nothing carries on.
@@ -453,6 +461,13 @@ module Gori
             when ')'.ord, ']'.ord, '}'.ord
               return i if depth == 0
               depth -= 1
+            when '\n'.ord
+              if depth == 0
+                return i if line_over?(i)
+                # Every newline of one run of blank lines gets the same answer.
+                i = skip_space(i)
+                next
+              end
             else return i if depth == 0 && ends_here?(i, commas)
             end
             i += 1
@@ -462,10 +477,9 @@ module Gori
 
         private def ends_here?(i : Int32, commas : Bool) : Bool
           case @code[i]
-          when ';'.ord  then true
-          when ','.ord  then !commas
-          when '\n'.ord then line_over?(i)
-          else               false
+          when ';'.ord then true
+          when ','.ord then !commas
+          else              false
           end
         end
 

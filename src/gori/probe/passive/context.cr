@@ -295,7 +295,7 @@ module Gori
         class_getter credential_header : Regex { /\A(?!.*(?:csrf|xsrf|verificationtoken|captcha|turnstile)|x-goog-api-key\z)(?:.*(?:auth|token|(?:api|access|functions|subscription|client)-?key|secret|credential|signature|password)|(?:x-)?session)/i }
 
         # What a script sends when nobody is signed in: `Bearer null`, or the scheme alone.
-        class_getter no_credential : Regex { /\A\s*(?:(?:bearer|token|basic|jwt)(?:\s+|\z))?(?:null|undefined|none|false|\[object object\])?\s*\z/i }
+        class_getter no_credential : Regex { /\A\s*+(?:(?:bearer|token|basic|jwt)(?:\s++|\z))?(?:null|undefined|none|false|\[object object\])?\s*+\z/i }
 
         # A header of the request names its caller.
         getter? credentialed : Bool do

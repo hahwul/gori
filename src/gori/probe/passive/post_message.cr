@@ -39,7 +39,7 @@ module Gori
         end
 
         private def self.listener_for(registration : Regex) : Regex
-          Utf8.tolerant(/#{registration}\s*(?:\(\s*)?(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]*)[^)]{0,500}\)\s*\{|(?:\(\s*([\w$]+)\s*\)|\([^)]{0,500}\)|([\w$]+))\s*=>)/)
+          Utf8.tolerant(/#{registration}\s*(?:\(\s*)?(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*+([\w$]*+)[^)]{0,500}\)\s*+\{|(?:\(\s*+([\w$]++)\s*+\)|\([^)]{0,500}\)|([\w$]++))\s*+=>)/)
         end
 
         # A handler passed by name, `addEventListener("message", onMsg)`: judged when its definition
@@ -53,7 +53,7 @@ module Gori
         # `function onMsg(e){`, `onMsg=function(e){`, `onMsg=e=>{`, `onMsg=useCallback(e=>{`. The groups
         # are the name (declared, then assigned) and the parameter (of a function, which may take the event
         # apart, `{data:t}`, then of an arrow).
-        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s++([\w$]++)\s*+|(?<![\w$.])([\w$]++)\s*+=(?!=)\s*+(?:(?:\(\s*+0\s*+,\s*+)?[\w$.]*useCallback\s*+\)?\s*+\(\s*+)?(?:async\b\s*+)?(?:function\b\s*+[\w$]*\s*+)?)(?:\(\s*+([\w$]++|\{[^{}()]{0,160}+\})\s*+(?:,[^(){}]{0,80}+)?\)\s*+(?:=>\s*+)?(?=\{)|([\w$]++)\s*+=>\s*+(?=\{))/) }
+        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s++([\w$]++)\s*+|(?<![\w$.])([\w$]++)\s*+=(?!=)\s*+(?:(?:\(\s*+0\s*+,\s*+)?[\w$.]*useCallback\s*+\)?\s*+\(\s*+)?(?:async\b\s*+)?(?:function\b\s*+[\w$]*+\s*+)?)(?:\(\s*+([\w$]++|\{[^{}()]{0,160}+\})\s*+(?:,[^(){}]{0,80}+)?\)\s*+(?:=>\s*+)?(?=\{)|([\w$]++)\s*+=>\s*+(?=\{))/) }
         DEFINITION_WINDOW = 4000
         # Any sender check: `.origin`, `.source` compared or passed to a check (`e.source.postMessage`
         # only replies, `e.data.source` is the sender's own claim and `location.origin` the page's), or
