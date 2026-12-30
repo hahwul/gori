@@ -127,7 +127,7 @@ module Gori
         # `Location: https://app.acme.test/cb?error=invalid_request`
         private def refused?(ctx : Context) : Bool
           return true if ctx.row.status.try(&.>=(400))
-          ctx.response.try(&.headers.get?("Location")).try(&.matches?(/[?&#]error=/)) || false
+          ctx.response.try(&.headers.get?("Location")).try { |to| Utf8.subject(to).matches?(/[?&#]error=/) } || false
         end
 
         # `URI::Params.parse` also splits on `;`, which no authorization server does: an

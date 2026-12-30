@@ -986,7 +986,7 @@ describe "Gori::Probe::Passive (new patterns)" do
         [{"/api/me", %({"id":17})}, {"/api/v2/orders/17", %({"items":[]})}, {"/api/user-info", %({"id":17})}, {"/api/bootstrap", %({"currentUser":{"id":17}})},
          {"/api/page", %({"page":{"contact":{"email": "ann@example.com"}}})}, {"/api/init", %({"csrf_token":"9f8e7d6c5b4a3928"})},
          {"/api/getMyInfo", %({"point":17})}, {"/api/accountSummary", %({"total":17})}, {"/api/payslips", %({"list":[]})}, {"/api/x", %({"customerName":"Ann"})},
-         {"/api/x", %({"name":"Ann","mobile":"010-1234-5678"})}, {"/export/report-fece0d784f570c85.json.gz", %({"email":"ann@example.com"})},
+         {"/api/x", %({"name":"Ann","mobile":"010-1234-5678"})}, {"/api/x", %({"hpNo":"01012345678"})}, {"/api/x", %({"accountNumber":"110-234-567890"})}, {"/export/report-fece0d784f570c85.json.gz", %({"email":"ann@example.com"})},
         ].each { |(target, body)| {target, severity.call(target, body)}.should eq({target, medium}) }
       end
     end

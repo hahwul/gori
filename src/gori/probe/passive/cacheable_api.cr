@@ -82,7 +82,7 @@ module Gori
         # `/api/getMyInfo`
         class_getter hump : Regex { Utf8.tolerant(/(?<=[a-z\d])(?=[A-Z])/) }
         class_getter own_path : Regex { Utf8.tolerant(/[\/_\-](?:my-?page|pay-?slips?|salar(?:y|ies)|bookings?|reservations?|contacts|api-?keys?|credentials|me|my|mine|self|whoami|viewer|(?:current[_\-]?)?user(?:s|info|data)?|accounts?|profiles?|members?|customers?|patients?|carts?|baskets?|orders?|checkout|wallets?|balances?|invoices?|billing|payments?|transactions?|subscriptions?|messages?|inbox|notifications?|favou?rites?|wish-?lists?|sessions?|tokens?|addresses|cards?)(?![a-z])/i) }
-        class_getter own_field : Regex { Utf8.tolerant(/"(?:(?:user|customer|member|account|patient|contact|billing|shipping)?_?(?:e-?mail(?:_?address)?|(?:first|last|full|user|nick|cust(?:omer)?|member|patient|guest|employee|recipient|receiver)_?(?:name|nm)|phone(?:_?number)?|birth_?da(?:y|te)|address_?(?:line_?)?1|balance)|(?:current_?|logged_?in_?)?user(?:_?(?:id|info|data))?|me|viewer|my_?\w+|profile|(?:customer|member|patient)(?:_?id)?|(?:cart|basket|order|invoice|subscription|session|conversation)(?:_?id)?|orders|cart_?items|(?:access|refresh|id|csrf|auth|session)_?token|ssn|iban|roles|permissions|dob|diagnosis|api_?keys)"\s*+:\s*+(?!null|false|""|\[\s*+\]|\{\s*+\})|"(?:mobile|cell|tel)(?:_?(?:no|num(?:ber)?|phone))?"\s*+:\s*+"[+(]?\d/i) }
+        class_getter own_field : Regex { Utf8.tolerant(/"(?:(?:user|customer|member|account|patient|contact|billing|shipping)?_?(?:e-?mail(?:_?address)?|(?:first|last|full|user|nick|cust(?:omer)?|member|patient|guest|employee|recipient|receiver)_?(?:name|nm)|(?:phone|hp)(?:_?(?:no|num(?:ber)?))?|birth_?(?:day|date|dt|ymd)|(?:card|account|acct)_?(?:no|num(?:ber)?)|rrn|address_?(?:line_?)?1|balance)|(?:current_?|logged_?in_?)?user(?:_?(?:id|info|data))?|me|viewer|my_?\w+|profile|(?:customer|member|patient)(?:_?id)?|(?:cart|basket|order|invoice|subscription|session|conversation)(?:_?id)?|orders|cart_?items|(?:access|refresh|id|csrf|auth|session)_?token|ssn|iban|roles|permissions|dob|diagnosis|api_?keys)"\s*+:\s*+(?!null|false|""|\[\s*+\]|\{\s*+\})|"(?:mobile|cell|tel)(?:_?(?:no|num(?:ber)?|phone))?"\s*+:\s*+"[+(]?\d/i) }
 
         # Only an answer to GET or HEAD is reused without the server naming both a lifetime and the
         # URL it stands for (RFC 9110 §9.3.3): a GraphQL POST or a JSON write is not kept.
@@ -271,7 +271,7 @@ module Gori
         # The other way to say `immutable`: a year for every cache, of a file with a hash for a name
         # (`horizon.specrules-5654ba2e.json`), and not a date, a number, the end of a UUID or a record's id in
         # MongoDB, which has 24 digits.
-        class_getter hashed_file : Regex { /(?<!-[0-9a-f]{4}-[0-9a-f]{4})[.\-_](?=[a-f]*\d)(?=\d*[a-f])(?![0-9a-f]{24}\.)[0-9a-f]{8,64}(?:\.(?:min|[a-z]{2}(?:-[A-Za-z]{2,4})?)){0,2}\.(?:json|map)(?:\.(?:br|gz))?\z/ }
+        class_getter hashed_file : Regex { Utf8.tolerant(/(?<!-[0-9a-f]{4}-[0-9a-f]{4})[.\-_](?=[a-f]*\d)(?=\d*[a-f])(?![0-9a-f]{24}\.)[0-9a-f]{8,64}(?:\.(?:min|[a-z]{2}(?:-[A-Za-z]{2,4})?)){0,2}\.(?:json|map)(?:\.(?:br|gz))?\z/) }
 
         # An export has one, and a file of the application's no person's.
         class_getter address : Regex { Utf8.tolerant(/"[\w.+\-]{1,64}@[\w\-]{1,63}(?:\.[\w\-]{1,63}){1,4}"/) }
@@ -284,7 +284,7 @@ module Gori
         end
 
         # `/api/users/john.doe` is none.
-        class_getter data_file : Regex { /\.(?:\w{0,6}json|map|gltf|webmanifest)\z/i }
+        class_getter data_file : Regex { Utf8.tolerant(/\.(?:\w{0,6}json|map|gltf|webmanifest)\z/i) }
 
         # The site's metadata, and a web app's manifest.
         private def public_path?(path : String) : Bool

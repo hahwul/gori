@@ -162,13 +162,13 @@ module Gori
 
         # Does the `name=value` of this cookie hold a JWT, as it is, quoted or behind a `Bearer%20`?
         def self.token?(pair : String) : Bool
-          pair.includes?("eyJ") && Cookies.jwt.matches?(pair)
+          pair.includes?("eyJ") && Cookies.jwt.matches?(Utf8.subject(pair))
         end
 
         class_getter jwt : Regex { /eyJ[A-Za-z0-9_\-]{6,}+\.[A-Za-z0-9_\-]{6,}+\.[A-Za-z0-9_\-]{6,}/ }
 
         private def login?(name : String, pair : String) : Bool
-          SharedCache.session_ish.matches?(name) || TOKEN_PAIR.includes?(name.downcase) || Cookies.token?(pair)
+          SharedCache.session_ish.matches?(Utf8.subject(name)) || TOKEN_PAIR.includes?(name.downcase) || Cookies.token?(pair)
         end
 
         # A flag, a country, a language or a currency: nothing that a script could steal. Not of a cookie named

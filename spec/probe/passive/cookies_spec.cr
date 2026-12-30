@@ -242,4 +242,10 @@ describe Gori::Probe::Passive::Cookies do
        %q({"body":"{\"password\":\"\"}"}), "forgotPasswordUrl=/x"].each { |body| {body, severity.call(body)}.should eq({body, "Low"}) }
     end
   end
+
+  it "reads a cookie whose name is no UTF-8" do
+    with_store do |store|
+      cookie_codes(store, "s\xE9ssion=k7Qx2Rv9TzLm4Wp8; Path=/").should contain("cookie_no_httponly")
+    end
+  end
 end
