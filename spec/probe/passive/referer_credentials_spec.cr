@@ -75,7 +75,7 @@ describe Gori::Probe::Passive::RefererCredentials do
       # The names and the values `secret_in_url` knows.
       {"api_token=Zk3x9", "app_secret=Zk3x9", "user_password=Zk3x9", "senha=Zk3x9"}.each { |q| found.call(q).should eq({q, 1}) }
       {"password=********", "api_token={{token}}", "apikey=3_#{PROBE_KEY_TAIL}Zt4Rm9", "client_id=a&request=#{PROBE_JWT}", "pass=2", "pw=1280",
-       "reset_password=1", "secret=santa", "password_hint=cat"}.each { |q| found.call(q).should eq({q, 0}) }
+       "reset_password=1", "secret=santa", "password_hint=cat", "verify_token=expired", "password=reset"}.each { |q| found.call(q).should eq({q, 0}) }
     end
   end
 

@@ -25,8 +25,21 @@ describe "Passive body-scan prefilters" do
             Passive::Secrets.patterns.compact_map { |(pat, label, gate)| {pat, gate, label} if gate }
     gated.size.should be > 4
     gated.each do |(pat, gate, label)|
+      next if gate.source.includes?("(?<=") # asked in the next example
       pat.source.includes?(gate.source).should be_true, "#{label}: #{gate.source} is no part of #{pat.source}"
       (gate.options & Regex::CompileOptions::IGNORE_CASE).should eq(pat.options & Regex::CompileOptions::IGNORE_CASE)
+    end
+  end
+
+  it "lets every spelling of a connection string's password through" do
+    behind = Passive::Secrets.patterns.select { |(_, _, gate, _)| gate.try(&.source.includes?("(?<=")) }
+    behind.size.should eq(2)
+    {"Password", "password", "PWD", "Pwd", "pwd"}.each do |name|
+      {";#{name}=", "; #{name}=", ";#{name} =", "; #{name} ="}.each do |field|
+        string = "Server=db1.acme.test;Database=app;User Id=sa#{field}Tr0ub4dor3"
+        behind.count { |(pattern, _, gate, _)| pattern.matches?(string) && gate.not_nil!.matches?(string) }.should eq(1), string
+        behind.count { |(pattern, _, _, _)| pattern.matches?(string) }.should eq(1), string
+      end
     end
   end
 

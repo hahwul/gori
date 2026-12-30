@@ -384,4 +384,59 @@ describe Gori::Probe::Passive::SecretInUrl do
       probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/a?access_token=#{token}", body: "x").map(&.code).should contain("secret_in_url")
     end
   end
+
+  it "passes over a word about a credential, and what only shares its name" do
+    with_store do |store|
+      {
+        "/login?token=expired", "/login?password=changed", "/login?session=session_expired", "/x?token=token_has_expired", "/x?session=timed_out",
+        "/results?session=2025-2026", "/agenda?session=opening-keynote", "/courses?session=FA26",
+        "/trade?token=ETHUSDT", "/tokens?token=color.primary", "/nft?token=42", "/files?pwd=%2Fhome%2Fuser",
+        # The visit a search for an address is billed as.
+        "/api/places/autocomplete?input=1600%20Amph&sessiontoken=a4c56248-f8e0-45c1-a212-f22fe23d6fd5",
+      }.each { |target| {target, rate(store, target)}.should eq({target, nil}) }
+      rate(store, "/suggest?token=lapt").should eq(Severity::Low)
+      {
+        "/login?username=ann&password=invalid", "/login?pwd=/home/ann&user=ann", "/x?password=Success1", "/x?token=483920", "/x?token=ABCDEFGHJKLM",
+        "/api/me?sessiontoken=a4c56248-f8e0-45c1-a212-f22fe23d6fd5",
+      }.each { |target| {target, rate(store, target)}.should eq({target, Severity::High}) }
+      rate(store, "/x?session=a1b2-c3d4-e5f6").should eq(Severity::Medium)
+    end
+  end
+
+  it "reads the secret of an authenticator that a page has drawn as a QR code" do
+    with_store do |store|
+      secret = "JBSWY3DP" + "EHPK3PXP" * 2
+      rate(store, "/qr?size=200x200&data=otpauth%3A%2F%2Ftotp%2FAcme%3Aann%3Fsecret%3D#{secret}%26issuer%3DAcme").should eq(Severity::Medium)
+    end
+  end
+
+  it "rates the token an application puts behind its own links Low, next to a session" do
+    with_store do |store|
+      token = "a4c56248f8e095c10212f22fe23d6fd5"
+      click = "Sec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"
+      session = "Cookie: DOLSESSID_1=MGiV2EEsPuOU5HeHiGFGPo2ReU\r\n"
+      found = ->(target : String, headers : String) do
+        probe_check(Gori::Probe::Passive::SecretInUrl.new, probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, req_headers: headers))
+          .first?.try(&.severity)
+      end
+      {"/admin/index.php?controller=AdminProducts&token=#{token}", "/card.php?socid=1&action=delete&token=#{token}"}
+        .each { |target| {target, found.call(target, click + session)}.should eq({target, Severity::Low}) }
+      # The token is all there is, or the link came by mail, or it is the session itself.
+      found.call("/card.php?socid=1&token=#{token}", click).should eq(Severity::High)
+      found.call("/card.php?socid=1&token=#{token}", session).should eq(Severity::High)
+      found.call("/reset?id=12&token=#{token}", click + session).should eq(Severity::High)
+      found.call("/card.php?id=1&token=#{token}", "#{click}Cookie: PHPSESSID=#{token}\r\n").should eq(Severity::High)
+    end
+  end
+
+  it "rates the token of a measuring service's picture Low" do
+    with_store do |store|
+      pixel = "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\nSec-Fetch-Dest: image\r\n"
+      found = ->(target : String, type : String) do
+        probe_check(Gori::Probe::Passive::SecretInUrl.new, probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n",
+          target: target, req_headers: pixel, content_type: type, body: "GIF89a")).first?.try(&.severity)
+      end
+      found.call("/usage.gif?token=a4c56248f8e095c10212f22fe23d6fd5&application=web", "image/gif").should eq(Severity::Low)
+    end
+  end
 end
