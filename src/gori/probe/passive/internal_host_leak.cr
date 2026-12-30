@@ -91,6 +91,7 @@ module Gori
                         InternalHostLeak.ec2_host.matches?(head) || InternalHostLeak.bigip.matches?(head) ||
                         InternalHostLeak.bare_host.matches?(head)
           reported = 0
+          asked = Asked.new(ctx)
           seen = Set(String).new
           # Skip the status line: it is the only line that is not a header, and a reason phrase
           # carries no host.
@@ -104,7 +105,7 @@ module Gori
             next if CLIENT_IP_HEADERS.includes?(name.downcase) || name.compare("Content-Disposition", case_insensitive: true) == 0
             value = line[(colon + 1)..].strip
             next if value.empty?
-            token = foreign_token(name, value, ctx.host) || bare_name(line, ctx.host) || next
+            token = foreign_token(name, unescaped(value), ctx.host, asked) || bare_name(line, ctx.host, asked) || next
             evidence = "#{safe(name)}: #{safe(token)}"
             next unless seen.add?(evidence)
             acc << Detection.new("internal_host_leak", Category::INFOLEAK, ctx.host, ctx.url,
@@ -114,6 +115,34 @@ module Gori
           end
         end
 
+        # What the request named itself, which its answer does not disclose. Read when there is a name to ask about.
+        private class Asked
+          @known = {} of String => Bool
+
+          def initialize(@ctx : Context)
+          end
+
+          private getter text : String { BodyLeaks.sent(@ctx, {"Origin", "Referer"}) }
+
+          # Each name costs a search, so of a header that lists thousands only the first are looked up.
+          def about?(name : String) : Bool
+            known = @known[name]?
+            return known unless known.nil?
+            return true if @known.size >= BodyLeaks::MAX_ASKED
+            @known[name] = BodyLeaks.names?(text, name)
+          end
+
+          # A name without a dot is a word of any path (`/api/users`): there it has to stand as a host.
+          def about_host?(name : String) : Bool
+            Utf8.tolerant(/\/\/#{Regex.escape(name)}(?=[:\/?#\s"&]|\z)/i).matches?(text)
+          end
+        end
+
+        # `?redirect_uri=https%3A%2F%2Fapp.corp.local%2Fcb`, whose escape is no part of the name.
+        private def unescaped(value : String) : String
+          value.includes?('%') ? value.gsub(/%3A/i, ":").gsub(/%2F/i, "/") : value
+        end
+
         # gori writes its own `X-Gori-*` marker lines into a stored head (the h2 pseudo-header
         # projection, a short-circuit stamp, a Discover provenance tag). Reporting on them would be
         # reporting on our own bytes as if they were the target's — the refusal `Passive.analyze`
@@ -121,20 +150,20 @@ module Gori
         # The flow's own host, or a parent domain of it (a cookie `Domain=`), is the name the
         # operator is already browsing: on an intranet target every redirect and cookie would
         # otherwise "disclose" the target itself. A sibling host is still a disclosure.
-        private def foreign_token(name : String, value : String, host : String) : String?
+        private def foreign_token(name : String, value : String, host : String, asked : Asked) : String?
           value.scan(InternalHostLeak.private_ip) do |m|
             next if version?(name, value, m)
-            return m[0] unless own_name?(m[0], host) || BodyLeaks::NETWORK_NAMES.includes?(m[0])
+            return m[0] unless own_name?(m[0], host) || BodyLeaks::NETWORK_NAMES.includes?(m[0]) || asked.about?(m[0])
           end
-          value.scan(InternalHostLeak.internal_host) { |m| return m[0] unless own_name?(m[0], host) }
-          value.scan(InternalHostLeak.ec2_host) { |m| return m[0] unless own_name?(m[0], host) }
+          value.scan(InternalHostLeak.internal_host) { |m| return m[0] unless own_name?(m[0], host) || asked.about?(m[0]) }
+          value.scan(InternalHostLeak.ec2_host) { |m| return m[0] unless own_name?(m[0], host) || asked.about?(m[0]) }
           bigip_backend(name, value)
         end
 
-        private def bare_name(line : String, host : String) : String?
+        private def bare_name(line : String, host : String, asked : Asked) : String?
           return unless m = InternalHostLeak.bare_host.match(line)
           token = m[1]? || m[2]
-          token unless token.compare("localhost", case_insensitive: true) == 0 || own_name?(token, host)
+          token unless token.compare("localhost", case_insensitive: true) == 0 || own_name?(token, host) || asked.about_host?(token)
         end
 
         private def version?(name : String, value : String, m : Regex::MatchData) : Bool

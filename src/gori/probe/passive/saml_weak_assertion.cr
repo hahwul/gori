@@ -98,7 +98,16 @@ module Gori
           return if location.nil? || location.empty?
           location = Utf8.subject(location)
           path = Url.origin_path(location).partition(/[?#]/)[0]
-          path unless {SamlWeakAssertion.failed, SamlWeakAssertion.nowhere}.any?(&.matches?(location)) || SignIn.page?(path)
+          path unless {SamlWeakAssertion.failed, SamlWeakAssertion.nowhere}.any?(&.matches?(location)) || signs_in_at?(path, location)
+        end
+
+        # A sign-in page, by its path or by the route of a page that keeps it behind the `#` (`/app/#/login`).
+        # `/sso/complete` only names the sign-in that is done.
+        private def signs_in_at?(path : String, location : String) : Bool
+          return true if SignIn.page?(path) && !path.matches?(/\/(?:complete|success|done|finish)(?:ed)?\/?\z/i)
+          route = location.partition('#')[2].lchop('!')
+          route = route.partition('?')[0]
+          route.starts_with?('/') && SignIn.page?(route) && !route.matches?(/\/(?:callback|redirect|complete|success|done|finish)(?:ed)?\/?\z/i)
         end
 
         private def led_to(ctx : Context) : String?

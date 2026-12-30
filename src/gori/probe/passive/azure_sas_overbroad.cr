@@ -86,9 +86,8 @@ module Gori
         # At the time of the capture: the finding is about a token that worked then.
         private def expired?(ctx : Context, value : String?) : Bool
           return false unless value
-          ctx.once!
           date = value.size == 10 ? "#{value}T00:00:00Z" : value.sub(/(T\d\d:\d\d)Z\z/, "\\1:00Z")
-          Time.parse_rfc3339(date) < Time.unix_ms(ctx.row.created_at // 1000)
+          Time.parse_rfc3339(date) < ctx.answered_at
         rescue Time::Format::Error | ArgumentError
           false
         end

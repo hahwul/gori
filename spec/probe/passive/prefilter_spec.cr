@@ -25,7 +25,7 @@ describe "Passive body-scan prefilters" do
             Passive::Secrets.patterns.compact_map { |(pat, label, gate)| {pat, gate, label} if gate }
     gated.size.should be > 4
     gated.each do |(pat, gate, label)|
-      next if gate.source.includes?("(?<=") # asked in the next example
+      next if gate.source.includes?("(?<=") # asked in the next examples
       pat.source.includes?(gate.source).should be_true, "#{label}: #{gate.source} is no part of #{pat.source}"
       (gate.options & Regex::CompileOptions::IGNORE_CASE).should eq(pat.options & Regex::CompileOptions::IGNORE_CASE)
     end
@@ -45,6 +45,10 @@ describe "Passive body-scan prefilters" do
 
   it "still reports each gated stack frame" do
     {"\tat com.acme.shop.Cart.add(Cart.java:42)"                             => "Java",
+     "\tat com.acme.shop.Cart.add(Cart.kt:42)"                               => "Java",
+     "\tat com.acme.shop.Cart.add(Cart.scala:42)"                            => "Java",
+     "\tat com.acme.shop.Cart.add(Cart.groovy:42)"                           => "Java",
+     "\tat com.acme.shop.Cart.add(cart.clj:42)"                              => "Java",
      "    at Object.<anonymous> (/srv/app/server.js:10:5)"                   => "Node",
      "  at org.springframework.web.servlet.FrameworkServlet.doGet("          => "Spring",
      "System.NullReferenceException: Object reference not set"               => ".NET",

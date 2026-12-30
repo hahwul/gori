@@ -50,6 +50,39 @@ describe "Gori::Probe::Passive::JsScan.with_names" do
     end
   end
 
+  it "follows a URL that is taken apart, and its parameters as an object" do
+    with_store do |store|
+      query = "new URLSearchParams(location.search)"
+      {
+        "const { searchParams } = new URL(window.location.href);\nconst next = searchParams.get(\"next\");\nif (next) {\n  window.location.href = next;\n}",
+        %(let e=1,{searchParams:t}=new URL(window.location.href);const n=t.get("next");n&&(location.href=n)),
+        %(const u=new URL(location.href);const{searchParams:p}=u;el.innerHTML=p.get("q");),
+        "const {hash}=new URL(location.href);el.innerHTML=hash.slice(1);",
+        "const params=Object.fromEntries(#{query});el.innerHTML=params.name;",
+        "const params = Object.fromEntries(#{query}.entries());\nif (params.next) window.location.href = params.next;",
+        %(const params=Object.fromEntries(#{query});el.innerHTML=params["name"];),
+        %(const {next:n="/",q}=Object.fromEntries(#{query});location.replace(n);),
+        "function getParams(){return Object.fromEntries(#{query})}\nlocation.href=getParams().next;",
+        "const p=qs.parse(location.search,{ignoreQueryPrefix:!0});location.href=p.next;",
+        "const {redirect}=queryString.parse(location.search);if(redirect)window.location.assign(redirect);",
+        "const c=JSON.parse(decodeURIComponent(location.hash.slice(1)));el.innerHTML=c.html;",
+      }.each { |code| {code, found(store, DOM, code).size}.should eq({code, 1}) }
+      {
+        "const {origin,pathname}=new URL(location.href);location.href=origin+pathname;",
+        %(const {searchParams:p}=new URL(location.href);const n=p.get("next");if(n&&n.startsWith("/"))location.href=n;),
+        %(const {searchParams:p}=new URL(link.href);el.innerHTML=p.get("q");),
+        %(const {searchParams:p}=new URL(location.href);p.set("page",2);location.href="/list?"+p.toString();),
+        %(const params=Object.fromEntries(#{query});if(params.next&&params.next.startsWith("/"))location.href=params.next;),
+        "const params=Object.fromEntries(#{query});el.textContent=params.q;el.innerHTML=TABS[params.tab];",
+        "const o=Object.fromEntries(new FormData(form));el.innerHTML=o.name;",
+        "const c=JSON.parse(text);el.innerHTML=c.html;",
+        "const p=qs.parse(location.search);if(ALLOWED.includes(p.next))location.href=p.next;",
+        %(const p=qs.parse(location.search);location.href="/list?"+qs.stringify({...p,page:2});),
+        %(const p=qs.parse(location.search);el.innerHTML="Page "+Number(p.page);),
+      }.each { |code| {code, found(store, DOM, code)}.should eq({code, [] of String?}) }
+    end
+  end
+
   it "stops where the script looks at the value" do
     with_store do |store|
       n = %(const n=new URLSearchParams(location.search).get("next");\n)

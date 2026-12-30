@@ -71,6 +71,7 @@ module Gori
         # opens on whitespace or on a word every page holds (`at `): a piece of the pattern's own
         # source that every match must contain. `spec/probe/passive/prefilter_spec.cr` checks that.
         # `TextSieve` reads what else a match must contain off the source itself.
+        # One that opens on a single character and looks back from there costs half of an alternation.
         # A `'` as JSON and HTML may have it too.
         private QUOTE = %q((?:\\?'|\\u0027|&#(?:0?39|x27);))
 
@@ -96,7 +97,7 @@ module Gori
             {/\.rb:\d+:in /, "Ruby backtrace frame", Shown::OnError},
             # Tomcat's own error page leaves the `at` out, and a module or a class loader stands in
             # front of a `/`.
-            {/(?:\bat |^\t)[\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/m, "Java stack frame", Shown::OnError, /(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/},
+            {/(?:\bat |^\t)[\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/m, "Java stack frame", Shown::OnError, /:(?<=\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/},
             # The same frame inside a JSON string, as Spring Boot's `trace` member prints it: the
             # escaped tab puts a `t` right before `at`, so the `\b` above never holds there.
             {/\\tat [\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/, "Java stack frame", Shown::OnError},
@@ -660,8 +661,10 @@ module Gori
           # `https://10.20.0.15` links its own pages by that address.
           own = ctx.host.downcase
           drawn = nil.as(Bool?)
+          sent = nil.as(String?)
+          asked = Set(String).new
           text.scan(BodyLeaks.private_ip) do |m|
-            next if m[0] == own || NETWORK_NAMES.includes?(m[0])
+            next if m[0] == own || NETWORK_NAMES.includes?(m[0]) || asked.includes?(m[0])
             # Only the few bytes BEFORE the match decide version-context; slice a bounded window
             # off the match's BYTE index rather than m.pre_match (which allocates the whole
             # prefix — over a body full of version-shaped candidates that is O(n²) transient
@@ -675,10 +678,33 @@ module Gori
               drawn = BodyLeaks.drawing.matches?(text) if drawn.nil?
               next if drawn
             end
+            sent ||= BodyLeaks.sent(ctx)
+            if BodyLeaks.names?(sent, m[0])
+              asked << m[0]
+              asked.size < MAX_ASKED ? next : break
+            end
             acc << leak(ctx, "private_ip_leak", "Private IP address disclosed", Store::Severity::Low, m[0])
             break
           end
         end
+
+        # What the request itself says, in its target, its body and the `headers`: an answer discloses no host and
+        # no address that it was asked about (`/ping?host=10.0.0.9`).
+        def self.sent(ctx : Context, headers = Tuple.new) : String
+          text = String.build do |io|
+            io << ctx.req.target << '\n' << ctx.request_body_text
+            headers.each { |header| io << '\n' << ctx.req.headers.get?(header) }
+          end
+          Utf8.subject(text.includes?('%') ? URI.decode(text) : text)
+        end
+
+        # Is the host or address `name` in it, and not as a part of another?
+        def self.names?(sent : String, name : String) : Bool
+          Utf8.tolerant(/(?<![\w.\-])#{Regex.escape(name)}(?![\w\-]|\.\w)/i).matches?(sent)
+        end
+
+        # How many addresses that the request had are looked past.
+        MAX_ASKED = 16
 
         # An SVG path runs its numbers together (`l7.09,3.58,10.63.18.84-1.11,1.02`): a fraction stands on
         # either side, as it may in a table of measurements, so the text has to have a path at all.
@@ -878,8 +904,9 @@ module Gori
         # A cache buster is a version too, `/style.css?ver=10.4.2.1`.
         # Tags may stand between the two (`<dt>Version</dt><dd>10.2.4.1</dd>`), other words and the end of a
         # table's row may not.
+        # `appVer`, `os_ver` and `verName` are one, `server` and `driver` are not.
         class_getter version_context : Regex do
-          /(?:\bvers?(?=["'.:=_\-])\.?|(?:>|firmware|software)\s*+ver\b|versions?|latest|build|release|assembly|revision|firmware|[?&;]v|버전|バージョン|版本)(?:[ _\-]?(?:name|number|no|string|id)\.?)?(?:["'\s]content=|["'\s:=#]|\[(?:\s?"\d[\d.]{0,20}",){0,4}|&nbsp;|<\/?(?!tr\b)\w{1,10}[^<>]{0,60}>)*+\z/i
+          /(?:\bvers?(?=["'.:=_\-])\.?|(?:(?<=_)vers?|(?<![A-Za-z])ver(?-i:(?=Name|Cd|Code|No|Num|Str))|(?-i:(?<=[a-z\d])Ver?s?|(?<=[a-z\d]{2})VER))(?=["'.:=_\-]|(?-i:[A-Z]))|(?:>|firmware|software)\s*+ver\b|versions?|latest|build|release|assembly|revision|firmware|[?&;]v|버전|バージョン|版本)(?:[ _\-]?(?:name|number|num|no|string|str|id|code|cd)\.?)?(?:["'\s]content=|["'\s:=#]|\[(?:\s?"\d[\d.]{0,20}",){0,4}|&nbsp;|<\/?(?!tr\b)\w{1,10}[^<>]{0,60}>)*+\z/i
         end
 
         VERSION_WINDOW = 80

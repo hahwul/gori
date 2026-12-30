@@ -112,9 +112,10 @@ module Gori
             {[] of Regex,
              /<h1>An unhandled exception occurred while processing the request\.<\/h1>/,
              "ASP.NET Core developer exception page", Store::Severity::Medium},
-            # IIS with its detailed errors on for everyone: the module, the handler and the physical path.
+            # IIS with its detailed errors on for everyone: the module, the handler and the physical path. Its
+            # title is in the language of the server (`IIS 10.0 자세한 오류 - 404.0 - Not Found`).
             {[] of Regex,
-             /<title>IIS \d{1,2}\.\d Detailed Error - /,
+             /<title>(?=[^<]{0,40}\bIIS \d{1,2}\.\d)[^<]{4,80} - \d{3}\.\d{1,2} - /,
              "IIS detailed error page", Store::Severity::Medium},
             # A development server in front of visitors: it serves the sources as they are.
             {[] of Regex,
@@ -132,7 +133,7 @@ module Gori
 
         # Names of a package or a class, which an upgrade guide or an answer prints too. The page
         # itself is always an error.
-        ERROR_ONLY = Set{"Laravel Ignition debug page", "PHP Whoops error page"}
+        ERROR_ONLY = Set{"Laravel Ignition debug page", "PHP Whoops error page", "IIS detailed error page"}
 
         # The toolbars a framework adds to every page: queries, session, configuration, each by the
         # element or the asset it puts there itself. They stand just before `</body>`, so they are

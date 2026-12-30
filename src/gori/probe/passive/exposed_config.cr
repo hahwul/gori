@@ -66,8 +66,9 @@ module Gori
             {/\A\x{FEFF}?(?:(?:(?:#|(?![#\s\-|:])[^\n:]*+:(?!\s))[^\n]*+|[ \t\r]*+)\n){0,400}?[\w.\-@][\w.\-@ ]{0,63}:(?:\$(?:apr1|2[aby]|[1567]|g?y)\$[^\s:]{8,}|\{S?SHA\}[A-Za-z0-9+\/]{27,}={0,2}[ \t]*\r?$)/m,
              ".htpasswd credentials", Store::Severity::High},
             # wp-config.php served as source instead of executed: the DB password define().
-            # `wp-config-sample.php` ships with `password_here`.
-            {/define\s*\(\s*['"]DB_PASSWORD['"]\s*,(?!\s*['"]password_here['"])/,
+            # `wp-config-sample.php` ships with `password_here`, and one that asks the environment
+            # (`getenv('DB_PASSWORD')`) holds none, unless it falls back to one. The keys that sign the cookies are as good.
+            {/define\s*\(\s*\\?['"](?:DB_PASSWORD\\?['"]\s*,\s*+(?:base64_decode\s*\(\s*|getenv\s*\([^()\r\n]{1,80}\)\s*\?[:?]\s*|\$_(?:ENV|SERVER)\s*\[[^\[\]\r\n]{1,80}\]\s*\?[:?]\s*)?+(\\?+['"])(?!\1|password_here\1)[^\r\n]|(?:SECURE_)?AUTH_KEY\\?['"]\s*,\s*+(\\?+['"])(?!put your unique phrase)(?:(?!\2)[^\r\n\\]){20})/,
              WP_CONFIG, Store::Severity::High},
             # Spring Boot Actuator /env: the response envelope is distinctive.
             {/"propertySources"\s*:\s*\[/,
@@ -114,7 +115,7 @@ module Gori
             # The logs a framework writes under the web root, by the shape of the first line.
             {/\A\[\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d[^\]\n]{0,24}\] \w{1,32}\.(?:EMERGENCY|ALERT|CRITICAL|ERROR|WARNING|NOTICE|INFO|DEBUG): /, nil,
              "Laravel or Symfony log", Store::Severity::Medium},
-            {/\A\[\d\d-[A-Z][a-z]{2}-\d{4} \d\d:\d\d:\d\d [A-Za-z\/_]{2,40}\] PHP (?:Warning|Notice|Fatal error|Parse error|Deprecated|Stack trace)/, nil,
+            {/\A\[\d\d-[A-Z][a-z]{2}-\d{4} \d\d:\d\d:\d\d [A-Za-z\/_]{2,40}\] (?:PHP (?:Warning|Notice|Fatal error|Parse error|Deprecated|Stack trace|Strict Standards|Recoverable fatal error)|WordPress database error |Cron (?:un|re)schedule event error )/, nil,
              "PHP error log", Store::Severity::Medium},
             {/\A[DIWEF], \[\d{4}-\d\d-\d\dT[\d:.]{8,16} #\d+\]\s+(?:DEBUG|INFO|WARN|ERROR|FATAL) -- /, nil, "Rails log", Store::Severity::Medium},
             {/\A(?:\S{1,253} \S{1,64} \S{1,64} \[\d\d\/[A-Z][a-z]{2}\/\d{4}:\d\d:\d\d:\d\d [+\-]\d{4}\] "[^\n]{0,8000}\n){2}/, nil, "web server access log", Store::Severity::Medium},
@@ -231,7 +232,7 @@ module Gori
           markup = markup?(text)
           ExposedConfig.signatures.each do |(pattern, label, severity)|
             next if markup && !label.in?(PHPINFO, WP_CONFIG)
-            acc << det(ctx, label, severity) if ctx.sieve.may?(pattern) && signed?(text, pattern, label, markup)
+            report(ctx, acc, label, severity) if ctx.sieve.may?(pattern) && signed?(text, pattern, label, markup)
           end
           return if markup
           check_dotenv(ctx, acc, text)
@@ -248,8 +249,8 @@ module Gori
           found = ExposedConfig.files.find { |(rx, also, _, _)| rx.matches?(text) && (also.nil? || also.matches?(text)) }
           return unless found
           _, _, label, severity = found
-          return if OpsEndpoint.code_host?(ctx.host) || OpsEndpoint.user_file?(resp.headers)
-          acc << det(ctx, label, severity)
+          return if OpsEndpoint.user_file?(resp.headers)
+          report(ctx, acc, label, severity)
         end
 
         # `.env` is checked only for a NON-document response. An HTML page that lists
@@ -258,12 +259,12 @@ module Gori
         # sends as a page (`download.php?file=../.env`) has no tag in front, which `check` asks first, and
         # must be nothing but assignments.
         private def check_dotenv(ctx : Context, acc : Array(Detection), text : String) : Nil
-          return if ctx.js? || !ExposedConfig.dotenv_open.matches?(text)
+          return if ctx.js? || ctx.ct_low.try(&.includes?("markdown")) || !ExposedConfig.dotenv_open.matches?(text)
           return if ctx.html? && !ExposedConfig.dotenv_lines?(text)
           # The example that a repository ships has `secret` and `root` for values.
           known = !ExposedConfig.example_path.matches?(Utf8.subject(ctx.req.target)) && ExposedConfig.dotenv.matches?(text)
           return unless known || ExposedConfig.dotenv_shape?(text) || named_dotenv?(ctx, text)
-          acc << det(ctx, ".env file", Store::Severity::High)
+          report(ctx, acc, ".env file", Store::Severity::High)
         end
 
         # Asked for by its name (`/.env~`, `/download?file=../.env`), it needs no more than an account in it, or a secret of any shape.
@@ -310,8 +311,10 @@ module Gori
         # Store::ACCUMULATING_EVIDENCE_CODES), so a host serving both a .env and a phpinfo page
         # names both rather than pinning to whichever was captured first. The title is FIXED so
         # the severity-driven title adoption in upsert_probe_issue has nothing to swap.
-        private def det(ctx : Context, label : String, severity : Store::Severity) : Detection
-          Detection.new("exposed_config", Category::INFOLEAK, ctx.host, ctx.url,
+        # What a repository shows is its own content, not the configuration of a server.
+        private def report(ctx : Context, acc : Array(Detection), label : String, severity : Store::Severity) : Nil
+          return if OpsEndpoint.code_host?(ctx.host)
+          acc << Detection.new("exposed_config", Category::INFOLEAK, ctx.host, ctx.url,
             "Server configuration or diagnostic file exposed", severity, label, ctx.fid)
         end
       end

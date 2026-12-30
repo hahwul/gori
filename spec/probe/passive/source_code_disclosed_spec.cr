@@ -214,4 +214,12 @@ describe Src do
       seen.call("github.com.evil.test").should eq(["source_code_disclosed"])
     end
   end
+
+  it "reads PHP under a server's own name for its handler" do
+    with_store do |store|
+      {"application/x-httpd-php", "application/x-httpd-php74", "application/x-httpd-ea-php81"}.each do |type|
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, target: "/a.php", body: "<?php echo 1; $x = $_GET['a']; ?>").count(&.code.==("source_code_disclosed")).should eq(1), type
+      end
+    end
+  end
 end

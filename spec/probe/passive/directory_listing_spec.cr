@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/probe_harness"
 
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow) ---
 
@@ -111,6 +112,17 @@ describe Gori::Probe::Passive::DirectoryListing do
              %(<ul id="files"><li><a href="/dist/backup.zip" class="file zip">backup.zip</a></li></ul></main></body></html>)
       listing(store, body: page).size.should eq(1)
       listing(store, body: %(<html><head><title>Files within a project</title></head><body><ul><li>src</li></ul></body></html>)).should be_empty
+    end
+  end
+
+  it "reads the listings of ASP.NET Core and of IIS in any language" do
+    with_store do |store|
+      listed = ->(body : String) { probe_analyze_html(store, body).count(&.code.==("directory_listing")) }
+      iis = ->(up : String) { %(<html><head><title>acme.test - /files/</title></head><body><H1>acme.test - /files/</H1><hr>\r\n\r\n<pre><A HREF="/">#{up}</A><br><br> <A HREF="/files/a/">a</A><br></pre><hr></body></html>) }
+      listed.call(iis.call("[To Parent Directory]")).should eq(1)
+      listed.call(iis.call("[부모 디렉터리로]")).should eq(1)
+      listed.call(%(<title>Index of /files/</title><header><h1>Index of <a href="/">/</a><a href="/files">files/</a></h1></header>)).should eq(1)
+      listed.call("<title>Go - /home/</title><h1>Go - /home/</h1><hr><pre>code</pre>").should eq(0)
     end
   end
 end

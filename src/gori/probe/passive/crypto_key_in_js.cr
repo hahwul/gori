@@ -22,7 +22,12 @@ module Gori
             Category::INFOLEAK)
         end
 
-        class_getter gate : Regex { Utf8.tolerant(/HmacSHA|HmacMD5|HmacRIPEMD|\.AES\.|\.DES\.|\.RC4\.|TripleDES\.|Rabbit\.|HMAC\.create|createHmac|createCipheriv|createDecipheriv|importKey/) }
+        # One pattern each: they share no opening letters, so in one PCRE had nothing to skip ahead on, and the
+        # sieve let every long script through.
+        class_getter gates : Array(Regex) do
+          [/Hmac(?:SHA|MD5|RIPEMD)/, /\.AES\./, /\.DES\./, /\.RC4\./, /TripleDES\./, /Rabbit\./, /HMAC\.create/, /createHmac/,
+           /create(?:C|Dec)ipheriv/, /importKey/].map { |rx| Utf8.tolerant(rx) }
+        end
         # Each up to its opening parenthesis. Group 1 is what is called.
         class_getter call : Regex { Utf8.tolerant(/(?<![\w$])((?:Hmac(?:SHA(?:1|224|256|384|512|3)|MD5|RIPEMD160))|(?:AES|DES|TripleDES|RC4|Rabbit)\.(?:en|de)crypt|HMAC\.create|createHmac|create(?:C|Dec)ipheriv|importKey)\)?\s{0,4}\(/) }
 
@@ -39,7 +44,7 @@ module Gori
         # The keys that NIST and FIPS 197 test AES with, and a call inside a test.
         class_getter vector : Regex { /\A(?:2b7e151628aed2a6|603deb1015ca71be|8e73b0f7da0e6452|000102030405)/i }
         # Read in a slice that may end inside of a character.
-        class_getter raw : Regex { Utf8.tolerant(/\A\s{0,4}["'`]raw["'`]/) }
+        class_getter raw : Regex { Utf8.tolerant(/\A\s{0,64}["'`]raw["'`]/) }
         # `importKey` takes public keys, too, and those only verify. The rest of its arguments say which it is.
         class_getter secret_use : Regex { Utf8.tolerant(/\A[^()]{0,200}?(?:HMAC|AES-|PBKDF2|HKDF|["'`](?:sign|encrypt|decrypt|deriveKey|deriveBits)["'`])/) }
         class_getter test : Regex { /(?<![\w$])(?:expect|assert(?:\.\w{1,24})?)\((?:[^;{}]{0,80})\z/ }
@@ -47,6 +52,10 @@ module Gori
         class_getter called : Regex { /secret|passw|key|salt/i }
         SIZES = {16, 24, 32}
 
+        # `function(e, t = "…")` as a compiler writes it for old browsers.
+        class_getter default : Regex { /\A\s{0,8}arguments\.length\s{0,4}>\s{0,4}\d\s{0,4}&&\s{0,4}(?:void 0|undefined)\s{0,4}!==\s{0,4}arguments\[\d\]\s{0,4}\?\s{0,4}arguments\[\d\]\s{0,4}:/ }
+
+        # In one response, whatever the number of its scripts.
         MAX_CALLS = 64
         # How many of them may take a variable, how far before the call it is looked for, and how long an
         # argument may be.
@@ -56,21 +65,23 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.html? || ctx.js?
-          return unless ctx.sieve.may?(CryptoKeyInJs.gate) && ctx.client_body_text.try { |text| CryptoKeyInJs.gate.matches?(text) }
+          gates = CryptoKeyInJs.gates.select { |gate| ctx.sieve.may?(gate) }
+          return if gates.empty? || ctx.client_body_text.try { |text| gates.none?(&.matches?(text)) }
           found = [] of String
+          seen = looked = 0
           ctx.client_scripts_nocomment.each_with_index do |kept, i|
-            next unless CryptoKeyInJs.gate.matches?(kept)
-            calls(ctx.client_code[i], kept, found)
+            next if gates.none?(&.matches?(kept))
+            break if seen > MAX_CALLS
+            seen, looked = calls(ctx.client_code[i], kept, found, seen, looked)
           end
           return if found.empty?
           acc << Detection.new("crypto_key_in_js", Category::INFOLEAK, ctx.host, ctx.url,
             "Script holds the key it signs or encrypts with", Store::Severity::Low, found.uniq!.first(4).join(", "), ctx.fid)
         end
 
-        # `code` is `kept` with its strings blanked, byte for byte.
-        private def calls(code : String, kept : String, found : Array(String)) : Nil
+        # `code` is `kept` with its strings blanked, byte for byte. Gives back how many calls it has read.
+        private def calls(code : String, kept : String, found : Array(String), seen : Int32, looked : Int32) : {Int32, Int32}
           bytes = code.to_slice
-          seen = looked = 0
           code.scan(CryptoKeyInJs.call) do |m|
             break if (seen += 1) > MAX_CALLS
             next unless span = second(bytes, m.byte_end(0))
@@ -81,11 +92,12 @@ module Gori
             next if key.nil? || tested?(bytes, m.byte_begin(0))
             found << "#{m[1]}: #{key.size}-character key" if key?(key, m[1])
           end
+          {seen, looked}
         end
 
         # Is it `importKey("raw", …, "PBKDF2"` or another that takes a secret?
         private def secret?(kept : String, from : Int32, after : Int32) : Bool
-          CryptoKeyInJs.raw.matches?(kept.byte_slice(from, 16)) && CryptoKeyInJs.secret_use.matches?(kept.byte_slice(after, 256))
+          CryptoKeyInJs.raw.matches?(kept.byte_slice(from, 72)) && CryptoKeyInJs.secret_use.matches?(kept.byte_slice(after, 256))
         end
 
         private def tested?(bytes : Bytes, at : Int32) : Bool
@@ -132,7 +144,7 @@ module Gori
           stop = value_end(code.to_slice, from + start, at) - from
           mention = /(?:(?<![\w$.])|\.\.\.)#{quoted}(?![\w$]|\s{0,4}:)/
           return if mention.matches?(before.byte_slice(stop)) || set_again?(code, call, quoted)
-          value = kept.byte_slice(from + start, stop - start)
+          value = kept.byte_slice(from + start, stop - start).sub(CryptoKeyInJs.default, "")
           # `const secret = "…", key = Utf8.parse(secret)`.
           literal(value) || (held(code, kept, from + head, value, call, false) if again)
         end

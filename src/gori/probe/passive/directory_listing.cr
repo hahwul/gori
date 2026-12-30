@@ -38,7 +38,7 @@ module Gori
         # `../` anchor nginx opens its <pre> block with.
         class_getter structure : Array(Regex) do
           [
-            /<h[12][^>]*>\s*Index of \//i,
+            /<h[12][^>]*>\s*Index of (?:<a href="\/">)?\//i, # ASP.NET Core links each part of the path
             /Parent Directory/i,
             /<a href="\.\.\/?">/i,
           ].map { |pattern| Utf8.tolerant(pattern) }
@@ -53,6 +53,8 @@ module Gori
             {/irectory [Ll]isting [Ff]or \[?\//, /<title>\s*Directory listing for \[?\/[^<]*<\/title>/i, /<h1>\s*Directory listing for \[?\//i},
             {/\[To Parent Directory\]/, /<title>[^<]* - \/[^<]*<\/title>/i, /\[To Parent Directory\]<\/A>/i},
             {/ - \/<\/title>/, /<title>[^<]{1,255} - \/<\/title>/, /<H1>[^<]{1,255} - \/<\/H1><hr>/},
+            # IIS below the root, whose link to the parent directory is written in the language of the server.
+            {/<\/H1><hr>/, /<title>[^<]{1,255} - \/[^<]{1,1000}<\/title>/, /<H1>[^<]{1,255} - \/[^<]{1,1000}<\/H1><hr>\s*+<pre>\s*+<A HREF="/},
             {/Directory: \//, /<title>\s*Directory: \/[^<]*<\/title>/i, /<h1[^>]*>\s*Directory: \//i},
             {/<title>Files within /, /<title>Files within [^<]{1,255}<\/title>/, /<ul id="files"/},
             {/listing directory \//, /<title>\s*listing directory \/[^<]*<\/title>/i, /<ul id="files"/i},

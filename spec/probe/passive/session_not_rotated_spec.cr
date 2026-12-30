@@ -220,4 +220,43 @@ describe Gori::Probe::Passive::SessionNotRotated do
       [%({"error":false,"msg":"로그인되었습니다"}), %({"result":"Y","loginYn":"Y"}), %({"message":"Signed in as ann"})].each { |answer| {answer, found.call(answer)}.should eq({answer, 1}) }
     end
   end
+
+  it "wants a message that says yes, for there are too many ways to say no" do
+    with_store do |store|
+      said = ->(message : String) { login(store, status: 200, headers: "", answer: {success: true, message: message}.to_json) }
+      ["비밀번호가 다릅니다.", "등록되지 않은 회원입니다.", "계정이 잠겼습니다", "휴면 계정입니다", "로그인이 제한되었습니다", "로그인되지 않았습니다", "정상적으로 처리되지 않았습니다", "비정상적인 접근입니다",
+       "パスワードが違います", "ログインできませんでした", "密码有误", "登录不成功", "Senha inválida", "Falsches Passwort", "Anmeldung nicht erfolgreich", "Your password has expired", "Too many attempts",
+       "Unknown user", "Login was not successful", "Unsuccessful login", "You must be signed in"].each { |message| said.call(message).should be_empty, message }
+      ["로그인 성공", "로그인에 성공하였습니다", "환영합니다", "정상 처리되었습니다", "OK", "SUCCESS", "Logged in", "Welcome back, Ann", "Signed in as ann", "登录成功", "ログインしました", "Bienvenido",
+       "Connexion réussie", "Login realizado com sucesso", "Erfolgreich angemeldet", "Hello Ann", "", "200"].each { |message| said.call(message).should eq(FOUND), message }
+      # Whose account it is says more than a message.
+      login(store, status: 200, headers: "", answer: %({"success":true,"user":{"id":1},"message":"Dashboard"})).should eq(FOUND)
+      { %({"status":"success","result":false}) => 0, %({"status":"success","errorCode":"PWD_ERR"}) => 0, %({"status":"success","loginResult":"FAIL"}) => 0, %({"success":true,"isLogin":false}) => 0,
+       %({"status":"success","errorCode":"0000"}) => 1, %({"status":"success","errorCode":0}) => 1, %({"success":true,"data":null}) => 1 }.each do |answer, count|
+        login(store, status: 200, headers: "", answer: answer).size.should eq(count), answer
+      end
+    end
+  end
+
+  it "knows many ways to say yes, and takes what it does not know for a no" do
+    with_store do |store|
+      said = ->(answer : String) { login(store, status: 200, headers: "", answer: answer) }
+      ["Login succeeded", "LOGGED_IN", "loginOk", "Done", "Authorized", "Redirecting...", "No error", "NORMAL SERVICE.", "로그인이 되었습니다", "인증되었습니다", "안녕하세요 앤님", "메인 페이지로 이동합니다", "오류 없음",
+       "正常終了", "ログイン完了", "おかえりなさい", "已登录", "验证通过", "您好", "Vous êtes connecté", "Bonjour Ann", "Eingeloggt", "Sesión iniciada", "Login efetuado", "Accesso effettuato", "Zalogowano",
+       "Вход выполнен", "Giriş yapıldı", "Selamat datang", "S0000"].each { |message| said.call({success: true, message: message}.to_json).should eq(FOUND), message }
+      ["Outside of working hours", "Session timed out", "Email unverified", "Logged in elsewhere", "OK, but your password has expired", "You are not yet logged in", "Welcome! Please activate your account",
+       "퇴사한 직원입니다", "접근 권한 없음", "다른 곳에서 로그인됨", "이메일 인증 완료 후 이용해 주세요", "휴면 처리되었습니다", "IDが間違っています", "ログインに成功しませんでした", "未登录成功", "账号异常", "Compte désactivé",
+       "Sie sind nicht angemeldet", "Giriş başarısız", "Доступ запрещен"].each { |message| said.call({success: true, message: message}.to_json).should be_empty, message }
+    end
+  end
+
+  it "reads the message of the envelope, its codes and who was let in" do
+    with_store do |store|
+      { %({"success":true,"notice":{"message":"Maintenance at 2"}}) => 1, %({"success":true,"data":{"id":1,"popup":[{"message":"New year sale"}]}}) => 1, %({"success":true,"message":"Go","redirectUrl":"/main"}) => 1,
+       %({"success":true,"message":"Go","redirectUrl":"/login"}) => 0, %({"success":true,"message":"Go","data":{"userId":"ann"}}) => 1, %({"success":true,"result":{"message":"휴면 계정입니다"}}) => 0,
+       %({"success":true,"errorCode":200,"message":"success"}) => 1, %({"success":true,"errorCode":"NO_ERROR"}) => 1, %({"success":true,"errCode":"S0000"}) => 1, %({"success":true,"errorCode":"E1001"}) => 0,
+       %({"success":true,"data":{"name":"Ann","paymentStatus":"failed"}}) => 1, %({"success":true,"data":false,"message":"login success"}) => 1, %({"success":true,"data":false}) => 0,
+      }.each { |answer, count| login(store, status: 200, headers: "", answer: answer).size.should eq(count), answer }
+    end
+  end
 end

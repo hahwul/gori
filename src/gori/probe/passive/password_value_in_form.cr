@@ -37,10 +37,10 @@ module Gori
         # The same sign all along: `********`, `* * * *`; and part of the value behind one: `••••1234`, `sk-...abcd`.
         class_getter one_sign : Regex { Utf8.tolerant(/\A(.)\1*+\z/) }
         class_getter mask : Regex { Utf8.tolerant(/\*{3}|[•●…]|\.{3}|x{4}/i) }
-        # Written by a page's code, not by a user, or sealed by it (Jasypt's `ENC(…)`).
-        class_getter slot : Regex { Utf8.tolerant(/\{\{|\}\}|[$#@]\{|<[%?]|\[\[|\A(?:%%?[\w.]+%%?|enc(?:rypted)?[(\[].*[)\]]|@\(?[A-Za-z]\w*(?:\.\w+)+\)?|\$\w*(?:pass|pw)\w*|__\w+__)\z/i) }
+        # Written by a page's code, not by a user, or sealed by it (Jasypt's `ENC(…)`, Spring's `{cipher}…`).
+        class_getter slot : Regex { Utf8.tolerant(/\{\{|\}\}|[$#@]\{|<[%?]|\[\[|\A(?:%%?[\w.]+%%?|enc(?:rypted)?[(\[].*[)\]]|@\(?[A-Za-z]\w*(?:\.\w+)+\)?|\$\w*(?:pass|pw)\w*|__\w+__|\{(?:aes|cipher)\}.*)\z/i) }
         # What a page says instead of a password, without spaces and signs.
-        class_getter note : Regex { Utf8.tolerant(/\A(?:(?:password)?(?:is|not|no|un)?(?:changed?|modified|shown|hidden|masked|redacted|set|configured|saved|stored)(?:password)?|placeholder|dummy|pin(?:code)?|passcode|passphrase|(?:secret|api|access)key|password(?:again|here|confirm(?:ation)?)|leave(?:blank|empty|unchanged)|keep(?:password|current|existing|unchanged)|(?:please)?(?:enter|type|insert|your|the|a|new|current|old|confirm|repeat|retype|re-?enter|verify|create|choose|login|user|admin){1,3}(?:password|passwort|passcode|pin)|.{0,16}(?:비밀번호|암호|密码|密碼|パスワード).{0,4}(?:입력|输入|輸入|入力).{0,12}|(?:请|請)?(?:输入|輸入).{0,6}(?:密码|密碼))\z/i) }
+        class_getter note : Regex { Utf8.tolerant(/\A(?:(?:password)?(?:is|not|no|un)?(?:changed?|modified|shown|hidden|masked|redacted|set|configured|saved|stored)(?:password)?|(?:do_?nt|donot)change(?:me)?|fake(?:password)?|placeholder|dummy|pin(?:code)?|passcode|passphrase|(?:secret|api|access)key|password(?:again|here|confirm(?:ation)?)|leave(?:blank|empty|unchanged)|keep(?:password|current|existing|unchanged)|(?:please)?(?:enter|type|insert|your|ihr|dein|neues|votre|nouveau|nueva|tu|su|the|a|new|current|old|confirm|repeat|retype|re-?enter|verify|create|choose|login|user|admin){1,3}(?:password|passwort|kennwort|motdepasse|contraseña|clave|passcode|pin)|.{0,16}(?:비밀번호|암호|密码|密碼|パスワード).{0,4}(?:입력|输入|輸入|入力).{0,12}|(?:请|請)?(?:输入|輸入).{0,6}(?:密码|密碼))\z/i) }
         # "Password" in the languages forms are written in, where `PlainPassword::WORDS` has no word.
         LABELS = Set{"contraseña", "clave", "parola", "пароль", "비밀번호", "암호", "パスワード", "密码", "密碼", "hasło", "haslo", "wachtwoord",
                      "lösenord", "losenord", "passord", "adgangskode", "kodeord", "salasana", "heslo", "jelszó", "jelszo", "şifre", "sifre",

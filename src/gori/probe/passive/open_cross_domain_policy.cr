@@ -28,16 +28,19 @@ module Gori
         # try (13.5µs over an 18 KB page, 0.5µs this way).
         class_getter root : Regex { Utf8.tolerant(/-policy\b(?<=<cross-domain-policy|<access-policy)/i) }
 
+        # The policy is the whole body, where an article or a script quotes one.
+        class_getter opening : Regex { Utf8.tolerant(/\A\x{FEFF}?\s*+(?:<\?[\w\-]++[^>]{0,200}+>\s*+|<!DOCTYPE\b[^>\[]{0,400}+(?:\[[^\]]{0,4000}+\]\s*+)?+>\s*+|<!--(?:[^\-]++|-(?!->))*+-->\s*+)*+<(?:cross-domain|access)-policy\b/i) }
+
         # A wildcard grant in either dialect: Flash `<allow-access-from domain="*">` /
         # `<allow-http-request-headers-from domain="*">`, or Silverlight `<domain uri="*">`. The
         # value must be exactly `*` (closing quote right after), so a `domain="*.example.com"`
         # subdomain grant is not read as fully open.
-        class_getter wildcard : Regex { Utf8.tolerant(/<(?:allow-access-from|allow-http-request-headers-from)\b[^>]*\bdomain\s*=\s*["']\*["']|<domain\b[^>]*\buri\s*=\s*["']\*["']/i) }
+        class_getter wildcard : Regex { Utf8.tolerant(/<(?:allow-access-from|allow-http-request-headers-from)\b[^>]*\bdomain\s*=\s*["']\*["']|<domain\b[^>]*\buri\s*=\s*["'](?:https?:\/\/)?\*["']/i) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response
           text = ctx.body_text
-          return if text.nil? || !OpenCrossDomainPolicy.root.matches?(text)
+          return if text.nil? || !OpenCrossDomainPolicy.root.matches?(text) || !OpenCrossDomainPolicy.opening.matches?(text)
           # A commented-out grant is not one: sample policies ship `<allow-access-from domain="*"/>`
           # in a comment under a live `permitted-cross-domain-policies="none"`.
           return unless OpenCrossDomainPolicy.wildcard.matches?(text.gsub(Sri.comment, ""))

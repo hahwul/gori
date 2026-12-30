@@ -1,4 +1,5 @@
 require "uri"
+require "./json_objects"
 require "./rule"
 require "./sent"
 
@@ -24,16 +25,20 @@ module Gori
         MARKS = "X-Amz-Signature|X-Goog-Signature|AWSAccessKeyId|GoogleAccessId|OSSAccessKeyId|x-oss-signature|q-signature|Key-Pair-Id"
         class_getter gate : Regex { Utf8.tolerant(/(?:#{MARKS}|[?&;]sig|\\u0026sig)=/) }
         # Group 1 is the host, 2 the path. JSON may write a `/` as `\/` and an `&` as `\u0026`.
-        class_getter address : Regex { Utf8.tolerant(/https?:(?:\\?\/){2}([\w.\-]{4,253}(?::\d{1,5})?)((?:\\?\/(?:[^\s"'<>?\\\/])*+)++)\?(?=[^\s"'<>]{0,4096}?(?:#{MARKS}|sig)=)/) }
+        class_getter address : Regex { Utf8.tolerant(/https?:(?:\\?\/){2}([\w.\-]{4,253}(?::\d{1,5})?)((?:\\?\/(?:[^\s"'<>?\\\/])*+)++)\?(?=[^\s"'<>?]{0,4096}?(?:#{MARKS}|sig)=)/) }
+        # The fields of an upload form that the server signed.
+        class_getter form_gate : Regex { Utf8.tolerant(/"(?:x-amz-signature|x-goog-signature|awsaccesskeyid|ossaccesskeyid)"\s{0,4}:/i) }
+        class_getter form_mark : Regex { /\A(?:x-amz-signature|x-goog-signature|awsaccesskeyid|ossaccesskeyid)\z/i }
 
         # A service whose path opens with the bucket, or with the container.
-        class_getter bucket_first : Regex { /\As3[.\-][a-z0-9.\-]*\z|\A(?:storage|storage\.cloud)\.google(?:apis)?\.com\z|\.blob\.core\.(?:windows\.net|chinacloudapi\.cn|usgovcloudapi\.net)\z|\A[0-9a-f]{32}(?:\.[a-z]{2,3})?\.r2\.cloudflarestorage\.com\z|\Aminio\b/ }
+        class_getter bucket_first : Regex { /\As3[.\-][a-z0-9.\-]*\z|\A(?:storage|storage\.cloud)\.google(?:apis)?\.com\z|\.blob\.core\.(?:windows\.net|chinacloudapi\.cn|usgovcloudapi\.net)\z|\A[0-9a-f]{32}(?:\.[a-z]{2,3})?\.r2\.cloudflarestorage\.com\z|\Aminio\b|\A(?:\d{1,3}\.){3}\d{1,3}\z|\A[a-z]{3}\d\.digitaloceanspaces\.com\z/ }
         class_getter azure : Regex { /\.(?:blob|file|dfs)\.core\./ }
 
         # A name that says what it is: with a folder, or with the ending of a file.
         class_getter named : Regex { /\/[^\/]|\.[A-Za-z][A-Za-z0-9]{0,7}\z/ }
-        # A UUID, a digest, an id of random letters and digits: `IMG20261230123456` and a time are none.
-        class_getter random : Regex { /[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}|(?<![A-Za-z0-9])(?=[A-Za-z0-9]{16})(?:\d*+(?:[A-Za-z]++\d++){2}[A-Za-z]|[A-Za-z]*+(?:\d++[A-Za-z]++){2}\d)|(?<![A-Za-z0-9])(?=[A-Za-z0-9]{10})(?![A-Za-z0-9]{0,64}[a-z]{4})(?:\d*+(?:[A-Za-z]++\d++){3}[A-Za-z]|[A-Za-z]*+(?:\d++[A-Za-z]++){3}\d)/ }
+        # A UUID, a digest, an id of random letters and digits: `IMG20261230123456` and a time are none. What
+        # `Math.random()` gives is one: `jc83dyntv9n`, `9f3ac21b`, `0.7715302941` and the few letters behind a time.
+        class_getter random : Regex { /[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}|(?<![A-Za-z0-9])(?=[A-Za-z0-9]{16})(?:\d*+(?:[A-Za-z]++\d++){2}[A-Za-z]|[A-Za-z]*+(?:\d++[A-Za-z]++){2}\d)|(?<![A-Za-z0-9])(?=[A-Za-z0-9]{10})(?![A-Za-z0-9]{0,64}[a-z]{4})(?:\d*+(?:[A-Za-z]++\d++){3}[A-Za-z]|[A-Za-z]*+(?:\d++[A-Za-z]++){3}\d)|(?<![A-Za-z0-9])(?=[a-z0-9]{7})(?:(?:[a-z]++\d++){2}[a-z]|(?:\d++[a-z]++){2}\d)|(?<!\d)1\d{12}[_\-.]?(?=[a-z0-9]{5})(?![a-z0-9]{0,64}[a-z]{4})(?:[a-z]++\d++[a-z]|\d*[a-z]++\d++[a-z])|(?<!\d)0\.\d{10}/ }
 
         # What a name is made of when it is written by a person: a word, a number, letters in a row.
         class_getter part : Regex { /[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+/ }
@@ -43,8 +48,16 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && (200..399).includes?(resp.status)
-          return unless text = answer(ctx, resp)
-          return unless (app = ctx.app) && app.input_text
+          text = answer(ctx, resp)
+          form = text.nil? && form?(ctx)
+          return unless (text || form) && (app = ctx.app) && app.input_text
+          found = form ? signed_forms(ctx, app) : signed_urls(text || "", app)
+          return if found.empty?
+          acc << Detection.new("signed_url_client_key", Category::INFOLEAK, ctx.host, ctx.url,
+            "Server signs a storage URL for the name the client sends", Store::Severity::Low, found.uniq!.first(3).join(", "), ctx.fid)
+        end
+
+        private def signed_urls(text : String, app : Context) : Array(String)
           found = [] of String
           seen = 0
           text.scan(SignedUrlClientKey.address) do |m|
@@ -55,9 +68,29 @@ module Gori
             next unless input = app.inputs.find { |sent| named?(sent.value, keys) }
             found << "#{evidence_text(input.name, 32)} (#{input.where}): #{evidence_text(keys[0], 80)} on #{host}"
           end
-          return if found.empty?
-          acc << Detection.new("signed_url_client_key", Category::INFOLEAK, ctx.host, ctx.url,
-            "Server signs a storage URL for the name the client sends", Store::Severity::Low, found.uniq!.first(3).join(", "), ctx.fid)
+          found
+        end
+
+        private def form?(ctx : Context) : Bool
+          return false if ctx.html? || ctx.js? || !ctx.sieve.may?(SignedUrlClientKey.form_gate)
+          ctx.body_text.try { |text| SignedUrlClientKey.form_gate.matches?(text) } || false
+        end
+
+        # `{"url":"https://b.s3.amazonaws.com/","fields":{"key":"cv/ann.pdf","Policy":"…","X-Amz-Signature":"…"}}`
+        private def signed_forms(ctx : Context, app : Context) : Array(String)
+          found = [] of String
+          seen = 0
+          JsonObjects.each(ctx.body_text || "") do |members|
+            if members.any? { |member| SignedUrlClientKey.form_mark.matches?(member.key) } && (key = members.find(&.key.compare("key", case_insensitive: true).zero?))
+              seen += 1
+              keys = [key.value.lchop('/')]
+              app.inputs.find { |sent| named?(sent.value, keys) }.try do |input|
+                found << "#{evidence_text(input.name, 32)} (#{input.where}): #{evidence_text(keys[0], 80)} in an upload form"
+              end
+            end
+            found.size < 3 && seen < MAX_ADDRESSES
+          end
+          found
         end
 
         # What an API answers with, or where it sends the browser on.

@@ -110,7 +110,6 @@ describe Gori::Probe::Passive::DebugModeExposed do
   it "flags IIS's detailed errors and a development server in front of visitors" do
     with_store do |store|
       {
-        "<title>IIS 10.0 Detailed Error - 404.0 - Not Found</title>"                                        => "IIS detailed error page",
         %(<script type="module" src="/@vite/client"></script>)                                              => "Vite development server",
         %(<script type="module" src="https://app.test/base/@vite/client"></script>)                         => "Vite development server",
         %(<script id="__NEXT_DATA__" type="application/json">{"props":{},"buildId":"development"}</script>) => "Next.js development server",
@@ -126,6 +125,17 @@ describe Gori::Probe::Passive::DebugModeExposed do
       debug_pages(store, "<p>#{setting} file. Change that to <code>False</code>, and Django will display a standard page.</p>").should eq(["Django debug page (DEBUG=True)"])
       debug_pages(store, "<p>#{setting} file.\n Change that to <code>False</code>, and Django will display a standard page.</p>").size.should eq(1)
       debug_pages(store, "<p>#{setting}, so errors show a traceback.</p>").should be_empty
+    end
+  end
+
+  it "reads the detailed error of IIS in the server's language, and only in an error" do
+    with_store do |store|
+      found = ->(title : String, status : Int32) { probe_analyze(store, resp_head: "HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\n\r\n", status: status, body: "<html><head><title>#{title}</title></head></html>").select(&.code.==("debug_mode_exposed")).map(&.evidence) }
+      {"IIS 10.0 Detailed Error - 404.0 - Not Found", "IIS 10.0 자세한 오류 - 404.0 - Not Found", "Detaillierter IIS 10.0-Fehler - 500.19 - Internal Server Error"}.each do |title|
+        found.call(title, 404).should eq(["IIS detailed error page"]), title
+      end
+      found.call("IIS 10.0 Detailed Error - 500.19 - Internal Server Error | Stack", 200).should be_empty
+      found.call("404 - File or directory not found.", 404).should be_empty
     end
   end
 end

@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/probe_harness"
 require "compress/gzip"
 
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow) ---
@@ -204,6 +205,16 @@ describe Gori::Probe::Passive::SourceMap do
     with_store do |store|
       maps(store, target: "/app.js.map", content_type: "application/json", body: %({"file":"app.js","version":3,"sources":["../src/a.ts"],"mappings":"AAAA"}).to_slice).size.should eq(1)
       maps(store, target: "/app.js.map", content_type: "application/json", body: %({"file":"app.js","format":3,"sources":["a.ts"]}).to_slice).should be_empty
+    end
+  end
+
+  it "knows the maps of Parcel and of dart2js, and a reference that points nowhere" do
+    with_store do |store|
+      found = ->(target : String, type : String, body : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, target: target, body: body).count(&.code.==("sourcemap_exposed")) }
+      found.call("/a.js.map", "application/json", %({"mappings":"AAAA,SAAS","sources":["src/a.ts"],"sourcesContent":["x"],"names":[],"version":3})).should eq(1)
+      found.call("/a.js.map", "application/json", %({"version":3,"engine":"v2","file":"a.js","sourceRoot":"","sources":["a.dart"],"names":[],"mappings":"A"})).should eq(1)
+      found.call("/a.map", "application/json", %({"mappings":{"a":1},"sources":["x"]})).should eq(0)
+      {"a.js.map" => 1, "/dev/null" => 0, "undefined" => 0, "null" => 0}.each { |name, count| found.call("/a.js", "application/javascript", "var a=1;\n//# sourceMappingURL=#{name}").should eq(count), name }
     end
   end
 end

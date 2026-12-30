@@ -25,8 +25,9 @@ module Gori
 
         # A page that explains one of these names its files and its calls too, so a file counts where a tag
         # or an `import` loads it.
+        # The address of the page itself is no file it loads (`<link rel="canonical" href="/docs/graphiql">`).
         def self.loaded(file : Regex) : Regex
-          /<(?:script|link)\b[^<>]{0,400}?[\s"'](?:src|href)\s*+=\s*+["']?(?:[^"'<>\s]{0,300}?[^"'<>\s=])??#{file}|\b(?:from|import)\s*+\(?\s*+["'][^"'<>\s]{0,300}?#{file}/i
+          /<(?:script|link)\b(?![^<>]{0,400}?\brel\s*+=\s*+["']?(?:canonical|alternate|next|prev|bookmark|author)\b)[^<>]{0,400}?[\s"'](?:src|href)\s*+=\s*+["']?(?:[^"'<>\s]{0,300}?[^"'<>\s=])??#{file}|\b(?:from|import)\s*+\(?\s*+["'][^"'<>\s]{0,300}?#{file}/i
         end
 
         # {prefilter, pattern of the markup, call in a script, evidence label, severity}. The markup is an asset
@@ -50,7 +51,7 @@ module Gori
              "Apollo Sandbox (interactive)", Store::Severity::Medium},
             {/altairgraphql/i, nil, /AltairGraphQL\.init\s*\(/i,
              "Altair GraphQL (interactive)", Store::Severity::Medium},
-            {/wagger-?ui/i, /#{loaded(/swagger-ui[^"'<>\s\/]{0,40}\.(?:js|css)/i)}|<\w[^<>]{0,200}?\bid\s*+=\s*+["']?swagger-ui/i, /SwaggerUIBundle\s*\(/i,
+            {/wagger-?ui/i, /#{loaded(/swagger-ui[^"'<>\s\/]{0,40}\.(?:js|css)/i)}|<(?:div|section|main)\b[^<>]{0,200}?\bid\s*+=\s*+["']?swagger-ui(?:-(?:container|root|app))?(?![\w\-.])[^<>]{0,200}+>(?!\s*+<h[1-6]\b)/i, /SwaggerUIBundle\s*\(/i,
              "Swagger UI", Store::Severity::Low},
             {/edoc/i, /<redoc[\s>]|#{loaded(/redoc(?:\.standalone)?(?:\.min)?\.js/i)}|\bplease\s++see\s++redoc\.standalone\.js\.LICENSE/i, /Redoc\.(?:init|hydrate)\s*\(/i,
              "ReDoc API reference", Store::Severity::Low},
@@ -138,7 +139,9 @@ module Gori
           emit(acc, ctx, "OpenAPI/Swagger specification", Store::Severity::Low)
         end
 
+        # What a repository or a package has is a file of its author's, not the interface of the server.
         private def emit(acc : Array(Detection), ctx : Context, label : String, sev : Store::Severity) : Nil
+          return if OpsEndpoint.code_host?(ctx.host) || SourceMap.package_host?(ctx.host, ctx.req.target)
           acc << Detection.new("api_docs_exposed", Category::INFOLEAK, ctx.host, ctx.url,
             "API documentation or schema exposed", sev, label, ctx.fid)
         end

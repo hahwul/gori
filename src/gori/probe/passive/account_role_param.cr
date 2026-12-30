@@ -41,7 +41,7 @@ module Gori
         class_getter survey : Regex { /\A(?:industry|sector|seniority|headline|occupation|profession|department|division|(?:job|work)[a-z]*|position|title|usecases?|goals?|experience(?:level)?|(?:company|team|org|organi[sz]ation)size|(?:employee|staff|team|seat)s?(?:count|number|size)|(?:business|company)type|(?:number|no)of(?:employees|seats)|employees|howdidyouhear[a-z]*|hearaboutus|referralsource|(?:shop|store)(?:name|url|slug))(?:id|code|type)?\z/ }
 
         # What the user's own record is wrapped in. Anybody else's hangs under a name of theirs, or in a list.
-        class_getter own : Regex { /\A(?:users?|accounts?|profile|customer|member|person|data|attributes|input|payload|form|formdata|body|params|request|req|variables|options|metadata|json|fields|values|record|registration|signup|register|command|dto|model|(?:new|create|update)?user(?:info|data|details?|profile|input|attributes|metadata|request|dto)?|0)\z/ }
+        class_getter own : Regex { /\A(?:users?|accounts?|profile|customer|member|person|data|attributes|input|payload|form|formdata|body|params|request|req|variables|options|metadata|json|fields|values|record|registration|signup|register|command|dto|model|(?:register|registration|signup)(?:input|data|dto|form|request)|(?:new|create|update)?user(?:info|data|details?|profile|input|attributes|metadata|request|dto)?|0)\z/ }
 
         class_getter identity : Regex { /\A(?:(?:user|account|login|member|customer|primary)?(?:e?mail|emailaddress|username|loginid|phone|phonenumber|mobile|mobilenumber)|login|userid)\z/ }
         class_getter password : Regex { /\A(?:user|new|account|login|plain)?(?:password|passwd|pwd|pass|passphrase)(?:hash|1|confirm(?:ation)?)?\z/ }
@@ -51,16 +51,18 @@ module Gori
         # An account is made here, and nothing else can be.
         class_getter sign_up : Regex { /(?<![a-z])sign-?_?up(?![a-z])|(?<![a-z])(?:auth(?:entication)?|users?|accounts?|members?|customers?|identity)[\/\-_](?:register|registration|join)(?![a-z])|(?<![a-z])regist(?:er|ration)[\-_](?:new-?_?)?(?:users?|accounts?|members?|customers?)(?![a-z])|(?<![a-z])(?:create|open)[\-_](?:new-?_?)?accounts?(?![a-z])/ }
         # Or with a password, and not under the name of a room, a meeting or a game.
-        class_getter register : Regex { /(?:\A\/{0,2}|(?:users?|auth)\.|(?:\A|\/)(?:api|rest|web|public|auth|app|v\d+|[a-z]{2}(?:-[a-z]{2})?|users?|members?|accounts?|customers?)\/)(?:regist(?:er|ration)|join)(?:\.[a-z]{2,5})?(?=\/|\z)/ }
+        class_getter register : Regex { /(?:\A\/{0,2}|(?:users?|auth)\.|(?:\A|\/)(?:api|rest|web|public|auth|app|local|v\d+|[a-z]{2}(?:-[a-z]{2})?|users?|members?|accounts?|customers?)\/)(?:regist(?:er|ration)|join)(?:\.[a-z]{2,5})?(?=\/|\z)/ }
         class_getter collection : Regex { /\/(?:users?|accounts?|members?|customers?)\/?\z|(?<![a-z])(?:create|add|new)[\-_](?:user|member|customer)\z/ }
         # Something else is registered, or somebody else.
-        class_getter other : Regex { /(?<![a-z])(?:invit[a-z]*|newsletters?|subscri[a-z]*|waitlist|beta|events?|devices?|webinars?|push|courses?|tournaments?|domains?|web-?_?hooks?|apps?|clients?|oauth2?|teams?|org(?:s|anizations?)?|workspaces?|tenants?|projects?|companies|employees|subusers?|sub-?_?accounts?|bulk|batch|import)(?=[\/\-_]|\z)/ }
+        class_getter other : Regex { /(?<![a-z])(?:invit[a-z]*|newsletters?|subscri[a-z]*|waitlist|beta|events?|devices?|webinars?|push|courses?|tournaments?|domains?|web-?_?hooks?|apps?|clients?|oauth2?|teams?|org(?:s|anizations?)?|workspaces?|tenants?|projects?|companies|employees|subusers?|sub-?_?accounts?|bulk|batch|import|check|exists?|duplicate|(?:re)?send)(?=[\/\-_]|\z)/ }
 
         # One's own record, at the end of the path.
         class_getter profile : Regex { /\/(?:me|self|my-?_?(?:profile|account|info)|current-?_?user|(?:user|users|account|accounts|member|members|customer|customers|settings|my|api|v\d+)\/(?:profile|current|profile-?_?information)|profile|(?:update|edit|save|change|modify)-?_?(?:my-?_?|own-?_?|user-?_?)?(?:profile|me|my-?_?info)|(?:profile|me)\/(?:update|edit|save))(?:\.[a-z]{2,5})?\/?\z/ }
         class_getter profile_operation : Regex { /(?<![a-z])(?:update|edit|save|change|modify)-?_?(?:me|(?:my|own)-?_?(?:profile|account|info|user)|(?:user-?_?)?profile|current-?_?user|viewer|self)(?![a-z])/ }
 
         class_getter staff : Regex { /(?:\A|[\/._-])(?:admin(?:istration|istrator)?|back-?office|staff|cms|manager?|moderation)(?:[\/._-]|\z)/i }
+        # The short names of a console, which tell only where an account is made: `/mng/member/join.do`.
+        class_getter console : Regex { /\/(?:mng|adm|mgmt|sys(?!\/user\/register)(?:tem|admin)?|bos?|superadmin|admin\d+|settings|kanri)(?:\/|\z)|\A(?:mng|adm|mgmt|bos?|sysadmin|superadmin|admin\d+)[.\-]/ }
         # A page on which one person looks after others.
         class_getter others : Regex { /(?:\A|\/)(?:users?|members?|teams?|employees?|staff|people|customers?|accounts|org(?:s|anizations?)?|permissions?|roles?|access(?:-control)?|iam|console)(?:\/|\z)/ }
         # The page of a new visitor: the front page, or where one signs up or in.
@@ -73,18 +75,19 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (app = ctx.app) && app.req.method.in?("POST", "PUT", "PATCH") && Sent.taken?(app)
           return unless (text = app.input_text) && AccountRoleParam.gate.matches?(text)
-          found = rights(app.inputs)
+          found = rights(app.inputs, app.req.headers.has?("Next-Action"))
           return if found.empty? || !(step = step(app)) || Sent.report?(app)
           acc << Detection.new("account_role_param", Category::INFOLEAK, ctx.host, ctx.url, "Client sends its own role #{step}",
             Store::Severity::Low, found.first(MAX_REPORTED).map { |input| evidence_text("#{input.name}=#{input.value} (#{input.where})") }.uniq!.join(", "), ctx.fid)
         end
 
-        private def rights(inputs : Array(Context::Input)) : Array(Context::Input)
+        # `listed` when a server action of Next.js takes its arguments as a list: `[{"email":…,"role":…}]`.
+        private def rights(inputs : Array(Context::Input), listed : Bool) : Array(Context::Input)
           names = inputs.map { |input| Sent.bare(input.name) }
           survey = names.any? { |name| AccountRoleParam.survey.matches?(name) }
           inputs.each_with_index.select do |input, i|
             name = names[i]
-            next false if name.empty? || input.where == "query" || !own?(input)
+            next false if name.empty? || input.where == "query" || !own?(listed ? input.path.lchop("[]") : input.path)
             if AccountRoleParam.admin.matches?(name)
               AccountRoleParam.flag.matches?(input.value)
             elsif survey
@@ -100,8 +103,8 @@ module Gori
         end
 
         # `user.role`, `user[role]`, `roles[]`, and not `members[].role` or `messages[].role`.
-        private def own?(input : Context::Input) : Bool
-          path = input.path.rchop("[]")
+        private def own?(path : String) : Bool
+          path = path.rchop("[]")
           return false if path.includes?("[]")
           around = path.split(/[.\[\]"]+/).reject(&.empty?)
           around.pop?
@@ -117,7 +120,7 @@ module Gori
           operation = Sent.operation(app.inputs).try { |found| Sent.plain(found.names) unless found.query? }
           return if page && for_others?(page)
           return "with its profile" if own_id?(app) || profile?(app, path, operation)
-          return if places.any? { |place| ClientDecides.staff.matches?(place) } || inside?(app, page)
+          return if places.any? { |place| ClientDecides.staff.matches?(place) || AccountRoleParam.console.matches?(place) } || inside?(app, page)
           "at sign-up" if {path, operation}.any? { |name| name && signs_up?(app, name) }
         end
 
@@ -145,8 +148,14 @@ module Gori
           AccountRoleParam.register.matches?(name) || (AccountRoleParam.collection.matches?(name) && !app.session_sent?)
         end
 
-        # A client's own name and password (`Basic`), and a key of the application, are nobody's login.
+        # A client's own name and password (`Basic`), and a key of the application, are nobody's login. A JWT in
+        # a cookie is one, unless it guards against forgery, is a sign-in on its way or numbers a visitor. Any JSON in
+        # base64 opens on `eyJ`: Laravel's sealed cookies do, and so do those of analytics.
         private def logged_in?(app : Context) : Bool
+          return true if app.req.headers.get_all("Cookie").any?(&.split(';').any? do |pair|
+                           name, _, value = Utf8.subject(pair).partition('=')
+                           value.lstrip.matches?(/\AeyJ[\w\-]+\.(?:eyJ|\.)/) && !name.matches?(/csrf|xsrf|state|nonce|pkce|verifier|callback|guest|anon|visitor|consent|cart|_vercel_jwt|cf_authorization/i)
+                         end)
           CacheableApi::AUTH_HEADERS.any? do |name|
             CacheableApi.caller_header?(app, name) && !app.req.headers.get?(name).try(&.lstrip.downcase.starts_with?("basic "))
           end

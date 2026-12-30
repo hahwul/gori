@@ -35,9 +35,10 @@ module Gori
         # server that words it itself (async-graphql, graphql-core, graphql-ruby), then up to
         # 400 bytes of the same string (escaped quotes included), then the suggestion. Keyed on
         # `"message"` so the same sentence in a data field (an issue title quoting the error)
-        # beside an unrelated error is not read as the server's own.
+        # beside an unrelated error is not read as the server's own. `Did you mean "user { ... }"?` only repeats
+        # the query.
         class_getter suggestion : Regex do
-          Utf8.tolerant(/"message"\s*:\s*"(?:(?:Cannot query field|Unknown argument|Unknown type|Unknown field|No such type) |(?:Field|Value|Variable|Argument|Enum|InputObject) (?:\\"|'|\\u0027))(?:[^"\\]|\\.){0,400}?Did you mean /)
+          Utf8.tolerant(/"message"\s*:\s*"(?:(?:Cannot query field|Unknown argument|Unknown type|Unknown field|No such type) |(?:Field|Value|Variable|Argument|Enum|InputObject) (?:\\"|'|\\u0027))(?:[^"\\]|\\.){0,400}?Did you mean (?!(?:\\"|'|\\u0027)\w{1,100}+ \{ )/)
         end
 
         class_getter errors : Regex { Utf8.tolerant(/"errors"\s*:\s*\[/) }

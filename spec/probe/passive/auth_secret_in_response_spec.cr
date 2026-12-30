@@ -544,4 +544,26 @@ describe Gori::Probe::Passive::JsonObjects do
       { {"form.user1", "form.password1"}, {"#user-1", "#pass-1"} }.each { |(user, password)| {user, read.call(user, password)}.should eq({user, 0}) }
     end
   end
+
+  it "tells the number of a result from a code, and knows an account by the name one signs in with" do
+    with_store do |store|
+      { %("loginCode":"10001") => 0, %("verifyCode":"1000") => 0, %("smsCode":"2001") => 0, %("mfaCode":"1003") => 0,
+       %("smsCode":"4030") => 1, %("verifyCode":"8431") => 1, %("smsCode":"482913") => 1 }.each { |member, count| secrets_in(store, %({#{member},"message":"x"})).size.should eq(count), member }
+      { %("userId":"annlee","userPw":"Hunter2222") => 1, %("memberId":"kim_01","password":"Hunter2222") => 1, %("mb_id":"annlee","mb_password":"Hunter2222") => 1, %("memId":"annlee","memPw":"Hunter2222") => 1,
+       %("userId":"dc2d1f","password":"Hunter2222") => 0, %("userId":"48213","password":"Hunter2222") => 0, %("userId":"65a1f0c2e4b0a1d2c3e4f5a6","password":"x9Lkq1") => 0,
+       %("userId":"kZ3xPq9TRmW","password":"x9Lkq1") => 0 }.each { |members, count| secrets_in(store, "{#{members}}", method: "GET", req_body: nil).size.should eq(count), members }
+    end
+  end
+
+  it "wants a row beside the name somebody signs in with, and nothing that has a password of its own" do
+    with_store do |store|
+      { %("userId":"ann4821","password":"mismatch") => 0, %("id":7,"userId":"ann4821","password":"sunshine") => 1, %("roomNo":12,"title":"talk","userId":"ann4821","password":"free") => 0,
+       %("meetingId":"M20261230","topic":"Weekly","userId":"ann4821","password":"k3J9d2") => 0, %("url":"https://acme.test/s/k3","userId":"ann4821","password":"x7k2pq") => 0,
+       %("title":"Lead","userId":"ann4821","userPw":"x7k2pq") => 1, %("title":"Dr","email":"ann@acme.test","password":"x7k2pq") => 1, %("userId":"mb_id","password":"mb_password1") => 0,
+       %("userId":"ann4821","pwd":"90days") => 0, %("id":3,"userId":"string","password":"stringa1") => 0, %("id":1,"userId":"left","password":"center") => 0,
+       %("userId":"invalid_format","password":"too_short1") => 0, %("userId":"ann4821","password":"8A3F09C1D2E4B576") => 0 }.each { |members, count| secrets_in(store, "{#{members}}", method: "GET", req_body: nil).size.should eq(count), members }
+      # One code in a hundred looks like the number of a result, which comes with a message.
+      secrets_in(store, %({"smsCode":"1003"})).size.should eq(1)
+    end
+  end
 end

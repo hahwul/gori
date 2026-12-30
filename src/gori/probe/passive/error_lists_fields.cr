@@ -40,9 +40,12 @@ module Gori
             {"Zod", false, /Invalid (?:enum|discriminator) value\. Expected /},
             {"Zod", false, /Invalid option: expected one of /},
             {"Joi", false, /(?:"|&quot;) must be one of \[/},
+            # Joi with `errors: {wrap: {label: false}}`, and others: the whole message, and not about a header.
+            {"validator", false, /"(?!(?:content-type|accept|origin)\b)[\w$.\[\]]{1,64}+ must be one of \[/i},
             {"Pydantic", false, /Input should be (?=['&\\])/},
             {"Pydantic", false, /; permitted: /},
             {"ajv", false, /"allowedValues"\s{0,8}:\s{0,8}\[/},
+            {"express-openapi-validator", false, /\bequal to one of the allowed values: /},
           }.map { |(label, fields, lead)| Wording.new(label, fields, Utf8.tolerant(lead)) }.to_a
         end
 
@@ -56,7 +59,7 @@ module Gori
         class_getter number : Regex { /\A-?[\d.]*\z/ }
 
         # Wordings whose list ends with a bracket, so an odd value in it is only that; and ones that quote each.
-        BRACKETED = {"Jackson enum", "Joi", "ajv"}
+        BRACKETED = {"Jackson enum", "Joi", "validator", "ajv"}
         QUOTED    = {"Zod", "Pydantic"}
 
         # Words of a value that is a right to have.

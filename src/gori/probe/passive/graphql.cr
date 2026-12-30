@@ -34,6 +34,8 @@ module Gori
           text = ctx.body_text
           return if text.nil? || text.empty?
           return unless GraphqlIntrospection.introspection_result.matches?(text)
+          # A schema that lies in a repository is a file, and no server's answer.
+          return if OpsEndpoint.code_host?(ctx.host) || SourceMap.package_host?(ctx.host, ctx.req.target)
           acc << Detection.new("graphql_introspection", Category::INFOLEAK, ctx.host, ctx.url,
             "GraphQL introspection enabled (full schema exposed)", Store::Severity::Medium,
             "introspection response", ctx.fid)

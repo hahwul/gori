@@ -20,6 +20,18 @@ describe Gori::Probe::Passive::Cors do
     end
   end
 
+  # A Korean download names its file in EUC-KR, which a pattern refuses to read.
+  it "judges an answer whose Content-Type is not UTF-8" do
+    with_store do |store|
+      name = String.new(Bytes[0xc7, 0xd1, 0xb1, 0xdb])
+      ["application/octet-stream name=#{name}.pdf", "applica#{name}tion/json"].each do |type|
+        probe_codes_of(probe_analyze(store, content_type: type, body: %({"id":7}), req_headers: "Origin: null\r\n",
+          resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\nAccess-Control-Allow-Origin: null\r\nAccess-Control-Allow-Credentials: true\r\n\r\n"))
+          .should contain("cors_null_origin")
+      end
+    end
+  end
+
   # `app.acme.test` calling `api.acme.test` gets this answer from a sound allowlist as well.
   it "reports a same-site Origin as Low, on the browser's word and matching names" do
     with_store do |store|

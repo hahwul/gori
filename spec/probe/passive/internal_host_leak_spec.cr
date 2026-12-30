@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/probe_harness"
 
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow) ---
 
@@ -174,6 +175,34 @@ describe Gori::Probe::Passive::InternalHostLeak do
       {"X-Generator: Sitecore 10.2.0.3", "X-App-Release: 10.2.0.3", "X-Api-Ver: 10.2.0.3", "X-Request-IP: 10.0.0.7"}
         .each { |header| leaks(store, "#{header}\r\n").should be_empty, header }
       {"X-Server: 10.2.0.3", "X-Generator: 10.2.0.3"}.each { |header| leaks(store, "#{header}\r\n").size.should eq(1), header }
+    end
+  end
+
+  it "leaves out a host that the request named, and reads one in an escaped address" do
+    with_store do |store|
+      found = ->(target : String, sent : String, line : String) { probe_analyze(store, resp_head: "HTTP/1.1 302 Found\r\n#{line}\r\n\r\n", status: 302, target: target, req_headers: sent, body: "").count(&.code.==("internal_host_leak")) }
+      sso = "Location: https://sso.acme.test/authorize?redirect_uri=https%3A%2F%2F"
+      found.call("/", "", "#{sso}cms.corp.internal%2Fcb").should eq(1)
+      found.call("/login?next=https%3A%2F%2Fcms.corp.internal%2Fcb", "", "#{sso}cms.corp.internal%2Fcb").should eq(0)
+      found.call("/", "Origin: http://192.168.0.10:3000\r\n", "Access-Control-Allow-Origin: http://192.168.0.10:3000").should eq(0)
+      found.call("/", "Origin: https://acme.test\r\n", "Access-Control-Allow-Origin: http://192.168.0.10:3000").should eq(1)
+      probe_analyze(store, resp_head: "HTTP/1.1 302 Found\r\n#{sso}app.corp.local%2Fcb\r\n\r\n", status: 302, host: "app.corp.local", body: "")
+        .select(&.code.==("internal_host_leak")).should be_empty
+    end
+  end
+
+  it "asks for a name without a dot as a host, and goes on behind one that the request named" do
+    with_store do |store|
+      found = ->(target : String, sent : String, line : String) { probe_analyze(store, resp_head: "HTTP/1.1 301 Moved\r\n#{line}\r\n\r\n", status: 301, target: target, req_headers: sent, body: "").select(&.code.==("internal_host_leak")).map(&.evidence) }
+      found.call("/api/v1/users", "", "Location: http://api:3000/api/v1/users/").should eq(["Location: api"])
+      found.call("/orders", "Referer: https://acme.test/backend/orders\r\n", "Location: http://backend:8080/x").should eq(["Location: backend"])
+      found.call("/go?u=http%3A%2F%2Fbackend%3A8080%2Fx", "", "Location: http://backend:8080/x").should be_empty
+      policy = "Content-Security-Policy: frame-ancestors https://portal.corp.local"
+      found.call("/w", "Referer: https://portal.corp.local/x\r\n", policy).should be_empty
+      found.call("/w", "Referer: https://portal.corp.local/x\r\n", "#{policy} https://admin.corp.local").should eq(["Content-Security-Policy: admin.corp.local"])
+      # Thousands of them are not looked up one by one.
+      many = (0...3_000).join(' ') { |i| "h#{i}.corp.local" }
+      Time.measure { found.call("/?q=#{many.gsub(' ', '+')}", "", "X-Hosts: #{many}") }.should be < 200.milliseconds
     end
   end
 end

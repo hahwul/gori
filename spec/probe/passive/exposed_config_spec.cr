@@ -244,4 +244,39 @@ describe Gori::Probe::Passive::ExposedConfig do
       config_files(store, "VITE_API_URL=https://api.acme.test\nRECAPTCHA_PRIVATE_KEY=6LcWxoF48AXwBxofBcNBdxwN8DxN\n").should eq([".env file"])
     end
   end
+
+  it "wants a password in a wp-config, and no file of a repository or a guide" do
+    with_store do |store|
+      found = ->(body : String, target : String, host : String, type : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: body, target: target, host: host).count(&.code.==("exposed_config")) }
+      config = ->(value : String) { "<?php\ndefine('DB_NAME','wp');\ndefine('DB_PASSWORD', #{value});\n" }
+      { %('S3cretpw!') => 1, %("S3cretpw!") => 1, "getenv('DB_PASSWORD')" => 0, "$_ENV['DB_PASSWORD']" => 0, "''" => 0, "'password_here'" => 0 }.each do |value, count|
+        found.call(config.call(value), "/wp-config.php.bak", "acme.test", "text/plain").should eq(count), value
+      end
+      found.call(config.call("'S3cretpw!'"), "/a/b/main/wp-config.php", "raw.githubusercontent.com", "text/plain").should eq(0)
+      env = "APP_ENV=production\nDB_HOST=db\nDB_USERNAME=root\nDB_PASSWORD=Hunt3rTwoo\n"
+      found.call(env, "/.env", "acme.test", "text/plain").should eq(1)
+      found.call(env, "/a/b/main/.env", "raw.githubusercontent.com", "text/plain").should eq(0)
+      found.call("# Setup\n\n#{env}", "/docs/setup.md", "acme.test", "text/markdown").should eq(0)
+      {"PHP Strict Standards:  x", "PHP Recoverable fatal error:  x", "WordPress database error Table x", "Cron unschedule event error for hook: x", "PHP Warning:  x"}.each do |line|
+        found.call("[30-Dec-2026 10:00:00 UTC] #{line}\n", "/wp-content/debug.log", "acme.test", "text/plain").should eq(1), line
+      end
+    end
+  end
+
+  it "finds the password wp-config.php falls back to, and the keys that sign its cookies" do
+    with_store do |store|
+      found = ->(lines : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n", content_type: "text/plain", target: "/wp-config.php.bak", body: "<?php\n#{lines}\n").count(&.code.==("exposed_config")) }
+      key = "k8!fj2)sdK3#lqp0Zx7vN1mR5tY9uW4e"
+      {"define('DB_PASSWORD', getenv('DB_PASSWORD') ?: 's3cr3tPw');" => 1, "define('DB_PASSWORD', $_ENV['DB_PW'] ?? 's3cr3tPw');" => 1, "define('DB_PASSWORD', base64_decode('czNjcjN0'));" => 1,
+       %q(define('DB_PASSWORD', '"abc12');) => 1, %q(define('DB_PASSWORD', '\'abc12');) => 1, "define('DB_PASSWORD', '');\ndefine('AUTH_KEY', '#{key}');" => 1, "define('DB_PASSWORD', $pw);\ndefine( 'SECURE_AUTH_KEY',  '#{key}' );" => 1,
+       "define('DB_PASSWORD', getenv('X') ?: 'password_here');" => 0, "define( 'DB_PASSWORD', 'password_here' );\ndefine( 'AUTH_KEY',         'put your unique phrase here' );" => 0,
+       "define( 'DB_PASSWORD', getenv_docker('WORDPRESS_DB_PASSWORD', 'example password') );\ndefine( 'AUTH_KEY', getenv_docker('WORDPRESS_AUTH_KEY', 'put your unique phrase here') );" => 0}
+        .each { |lines, count| found.call(lines).should eq(count), lines }
+      # In JSON a line break is two characters, so the next setting is on the same line.
+      {"'password_here'" => 0, %("password_here") => 0, %("") => 0, "'s3cr3tPw'" => 1, %("s3cr3tPw") => 1}.each do |value, count|
+        sample = {content: "<?php\ndefine( 'DB_PASSWORD', #{value} );\ndefine( 'AUTH_KEY', 'a8f$kd02..x' );\n$table_prefix = 'wp_';\n"}.to_json
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", target: "/api/file", body: sample).count(&.code.==("exposed_config")).should eq(count), value
+      end
+    end
+  end
 end

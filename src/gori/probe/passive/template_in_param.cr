@@ -29,7 +29,8 @@ module Gori
           # Not a word that an advertiser's network fills in.
           path = /(?!(?:campaign|adset|ad)\.(?:name|id)(?![\w.]))#{NAME}(?:\.#{NAME}|\[[^\[\]{}]{1,64}\]){1,8}/
           call = /#{NAME}(?:\.#{NAME}){0,8}\([^{}]{0,200}\)/
-          filter = /[^{}|]{1,200}\|\s{0,4}#{NAME}[^{}]{0,200}/
+          # Not a named argument, which a wiki's template has: `{{Cite web|url=…}}`.
+          filter = /[^{}|]{1,200}\|\s{0,4}[A-Za-z_][\w\-]{0,63}+(?!\s{0,4}=)[^{}]{0,200}/
           curly = /(?<!\$)\{\{\{?[~\-]?\s{0,8}(?:#{path}|#{call}|#{filter}|[#^]\s{0,4}#{NAME}[^{}]{0,200})\s{0,8}[~\-]?\}\}/
           block = /\{%[\-+]?\s{0,8}(?:if|for|set|assign|include|extends|block|macro|unless|case|capture|with|raw|autoescape)\s[^{}%]{0,200}%\}/
           # `<%body%>` is a mail service's own word.
