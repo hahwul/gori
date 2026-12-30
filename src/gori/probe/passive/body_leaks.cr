@@ -71,6 +71,7 @@ module Gori
         # opens on whitespace or on a word every page holds (`at `): a piece of the pattern's own
         # source that every match must contain. `spec/probe/passive/prefilter_spec.cr` checks that.
         # `TextSieve` reads what else a match must contain off the source itself.
+        # One that opens on a single character and looks back from there costs half of an alternation.
         # A `'` as JSON and HTML may have it too.
         private QUOTE = %q((?:\\?'|\\u0027|&#(?:0?39|x27);))
 
@@ -96,7 +97,7 @@ module Gori
             {/\.rb:\d+:in /, "Ruby backtrace frame", Shown::OnError},
             # Tomcat's own error page leaves the `at` out, and a module or a class loader stands in
             # front of a `/`.
-            {/(?:\bat |^\t)[\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/m, "Java stack frame", Shown::OnError, /(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/},
+            {/(?:\bat |^\t)[\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/m, "Java stack frame", Shown::OnError, /:(?<=\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/},
             # The same frame inside a JSON string, as Spring Boot's `trace` member prints it: the
             # escaped tab puts a `t` right before `at`, so the `\b` above never holds there.
             {/\\tat [\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/, "Java stack frame", Shown::OnError},
