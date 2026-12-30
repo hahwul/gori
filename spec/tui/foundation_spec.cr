@@ -420,8 +420,8 @@ describe Gori::Tui::Layout do
     iw = 100 - 2 * hpad
     ih = 30 - 2 * vpad
     l.topbar.should eq(Rect.new(hpad, vpad + 0, iw, 1))
-    l.rule.should eq(Rect.new(hpad, vpad + 1, iw, 1)) # header hairline under the logo row
-    l.menu.should eq(Rect.new(hpad, vpad + 2, iw, 1))
+    l.menu.should eq(Rect.new(hpad, vpad + 1, iw, 1))
+    l.rule.should eq(Rect.new(hpad, vpad + 2, iw, 1))
     l.status.should eq(Rect.new(hpad, vpad + ih - 1, iw, 1))
     l.body.should eq(Rect.new(hpad, vpad + 3, iw, ih - 4)) # inset vertically and horizontally
   end
@@ -476,13 +476,12 @@ describe Gori::Tui::Chrome do
     backend.fg_at(12, 1).should eq(Theme.muted) # an inactive label (History) is muted
   end
 
-  it "settles the active segment to bold TEXT (no gold pill) when the menu is unfocused" do
+  it "keeps the active tab bright without a fill when the menu is unfocused" do
     backend = MemoryBackend.new(90, 2)
     Chrome.render_menu(Screen.new(backend), Rect.new(0, 1, 90, 1),
       active_tab: :project, focused: false)
-    backend.fg_at(2, 1).should eq(Theme.text) # active but body-focused: present, not lit
-    backend.bg_at(2, 1).should eq(Theme.selection_dim)
-    backend.bg_at(2, 1).should_not eq(Theme.focus_gold)
+    backend.fg_at(2, 1).should eq(Theme.text_bright)
+    backend.bg_at(2, 1).should eq(Theme.bg)
   end
 
   it "windows the tab strip so the active tab stays visible when the row is too narrow" do
@@ -660,7 +659,7 @@ describe Gori::Tui::Chrome do
     backend.bg_at(8, 0).should eq(dim_gold)             # the whole chip fills the receded gold, edge to edge
     backend.bg_at(9, 0).should eq(dim_gold)             # band body under the label
     backend.bg_at(9, 0).should_not eq(Theme.focus_gold) # a step below the bright focus pill
-    backend.fg_at(9, 0).should eq(Theme.text_bright)    # active label ink on the band
+    backend.fg_at(9, 0).should eq(Theme.focus_gold)     # active label ink on the band
   end
 
   it "renders the top bar with project and scope, and no clock (it moved to the status bar)" do
