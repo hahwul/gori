@@ -67,7 +67,7 @@ module Gori
         private def check_served(ctx : Context, acc : Array(Detection)) : Nil
           return unless text = ctx.long_script_text || ctx.client_body_text || ctx.body_text
           return unless ctx.sieve.may?(OAuthClientSecret.named) && OAuthClientSecret.named.matches?(text)
-          return if !(ctx.html? || ctx.js?) && JsonObjects.described.matches?(text)
+          return if ctx.json_answer? && JsonObjects.described.matches?(text)
           return unless held?(ctx, text)
           emit(ctx, acc, "OAuth client secret in client-side code",
             ctx.html? && !ctx.anonymous? ? Store::Severity::Low : Store::Severity::Medium, "client_secret in #{place(ctx)}")
@@ -75,7 +75,13 @@ module Gori
 
         private def held?(ctx : Context, text : String) : Bool
           holds?(text, OAuthClientSecret.literal) || holds?(text, OAuthClientSecret.appended) ||
-            (ctx.js? && holds?(text, OAuthClientSecret.paired))
+            (ctx.js? && holds?(text, OAuthClientSecret.paired)) || held_escaped?(ctx, text)
+        end
+
+        # In the JSON of an attribute, or of a string that escapes its quotes (`'{\u0022clientSecret\u0022:…'`).
+        private def held_escaped?(ctx : Context, text : String) : Bool
+          return true if ctx.attribute_json.try { |given| holds?(given, OAuthClientSecret.literal) }
+          text.matches?(BodyLeaks.escaped_quote) && holds?(BodyLeaks.unescaped(text, own_quotes: false), OAuthClientSecret.literal)
         end
 
         private def place(ctx : Context) : String
@@ -101,8 +107,8 @@ module Gori
         end
 
         private def served?(ctx : Context) : Bool
-          return true if ctx.html? || ctx.js?
-          Gori::MediaType.json_document?(ctx.content_type) && ctx.req.method == "GET" && ctx.anonymous?
+          return ctx.req.method == "GET" && ctx.anonymous? if ctx.json_answer?
+          ctx.html? || ctx.js?
         end
 
         def self.random_secret?(value : String) : Bool

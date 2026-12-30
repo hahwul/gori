@@ -7,6 +7,7 @@ require "../../params"
 require "../../multipart"
 require "../../entity"
 require "../../utf8"
+require "../../form_data"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
 require "./cache_control"
@@ -323,6 +324,52 @@ module Gori
         # empty value. Split once for the rules that read every parameter: a page's analytics call
         # has sixty of them.
         getter query_pairs : Array({String, String}) { split_query(req.target) }
+
+        # The fields of a `multipart/form-data` request, without its files. A larger one is an upload.
+        getter multipart_fields : Array({String, String}) { read_multipart }
+
+        private def read_multipart : Array({String, String})
+          return [] of {String, String} unless MediaType.multipart?(req.headers.get?("Content-Type"))
+          fields = FormData.from_flow("", @detail.request_head, @detail.request_body, MULTIPART_CAP) || [] of FormData::Field
+          fields.compact_map { |field| {field.name, field.value} if field.note.nil? && !field.value.empty? }
+        end
+
+        MULTIPART_CAP = 1024 * 1024
+
+        # The JSON that a page gives its script in attributes (`<div id="app" data-config="{&quot;…}">`), one
+        # to a line. What a button copies is a sample.
+        getter attribute_json : String? { read_attribute_json }
+
+        class_getter json_attribute : Regex { Utf8.tolerant(/="\{&quot;[^"]*+(?<=\})"|='\{"[^']*+(?<=\})'/) }
+        class_getter sample_attribute : Regex { Utf8.tolerant(/(?:copy|clipboard|code|snippet|example|sample|placeholder|title)[\w\-]*\s?\z/i) }
+
+        private def read_attribute_json : String?
+          return unless html? && sieve.may?(Context.json_attribute) && (text = client_body_text)
+          found = String.build do |io|
+            text.scan(Context.json_attribute) do |m|
+              at = m.byte_begin(0)
+              from = {at - 40, 0}.max
+              next if Context.sample_attribute.matches?(Utf8.text(text.to_slice[from, at - from]))
+              io << m[0].byte_slice(2, m[0].bytesize - 3).gsub("&quot;", "\"").gsub("&amp;", "&") << '\n'
+              break if io.bytesize > ATTRIBUTES_CAP
+            end
+          end
+          found.presence
+        end
+
+        ATTRIBUTES_CAP = 512 * 1024
+
+        # JSON by its label, or by how it opens under a label that says nothing of it: PHP sends
+        # `echo json_encode(…)` as a page, others as text or with no type at all.
+        getter? json_answer : Bool { opens_json? }
+
+        private def opens_json? : Bool
+          return true if MediaType.json_document?(content_type)
+          return false unless content_type.nil? || html? || MediaType.essence(content_type).in?("", "text/plain")
+          body_text.try { |text| Context.json_opening.matches?(text) } || false
+        end
+
+        class_getter json_opening : Regex { Utf8.tolerant(/\A\x{FEFF}?\s*+(?:\{\s*+["}]|\[\s*+(?:\{\s*+"|[\["\]]))/) }
 
         private def split_query(target : String) : Array({String, String})
           # '?' (0x3f) is < 0x80, so in UTF-8 it is ALWAYS a standalone '?' char, and most flows have

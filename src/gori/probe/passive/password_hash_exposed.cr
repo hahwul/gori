@@ -79,7 +79,7 @@ module Gori
         # `passwordHash`, `user_pwd_md5`. Group 1 is the digest. The key is matched from its last
         # word on, which gives PCRE a literal; `key_before` reads the whole of it.
         class_getter keyed_digest : Regex do
-          Utf8.tolerant(/(?:assword|ASSWORD|asswd|[Pp]wd|_pass|_pw|serPw)(?:[_\-]?(?:[Hh]ash|HASH|[Dd]igest|[Mm]d5|MD5|[Ss]ha(?:1|256|512)?|SHA(?:1|256|512)?))?"\s*:\s*"([0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{128}|[0-9A-F]{32}|[0-9A-F]{40}|[0-9A-F]{64}|[0-9A-F]{128}|[0-9a-f]{32,128}[.:$][0-9a-f]{16,128})"/)
+          Utf8.tolerant(/(?:assword|ASSWORD|asswd|[Pp]wd|_pass|_pw|serPw)(?:[_\-]?(?:[Hh]ash|HASH|[Dd]igest|[Mm]d5|MD5|[Ss]ha(?:1|256|512)?|SHA(?:1|256|512)?))?\\?"\s*:\s*\\?"([0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{128}|[0-9A-F]{32}|[0-9A-F]{40}|[0-9A-F]{64}|[0-9A-F]{128}|[0-9a-f]{32,128}[.:$][0-9a-f]{16,128})\\?"/)
         end
         # One of these is in every key above. The alternation leaves PCRE no byte to skip on, and
         # each of these has one: 7µs over a 54 KB page against 44µs.
@@ -97,24 +97,27 @@ module Gori
         class_getter json_key : Regex { Utf8.tolerant(/"((?:[^"\\]|\\.){1,64})"\s*:\s*\z/) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless (resp = ctx.response) && (200..299).includes?(resp.status)
-          if Gori::MediaType.json_document?(ctx.content_type) || unlabelled_json?(ctx)
+          # An error often repeats the row or the statement that it stumbled on.
+          return if (resp = ctx.response).nil? || resp.status.in?(300..399)
+          if ctx.json_answer? || Gori::MediaType.essence(ctx.content_type) == "text/event-stream"
             return unless text = ctx.body_text
+            text = BodyLeaks.unescaped(text) if ctx.sieve.may?(PasswordHashExposed.escaped_mark) && PasswordHashExposed.escaped_mark.matches?(text)
             check_formats(ctx, acc, text, page: false) || check_digests(ctx, acc, text)
           elsif text = next_data(ctx)
             check_formats(ctx, acc, text, page: true)
           end
         end
 
-        # JSON that PHP sends as HTML, its default, when the script only echoes it.
-        private def unlabelled_json?(ctx : Context) : Bool
-          return false unless ctx.html? && (text = ctx.body_text)
-          text.lstrip[0, 200].matches?(/\A(?:\{\s*"|\[\s*[{\["])/)
-        end
+        # .NET writes the `+` in the Base64 of its own hashes so.
+        class_getter escaped_mark : Regex { Utf8.tolerant(/\\u00(?:2[4bBfF]|3[dD])/) }
+
+        # `callback({"password":…})`
+        class_getter jsonp : Regex { Utf8.tolerant(/\A\s*+(?:\/\*\*\/)?\s*+[\w$.]{1,100}+\(\s*+[{\[]/) }
 
         # A page's data stands at its end, after the markup it was rendered from.
         private def next_data(ctx : Context) : String?
           return ctx.body_text if Gori::MediaType.essence(ctx.content_type) == "text/x-component"
+          return ctx.body_text.try { |body| body if PasswordHashExposed.jsonp.matches?(body) } if ctx.js?
           return unless ctx.html? && (text = ctx.client_body_text)
           return text if PasswordHashExposed.next_marker.matches?(text)
           page_state(text) if PasswordHashExposed.page_gate.matches?(text)
@@ -143,9 +146,10 @@ module Gori
           PasswordHashExposed.candidates.each do |candidate|
             text.scan(candidate) do |m|
               raw = m[0]
-              value = raw.gsub("\\/", "/")
-              # A script's string literal escapes the closing quote.
-              value = value.rchop('\\').sub("$$", "$") if page
+              # A string literal escapes the closing quote, JSON within JSON does, and PHP each `/`. No hash
+              # has a backslash of its own.
+              value = raw.delete('\\')
+              value = value.sub("$$", "$") if page
               next unless family = family_of(value)
               next if sent_by_request?(ctx, raw, value)
               key = key_before(text, opening_quote(text, m.byte_begin(0)))

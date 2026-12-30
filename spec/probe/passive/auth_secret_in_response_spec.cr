@@ -490,4 +490,17 @@ describe Gori::Probe::Passive::JsonObjects do
     Gori::Probe::Passive::JsonObjects.each(%([{"a":1},{"a":2},{"a":3}])) { (count += 1) < 2 }
     count.should eq(2)
   end
+
+  it "finds a reset token in an answer that failed and in JSON within JSON, and no code of a refusal" do
+    with_store do |store|
+      token = "c7d1f0a94be24c6f8f5b3f2d1a0e9b8c7d6e5f4a"
+      found = [%(password reset token in "resetToken")]
+      ask = %({"email":"a@b.test"})
+      [400, 500].each do |status|
+        secrets_in(store, %({"error":"mail failed","resetToken":"#{token}"}), target: "/api/password/forgot", req_body: ask, status: status).should eq(found)
+        secrets_in(store, %({"error":"wrong code","otp":"482913"}), status: status).should be_empty
+      end
+      secrets_in(store, {"ok" => true, "data" => %({"resetToken":"#{token}"})}.to_json, target: "/api/password/forgot", req_body: ask).should eq(found)
+    end
+  end
 end

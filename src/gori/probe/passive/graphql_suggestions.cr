@@ -45,7 +45,7 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response
           ct = ctx.content_type
-          return unless ct.nil? || Gori::MediaType.json_document?(ct) || Gori::MediaType.graphql_document?(ct)
+          return unless ct.nil? || Gori::MediaType.graphql_document?(ct) || ctx.json_answer?
           return unless (text = ctx.body_text) && GraphqlSuggestions.needle.matches?(text)
           return unless GraphqlSuggestions.suggestion.matches?(text) && GraphqlSuggestions.errors.matches?(text)
           return unless Graphql.from_flow(ctx.req.target, ctx.detail.request_head, ctx.detail.request_body)

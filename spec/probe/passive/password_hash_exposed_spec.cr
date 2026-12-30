@@ -221,4 +221,22 @@ describe Gori::Probe::Passive::PasswordHashExposed do
       pw_json(store, "[#{body}]", ct: "text/html; charset=UTF-8").map(&.code).should contain("password_hash_exposed")
     end
   end
+
+  it "reads JSON under another label, in an event, a callback and a string, however it is escaped" do
+    with_store do |store|
+      row = %({"id":7,"password":"#{PWHASH_BCRYPT}"})
+      found = ->(body : String, ct : String, status : Int32) { probe_codes_of(pw_json(store, body, ct: ct, status: status)).includes?("password_hash_exposed") }
+      found.call(row, "text/plain", 200).should be_true
+      found.call("event: user\ndata: #{row}\n\n", "text/event-stream", 200).should be_true
+      found.call("/**/cb1(#{row});", "application/javascript", 200).should be_true
+      found.call({"data" => row}.to_json, "application/json", 200).should be_true
+      found.call({"data" => row.gsub("/", "\\/")}.to_json, "application/json", 200).should be_true
+      found.call(row.gsub("$", "\\u0024").gsub("/", "\\u002f"), "application/json", 200).should be_true
+      found.call({"data" => %({"password":"5f4dcc3b5aa765d61d8327deb882cf99"})}.to_json, "application/json", 200).should be_true
+      # The row that an error stumbled on.
+      [400, 409, 500].each { |status| found.call(row, "application/json", status).should be_true }
+      found.call("<td>#{PWHASH_BCRYPT}</td>", "text/html", 200).should be_false
+      found.call("const row=#{row}", "application/javascript", 200).should be_false
+    end
+  end
 end

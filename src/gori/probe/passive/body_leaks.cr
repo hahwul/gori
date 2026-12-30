@@ -393,7 +393,7 @@ module Gori
           # The larger prefix, as `check_html_sinks` reads: a bundle's configuration is as often in
           # its second 64 KiB as in its first, and past the client cap in a long one.
           client = (ctx.client_body_text || ctx.body_text).presence || return
-          check_private_ip(ctx, acc, ctx.body_text || client) unless scripty?(content_type)
+          check_private_ip(ctx, acc, ctx.html? ? client : ctx.body_text || client) unless scripty?(content_type)
           whole = ctx.long_script_text || client
           # `body_text` is the front of `whole`, so what is not in there is not in `body_text` either. The
           # checks that read it ask the sieve first: of a long script it is one more copy.
@@ -405,7 +405,7 @@ module Gori
 
         # GraphQL and JSON-RPC answer an error with a 200, and say so in the body.
         class_getter json_error : Regex do
-          Utf8.tolerant(/\A\s*+\{\s*+(?:"errors"\s*+:\s*+\[\s*+\{|"data"\s*+:[\s\S]*?,\s*+"errors"\s*+:\s*+\[\s*+\{\s*+"(?:message|path|locations|extensions)"|(?:"(?:jsonrpc|id)"\s*+:\s*+[^,{\[]{1,80},\s*+){1,2}"error"\s*+:\s*+\{)/)
+          Utf8.tolerant(/\A\s*+(?:\[\s*+)?\{\s*+(?:"errors"\s*+:\s*+\[\s*+\{|"data"\s*+:[\s\S]*?,\s*+"errors"\s*+:\s*+\[\s*+\{\s*+"(?:message|path|locations|extensions)"|(?:"(?:jsonrpc|id)"\s*+:\s*+[^,{\[]{1,80},\s*+){1,2}"error"\s*+:\s*+\{)/)
         end
 
         private def error_status(ctx : Context, status : Int32) : Int32
@@ -507,13 +507,14 @@ module Gori
             sieve = TextSieve.read(whole)
             names |= NamedSecret.names(ctx, given, members: true) if sieve.admits?(BodyLeaks.named_needs)
           end
+          ctx.attribute_json.try { |json| names |= NamedSecret.names(ctx, json, members: true, html: false) }
           check_secrets(ctx, acc, whole, sieve)
           flag_named_secrets(ctx, acc, names)
           check_public_tokens(ctx, acc, client || whole, sieve)
         end
 
         # The marks around and inside of a value that these escape.
-        MARKS = {"22" => '"', "27" => '\'', "2b" => '+', "2d" => '-', "2f" => '/', "3a" => ':', "3d" => '='}
+        MARKS = {"22" => '"', "27" => '\'', "24" => '$', "2b" => '+', "2d" => '-', "2f" => '/', "3a" => ':', "3d" => '='}
           .to_h { |hex, mark| {hex.to_u8(16), mark.ord.to_u8} }
 
         # `text` with each `\u00XX` of a mark undone.
@@ -543,7 +544,7 @@ module Gori
 
         private def check_secrets(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve) : Nil
           Secrets.patterns.each do |(pat, label, gate, needs)|
-            next unless sieve.admits?(needs) && Secrets.leaked?(pat, gate, text)
+            next unless sieve.admits?(needs) && (Secrets.leaked?(pat, gate, text) || Secrets.leaked_after_escape?(pat, gate, text))
             severity = Store::Severity::High
             if label == Secrets::AWS_KEY_ID && issues_credentials?(ctx.host) && !BodyLeaks.long_term_key.matches?(text)
               severity, label = Store::Severity::Low, "temporary AWS credentials"
@@ -571,10 +572,10 @@ module Gori
             (host.ends_with?(".amazonaws.com") || host.ends_with?(".amazonaws.com.cn"))
         end
 
-        # A page that is not an error may only be showing somebody's trace. The store keeps the title
-        # of the highest severity seen, so a real error page on the same host replaces this one.
+        # A page that is not an error may only be showing somebody's trace; what a redirect holds, nobody was
+        # meant to see. The store keeps the title of the highest severity seen, so a real error page on the same host replaces this one.
         private def error_leak(ctx : Context, shown : Shown, status : Int32, label : String) : Detection
-          if shown.on_error? && status < 400
+          if shown.on_error? && status < 300
             leak(ctx, "error_stack_leak", "Error/stack trace in a non-error response (may be quoted)", Store::Severity::Low, label)
           else
             leak(ctx, "error_stack_leak", "Error/stack trace disclosed", Store::Severity::Medium, label)
@@ -625,14 +626,18 @@ module Gori
         # Two may be run together there as well (`10.78.46.22 1.24.59`), four numbers are an address.
         class_getter fraction_behind : Regex { Utf8.tolerant(/\A(?:[, ]-?|-)\d*\.\d++(?:\.\d++)?(?![.\d])/) }
 
-        # `/libs/player/10.2.4.1/player.min.js`: the directory of a release.
+        # The rest of an arc, whose two radii stand in front run together: its angle, its two flags and where it
+        # goes (`a.75.75 0 01-1.496.106`, `a68 68 0 0 1-1.54`).
+        class_getter arc_behind : Regex { Utf8.tolerant(/\A[ ,]-?\d{1,3}(?:\.\d{1,3})?[ ,][01][ ,]?[01][ ,]?-?\.?\d/) }
+
+        # `/libs/player/10.2.4.1/player.min.js`: the directory of a release, `10.13.0.5-release_5314` too.
         class_getter dir_before : Regex { Utf8.tolerant(/(?<![\/:\\])\\?\/\z/) }
         # An image server takes the host behind its size: `/unsafe/300x200/10.0.0.5/uploads/cat.jpg`.
         class_getter proxied : Regex { Utf8.tolerant(/\/(?:proxy|unsafe|fetch|\d{0,5}x\d{0,5})\\?\/\z/i) }
         # Of a picture any size will do, and an image host may stand in front: `/resize/300/10.0.0.5/uploads/cat.jpg`.
         class_getter sized : Regex { Utf8.tolerant(/(?:\/(?:remote|\d{1,5}|[a-z]{1,2}_[\w.]{1,20}(?:,[a-z]{1,2}_[\w.]{1,20}){0,8})|\/\/(?:i\d|ima?ge?s?|thumb|resize)[\w.\-]{1,100})\\?\/\z/i) }
         class_getter picture_behind : Regex { Utf8.tolerant(/\A\\?\/[\w.\-\/\\]{1,90}\.(?:png|jpe?g|gif|webp|avif)\b/i) }
-        class_getter dir_behind : Regex { Utf8.tolerant(/\A\\?\/[\w.\-\/\\]{1,90}\.(?:m?js|css|map|woff2?|png|svg|jpe?g|gif|webp|wasm|json|zip|exe|dmg|msi)\b/) }
+        class_getter dir_behind : Regex { Utf8.tolerant(/\A(?:-[A-Za-z][\w.\-]{1,30})?\\?\/[\w.\-\/\\]{1,90}\.(?:m?js|css|map|woff2?|png|svg|jpe?g|gif|webp|wasm|json|zip|exe|dmg|msi)\b/) }
 
         private def file_version?(before : String, bytes : Bytes, stop : Int32) : Bool
           return false if !BodyLeaks.dir_before.matches?(before) || BodyLeaks.proxied.matches?(before)
@@ -643,8 +648,8 @@ module Gori
         FILE_WINDOW = 100
 
         private def path_data?(before : String, bytes : Bytes, stop : Int32) : Bool
-          BodyLeaks.fraction_before.matches?(before) &&
-            BodyLeaks.fraction_behind.matches?(Utf8.text(bytes[stop, {PATH_NUMBER_WINDOW, bytes.size - stop}.min]))
+          behind = Utf8.text(bytes[stop, {PATH_NUMBER_WINDOW, bytes.size - stop}.min])
+          (BodyLeaks.fraction_before.matches?(before) && BodyLeaks.fraction_behind.matches?(behind)) || BodyLeaks.arc_behind.matches?(behind)
         end
 
         PATH_NUMBER_WINDOW = 24

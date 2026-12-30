@@ -44,6 +44,20 @@ module Gori
           false
         end
 
+        # Behind the last letter of an escape (`"key:\nghp_…"`, `\u003dAKIA…`, `%3Dsk_live_…`) no word starts, and
+        # that is where a log or a URL inside of JSON has its keys. Only asked of a text that has the prefix.
+        ESCAPE = %q((?<=\\[nrtbf]|\\u00[0-9A-Fa-f]{2}|\\x[0-9A-Fa-f]{2}|%[0-9A-F]{2}|\[\dm|\[\d\dm|\[\d;\d\dm))
+        @@behind_escape = Hash(Regex, Regex?).new.compare_by_identity
+
+        def self.leaked_after_escape?(pattern : Regex, prefilter : Regex?, text : String) : Bool
+          behind = @@behind_escape.fetch(pattern) do
+            source = pattern.source
+            @@behind_escape[pattern] = source.starts_with?("\\b") ? Regex.new(ESCAPE + source.lchop("\\b"), pattern.options) : nil
+          end
+          return false if behind.nil? || (prefilter && !prefilter.source.starts_with?("\\b") && !prefilter.matches?(text))
+          leaked?(behind, nil, text)
+        end
+
         # The same written another way: the digits, the alphabet, one letter over and over, or words
         # (`sk_live_yourSecretKeyHere`, `ghp_1234567890abcdefghij…`). One random key in 100,000 holds
         # one of these.

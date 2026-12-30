@@ -141,4 +141,18 @@ describe Gori::Probe::Passive::NamedSecret do
       end
     end
   end
+
+  it "reads the JSON of an attribute, and JSON under another label" do
+    with_store do |store|
+      json = %({"apiSecret":"#{PROBE_KEY_TAIL}","region":"eu"})
+      found = [{medium, "apiSecret"}]
+      named(store, %(<div data-config="#{json.gsub('"', "&quot;")}"></div>), ct: "text/html").should eq(found)
+      named(store, %(<div data-config='#{json}'></div>), ct: "text/html").should eq(found)
+      named(store, %(<div data-code="#{json.gsub('"', "&quot;")}"></div>), ct: "text/html").should be_empty
+      ["text/plain", "text/html"].each do |type|
+        named(store, json, ct: type).should eq(found)
+        named(store, json, ct: type, req_headers: "Cookie: session=k3j9x7q2m5v8b1n4\r\n").should be_empty
+      end
+    end
+  end
 end
