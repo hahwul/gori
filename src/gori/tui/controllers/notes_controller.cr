@@ -387,7 +387,32 @@ module Gori::Tui
     # the drawn projection stops at: a note exists to be found by any word it holds, and
     # the words worth remembering are as often in paragraph three as the first line.
     def subtab_search_extras : Array(String)
-      @notes.filter_rows.map { |(_, body)| search_extra(body) }
+      @notes.map_texts { |body| search_extra(body) }
+    end
+
+    # Note subjects carry just the body in their summary. Squeeze
+    # spaces and trim like TabController, but keep only the drawn prefix.
+    protected def search_detail(subject : Repeater::SubtabFilter::Subject) : String
+      count = 0
+      space = false
+      more = false
+      detail = String.build do |io|
+        subject.summary.each_char do |ch|
+          next if count.zero? && ch.whitespace?
+          next if space && ch == ' '
+          if count == SEARCH_DETAIL_MAX
+            # Spaces at the cut are significant only before more text.
+            next if ch.whitespace?
+            more = true
+            break
+          end
+          io << ch
+          space = ch == ' '
+          count += 1
+          break if count == SEARCH_DETAIL_MAX && !ch.whitespace?
+        end
+      end
+      more ? detail : detail.rstrip
     end
 
     def body_badge : Symbol

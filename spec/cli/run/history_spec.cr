@@ -1797,3 +1797,24 @@ describe "gori run history listing notices" do
     end
   end
 end
+
+describe Gori::CLI::Run do
+  it "keeps SSE data indentation and control badges on empty and malformed lines" do
+    event = Gori::Sse::Event.new(nil, "abc\n\n한\t\r\n\xff\n", nil, nil)
+    Gori::CLI::Run.sse_event_text_for_spec(event).should eq("#1\n  abc\n  \n  한⟨TAB⟩⟨CR⟩\n  �\n  ")
+  end
+end
+
+describe "history page ownership" do
+  it "trims a private result in place and leaves shared inputs untouched by default" do
+    rows = [3, 2, 1]
+    Gori::CLI::Run.limit_page(rows, 2).should eq({[3, 2], true})
+    rows.should eq([3, 2, 1])
+    page, cut = Gori::CLI::Run.limit_page(rows, 2, reuse: true)
+    cut.should be_true
+    page.should be(rows)
+    page.should eq([3, 2])
+    Gori::CLI::Run.limit_page(rows, 2, reuse: true).last.should be_false
+    Gori::CLI::Run.limit_page(rows, 0, reuse: true).should eq({[] of Int32, true})
+  end
+end

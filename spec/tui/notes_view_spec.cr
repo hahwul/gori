@@ -22,6 +22,18 @@ private def render_text(view : NotesView, w = 80, h = 10) : MemoryBackend
 end
 
 describe Gori::Tui::NotesView do
+  it "preserves the final character of an exact-width chip and clips only longer labels" do
+    view = NotesView.new
+    note = view.note_at(0).not_nil!
+    width = Chrome::SUBTAB_LABEL_MAX
+    label = "한" * (width - 1) + "🎯"
+    note.text = "# " + label
+    note.label(0).should eq(label)
+    view.set_current_text("# " + label + "!")
+    note.label(0).should eq("한" * (width - 1) + "…")
+    view.map_texts(&.itself).should eq(view.filter_rows.map(&.[1]))
+  end
+
   it "bounds recovery by UTF-8 bytes including line breaks" do
     view = NotesView.new
     note = view.note_at(0).not_nil!
@@ -1166,5 +1178,76 @@ describe "NotesView::Note#label (line source)" do
       Gori::Notes.title_and_detail(note.area.each_line)
         .should eq(Gori::Notes.title_and_detail(note.area.text)), "detail differs for #{text[0, 40].inspect}"
     end
+  end
+end
+
+describe Gori::Tui::NotesView::Note do
+  it "uses the editor's LF byte limit without opening a note with repeated carriage returns" do
+    text = "한\r\r\n\xff\r\nb\r"
+    note = NotesView::Note.new(3_i64, text)
+    size = TextArea.normalize_lf(text).bytesize
+    note.fits?(size - 1).should be_false
+    note.fits?(size).should be_true
+    note.fits?(text.bytesize).should be_true
+    note.@area.should be_nil
+  end
+end
+
+describe NotesView do
+  it "renumbers cached chips and refreshes them on edits and undo" do
+    note = NotesView::Note.new(1_i64)
+    note.subtab_label(0).should eq("1:note 1")
+    note.subtab_label(8).should eq("9:note 9")
+    note.text = "# 이름\nbody"
+    note.subtab_label(8).should eq("9:이름")
+    note.subtab_label(0).should eq("1:이름")
+    note.@area.should be_nil
+    view = NotesView.new
+    original = view.subtab_labels
+    original[0] = "changed"
+    view.subtab_labels.should eq(["1:note 1"])
+    view.insert('가')
+    view.subtab_labels.should eq(["1:가"])
+    view.undo
+    view.subtab_labels.should eq(["1:note 1"])
+  end
+end
+
+describe "NotesView peer reloads" do
+  it "keeps normalized text on unrelated updates and replaces changed bytes on a read-only connection" do
+    writer, path = EmptyStoreFixture.open
+    reader = Gori::Store.open(path, read_only: true)
+    raised = run_capturing do
+      view = NotesView.new
+      key = Gori::Notes::DOCS_KEY
+      original = "day\r\r\n" * 10000
+      initial = original.gsub("\r\r\n", "\n")
+      store = ->(first : String, second : String) {
+        notes = [Gori::Notes::NoteEntry.new(1_i64, first), Gori::Notes::NoteEntry.new(2_i64, second)]
+        writer.set_setting(key, Gori::Notes.serialize(0, notes, 3_i64)).should be_true
+      }
+      store.call(original, "other")
+      3.times { view.reload(reader) }
+      text = view.current_text
+      text.should eq(initial)
+      store.call(original, "change")
+      view.reload(reader)
+      view.current_text.same?(text).should be_true
+      view.note_at(1).not_nil!.text.should eq("change")
+      store.call("new\r\n" + original, "change")
+      view.reload(reader)
+      view.current_text.should eq("new\n" + initial)
+      writer.set_setting(key, "[" + " " * 33000 + "]").should be_true
+      writer.set_setting(Gori::Notes::LEGACY_KEY, "legacy").should be_true
+      3.times { view.reload(reader) }
+      view.current_text.should eq("legacy")
+      writer.set_setting(Gori::Notes::LEGACY_KEY, "changed").should be_true
+      view.reload(reader)
+      view.current_text.should eq("changed")
+    end
+    reader.close
+    writer.close
+    delete_db_files(path)
+    raise raised if raised
   end
 end

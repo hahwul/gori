@@ -20,6 +20,8 @@ require "../authorize/engine"
 require "../mcp/serialize"
 require "../tui/screen" # Screen.display_width — the cell measure every column here pads against
 require "../unicode_reveal"
+require "../utf8"
+require "../ascii_bytes"
 
 module Gori
   module CLI
@@ -61,11 +63,18 @@ module Gori
                              columns : Array({String, String})? = nil,
                              *, include_sensitive : Bool = false,
                              columns_redacted : Bool = false) : String
-        json_safe(JSON.build do |j|
-          flow_row_fields(j, row, request_head, columns,
-            include_sensitive: include_sensitive, columns_redacted: columns_redacted)
+        # Most rows already exceed the default builder twice. Bound the
+        # initial reservation even for a very large, mostly redacted head.
+        capacity = 512 + Math.min(request_head.try(&.size) || 0, 16 * 1024)
+        json_safe(String.build(capacity) do |io|
+          JSON.build(io) do |j|
+            flow_row_fields(j, row, request_head, columns,
+              include_sensitive: include_sensitive, columns_redacted: columns_redacted)
+          end
         end)
       end
+
+      private C1_ESCAPES = Array.new(32) { |i| "\\u00#{(0x80 + i).to_s(16)}" }
 
       # A JSON document for STDOUT, with U+0080–U+009F spelled `\u00XX`. `JSON::Builder` escapes
       # the ASCII controls only, and a terminal that honours 8-bit controls reads U+009B as CSI and
@@ -79,8 +88,7 @@ module Gori
           from = 0
           while at
             io.write bytes[from, at - from]
-            io << "\\u00"
-            bytes[at + 1].to_s(io, 16)
+            io << C1_ESCAPES[bytes[at + 1] - 0x80]
             from = at + 2
             at = c1_index(bytes, from)
           end
@@ -144,7 +152,7 @@ module Gori
           # wrong, which is why the field exists at all.
           json_captured(j, "url", row.url)
           j.field "status", row.status
-          j.field "state", row.state.to_s.downcase
+          j.field "state", row.state.label
           j.field "size", row.size
           j.field "response_size", row.response_size
           j.field "duration_us", row.duration_us
@@ -178,9 +186,8 @@ module Gori
           # PUSH_PROMISE. Emitted only when there is one, so a script keying off field
           # presence is not broken by a field it never asked for — the same discipline
           # `Store::WsMessage#emit_shape_json` uses.
-          advisories = row.advisories
-          unless advisories.empty?
-            j.field("advisory") { j.array { advisories.each { |l| j.string(l.scrub) } } }
+          if row.has_advisory?
+            j.field("advisory") { j.array { row.each_advisory { |l| j.string(l.scrub) } } }
           end
           # Why an Error/Aborted flow failed (`FlowRow#error`), null on every other row (#1680).
           json_captured(j, "error", row.error)
@@ -264,8 +271,7 @@ module Gori
                                             include_sensitive : Bool) : Bool
         # Insertion-ordered, keyed case-insensitively: Hash keeps insertion order in Crystal,
         # so one pass gives both wire order and the fold.
-        order = [] of String
-        by_key = {} of String => Array(String)
+        by_key = {} of String => {String, Array(String)}
         # The field the next obs-fold continuation belongs to.
         last_key : String? = nil
         Proxy::Codec::Http1.parse_request_head(head).headers.each do |h|
@@ -291,16 +297,14 @@ module Gori
           key = h.name.downcase
           last_key = key
           if bucket = by_key[key]?
-            bucket << h.value
+            bucket[1] << h.value
           else
-            by_key[key] = [h.value]
-            order << h.name
+            by_key[key] = {h.name, [h.value]}
           end
         end
         redacted = false
         j.object do
-          order.each do |name|
-            values = by_key[name.downcase]
+          by_key.each_value do |(name, values)|
             # The redaction decision is per NAME and the single/array split is per VALUE
             # COUNT, so hoisting the first above the second is what keeps this two branches
             # instead of the four an inline test produced — the emit was written twice with
@@ -311,9 +315,9 @@ module Gori
             sensitive = !include_sensitive && Redact.sensitive_header?(name)
             redacted ||= sensitive
             if values.size == 1
-              j.field name.scrub, sensitive ? Redact.mask(values[0]) : values[0].scrub
+              j.field Utf8.subject(name), sensitive ? Redact.mask(values[0]) : Utf8.subject(values[0])
             else
-              j.field(name.scrub) { j.array { values.each { |v| j.string(sensitive ? Redact.mask(v) : v.scrub) } } }
+              j.field(Utf8.subject(name)) { j.array { values.each { |v| j.string(sensitive ? Redact.mask(v) : Utf8.subject(v)) } } }
             end
           end
         end
@@ -334,10 +338,10 @@ module Gori
       #
       # Dropped when there is nothing to continue: a head whose first field line is a
       # continuation is malformed, and inventing a field to hang it on is the bug above.
-      private def self.fold_into(by_key : Hash(String, Array(String)), last_key : String?,
+      private def self.fold_into(by_key : Hash(String, {String, Array(String)}), last_key : String?,
                                  h : Proxy::Codec::Header) : Nil
         return unless lk = last_key
-        return unless bucket = by_key[lk]?
+        return unless bucket = by_key[lk]?.try(&.[1])
         bucket[-1] = "#{bucket[-1]} #{h.name.strip}:#{h.value}"
       end
 
@@ -366,7 +370,7 @@ module Gori
       # (`tools/rules.cr`, `tools/repeater.cr`) and matching it is the point. Scrub where the
       # bytes came off a socket; leave alone where the two surfaces already agree.
       def self.json_captured(j : JSON::Builder, name : String, s : String?) : Nil
-        j.field name, s.try(&.scrub)
+        j.field name, s.try { |value| Utf8.subject(value) }
       end
 
       # Make hidden/control codepoints in an untrusted CAPTURED string visible before it is
@@ -379,10 +383,10 @@ module Gori
       # (see Sitemap.template_class's comment) and can be invalid UTF-8 without containing
       # a single control byte, which JSON::Builder does NOT validate — the sitemap JSON/text/
       # paths exports all route through this, so an unscrubbed value here reaches STDOUT as
-      # invalid UTF-8. `.scrub` is a no-op (returns self, no allocation) on the common
-      # valid-UTF-8 case, so this stays free when there's nothing to fix.
+      # invalid UTF-8. Printable ASCII already satisfies both checks.
       def self.term_safe(s : String) : String
-        s = s.scrub
+        return s if AsciiBytes.printable?(s.to_slice)
+        s = Utf8.subject(s)
         UnicodeReveal.visible(s) || s
       end
 
@@ -390,6 +394,9 @@ module Gori
       # control runs to spaces, and `term_safe` then badges what that leaves alone (bidi and
       # format controls such as U+202E, which can spoof the line).
       def self.term_line(s : String) : String
+        # A printable ASCII line needs only the same outer trim as
+        # Markdown.one_line. Skip a second full scan in term_safe.
+        return s.strip if AsciiBytes.printable?(s.to_slice)
         term_safe(Issues::Export.one_line(s))
       end
 
@@ -402,32 +409,37 @@ module Gori
       # only "\n" badged every CRLF head as `⟨CR⟩⟨LF⟩` and printed it on one line. CRLF is
       # the HTTP line ending, so it renders as a plain break; a lone CR keeps its badge.
       def self.term_safe_multiline(s : String) : String
-        s = s.scrub
+        if AsciiBytes.ascii_only?(s.to_slice)
+          return UnicodeReveal.ascii_visible(s, multiline: true) || s
+        end
+        s = Utf8.subject(s)
         return s unless s.each_char.any? { |c| c != '\n' && !UnicodeReveal.label(c.ord).nil? }
-        String.build do |io|
-          s.each_grapheme do |grapheme|
-            text = grapheme.to_s
-            if text == "\n" || text == "\r\n"
+        String.build(Math.min(s.bytesize, 64 * 1024)) do |io|
+          offset = 0
+          s.each_grapheme do |glyph|
+            # The input is valid UTF-8 here. A single visible scalar needs
+            # no temporary String or contextual badge checks.
+            if glyph.size == 1 && plain_scalar?(s, offset)
+              io << glyph
+            elsif glyph.bytesize == 2 && s.byte_at(offset) == 13
               io << '\n'
             else
-              io << (UnicodeReveal.visible(text) || text)
+              UnicodeReveal.append_glyph(io, glyph.to_s)
             end
+            offset += glyph.bytesize
           end
         end
       end
 
-      # The listing's location cell: the flow's absolute URL minus the scheme the SCHEME column
-      # beside it already printed.
-      #
-      # `row.url`, not the `Gori::Url.location(row.host, row.target)` this used to be: that
-      # spelling is host + target and carries no PORT, so every origin-form capture (the
-      # HTTPS/CONNECT case — the target is a bare "/path") printed its host bare and two
-      # services on one host, 127.0.0.1:19315/a and 127.0.0.1:19316/a, came out as the same
-      # cell. `--format json` told them apart the whole time — it emits `port`, and its `url`
-      # goes through `FlowRow#url`. That is also the reason the fix routes through `row.url`
-      # rather than pasting `:#{port}` in here: `FlowRow.url_of` is the single definition of a
-      # flow's absolute URL, non-default-port and IPv6-bracket rules included, and a second
-      # copy of it on this line is a copy that drifts.
+      private def self.plain_scalar?(s : String, offset : Int32) : Bool
+        byte = s.byte_at(offset)
+        return byte == 10 || 32 <= byte < 127 if byte < 128
+        UnicodeReveal.label(Char::Reader.new(s, offset).current_char.ord).nil?
+      end
+
+      # Build the same authority and path as FlowRow#url directly. The listing
+      # has already printed the scheme in its own column. Keep non-default
+      # ports and IPv6 brackets even when displaying an origin-form target.
       #
       # An absolute-form target keeps its scheme, exactly as before: it is the request line the
       # client wrote (`GET HTTP://host/x` — RFC 3986 §3.1 makes the scheme case-insensitive, so
@@ -435,8 +447,8 @@ module Gori
       # `127.0.0.1HTTP://127.0.0.1:19594/upper`), and rewriting the operator's own bytes to
       # match the column beside them would be a different lie.
       private def self.flow_location(row : Store::FlowRow) : String
-        url = row.url
-        Store::FlowRow.absolute_form?(row.target) ? url : url.lchop("#{row.scheme}://")
+        return row.target if Store::FlowRow.absolute_form?(row.target)
+        "#{Gori::Url.authority(row.scheme, row.host, row.port)}#{Gori::Url.url_path(row.target)}"
       end
 
       # How many TERMINAL CELLS a value occupies — the measure every column in this file pads
@@ -459,7 +471,10 @@ module Gori
 
       # `String#ljust` measured in cells: the value, then the spaces it owes the column.
       def self.pad(s : String, width : Int32) : String
-        s + " " * {width - cell_width(s), 0}.max
+        cells = cell_width(s)
+        return s if cells >= width
+        # The missing cells are spaces, each exactly one codepoint.
+        s.ljust(s.size + (width - cells))
       end
 
       # A padded cell that is never flush against the one after it. `pad(n)` alone guarantees
@@ -473,24 +488,35 @@ module Gori
       def self.pad_cell(s : String, width : Int32) : String
         # Measured ONCE: the branch and the pad both need the width, and a grapheme walk over a
         # non-ASCII value is not free on a row loop that runs per listing line.
+        cells = cell_width(s)
+        s.ljust(s.size + (cells < width ? width - cells : 1))
+      end
+
+      private def self.append_cell(io : String::Builder, s : String, width : Int32) : Nil
         w = cell_width(s)
-        w < width ? s + " " * (width - w) : "#{s} "
+        io << s
+        (w < width ? width - w : 1).times { io << ' ' }
       end
 
       # "#42  GET   https  example.com:443/users  200  1.2kB  3ms  [Complete]"
       # Columns are padded for scannability; status/state make capture progress legible.
       def self.flow_row_text(row : Store::FlowRow, columns : Array({String, String})? = nil) : String
-        status = row.status.try(&.to_s) || "—"
-        loc = term_safe(flow_location(row))
-        dur = row.duration_us.try { |us| " #{human_us(us)}" } || ""
-        String.build do |io|
-          io << '#' << pad_cell(row.id.to_s, 6) # a 6+-digit id keeps its separator (see pad_cell)
-          io << pad_cell(term_safe(row.method), 7)
-          io << term_safe(row.scheme).ljust(6)
-          io << loc
-          io << "  -> " << status
-          io << "  " << human_size(row.size)
-          io << dur
+        String.build(64 + Math.min(row.target.bytesize, 4096)) do |io|
+          # The prefix is ASCII, so the builder already knows its cell width.
+          io << '#' << row.id
+          Math.max(7 - io.bytesize, 1).times { io << ' ' }
+          append_cell(io, term_safe(row.method), 7)
+          scheme = term_safe(row.scheme)
+          io << scheme
+          (6 - scheme.size).times { io << ' ' }
+          io << term_safe(flow_location(row))
+          io << "  -> " << (row.status || "—")
+          io << "  "
+          append_size(io, row.size)
+          if us = row.duration_us
+            io << ' '
+            append_us(io, us)
+          end
           # Never silently: a text-mode reader scanning this list would otherwise take a
           # stub for traffic the server produced.
           # With WHICH rule answered, when the flow recorded it (#1237) — the rule may since have
@@ -512,7 +538,7 @@ module Gori
           # Same reasoning as [stub] one line up: a text-mode reader scanning a list must be
           # able to SEE that gori has something to say about a row. The chip is a pointer —
           # `gori run show <id>` prints the sentences.
-          io << "  [!]" unless row.advisories.empty?
+          io << "  [!]" if row.has_advisory?
           io << "  [" << row.state << ']' unless row.state.complete?
           # User-defined columns (#819) last, after everything the row already said about
           # itself. `label=value` and not a padded cell: this listing has no header row, so a
@@ -1150,38 +1176,65 @@ module Gori
       # Markdown heading marker dropped), or a positional
       # fallback for a blank note (mirrors the TUI sub-tab's "note N").
       def self.note_label(idx : Int32, text : String) : String
-        # Derive the title before terminal scrubbing removes lone CR boundaries.
-        title = Notes.title(text).try { |line| Issues::Export.scrub_controls(line) }
+        note_display_label(idx, Notes.title(text).try { |line| Issues::Export.scrub_controls(line) })
+      end
+
+      private def self.note_display_label(idx : Int32, title : String?) : String
         title && !title.blank? ? title : "note #{idx + 1}"
+      end
+
+      # A title is a slice of the original note. If the entire body
+      # was safe to display, every title cut from it is safe too.
+      def self.note_text_parts(idx : Int32, text : String) : {String, String}
+        title = Notes.title(text)
+        body = Issues::Export.scrub_controls(text)
+        if title && !body.same?(text)
+          title = title == text ? body : Issues::Export.scrub_controls(title)
+        end
+        {note_display_label(idx, title), body}
       end
 
       # Bound each summary even when the whole document is one long line.
       NOTE_TITLE_LIMIT = 120
 
-      private def self.note_preview(title : String) : String
-        title.size > NOTE_TITLE_LIMIT ? "#{title[0, NOTE_TITLE_LIMIT - 1]}…" : title
+      # Guard a pasted title by its displayed length, after controls
+      # have been removed. A blank or short prefix proves nothing.
+      private def self.note_summary(idx : Int32, text : String) : String
+        title = Notes.title(text)
+        if title && title.bytesize > (NOTE_TITLE_LIMIT + 1) * 4
+          bytes = Utf8.trim_incomplete_end(title.to_slice[0, (NOTE_TITLE_LIMIT + 1) * 4])
+          prefix = Issues::Export.scrub_controls(String.new(bytes))
+          if prefix.size > NOTE_TITLE_LIMIT && !prefix.blank?
+            return Notes.title_preview(prefix, NOTE_TITLE_LIMIT)
+          end
+        end
+        clean = title.try { |line| Issues::Export.scrub_controls(line) }
+        Notes.title_preview(note_display_label(idx, clean), NOTE_TITLE_LIMIT)
       end
 
       # "* 1  title  (id 7, 12 lines, 340B)" — 1-based index, '*' marks the active note,
       # and the stable id is shown for commands such as `links --note`.
       def self.note_row_text(idx : Int32, id : Int64, text : String, current : Bool) : String
         lines = Notes.line_count(text)
-        String.build do |io|
+        label = note_summary(idx, text)
+        String.build(label.bytesize + 40) do |io|
           io << (current ? '*' : ' ') << ' '
-          io << (idx + 1) << "  " << note_preview(note_label(idx, text))
-          io << "  (id " << id << ", " << lines << (lines == 1 ? " line, " : " lines, ") << human_size(text.bytesize.to_i64) << ')'
+          io << (idx + 1) << "  " << label
+          io << "  (id " << id << ", " << lines << (lines == 1 ? " line, " : " lines, ")
+          append_size(io, text.bytesize.to_i64)
+          io << ')'
         end
       end
 
       # The whole note set as a JSON array. `with_text` adds each note's full body
       # (the `--all` view); without it the array is a summary (the listing view).
       def self.notes_array_json(doc : Notes::Doc, with_text : Bool, project_id : String? = nil) : String
-        build_notes_json(doc, with_text) { |j| note_items(j, doc, with_text, project_id) }
+        build_notes_json(doc, with_text, project_id) { |j| note_items(j, doc, with_text, project_id) }
       end
 
       # Emit --meta into the same sized buffer as the notes, including --all.
       def self.notes_metadata_json(doc : Notes::Doc, with_text : Bool, project_id : String, revision : String) : String
-        build_notes_json(doc, with_text) do |j|
+        build_notes_json(doc, with_text, project_id) do |j|
           j.object do
             j.field "project_id", project_id
             j.field "revision", revision
@@ -1190,19 +1243,50 @@ module Gori
         end
       end
 
+      # Each row carries the same ID. Only reuse JSON emitted by the
+      # standard encoder, even if the ID contains quotes or escapes.
+      private struct NoteProjectJSON
+        def initialize(id : String)
+          @encoded = id.to_json
+        end
+
+        def to_json(j : JSON::Builder) : Nil
+          j.raw(@encoded)
+        end
+      end
+
       private def self.note_items(j : JSON::Builder, doc : Notes::Doc, with_text : Bool, project_id : String?) : Nil
+        project = project_id && project_id.bytesize > 8 && doc.size >= 16 ? NoteProjectJSON.new(project_id) : project_id
         j.array do
           doc.notes.each_with_index do |entry, i|
-            note_object_fields(j, i, entry, current: doc.cur == i, with_text: with_text, project_id: project_id)
+            note_object_fields(j, i, entry, current: doc.cur == i, with_text: with_text, project_id: project)
           end
         end
       end
 
-      private def self.build_notes_json(doc : Notes::Doc, with_text : Bool, &) : String
-        # Estimate 128 bytes of fields per row and allow for escapes as in Notes.serialize.
+      private def self.build_notes_json(doc : Notes::Doc, with_text : Bool, project_id : String?, &) : String
+        # Every row repeats the project ID when present. Allow room for
+        # that field in addition to the title and summary fields.
         # Only full exports need the body bytes. The 32 MiB cap limits the initial allocation.
         size = doc.notes.size.to_i64 * 128
+        # Short registry IDs fit the usual estimate. Standalone database
+        # IDs carry a path digest and otherwise force a second buffer.
+        if project_id && project_id.bytesize > 8
+          size += doc.notes.size.to_i64 * project_id.bytesize
+          # A long title can still spill that buffer. Probe only the
+          # preview-sized prefix, never a whole document for its title.
+          doc.notes.each do |note|
+            next if note.text.bytesize <= 32
+            prefix = note.text.to_slice[0, Math.min(note.text.bytesize, NOTE_TITLE_LIMIT)]
+            length = prefix.index(10_u8) || prefix.size
+            size += length - 32 if length > 32
+          end
+        end
         size += doc.notes.sum(0_i64, &.text.bytesize.to_i64) if with_text
+        sized_notes_json(size) { |j| yield j }
+      end
+
+      private def self.sized_notes_json(size : Int64, &) : String
         capacity = (size + size // 16 + 64).clamp(64, 32 * 1024 * 1024).to_i
         String.build(capacity) do |io|
           JSON.build(io) { |j| yield j }
@@ -1211,7 +1295,16 @@ module Gori
 
       # One note as a standalone JSON object (the `show <n>` view).
       def self.note_object_json(idx : Int32, entry : Notes::NoteEntry, current : Bool, with_text : Bool, project_id : String? = nil) : String
-        JSON.build { |j| note_object_fields(j, idx, entry, current: current, with_text: with_text, project_id: project_id) }
+        # A standalone response repeats the entire title when text is
+        # requested. A long single-line body occupies the buffer twice.
+        size = 128_i64 + (with_text ? entry.text.bytesize : 0)
+        if with_text && entry.text.bytesize > 128
+          text = entry.text
+          length = text.byte_index('\n') || text.bytesize
+          length = text.to_slice[0, length].index(13_u8) || length
+          size += length if length > 128
+        end
+        sized_notes_json(size) { |j| note_object_fields(j, idx, entry, current: current, with_text: with_text, project_id: project_id) }
       end
 
       {% if flag?(:with_simdutf) %}
@@ -1227,9 +1320,9 @@ module Gori
         {% if flag?(:with_simdutf) %}
           return text if LibSimdUTF.valid_utf8(text, text.bytesize)
         {% else %}
-          return text if text.valid_encoding?
+          return text if Utf8.valid?(text.to_slice)
         {% end %}
-        text.scrub
+        Utf8.scrub(text.to_slice)
       end
 
       # Text labels are terminal-scrubbed. JSON is
@@ -1243,14 +1336,14 @@ module Gori
       # for the multi-line body, `one_line` for the single-line title. `title` stays NILABLE —
       # its null for a blank note is the documented contract, distinct from the listing's
       # positional "note 3" fallback.
-      def self.note_object_fields(j : JSON::Builder, idx : Int32, entry : Notes::NoteEntry, current : Bool, with_text : Bool, project_id : String? = nil) : Nil
+      def self.note_object_fields(j : JSON::Builder, idx : Int32, entry : Notes::NoteEntry, current : Bool, with_text : Bool, project_id : (String | NoteProjectJSON)? = nil) : Nil
         text = entry.text
         j.object do
           j.field "id", entry.id
           j.field "project_id", project_id if project_id
           j.field "index", idx + 1
           title = Notes.title(text).try { |t| Issues::Export.one_line(t) }
-          preview = with_text ? title : title.try { |t| note_preview(t) }
+          preview = with_text ? title : title.try { |t| Notes.title_preview(t, NOTE_TITLE_LIMIT) }
           j.field "title", preview
           j.field "title_truncated", true if title != preview
           j.field "lines", Notes.line_count(text)
@@ -1623,14 +1716,21 @@ module Gori
       # own scale, which is all this rule promises; do not pin the two spellings equal for an
       # arbitrary input.
       def self.human_size(bytes : Int64) : String
-        return "#{bytes}B" if bytes < 1024
+        String.build { |io| append_size(io, bytes) }
+      end
+
+      private def self.append_size(io : String::Builder, bytes : Int64) : Nil
+        return io << bytes << "B" if bytes < 1024
         v = bytes / 1024.0
-        return "#{round1(v)}kB" if rounded1(v) < 1024
+        rounded = rounded1(v)
+        return io << rounded << "kB" if rounded < 1024
         v /= 1024.0
-        return "#{round1(v)}MB" if rounded1(v) < 1024
+        rounded = rounded1(v)
+        return io << rounded << "MB" if rounded < 1024
         v /= 1024.0
-        return "#{round1(v)}GB" if rounded1(v) < 1024
-        "#{round1(v / 1024.0)}TB"
+        rounded = rounded1(v)
+        return io << rounded << "GB" if rounded < 1024
+        io << rounded1(v / 1024.0) << "TB"
       end
 
       # Same rounding rule as `human_size`, plus the minute and hour tiers `Tui::Fmt.dur`
@@ -1639,14 +1739,21 @@ module Gori
       # it. The CLI keeps its own one-decimal spelling — it has no six-column cell to defend —
       # so only which unit is chosen changes, never how the number is written.
       def self.human_us(micros : Int64) : String
-        return "#{micros}µs" if micros < 1000
+        String.build { |io| append_us(io, micros) }
+      end
+
+      private def self.append_us(io : String::Builder, micros : Int64) : Nil
+        return io << micros << "µs" if micros < 1000
         v = micros / 1000.0
-        return "#{round1(v)}ms" if rounded1(v) < 1000
+        rounded = rounded1(v)
+        return io << rounded << "ms" if rounded < 1000
         v /= 1000.0
-        return "#{round1(v)}s" if rounded1(v) < 60
+        rounded = rounded1(v)
+        return io << rounded << "s" if rounded < 60
         v /= 60.0
-        return "#{round1(v)}m" if rounded1(v) < 60
-        "#{round1(v / 60.0)}h"
+        rounded = rounded1(v)
+        return io << rounded << "m" if rounded < 60
+        io << rounded1(v / 60.0) << "h"
       end
 
       # Local ISO-8601 from unix micros (the store's created_at unit). Lossy on purpose: this
@@ -1666,12 +1773,7 @@ module Gori
         LocalTime.format(micros, "%Y-%m-%dT%H:%M:%S%:z")
       end
 
-      private def self.round1(n : Float64) : String
-        rounded1(n).to_s
-      end
-
-      # What `round1` will print, as a number — so the unit tests above compare against the
-      # rendered value rather than the raw one they are about to round.
+      # Choose the unit and render it using the same rounded value.
       private def self.rounded1(n : Float64) : Float64
         (n * 10).round / 10.0
       end

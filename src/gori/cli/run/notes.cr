@@ -425,8 +425,7 @@ module Gori
       # name. It escapes, so the rendered name can exceed the clamp — the clamp bounds the
       # note's characters, not the printed width.
       private def self.note_title_for_message(title : String) : String
-        clamped = title.size > 40 ? "#{title[0, 39]}…" : title
-        CLI::Output.term_safe(clamped).inspect
+        CLI::Output.term_safe(Notes.title_preview(title, 40)).inspect
       end
 
       private def self.parse_note_id(value : String, previous : Int64?, cmd : String) : Int64
@@ -459,11 +458,13 @@ module Gori
         elsif doc.empty?
           listing_notice "no notes"
         else
-          doc.notes.each_with_index do |entry, i|
-            text = entry.text
-            puts "" if i > 0
-            puts "=== note #{i + 1}: #{CLI::Output.note_label(i, text)}#{doc.cur == i ? " *" : ""} ==="
-            STDOUT.puts Issues::Export.scrub_controls(text)
+          CLI::Output.bulk do
+            doc.notes.each_with_index do |entry, i|
+              label, body = CLI::Output.note_text_parts(i, entry.text)
+              puts "" if i > 0
+              puts "=== note #{i + 1}: #{label}#{doc.cur == i ? " *" : ""} ==="
+              STDOUT.puts body
+            end
           end
         end
       end
@@ -474,8 +475,10 @@ module Gori
         elsif doc.empty?
           listing_notice "no notes"
         else
-          doc.notes.each_with_index do |entry, i|
-            puts CLI::Output.note_row_text(i, entry.id, entry.text, current: doc.cur == i)
+          CLI::Output.bulk do
+            doc.notes.each_with_index do |entry, i|
+              puts CLI::Output.note_row_text(i, entry.id, entry.text, current: doc.cur == i)
+            end
           end
         end
       end

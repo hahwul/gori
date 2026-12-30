@@ -177,40 +177,54 @@ module Gori
       # created a second ago is the same 4 kB as a leftover from March and the operator
       # very much wants to see the one they just made.
       #
-      # `default_db` is passed IN rather than taken as the head of `counted`, because
+      # `default_db` is passed IN rather than taken as the head of `entries`, because
       # `--query` narrows what reaches here: the project a `--project`-less `gori run` reads
       # is the head of the WHOLE registry, and deriving it from a filtered list would move
       # the `◆` marker onto whatever the filter happened to leave first — the listing's one
       # answer to "which project am I on?", quietly pointing at the wrong project.
       #
       # Pure and separately testable: the census and `$GORI_HOME` are the caller's problem.
-      private def self.project_list_rows(counted : Array({ProjectRegistry::Entry, Store::ProjectCensus}),
+      private def self.project_list_rows(entries : Array(ProjectRegistry::Entry), counts : Array(Store::ProjectCensus),
                                          default_db : String?, active_db : String?,
                                          all : Bool) : Array(ProjectListRow)
         wanted = active_db.try { |path| Paths.canonical_file(path) }
-        rows = counted.map do |entry, census|
+        rows = entries.map_with_index do |entry, index|
+          census = counts[index]
           ProjectListRow.new(entry, census.flows, census.description,
             current: !default_db.nil? && entry.project.db_path == default_db,
             tui_active: !wanted.nil? && Paths.canonical_file(entry.project.db_path) == wanted,
             issues: census.issues)
         end
-        all ? rows : rows.select { |row| row.pinned? || !row.empty? }
+        # The map above owns this array. Compact it in place, keeping
+        # the original entries for hidden-count and listing notices.
+        rows.select! { |row| row.pinned? || !row.empty? } unless all
+        rows
       end
 
       # Keep the original array shape unless a caller needs to distinguish
       # hidden matches from a query that did not match anything.
       private def self.project_list_json(rows : Array(ProjectListRow), hidden : Int32, meta : Bool) : String
-        JSON.build do |j|
-          if meta
-            j.object do
-              j.field "matched", rows.size + hidden
-              j.field "hidden", hidden
-              j.field("projects") { project_list_items(j, rows) }
+        # Leave room for paths, timestamps and counts without reserving
+        # space proportional to an unbounded registry.
+        capacity = rows.empty? ? 64 : {rows.size, 512}.min * 384
+        String.build(capacity) do |io|
+          JSON.build(io) do |j|
+            if meta
+              j.object do
+                j.field "matched", rows.size + hidden
+                j.field "hidden", hidden
+                j.field("projects") { project_list_items(j, rows) }
+              end
+            else
+              project_list_items(j, rows)
             end
-          else
-            project_list_items(j, rows)
           end
         end
+      end
+
+      # ISO date and local numeric offset, including +00:00 in UTC.
+      private def self.project_list_time(time : Time) : String
+        String.build(25) { |io| LocalTime.of(time).to_s(io, "%Y-%m-%dT%H:%M:%S%:z") }
       end
 
       private def self.project_list_items(j : JSON::Builder, rows : Array(ProjectListRow)) : Nil
@@ -218,28 +232,37 @@ module Gori
           rows.each do |row|
             pr = row.project
             j.object do
-              j.field "name", pr.name.scrub
-              j.field "id", row.entry.id.try(&.scrub)
-              j.field "slug", row.entry.slug.scrub
-              j.field "db_path", pr.db_path.scrub
-              j.field "db_size", pr.db_size
+              j.field "name", Utf8.subject(pr.name)
+              j.field "id", row.entry.id.try { |value| Utf8.subject(value) }
+              j.field "slug", Utf8.subject(row.entry.slug)
+              j.field "db_path", Utf8.subject(pr.db_path)
+              stats = pr.listing_stats
+              j.field "db_size", stats[:db_size]
               # The fourth thing `--query` matches on, so a consumer filtering the same
               # way has the field to do it with rather than a match it cannot explain.
-              j.field "workspace", row.entry.workspace.try(&.scrub)
+              j.field "workspace", row.entry.workspace.try { |value| Utf8.subject(value) }
               j.field "tags", row.entry.tags
-              j.field "last_modified", pr.last_modified.try(&.to_unix)
-              j.field "time", pr.last_modified.try { |t| LocalTime.of(t).to_s("%Y-%m-%dT%H:%M:%S%:z") }
+              j.field "last_modified", stats[:last_modified].try(&.to_unix)
+              j.field "time", stats[:last_modified].try { |t| project_list_time(t) }
               j.field "flows", row.flows
               # From the same census read, as MCP `list_projects` reports it (#2021).
               j.field "issues", row.issues
               # What the project is FOR, as `project create --description` and MCP
               # `create_project` store it. Written by this very command and readable
               # nowhere headless until now — MCP `project_info` is its other reader.
-              j.field "description", row.description.try(&.scrub)
+              j.field "description", row.description.try { |value| Utf8.subject(value) }
               j.field "current", row.current
               j.field "tui_active", row.tui_active
             end
           end
+        end
+      end
+
+      private def self.project_list_tags(tags : Array(String)) : String
+        return "" if tags.empty?
+        return "  ##{CLI::Output.term_safe(tags.first)}" if tags.size == 1
+        String.build do |io|
+          tags.each { |tag| io << "  #" << CLI::Output.term_safe(tag) }
         end
       end
 
@@ -269,11 +292,16 @@ module Gori
         # beside it. On a host with a project per worktree, `--query=acme` is now one
         # database open instead of hundreds.
         needle = ProjectRegistry.needle(query)
-        matched = needle ? entries.select(&.matches?(needle)) : entries
-        # ONE pass per project, carrying both things the listing prints — see
-        # `Store.project_census`: the description used to need a second open, which is why
-        # nothing headless ever reported it.
-        counted = matched.map { |entry| {entry, Store.project_census(entry.project.db_path)} }
+        filter = needle.try { |value| ProjectRegistry::Entry::Filter.new(value) }
+        matched = filter ? entries.select(&.matches?(filter)) : entries
+        # Text rows only need the flow count. Read the two extra JSON
+        # fields on the same connection when requested.
+        details = format == :json
+        # Keep counts in match order without copying every Entry into
+        # a second array. Resolve pins after the census as before.
+        counts = matched.map do |entry|
+          Store.project_census(entry.project.db_path, with_description: details, with_issues: details)
+        end
         # The default is resolved over the WHOLE registry, before `--query` narrowed anything —
         # see `project_list_rows` — and by the same rule every command uses (`default_project`),
         # so a `GORI_PROJECT` or `project switch` pin moves the `◆` with it. A pin that names
@@ -285,7 +313,7 @@ module Gori
                        nil
                      in Nil then nil
                      end
-        rows = project_list_rows(counted, default_db, Paths.read_active_project, all)
+        rows = project_list_rows(matched, counts, default_db, Paths.read_active_project, all)
         hidden = matched.size - rows.size
         if format == :json
           puts project_list_json(rows, hidden, meta)
@@ -294,12 +322,13 @@ module Gori
         else
           rows.each do |row|
             pr = row.project
-            ts = pr.last_modified.try { |t| LocalTime.of(t).to_s("%Y-%m-%d %H:%M") } || "—"
+            stats = pr.listing_stats
+            ts = stats[:last_modified].try { |t| LocalTime.of(t).to_s("%Y-%m-%d %H:%M") } || "—"
             id = row.entry.id || "—"
             flows = row.flows.try(&.to_s) || "?"
-            tags = row.entry.tags.map { |t| "  ##{CLI::Output.term_safe(t)}" }.join
+            tags = project_list_tags(row.entry.tags)
             puts "#{project_row_marker(row)} #{CLI::Output.pad(terminal_project_name(pr.name), 24)}  #{id.ljust(8)}  #{ts}  " \
-                 "#{CLI::Output.human_size(pr.db_size).rjust(8)}  #{flows.rjust(6)} flows#{tags}"
+                 "#{CLI::Output.human_size(stats[:db_size]).rjust(8)}  #{flows.rjust(6)} flows#{tags}"
           end
         end
         # On STDERR in BOTH formats, so a `--format json` consumer's pipe stays a clean

@@ -38,6 +38,21 @@ private def notes_rows(controller : NotesController, w : Int32, h : Int32) : Arr
   (0...h).map { |y| backend.row(y) }
 end
 
+describe "Gori::Tui::NotesController — picker preview" do
+  it "keeps picker whitespace at a visible cut only before more content" do
+    with_notes_controller do |controller|
+      prefix = "한"*199
+      ["x", "", "\t\n", "\t감", " " * 4096 + "end"].each do |tail|
+        body = "\t  " + prefix + "    " + tail
+        controller.view.set_current_text(body)
+        row = controller.subtab_search_rows[controller.view.current_index]
+        row.detail.should eq(body.squeeze(' ').strip[0, 200])
+        row.extra.should eq(body[0, 2048])
+      end
+    end
+  end
+end
+
 describe "Gori::Tui::NotesController — the link preview row" do
   it "never lands on the filter bar above it" do
     with_notes_controller do |controller|
