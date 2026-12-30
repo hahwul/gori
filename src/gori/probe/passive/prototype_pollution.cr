@@ -42,18 +42,23 @@ module Gori
         MAX_ASSIGNMENTS = 64
 
         # What else only links one object to a prototype the code names: a class's own (`e.__proto__ =
-        # Buffer.prototype`), a built-in (`c.__proto__=Uint8Array`), a literal (`t.__proto__ = null`,
+        # Buffer.prototype`, Zepto's `t.__proto__=$.fn`), a built-in (`c.__proto__=Uint8Array`), a literal (`t.__proto__ = null`,
         # `t.__proto__={__proto__:u}`), the fallback of `Object.setPrototypeOf`
         # or of `new.target`, and Babel's `_inheritsLoose` written in place
         # (`(s=c).prototype=…,s.prototype.constructor=s,s.__proto__=u`) or shortened by Terser
         # (`(t.prototype.constructor=t).__proto__=e`), or asks whether the browser can
         # (Closure's `try{return b.__proto__=a,b.a}`).
-        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.prototype\b(?!\s*[.\[(])|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*(?:__proto__\s*:|["']?[\w$]+["']?\s*:\s*\d+\s*\}))/) }
+        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.(?:prototype|fn)\b(?!\s*[.\[(])|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*(?:__proto__\s*:|["']?[\w$]+["']?\s*:\s*\d+\s*\}))/) }
         class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*(?:[,;]\s*[\w$]+|\))\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
         FALLBACK_WINDOW = 200
         # A link made when there is one to make (`e&&(t.__proto__=e)`, `if(e)t.__proto__=e`), or when a
         # flag says the browser can (Vue's `if(hasProto)value.__proto__=arrayMethods`).
         class_getter guarded_link : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]+)\s*&&\s*\(?\s*[\w$]+\s*\.__proto__\s*=\s*\1\z|\bif\s*\(\s*[\w$]+\s*\)\s*\{?\s*[\w$]+\s*\.__proto__\s*=\s*[\w$]+\z/) }
+
+        # Vue 2's again as its minified build has it, `x?(t=arrayMethods,e.__proto__=t):function(e,t,n){…}(…)`: the
+        # function links by hand where the browser cannot.
+        class_getter flagged_link : Regex { Utf8.tolerant(/[\w$]\s*\?\s*\(\s*([\w$]++)\s*=\s*[\w$]++\s*,\s*[\w$]++\.__proto__\s*=\s*\1\z/) }
+        class_getter by_hand : Regex { Utf8.tolerant(/\A\s*\)\s*:\s*function\b/) }
 
         # What a link stands beside that is made for one object and one prototype: the `prototype` of the
         # same class (`F.__proto__=C;F.prototype=C.prototype`), the function that does it where
@@ -94,7 +99,9 @@ module Gori
           near = {at - FALLBACK_WINDOW, 0}.max
           return true if link_fallback.matches?(Utf8.text(bytes[near, at - near]))
           return false if (bytes[stop]?.try(&.unsafe_chr) || ';').in?('.', '[', '(')
-          return true if guarded_link.matches?(Utf8.text(bytes[near, stop - near])) || shim?(bytes, near, at, stop)
+          front = Utf8.text(bytes[near, stop - near])
+          return true if guarded_link.matches?(front) || shim?(bytes, near, at, stop)
+          return true if flagged_link.matches?(front) && by_hand.matches?(Utf8.text(bytes[stop, {FALLBACK_WINDOW, bytes.size - stop}.min]))
           name = at
           while name > near && (bytes[name - 1].unsafe_chr.ascii_alphanumeric? || bytes[name - 1].in?('_'.ord, '$'.ord))
             name -= 1
