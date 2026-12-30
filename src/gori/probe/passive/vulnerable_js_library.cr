@@ -215,17 +215,18 @@ module Gori
         # `version:"1.2.3"` is anybody's. A minified jQuery keeps it in a `variable`.
         class_getter embedded : Array({String, Regex}) do
           [
-            {"jQuery", /\bjquery\s*+:\s*+"#{VER}[^"]{0,400}"\s*+,\s*+(?:constructor|length)\s*+:/},
-            {"jQuery", /\.fn=[\w$]{1,20}\.prototype=\{jquery:(?<variable>[\w$]{1,20}),constructor:/},
-            {"DOMPurify", /\.version\s*=\s*["']#{VER}["']\s*[,;]\s*[\w$]+\.removed\s*=/},
-            {"lodash", /\.VERSION\s*=\s*["']#{VER}["']\s*,\s*[\w$]+\(\[\s*["']bind["']\s*,\s*["']bindKey["']/},
-            {"AngularJS", /\bfull\s*:\s*["']#{VER}["']\s*,\s*major\s*:\s*\d+\s*,\s*minor\s*:\s*\d+\s*,\s*dot\s*:\s*\d+\s*,\s*codeName\s*:/},
-            {"Bootstrap", /\.VERSION\s*=\s*["'](?=3\.)#{VER}["']\s*[,;]\s*[\w$]+\.TRANSITION_DURATION\s*=\s*150\b/},
-            {"PDF.js", /\bdocId(?:\s*:\s*[\w$.]{1,30}+)?\s*,\s*apiVersion\s*:\s*["'](?=\d+\.\d+\.)#{VER}["']/},
+            {"jQuery", /\bjquery\s*+:\s*+["`]#{VER}[^"`]{0,400}["`]\s*+,\s*+(?:\/\/[^\n]{0,120}\n\s*+)?(?:constructor|length)\s*+:/},
+            {"jQuery", /\.fn\s*+=\s*+[\w$]{1,20}\.prototype\s*+=\s*+\{\s*+(?:\/\/[^\n]{0,120}\n\s*+)?jquery\s*+:\s*+(?<variable>[\w$]{1,20}+)\s*+,\s*+constructor\s*+:/},
+            {"DOMPurify", /\.version\s*=\s*["'`]#{VER}["'`]\s*[,;]\s*[\w$]+\.removed\s*=/},
+            {"lodash", /\.VERSION\s*=\s*["'`]#{VER}["'`]\s*,\s*[\w$]+\(\[\s*["'`]bind["'`]\s*,\s*["'`]bindKey["'`]/},
+            {"lodash", /\bVERSION\s*+=\s*+["'`]#{VER}["'`]\s*+;\s*+(?:\/\*++[^*]{0,120}\*\/\s*+)?var\s++LARGE_ARRAY_SIZE\b/},
+            {"AngularJS", /\bfull\s*:\s*["'`]#{VER}["'`]\s*,\s*major\s*:\s*\d+\s*,\s*minor\s*:\s*\d+\s*,\s*dot\s*:\s*\d+\s*,\s*codeName\s*:/},
+            {"Bootstrap", /\.VERSION\s*=\s*["'`](?=3\.)#{VER}["'`]\s*[,;]\s*[\w$]+\.TRANSITION_DURATION\s*=\s*150\b/},
+            {"PDF.js", /\bdocId(?:\s*:\s*[\w$.]{1,30}+)?\s*,\s*apiVersion\s*:\s*["'`](?=\d+\.\d+\.)#{VER}["'`]/},
           ].map { |(name, re)| {name, Utf8.tolerant(re)} }
         end
-        class_getter version_variable : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]{1,20})\s*=\s*"#{VER}[^"]{0,400}"/) }
-        VARIABLE_WINDOW = 2000
+        class_getter version_variable : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]{1,20})\s*=\s*["`]#{VER}[^"`]{0,400}["`]/) }
+        VARIABLE_WINDOW = 8_000
 
         private def from_bundle(ctx : Context, acc : Array(Detection)) : Nil
           return unless text = ctx.long_script_text || ctx.client_body_text
@@ -265,7 +266,7 @@ module Gori
           slash = path.rindex('/')
           name = slash ? path[(slash + 1)..] : path
           VulnerableJsLibrary.libraries.each_with_index do |library, i|
-            next unless library.file.matches?(name) || package?(library, name)
+            next unless library.file.matches?(name) || package?(library, name) || (library.name == "jQuery UI" && VulnerableJsLibrary.wordpress_ui.matches?(path))
             m = VulnerableJsLibrary.path_versions[i].match(path) || version_elsewhere(library, url, path, query)
             # `/ui/1.0.3/` anywhere else is that site's own version.
             return if m && m[0].starts_with?("/ui/") && !url.downcase.includes?("//code.jquery.com/")
@@ -274,6 +275,9 @@ module Gori
           end
           nil
         end
+
+        # WordPress serves jQuery UI as one file per widget, each with the library's version in `?ver=`.
+        class_getter wordpress_ui : Regex { /\/wp-includes\/js\/jquery\/ui\/[\w\-]{1,40}(?:\.min)?\.js\z/ }
 
         # The version where only the host or WordPress says that it is the library's.
         private def version_elsewhere(library : Library, url : String, path : String, query : String?) : Regex::MatchData?
