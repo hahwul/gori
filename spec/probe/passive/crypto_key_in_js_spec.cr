@@ -73,4 +73,23 @@ describe Gori::Probe::Passive::CryptoKeyInJs do
       end
     end
   end
+
+  it "reads a formatted importKey and a default argument written for old browsers" do
+    with_store do |store|
+      call = %(crypto.subtle.importKey(\n            "%s",\n            new TextEncoder().encode("#{KEY}"),\n            {name:"HMAC",hash:"SHA-256"},\n            false,\n            ["sign"]\n);)
+      crypto(store, call % "raw").should eq(["importKey: 16-character key"])
+      crypto(store, call % "spki").should be_empty
+      old = %(function f(e){var t=arguments.length>1&&void 0!==arguments[1]?arguments[1]:%s;return CryptoJS.AES.encrypt(e,t).toString()})
+      crypto(store, old % %("#{KEY}")).should eq(["AES.encrypt: 16-character key"])
+      crypto(store, old % "window.k").should be_empty
+    end
+  end
+
+  it "counts the calls of a page over all of its scripts" do
+    with_store do |store|
+      call = %(<script>function f(e,k){return CryptoJS.AES.encrypt(e,k)}</script>)
+      crypto(store, "<script>var a=1</script>" * 300 + %(<script>CryptoJS.AES.encrypt(m,"#{KEY}")</script>), type: "text/html").size.should eq(1)
+      Time.measure { crypto(store, call * 3_500, type: "text/html").should be_empty }.should be < 400.milliseconds
+    end
+  end
 end

@@ -70,4 +70,35 @@ describe Gori::Probe::Passive::SignedUrlClientKey do
       signed(store, "key=img/a.png", "https://img.acme.test/img/a.png?w=20&sig=abc").should be_empty
     end
   end
+
+  it "takes what Math.random gives for a part that nobody can guess" do
+    with_store do |store|
+      ["1735540033696-jc83dyntv9n.png", "uploads/9f3ac21b.png", "avatars/a1b2c3d4e5f6.jpg", "0.7715302941882.png", "u/1735540033696_x7f2k.png"].each do |key|
+        signed(store, "", "#{STORE}/#{key}?#{SIGNED}", body: {key: key}.to_json).should be_empty, key
+      end
+      ["1735540033696-photo.png", "1735540033696-photo1.jpg", "1735540033696.png", "iphone15pro.png", "mp3player.png", "covid19data.csv", "v1.2.3/app.zip", "sha256.txt"].each do |key|
+        signed(store, "", "#{STORE}/#{key}?#{SIGNED}", body: {key: key}.to_json).size.should eq(1), key
+      end
+    end
+  end
+
+  it "reads the fields of a signed upload form, and a bucket behind an address of the network" do
+    with_store do |store|
+      form = ->(key : String) do
+        answer = {url: "#{STORE}/", fields: {key: key, bucket: "acme", "X-Amz-Algorithm": "AWS4-HMAC-SHA256", "X-Amz-Signature": "ab12"}}.to_json
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", body: answer, target: "/api/form",
+          method: "POST", req_body: %({"name":"cv/ann.pdf"}), req_headers: "Origin: https://acme.test\r\nContent-Type: application/json\r\n")
+        probe_check(Gori::Probe::Passive::SignedUrlClientKey.new, detail).map(&.evidence)
+      end
+      form.call("cv/ann.pdf").should eq(["name (JSON): cv/ann.pdf in an upload form"])
+      form.call("48213/cv/ann.pdf").should be_empty
+      {"http://203.0.113.9:9000/acme/ann.pdf", "https://nyc3.digitaloceanspaces.com/acme/ann.pdf"}.each { |url| signed(store, "file=ann.pdf", "#{url}?#{SIGNED}").size.should eq(1), url }
+    end
+  end
+
+  it "is through a page of addresses without a signature at once" do
+    with_store do |store|
+      Time.measure { signed(store, "file=a.pdf", "https://a.test/?" * 4_000 + "&X-Amz-Signature=a") }.should be < 200.milliseconds
+    end
+  end
 end

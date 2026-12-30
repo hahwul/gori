@@ -61,4 +61,11 @@ describe Gori::Probe::Passive::TemplateInParam do
       templates(store, "/render", text("{{ user.name }}"), headers: "User-Agent: sqlmap/1.8\r\n").should be_empty
     end
   end
+
+  it "tells a filter from the named argument of a wiki's template" do
+    with_store do |store|
+      {"{{Cite web|url=https://a.test|title=x}}", "{{Cite web | url = https://a.test}}"}.each { |value| templates(store, "/api/templates/preview", text(value)).should be_empty, value }
+      {"{{ name | upper }}", "{{ price | round(2) }}", %({{ name | default: "you" }}), "{{ a | join(d='=') }}"}.each { |value| templates(store, "/api/templates/preview", text(value)).size.should eq(1), value }
+    end
+  end
 end

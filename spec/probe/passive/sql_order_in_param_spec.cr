@@ -65,4 +65,13 @@ describe Gori::Probe::Passive::SqlOrderInParam do
       orders(store, "sort=created_at+desc", headers: "User-Agent: curl/8.7.1\r\n").should be_empty
     end
   end
+
+  it "leaves out Ghost, VTEX and Google's paging in either spelling" do
+    with_store do |store|
+      orders(store, "order=published_at%20desc", target: "/ghost/api/content/posts/").should be_empty
+      orders(store, "sort=created_in%20DESC", target: "/api/dataentities/CL/search").should be_empty
+      orders(store, "page_size=10&order_by=create_time%20desc").should be_empty
+      orders(store, "page_size=10&page=2&order_by=create_time%20desc").size.should eq(1)
+    end
+  end
 end

@@ -98,4 +98,28 @@ describe Gori::Probe::Passive::AccountRoleParam do
       roles(store, "/api/auth/register", body, headers: "User-Agent: python-requests/2.32\r\n").should be_empty
     end
   end
+
+  it "knows a console by its short name, and somebody signed in by a JWT in a cookie" do
+    with_store do |store|
+      sign_up = account(%("role":"user"))
+      {"adm.acme.test", "bo.acme.test", "admin2.acme.test", "mng-api.acme.test"}.each { |host| roles(store, "/api/auth/register", sign_up, host: host).should be_empty, host }
+      {"/mng/member/join", "/adm/member/register", "/bo/user/register", "/system/user/register", "/kanri/user/register"}.each { |path| roles(store, path, sign_up).should be_empty, path }
+      {"tienda.com.bo", "nadm.acme.test"}.each { |host| roles(store, "/api/auth/register", sign_up, host: host).size.should eq(1), host }
+      {"token=#{PROBE_JWT}" => 0, "theme=dark; access=#{PROBE_JWT}" => 0, "XSRF-TOKEN=#{PROBE_JWT}" => 1, "guest=#{PROBE_JWT}" => 1}.each do |cookie, count|
+        roles(store, "/api/auth/register", sign_up, headers: "Cookie: #{cookie}\r\n").size.should eq(count), cookie
+      end
+      {"/api/auth/register/check-email", "/api/users/register/send", "/api/register/exists"}.each { |path| roles(store, path, sign_up).should be_empty, path }
+    end
+  end
+
+  it "reads the sign-ups of Strapi, of a GraphQL input and of a server action" do
+    with_store do |store|
+      sign_up = account(%("role":"user"))
+      roles(store, "/api/auth/local/register", sign_up).size.should eq(1)
+      roles(store, "/api/auth/register", %({"registerInput":#{sign_up}})).size.should eq(1)
+      roles(store, "/api/auth/register", %({"invitee":#{sign_up}})).should be_empty
+      roles(store, "/signup", "[#{sign_up}]", headers: "Next-Action: 7f3a9c\r\n").map(&.evidence).should eq(["role=user (JSON)"])
+      roles(store, "/signup", "[#{sign_up}]").should be_empty
+    end
+  end
 end

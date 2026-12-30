@@ -44,7 +44,7 @@ module Gori
 
         # What stands beside it where the server reads the words itself.
         BESIDE = Set{"fl", "fq", "wt", "qf", "deftype", "facet", "facetfield", "skipcount", "maxresultcount", "pagetoken", "outfields", "returngeometry", "top", "expand", "typenames"}
-        class_getter by_design : Regex { /\/(?:solr|odata|mlflow|web\/dataset|_vti_bin|_api|select|package_search|datastore_search|explore|api\/(?:method|resource))(?:[\/.]|\z)|\/buglist\.cgi\z|\/(?:feature|map|image)server(?:\/|\z)/i }
+        class_getter by_design : Regex { /\/(?:solr|odata|mlflow|web\/dataset|_vti_bin|_api|ghost\/api|dataentities|select|package_search|datastore_search|explore|api\/(?:method|resource))(?:[\/.]|\z)|\/buglist\.cgi\z|\/(?:feature|map|image)server(?:\/|\z)/i }
         HOSTS = {"googleapis.com", "google.com", "microsoft.com", "windows.net", "sharepoint.com", "dynamics.com", "salesforce.com", "force.com", "arcgis.com",
                  "unbxd.io", "unbxdapi.com", "dxpapi.com", "brsrvr.com", "socrata.com"}
 
@@ -90,7 +90,7 @@ module Gori
 
         # The first page of an API that follows Google's rules, which name the columns too.
         private def aip?(app : Context, names : Array(String)) : Bool
-          names.includes?("pageSize") && names.none? { |name| SqlOrderInParam.numbered.matches?(Sent.bare(name)) } &&
+          names.any?(&.in?("pageSize", "page_size")) && names.none? { |name| SqlOrderInParam.numbered.matches?(Sent.bare(name)) } &&
             app.inputs.any? { |input| input.value.matches?(/\A(?:(?:create|update|delete|start|end)_time|display_name)(?:\s(?:asc|desc))?\z/i) }
         end
 
