@@ -60,7 +60,10 @@ module Gori
     # Build a synthetic FlowDetail from a persisted Repeater tab so Passive.analyze can
     # run over Repeater send results the same way it runs over History flows. Returns nil
     # when there is no scorable response (no head, or only an error with empty head).
-    def self.detail_from_repeater(record : Store::RepeaterRecord) : Store::FlowDetail?
+    #
+    # `sent_at` is for the caller that has just sent it. A saved tab does not say when it was sent, and
+    # its row then has a `created_at` of 0 (`Passive::Context#dated?`).
+    def self.detail_from_repeater(record : Store::RepeaterRecord, *, sent_at : Time? = nil) : Store::FlowDetail?
       head = record.response_head
       return nil if head.nil? || head.empty?
 
@@ -115,7 +118,7 @@ module Gori
       # (scan_detail normalizes 0 → nil for sample_flow_id so we don't invent a flow link).
       row_id = record.flow_id || 0_i64
       row = Store::FlowRow.new(
-        row_id, 0_i64, scheme, method, host, port, target,
+        row_id, sent_at.try { |time| time.to_unix_ms * 1000 } || 0_i64, scheme, method, host, port, target,
         status, size, Store::FlowState::Complete,
         body.try(&.size.to_i64), record.response_duration_us, content_type,
         # The REQUEST's type too, like a captured row carries since V14 — `Proto.classify`

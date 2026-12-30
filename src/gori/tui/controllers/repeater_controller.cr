@@ -1876,7 +1876,7 @@ module Gori::Tui
       rec = Store::RepeaterRecord.new(
         repeater_id, target, text.to_slice, http2, auto_cl,
         flow_id, 0, head, body, nil, duration_us, view.name, sni, http3: http3)
-      return unless detail = Probe.detail_from_repeater(rec)
+      return unless detail = Probe.detail_from_repeater(rec, sent_at: Time.utc)
       @host.session.probe.scan_detail(detail, repeater_id: repeater_id)
     rescue
       # Probe must never break the Repeater UX
@@ -1891,7 +1891,7 @@ module Gori::Tui
       rec = Store::RepeaterRecord.new(
         repeater_id, target, req_text.to_slice, false, false,
         flow_id, 0, head, Bytes.empty, nil, result.duration_us, view.name, sni)
-      return unless detail = Probe.detail_from_repeater(rec)
+      return unless detail = Probe.detail_from_repeater(rec, sent_at: Time.utc)
       # The frames the passive WS rule reads — every non-control frame, with its own opcode.
       # `Probe.ws_messages_from` owns that projection (see the note there on the `opcode == 1`
       # filter that used to sit here and hid every BINARY frame from the rule).

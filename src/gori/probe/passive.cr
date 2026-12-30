@@ -59,6 +59,14 @@ require "./passive/oauth_client_secret"
 require "./passive/ai_endpoints"
 require "./passive/upload_policy_open"
 require "./passive/predictable_token"
+require "./passive/orm_filter_param"
+require "./passive/saml_weak_assertion"
+require "./passive/client_state_unsigned"
+require "./passive/session_not_rotated"
+require "./passive/credential_to_third_party"
+require "./passive/password_value_in_form"
+require "./passive/error_lists_fields"
+require "./passive/jwt_expired_accepted"
 require "./custom_rule"
 
 module Gori
@@ -128,6 +136,14 @@ module Gori
         AiEndpoints.new,
         UploadPolicyOpen.new,
         PredictableToken.new,
+        OrmFilterParam.new,
+        SamlWeakAssertion.new,
+        ClientStateUnsigned.new,
+        SessionNotRotated.new,
+        CredentialToThirdParty.new,
+        PasswordValueInForm.new,
+        ErrorListsFields.new,
+        JwtExpiredAccepted.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.

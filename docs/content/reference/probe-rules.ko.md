@@ -86,6 +86,14 @@ gori run probe rules disable sri            # 시끄러운 패시브 체크 하�
 | `predictable_token` | Predictable account token | `infoleak` | 추측할 수 있는 비밀번호 재설정·초대·확인 토큰을 표시합니다. 시간으로 만든 UUID(버전 1)이거나, 같은 요청에 있는 이메일 주소, 사용자 이름, ID의 MD5, SHA-1, SHA-256, Base64인 경우입니다. 필드 이름이나 경로에서 그런 토큰임이 드러나야 하므로 레코드 ID와 방문자 ID는 표시하지 않습니다. |
 | `oauth_client_secret` | OAuth client secret exposed to the browser | `infoleak` | 페이지, 스크립트, 공개 설정 파일에 있는 OAuth `client_secret`과, 브라우저가 토큰 요청에 실어 보내고 서버가 받아들인 시크릿을 표시합니다. 시크릿만으로 토큰을 받는 `client_credentials` grant면 High입니다. |
 | `ai_endpoints` | LLM and MCP endpoint exposure | `infoleak` | 브라우저가 LLM 시스템 프롬프트를 실어 보내는 요청(`llm_client_prompt`)과, 자격 증명 없이 도구 목록을 내주는 MCP 서버(`mcp_open_tools`)를 표시합니다. 무언가를 바꾸거나 코드를 실행하는 도구가 있으면 Medium입니다. |
+| `orm_filter_param` | ORM filter operator in request parameter | `infoleak` | 서버가 받아들인 요청의 쿼리, 폼, JSON 파라미터 이름에 `username__startswith`, `q[email_cont]`, `filters[email][$contains]`, `resetToken[not]` 같은 데이터베이스 필터 연산자가 있으면 표시합니다. 이런 필터는 API가 돌려주지 않는 컬럼도 받을 수 있습니다. 비밀번호, 재설정 토큰, API 키처럼 컬럼 자체가 비밀이면 Medium이고, 나머지는 값의 일부를 비교하는 연산자만 Low로 표시합니다. OData `$filter`와 GraphQL 변수는 제외합니다. |
+| `saml_weak_assertion` | SAML response weaknesses | `headers` | 응답과 assertion 모두 서명되지 않은 SAML 응답을 애플리케이션이 받아들이면 표시합니다(`saml_unsigned_assertion`, 세션 쿠키를 발급하면 High, 다음 페이지로 보내기만 하거나 첫 화면으로 보내면 Medium). SHA-1로 서명했거나 audience 또는 만료 시각이 없는 assertion도 표시합니다(`saml_weak_assertion`, Low). 암호화된 assertion은 판정하지 않습니다. |
+| `client_state_unsigned` | Unsigned user state in a cookie | `cookies` | 역할, 권한, 사용자 ID를 서명 없이 일반 JSON이나 Base64 JSON으로 담은 쿠키를 표시합니다. 역할이나 권한이 있으면 Medium, 사용자 ID만 있으면 Low입니다. 서명된 쿠키, JWT, 분석·동의 스크립트의 쿠키는 제외합니다. |
+| `session_not_rotated` | Session id kept across sign-in | `cookies` | 비밀번호 로그인이 성공했는데 응답이 새 세션 ID를 발급하지 않으면 표시합니다(세션 고정). `PHPSESSID`, `JSESSIONID`, `connect.sid` 같은 쿠키를 보며, 응답이 다른 로그인 쿠키를 설정하거나 토큰을 돌려주면 표시하지 않습니다. |
+| `credential_to_third_party` | Credential sent to a third party | `infoleak` | 페이지가 다른 사이트로 보낸 요청에 자격 증명이 들어 있으면 표시합니다. 분석·오류 리포트 본문에 든 토큰 포함 페이지 주소, 사이트가 발급한 JWT(알려진 분석, 오류 추적, 광고, CDN 호스트로 보낸 경우만), 헤더에 든 외부 서비스의 시크릿 키가 대상입니다. 이슈는 값을 받은 호스트에 남습니다. |
+| `password_value_in_form` | Password printed in a form field | `infoleak` | `<input type="password">`의 `value`에 실제 비밀번호가 있어 페이지 소스에서 읽을 수 있으면 표시합니다. 요청이 방금 보낸 값과 같으면 Low입니다. 마스킹, 템플릿 자리표시자, 안내 문구는 제외합니다. |
+| `error_lists_fields` | Validation error lists fields or values | `infoleak` | 프레임워크의 검증 오류가 모델 필드나 enum 값을 나열하면 표시합니다(Jackson, Django, class-validator, yup, Zod, Joi, Pydantic, Symfony, ajv). mass assignment를 시험할 때 쓸 이름들입니다. 필드 목록이거나 역할·권한이 들어 있으면 Low, 나머지는 Info입니다. |
+| `jwt_expired_accepted` | Expired JWT accepted | `headers` | 유일한 자격 증명이 10분 넘게 전에 만료된 JWT인데 2xx 응답이 그 토큰의 사용자를 돌려주면 표시합니다. 오래된 캡처를 Repeater에서 다시 보낼 때 주로 드러납니다. 토큰 갱신 엔드포인트와 캐시된 응답은 제외합니다. |
 
 ## 액티브 룰 {#active}
 

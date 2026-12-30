@@ -125,7 +125,7 @@ module Gori
         # for this (code, host) group so a later flow's different secret/error type
         # isn't masked by the first-wins COALESCE. Other codes keep their first
         # representative sample.
-        evidence = Store.accumulate_evidence?(d.code) ? Store.merge_evidence(row.evidence, d.evidence) : kept_evidence(row.evidence, d.evidence, raises)
+        evidence = Store.accumulate_evidence?(d.code) ? Store.merge_evidence(row.evidence, d.evidence, raises) : kept_evidence(row.evidence, d.evidence, raises)
         row.hit(d, raises, evidence)
       end
       repeats.try &.each { |key, n| rows[key]?.try(&.repeat(n)) }
@@ -202,25 +202,35 @@ module Gori
       "oauth_redirect_unchecked", "jwt_weak_secret", "cookie_weak_secret", "cache_poisoning",
       "second_order_reflection", "auth_secret_in_response", "baas_anonymous_read", "session_cookie_in_body",
       "azure_sas_overbroad", "upload_policy_open", "predictable_token",
+      "orm_filter_param", "saml_weak_assertion", "client_state_unsigned", "credential_to_third_party",
+      "password_value_in_form", "error_lists_fields",
     }
 
     def self.accumulate_evidence?(code : String) : Bool
       ACCUMULATING_EVIDENCE_CODES.includes?(code)
     end
 
-    # Union of distinct evidence labels for one issue group, ", "-joined and capped.
-    def self.merge_evidence(existing : String?, incoming : String?) : String?
+    # Union of distinct evidence labels for one issue group, ", "-joined and capped. The labels of an
+    # observation that `raises` the severity go first when there is no room for all: they are what the
+    # severity and the title are about (`password__startswith` behind twelve harmless filters).
+    def self.merge_evidence(existing : String?, incoming : String?, raises : Bool = false) : String?
       return existing if incoming.nil? || incoming.empty?
       return incoming if existing.nil? || existing.empty?
       return existing if existing == incoming
       parts = existing.split(", ").map(&.strip).reject(&.empty?)
       held = parts.size
+      return first_evidence(incoming, parts) if raises && held + incoming.count(',') >= PROBE_EVIDENCE_CAP
       # `jwt_sensitive_claims` brings several labels at once, and none of them may go in twice.
       incoming.split(", ") do |label|
         label = label.strip
         parts << label unless label.empty? || parts.includes?(label) || parts.size >= PROBE_EVIDENCE_CAP
       end
       parts.size == held ? existing : parts.join(", ")
+    end
+
+    private def self.first_evidence(incoming : String, parts : Array(String)) : String
+      labels = incoming.split(", ").map(&.strip).reject(&.empty?)
+      (labels | parts).first(PROBE_EVIDENCE_CAP).join(", ")
     end
 
     # The WHERE fragment the three list/count entry points share, so a filter added to one

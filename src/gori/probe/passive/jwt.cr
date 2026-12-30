@@ -119,27 +119,32 @@ module Gori
         # `eyJ` test — that is base64url for `{"`, which opens every JWT header, so a cookie jar
         # without one skips the split/scan entirely.
         private def each_token(ctx : Context, & : String, String ->) : Nil
-          ctx.req.headers.each do |h|
+          JwtWeaknesses.each_request_token(ctx.req.headers) { |location, token| yield location, token }
+          return unless resp = ctx.response
+          resp.headers.each do |h|
+            next unless h.value.includes?(ANCHOR)
+            next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0
+            # Only the first `name=value` segment is the cookie; the rest are attributes.
+            JwtWeaknesses.each_cookie_pair(h.value.split(';', 2)[0]) { |name, val| JwtWeaknesses.scan(val) { |tok| yield "Set-Cookie #{name}", tok } }
+          end
+        end
+
+        # The request's half of `each_token`.
+        def self.each_request_token(headers : Proxy::Codec::HeaderList, & : String, String ->) : Nil
+          headers.each do |h|
             next unless h.value.includes?(ANCHOR)
             if h.name.compare("Authorization", case_insensitive: true) == 0
               value = h.value.lchop?("Bearer ") || h.value.lchop?("bearer ") || h.value
               scan(value.strip) { |tok| yield "Authorization", tok }
             elsif h.name.compare("Cookie", case_insensitive: true) == 0
               each_cookie_pair(h.value) { |name, val| scan(val) { |tok| yield "Cookie #{name}", tok } }
-            elsif name = JwtWeaknesses.carrier(h.name)
+            elsif name = carrier(h.name)
               scan(h.value.strip) { |tok| yield name, tok }
             end
           end
-          return unless resp = ctx.response
-          resp.headers.each do |h|
-            next unless h.value.includes?(ANCHOR)
-            next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0
-            # Only the first `name=value` segment is the cookie; the rest are attributes.
-            each_cookie_pair(h.value.split(';', 2)[0]) { |name, val| scan(val) { |tok| yield "Set-Cookie #{name}", tok } }
-          end
         end
 
-        private def each_cookie_pair(value : String, & : String, String ->) : Nil
+        protected def self.each_cookie_pair(value : String, & : String, String ->) : Nil
           value.split(';').each do |part|
             name, sep, val = part.partition('=')
             yield name.strip, val.strip unless sep.empty?
@@ -149,7 +154,7 @@ module Gori
         # A header value can carry a non-UTF-8 byte (mojibake cookie jars are real), which would
         # make the PCRE scan raise and kill the whole flow's passive scan — scrub first. A JWT is
         # base64url, i.e. pure ASCII, so scrubbing can never hide a real token.
-        private def scan(value : String, & : String ->) : Nil
+        protected def self.scan(value : String, & : String ->) : Nil
           return if value.empty? || !value.includes?(ANCHOR)
           value.scrub.scan(Gori::Jwt::SCAN_RE) { |m| yield m[0] }
         end

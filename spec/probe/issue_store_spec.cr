@@ -75,6 +75,21 @@ describe "Store#upsert_probe_issue (title stays consistent with severity)" do
     end
   end
 
+  it "keeps the label that raised the severity when the evidence is full" do
+    found = (0...14).map do |i|
+      Gori::Probe::Detection.new("orm_filter_param", "infoleak", "acme.test", "https://acme.test/#{i}", "Low title", Gori::Store::Severity::Low, "column#{i}__icontains")
+    end
+    found << Gori::Probe::Detection.new("orm_filter_param", "infoleak", "acme.test", "https://acme.test/x", "Medium title", Gori::Store::Severity::Medium, "password__startswith")
+    wanted = (["password__startswith"] + (0...11).map { |i| "column#{i}__icontains" }).join(", ")
+    with_store do |store|
+      found.each { |d| store.upsert_probe_issue(d) }
+      store.probe_issues.first.evidence.should eq(wanted)
+    end
+    Gori::Probe.group(found).first.evidence.should eq(wanted)
+    # With room for all, the order they came in stays.
+    Gori::Probe.group([found[0], found[-1]]).first.evidence.should eq("column0__icontains, password__startswith")
+  end
+
   it "keeps a fixed-title code's title stable across regroups" do
     with_store do |store|
       d1 = Gori::Probe::Detection.new("missing_csp", "headers", "a.test", "https://a.test/1",

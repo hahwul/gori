@@ -148,11 +148,15 @@ module Gori
 
         # When the response was sent: its own `Date`, or the time of the capture. A date in one of its
         # headers is judged by this and not by the clock, which has moved on when a HAR is imported or a
-        # project scanned again. A send from the Repeater, the Fuzzer or MCP has no time of capture: it was
-        # answered just now.
+        # project scanned again. The clock is all there is for a saved Repeater tab (`dated?`).
         getter answered_at : Time do
           response.try(&.headers.get?("Date")).try { |date| CookieDate.parse(date) } ||
             (row.created_at > 0 ? Time.unix_ms(row.created_at // 1000) : Time.utc)
+        end
+
+        # Is `answered_at` known? A saved Repeater tab keeps no time, so its answer has only a `Date`.
+        def dated? : Bool
+          row.created_at > 0 || !response.try(&.headers.get?("Date")).try { |date| CookieDate.parse(date) }.nil?
         end
 
         # Both OAuth and CacheableApi need evidence that a token was actually issued.
