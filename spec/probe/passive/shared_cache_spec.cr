@@ -203,8 +203,8 @@ describe Gori::Probe::Passive::SharedCache do
   describe "cors_no_vary_origin" do
     it "flags a reflected origin cached without Vary: Origin" do
       with_store do |store|
-        found = dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",
-          resp_headers: "Access-Control-Allow-Origin: https://app.acme.test\r\nCache-Control: public, max-age=60\r\n")
+        found = dets(store, "cors_no_vary_origin", origin: "https://app.other.test",
+          resp_headers: "Access-Control-Allow-Origin: https://app.other.test\r\nCache-Control: public, max-age=60\r\n")
         found.size.should eq(1)
         found[0].severity.should eq(Gori::Store::Severity::Low)
         found[0].category.should eq(Gori::Probe::Category::CORS)
@@ -213,26 +213,26 @@ describe Gori::Probe::Passive::SharedCache do
 
     it "is satisfied by Vary: Origin, and by Vary: *" do
       with_store do |store|
-        dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",
-          resp_headers: "Access-Control-Allow-Origin: https://app.acme.test\r\n" \
+        dets(store, "cors_no_vary_origin", origin: "https://app.other.test",
+          resp_headers: "Access-Control-Allow-Origin: https://app.other.test\r\n" \
                         "Cache-Control: public, max-age=60\r\nVary: Accept-Encoding, Origin\r\n").should be_empty
-        dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",
-          resp_headers: "Access-Control-Allow-Origin: https://app.acme.test\r\n" \
+        dets(store, "cors_no_vary_origin", origin: "https://app.other.test",
+          resp_headers: "Access-Control-Allow-Origin: https://app.other.test\r\n" \
                         "Cache-Control: public, max-age=60\r\nVary: *\r\n").should be_empty
       end
     end
 
     it "ignores the constant ACAO values and an uncacheable response" do
       with_store do |store|
-        dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",
+        dets(store, "cors_no_vary_origin", origin: "https://app.other.test",
           resp_headers: "Access-Control-Allow-Origin: *\r\nCache-Control: public, max-age=60\r\n").should be_empty
-        dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",
+        dets(store, "cors_no_vary_origin", origin: "https://app.other.test",
           resp_headers: "Access-Control-Allow-Origin: null\r\nCache-Control: public, max-age=60\r\n").should be_empty
-        dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",
-          resp_headers: "Access-Control-Allow-Origin: https://app.acme.test\r\nCache-Control: no-store\r\n").should be_empty
+        dets(store, "cors_no_vary_origin", origin: "https://app.other.test",
+          resp_headers: "Access-Control-Allow-Origin: https://app.other.test\r\nCache-Control: no-store\r\n").should be_empty
         # `private` is the shared-cache veto even with a positive max-age.
-        dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",
-          resp_headers: "Access-Control-Allow-Origin: https://app.acme.test\r\nCache-Control: private, max-age=60\r\n").should be_empty
+        dets(store, "cors_no_vary_origin", origin: "https://app.other.test",
+          resp_headers: "Access-Control-Allow-Origin: https://app.other.test\r\nCache-Control: private, max-age=60\r\n").should be_empty
       end
     end
 
@@ -247,18 +247,18 @@ describe Gori::Probe::Passive::SharedCache do
 
     it "still fires on max-age without public (a shared cache may honour it)" do
       with_store do |store|
-        dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",
-          resp_headers: "Access-Control-Allow-Origin: https://app.acme.test\r\nCache-Control: max-age=60\r\n").size.should eq(1)
+        dets(store, "cors_no_vary_origin", origin: "https://app.other.test",
+          resp_headers: "Access-Control-Allow-Origin: https://app.other.test\r\nCache-Control: max-age=60\r\n").size.should eq(1)
       end
     end
 
     it "is about answers a cache reuses, which a preflight's is not" do
       with_store do |store|
-        headers = "Access-Control-Allow-Origin: https://app.acme.test\r\nCache-Control: public, max-age=60\r\n"
+        headers = "Access-Control-Allow-Origin: https://app.other.test\r\nCache-Control: public, max-age=60\r\n"
         ["OPTIONS", "POST"].each do |method|
-          dets(store, "cors_no_vary_origin", origin: "https://app.acme.test", resp_headers: headers, method: method).should be_empty
+          dets(store, "cors_no_vary_origin", origin: "https://app.other.test", resp_headers: headers, method: method).should be_empty
         end
-        dets(store, "cors_no_vary_origin", origin: "https://app.acme.test", resp_headers: headers, method: "HEAD").size.should eq(1)
+        dets(store, "cors_no_vary_origin", origin: "https://app.other.test", resp_headers: headers, method: "HEAD").size.should eq(1)
       end
     end
 
@@ -266,8 +266,8 @@ describe Gori::Probe::Passive::SharedCache do
       with_store do |store|
         # A constant, hard-coded allowlist entry that happens not to be the caller: nothing varies,
         # so a cache cannot mis-serve it.
-        dets(store, "cors_no_vary_origin", origin: "https://other.acme.test",
-          resp_headers: "Access-Control-Allow-Origin: https://app.acme.test\r\nCache-Control: public, max-age=60\r\n").should be_empty
+        dets(store, "cors_no_vary_origin", origin: "https://third.test",
+          resp_headers: "Access-Control-Allow-Origin: https://app.other.test\r\nCache-Control: public, max-age=60\r\n").should be_empty
       end
     end
   end
@@ -299,10 +299,13 @@ describe Gori::Probe::Passive::SharedCache do
     end
   end
 
-  it "passes over a host's own Origin, sent to itself" do
+  it "passes over the Origin of the host's own site" do
     with_store do |store|
       headers = "Cache-Control: public, max-age=600\r\nAccess-Control-Allow-Origin: https://api.acme.test\r\n"
       dets(store, "cors_no_vary_origin", origin: "https://api.acme.test", resp_headers: headers).should be_empty
+      # And that of the site it serves, which a configuration names as often as not.
+      headers = "Cache-Control: public, max-age=600\r\nAccess-Control-Allow-Origin: https://www.acme.test\r\n"
+      dets(store, "cors_no_vary_origin", origin: "https://www.acme.test", resp_headers: headers).should be_empty
     end
   end
 

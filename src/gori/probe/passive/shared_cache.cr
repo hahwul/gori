@@ -3,6 +3,7 @@ require "./rule"
 require "./cache_control"
 require "./cacheable_api"
 require "./cors"
+require "./site"
 
 module Gori
   module Probe
@@ -161,11 +162,12 @@ module Gori
         class_getter cache_hit : Regex { /hit|stale|revalidated|updating/i }
         class_getter cache_miss : Regex { /(?:\b|_)(?:miss|pass|bypass)\b/i }
 
-        # Is `acao` the Origin of this request, and another site's? A host's own, sent to itself, is as
-        # likely the one value it ever answers with.
+        # Is `acao` the Origin of this request, and another site's? A host's own, and that of the site it
+        # belongs to (`https://acme.test` at `static.acme.test`), is as likely the one value it ever answers
+        # with.
         private def echoed?(ctx : Context, acao : String) : Bool
           origin = ctx.request_origin.try(&.strip)
-          !origin.nil? && !origin.empty? && acao == origin && Cors.cross_origin?(origin, ctx)
+          !origin.nil? && !origin.empty? && acao == origin && Site.host(origin).try { |host| Site.of(host) } != Site.of(ctx.host)
         end
 
         private def check_cors_vary(ctx : Context, resp : Proxy::Codec::RawResponse,
