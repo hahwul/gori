@@ -43,13 +43,14 @@ module Gori
 
         # What else only links one object to a prototype the code names: a class's own (`e.__proto__ =
         # Buffer.prototype`, Zepto's `t.__proto__=$.fn`), a built-in (`c.__proto__=Uint8Array`), a literal (`t.__proto__ = null`,
-        # `t.__proto__={__proto__:u}`), the fallback of `Object.setPrototypeOf`
+        # `t.__proto__={__proto__:u}`), an object made on the spot, the bound function that a JavaScript
+        # obfuscator gives a console method (`c["__proto__"]=f["bind"](f)`), the fallback of `Object.setPrototypeOf`
         # or of `new.target`, and Babel's `_inheritsLoose` written in place
         # (`(s=c).prototype=…,s.prototype.constructor=s,s.__proto__=u`) or shortened by Terser
         # (`(t.prototype.constructor=t).__proto__=e`), or asks whether the browser can
         # (Closure's `try{return b.__proto__=a,b.a}`).
-        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.(?:prototype|fn)\b(?!\s*[.\[(])|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*(?:__proto__\s*:|["']?[\w$]+["']?\s*:\s*\d+\s*\}))/) }
-        class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*(?:[,;]\s*[\w$]+|\))\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
+        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.(?:prototype|fn)\b(?!\s*[.\[(])|new\s+[\w$]|[\w$]+\s*(?:\.bind|\[\s*["'`]bind["'`]\s*\])\(|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*(?:__proto__\s*:|["']?[\w$]+["']?\s*:\s*\d+\s*\}))/) }
+        class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*(?:[,;]\s*[\w$]+|\))\z|\.prototype\s*=\s*[\w$]+\.prototype\s*[,;]\s*[\w$]+\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
         FALLBACK_WINDOW = 200
         # A link made when there is one to make (`e&&(t.__proto__=e)`, `if(e)t.__proto__=e`), or when a
         # flag says the browser can (Vue's `if(hasProto)value.__proto__=arrayMethods`).

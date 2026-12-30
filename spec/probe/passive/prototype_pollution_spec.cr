@@ -679,6 +679,8 @@ describe Gori::Probe::Passive::PrototypePollution do
           "var x=function(a,b){x=function(a,b){a['__proto__']=b};return x(a,b)};",
           "Array.isArray(e)?(z?(t=me,e.__proto__=t):function(e,t,n){for(var r=0;r<n.length;r++){}}(e,me,ye),this.o(e)):this.walk(e)",
           "t=t||[],t.__proto__=$.fn,t.selector=n||'';",
+          "Re.__proto__=new M(Re);", "c['__proto__']=f['bind'](f),c['toString']=g['toString']['bind'](g);",
+          "(RegExp=function(t,p){return new e(t,p)}).prototype=e.prototype,RegExp.__proto__=e;",
         }.each { |code| proto_sink_count(js_dets(store, code)).should eq(0), code }
         {
           "F.__proto__=C;G.prototype=C.prototype;",
@@ -686,6 +688,7 @@ describe Gori::Probe::Passive::PrototypePollution do
           "cfg['__proto__']=input;",
           "a?(t=b,o.__proto__=t):0;",
           "a?(t=b,o.__proto__=c):function(){}();",
+          "o.__proto__=newest;", "o.__proto__=f.bindings;", "a.prototype=b,o.__proto__=c;",
         }.each { |code| proto_sink_count(js_dets(store, code)).should eq(1), code }
       end
     end
