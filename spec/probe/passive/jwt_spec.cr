@@ -43,7 +43,8 @@ describe Gori::Probe::Passive::JwtWeaknesses do
         dets = jwt(store, req_headers: "#{name}: #{tok}\r\n")
         dets.map(&.evidence).should eq(["#{name.downcase}: alg=none"])
       end
-      jwt(store, req_headers: "X-Trace: #{tok}\r\n").should be_empty
+      weak = token(%({"alg":"XX99"}), %({"sub":"1","exp":9999999999}))
+      jwt(store, req_headers: "X-Trace: #{weak}\r\n").should be_empty
     end
   end
 
@@ -191,6 +192,40 @@ describe Gori::Probe::Passive::JwtWeaknesses do
       codes(jwt(store, req_headers: "Cookie: MY_KC_RESTART=#{tok}\r\n")).should eq(["jwt_no_expiry"])
       none = token(%({"alg":"none"}), %({"cid":"app"}), "")
       codes(jwt(store, req_headers: "Cookie: KC_RESTART=#{none}\r\n")).should eq(["jwt_alg_none"])
+    end
+  end
+
+  it "finds an unsigned token under any header, in the URL and in the JSON of a login" do
+    with_store do |store|
+      tok = token(%({"alg":"none"}), %({"sub":"1","exp":9999999999}), "")
+      found = ->(dets : Array(Gori::Probe::Detection)) { dets.select(&.code.==("jwt_alg_none")).map { |d| {d.severity.label, d.evidence} } }
+      found.call(jwt(store, req_headers: "X-Trace: #{tok}\r\n")).should eq([{"high", "X-Trace: alg=none"}])
+      found.call(jwt(store, resp_head: "HTTP/1.1 200 OK\r\nX-Auth: #{tok}\r\n\r\n")).should eq([{"high", "X-Auth: alg=none"}])
+      found.call(jwt(store, target: "/a?t=#{tok}")).should eq([{"high", "URL: alg=none"}])
+      found.call(jwt(store, content_type: "application/json", body: %({"access_token":"#{tok}"}))).should eq([{"high", "response body: alg=none"}])
+      # A guide prints one, and a signed token is another matter.
+      found.call(jwt(store, body: "<p>#{tok}</p>")).should be_empty
+      found.call(jwt(store, content_type: "application/json", body: %({"access_token":"#{token(%({"alg":"HS256"}), %({"sub":"1"}))}"}))).should be_empty
+    end
+  end
+
+  it "rates the unsigned token of a visitor who is nobody Low" do
+    with_store do |store|
+      rate = ->(claims : String) { jwt(store, req_headers: "Authorization: Bearer #{token(%({"alg":"none"}), claims, "")}\r\n").find!(&.code.==("jwt_alg_none")).severity.label }
+      [%({"sub":"","anon":true,"exp":"1"}), %({"anonymous":true}), %({"sub":"","aud":"web"})].each { |claims| {claims, rate.call(claims)}.should eq({claims, "low"}) }
+      [%({"sub":"5"}), %({"id":5}), %({"user":"alice"}), %({"sub":"","role":"admin"}), %({"anon":true,"user_id":7}), %({})]
+        .each { |claims| {claims, rate.call(claims)}.should eq({claims, "high"}) }
+    end
+  end
+
+  it "reads an expiry that says never, and the claims of frameworks" do
+    with_store do |store|
+      found = ->(claims : String) { codes(jwt(store, req_headers: "Authorization: Bearer #{token(%({"alg":"RS256"}), claims)}\r\n")) }
+      [%({"sub":"1","exp":0}), %({"sub":"1","exp":null})].each { |claims| found.call(claims).should eq(["jwt_no_expiry"]) }
+      found.call(%({"iss":"netlify","site_id":"a","account_id":"b"})).should be_empty
+      [%({"is_superuser":true,"exp":9999999999}), %({"userRole":"x","exp":9999999999}), %({"phoneNumber":"1","exp":9999999999}),
+       %({"cognito:groups":["a"],"exp":9999999999}), %({"https://hasura.io/jwt/claims":{"x":1},"exp":9999999999}),
+       %({"user":{"email":"a@b.test"},"exp":9999999999})].each { |claims| {claims, found.call(claims)}.should eq({claims, ["jwt_sensitive_claims"]}) }
     end
   end
 end

@@ -172,7 +172,8 @@ module Gori
 
         private def media_link?(query : Query, value : String) : Bool
           return true if value.includes?("exp=") && value.includes?("hmac=")
-          SecretInUrl.media_file.matches?(query.path) && !!query.values["expires"]?.try { |at| SecretInUrl.epoch.matches?(at) }
+          return false unless SecretInUrl.media_file.matches?(query.path)
+          query.named?("sig") || !!query.values["expires"]?.try { |at| SecretInUrl.epoch.matches?(at) }
         end
 
         # The anti-CSRF token of a shop's cart (PrestaShop) or of Drupal's way out, worth the click it is for.
@@ -358,10 +359,21 @@ module Gori
         private def sent_by_page(ctx : Context, query : Query, name : String, value : String, severity : Store::Severity) : Store::Severity
           return session_sent_by(ctx, value, severity) if name.in?("sid", "session", "sessionid")
           return severity unless severity.high?
-          return other_sites_script?(ctx) || query.public_file?(ctx) ? Store::Severity::Low : severity if name.in?("token", "authorization")
+          if name.in?("token", "authorization")
+            return other_sites_script?(ctx) || query.public_file?(ctx) || resized_image?(ctx, query) ? Store::Severity::Low : severity
+          end
           return severity unless name.in?("apikey", "xapikey", "accesskey")
           return severity if ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && CacheableApi.session_sent?(ctx)
           for_destination(ctx, name, severity)
+        end
+
+        # A picture that a service fetched and made smaller, for which the page signed the address:
+        # `/image?src=https%3A%2F%2F…%2Fa.png&width=640&token=<hex>`.
+        class_getter address : Regex { /\A(?:https?(?::|%3[Aa])|\/|%2[Ff])/ }
+
+        private def resized_image?(ctx : Context, query : Query) : Bool
+          return false unless ctx.ct_low.try(&.starts_with?("image/")) || ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase) == "image"
+          {"src", "url"}.any? { |name| query.values[name]?.try { |value| SecretInUrl.address.matches?(value) } }
         end
 
         # The severity of a key by what the page asked the browser for with it.
@@ -384,7 +396,8 @@ module Gori
         # login. One in the address of another site's script stands in the page, and one that comes with a
         # login of its own (a chat's `session_id`) is no login.
         private def session_sent_by(ctx : Context, value : String, severity : Store::Severity) : Store::Severity
-          return severity if value.size >= 8 && ctx.cookie_holds?(value)
+          # What a tracker keeps in a cookie of its own is the number of a visit all the same.
+          return severity if value.size >= 8 && ctx.cookie_holds?(value) && !(cross_site?(ctx) && beacon?(ctx))
           return {severity, Store::Severity::Info}.min if beacon?(ctx) || other_sites_script?(ctx)
           return severity unless SecretInUrl.uuid.matches?(value) &&
                                  (CacheableApi.caller_header?(ctx, "Authorization") || CacheableApi.session_sent?(ctx))
@@ -407,10 +420,12 @@ module Gori
         # A report a page sent to another site, which answered it with nothing or with a pixel. The
         # `sid` in one numbers a visit: an id that opened something would have got it back.
         private def beacon?(ctx : Context) : Bool
-          return false unless cross_site?(ctx) || (ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip.downcase) == "same-site" && !CacheableApi.session_sent?(ctx))
           return false unless ctx.response && ctx.row.status.try { |status| 200 <= status < 300 }
           size = ctx.detail.response_body.try(&.size) || 0
-          size <= 2 || (size <= PIXEL_MAX && !!ctx.ct_low.try(&.starts_with?("image/")))
+          pixel = 0 < size <= PIXEL_MAX && !!ctx.ct_low.try(&.starts_with?("image/"))
+          return false unless size <= 2 || pixel
+          # The site's own cookies go along with a dot of its own; an empty answer may be a login's.
+          cross_site?(ctx) || (ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip.downcase) == "same-site" && (pixel || !CacheableApi.session_sent?(ctx)))
         end
 
         # The proof of work Fastly's bot check asks a browser for, which it sends to the site's own host.
@@ -507,10 +522,18 @@ module Gori
           query.pairs.each do |(n, v)|
             next unless SecretInUrl.jwt_value.matches?(v) && !SecretInUrl.public_value?(v)
             next unless sev = SecretInUrl.supabase_anon?(v) ? Store::Severity::Low : jwt_severity(ctx, query, n)
-            sev = Store::Severity::Low if signs_path?(query, v)
+            sev = Store::Severity::Low if signs_path?(query, v) || names_nobody?(v)
             best = {n, sev} if best.nil? || sev > best[1]
           end
           best
+        end
+
+        # The times it is good for and what it is of: a number of a mail or a team (`{"t":81432}`), a version.
+        # Any other name may say whose it is (`{"idx":5}`).
+        class_getter timed_only : Regex { Utf8.tolerant(/\A\{\s*(?:"(?:iat|exp|nbf|t|ts|time|timestamp|magic|v|ver|version|team|campaign)"\s*:\s*\d{1,13}(?:\.\d{1,9})?\s*,?\s*){1,5}\}\z/) }
+
+        private def names_nobody?(value : String) : Bool
+          SecretInUrl.claims(value).try { |claims| SecretInUrl.timed_only.matches?(claims) } || false
         end
 
         # The parameter with the highest name tier (High > Medium > Low), or `best` when that ranks
@@ -541,7 +564,7 @@ module Gori
         # `severity` for a parameter of the request's own query.
         private def severity_sent(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
           name = query.norms[idx]
-          return if adobe_target?(ctx, query, name) || bot_check?(ctx, name)
+          return if adobe_target?(ctx, query, name) || bot_check?(ctx, name) || (LOW_PARAMS.includes?(name) && beacon?(ctx))
           severity(query, idx, tier).try { |sev| sent_by_page(ctx, query, name, query.pairs[idx][1], sev) }
         end
 
