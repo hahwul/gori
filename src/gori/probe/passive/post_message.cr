@@ -33,7 +33,9 @@ module Gori
         class_getter listeners : Array({Regex, Regex?}) do
           [{/(?:addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))/, nil},
            {/\battachEvent\s*\(\s*["'`]onmessage["'`]\s*,/, JsScan.old_event}, {/\bmessageEvent\s*,/, JsScan.old_event},
-           {/\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`](?:onmessage\s+)?message(?:\.[\w.\-]+)?(?:\s+onmessage)?["'`]\s*,/, nil}].map { |(re, gate)| {listener_for(re), gate} }
+           {/\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`](?:onmessage\s+)?message(?:\.[\w.\-]+)?(?:\s+onmessage)?["'`]\s*,/, nil},
+           # A helper's `on(window,"message",function(e){`, and RxJS's `fromEvent(window,"message").subscribe(e=>{`.
+           {/\(\s*window\s*,\s*["'`]message["'`]\s*(?:,|\)\s*\.\s*subscribe\s*\()/, nil}].map { |(re, gate)| {listener_for(re), gate} }
         end
 
         private def self.listener_for(registration : Regex) : Regex
@@ -42,8 +44,12 @@ module Gori
 
         # A handler passed by name, `addEventListener("message", onMsg)`: judged when its definition
         # stands just before, as it does in a component. Any other name stays unjudged, since nothing
-        # around the call can tell whether that function checks the origin.
-        class_getter named_listener : Regex { Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,\s*([\w$]+)\s*[,)]/) }
+        # around the call can tell whether that function checks the origin. Nor can a method (group 1), when
+        # the script has two of that name.
+        class_getter named_listener : Regex do
+          bound = /\s*(?:\.\s*bind\s*\([^()]{0,80}\)\s*)?/
+          Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,\s*(?:(?:\$|jQuery)\s*\.\s*proxy\s*\(\s*)?(this\s*\.\s*)?([\w$]+)#{bound}[,)]/)
+        end
         # `function onMsg(e){`, `onMsg=function(e){`, `onMsg=e=>{`, `onMsg=useCallback(e=>{`. The groups
         # are the name (declared, then assigned) and the parameter (of a function, which may take the event
         # apart, `{data:t}`, then of an arrow).
@@ -70,17 +76,23 @@ module Gori
         # dot (`.endsWith("acme.com")`, `https://evilacme.com`).
         class_getter weak_origin : Regex do
           literal = /["'`](?!["'`])(?!\^[^"'`]*\$["'`])/
+          # `location.hostname` and what a script keeps such a name in; `ALLOWED.origin.includes(e.origin)` asks a list.
+          own_host = /(?:(?:window|self|document)\s*\.\s*)?location\s*\.\s*hostname\b|document\s*\.\s*domain\b/
+          own_name = /(?:#{own_host}|(?:(?:window|self|document)\s*\.\s*)?location\s*\.\s*host\b|(?![\w$.]*\borigin\b)[A-Za-z_$][\w$.]*)\s*\)/
           # `/acme\.com$/`: the end of a host with nothing in front, which `https://evilacme.com` has too.
           # And only where the answer itself is tested: `.match(/…/)[1]`, `(….match(/…/)||[])[1]` and
           # `m=….match(/…/)` take the host out of the origin, to be compared next.
           # Not from an escaped slash, which `/^https:\/\/acme\.com$/` has in it.
           # `(?:$|:)` ends a host as `$` does.
           tail = /(?<!\\)\/(?!\\\.)(?:[\w\-]|\\[.\-])++\$\/i?/
-          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin(?:\s*\)\s*\.\s*host(?:name)?|\s*\.\s*toLowerCase\s*\(\s*\))?\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.|localhost["'`])[^"'`:\/]+["'`]|(?:match|search)\s*\(\s*\/(?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\s*\)(?=\s*(?:\)|&&|\|\|(?!\s*\[)|\?(?!\.)|[<>=!]))|(?:match|search)\s*\(\s*#{tail}\s*\))|#{tail}\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)|(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
+          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin(?:\s*\)\s*\.\s*host(?:name)?|\s*\.\s*toLowerCase\s*\(\s*\))?\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|(?:indexOf|includes)\s*\(\s*#{own_name}|endsWith\s*\(\s*#{own_host}\s*\)|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.|localhost["'`])[^"'`:\/]+["'`]|(?:match|search)\s*\(\s*\/(?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\s*\)(?=\s*(?:\)|&&|\|\|(?!\s*\[)|\?(?!\.)|[<>=!]))|(?:match|search)\s*\(\s*#{tail}\s*\))|#{tail}\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)|(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
         end
         # The consent frameworks' messages (IAB TCF, GPP, US Privacy), which any frame may send by
         # design: the caller finds its own by a call id.
         class_getter consent_protocol : Regex { Utf8.tolerant(/__(?:tcfapi|cmp|gpp|uspapi)(?:Return|Call)\b/) }
+        # What such an answer holds, for a script that keeps the names elsewhere.
+        class_getter consent_answer : Regex { Utf8.tolerant(/\breturnValue\b[\s\S]{0,600}?\bcallId\b|\bcallId\b[\s\S]{0,600}?\breturnValue\b/) }
+        class_getter consent_name : Regex { Utf8.tolerant(/__(?:tcfapi|cmp|gpp|uspapi)/) }
         # …or in the handler's own parameter list: `({origin, data}) => {`.
         class_getter destructured : Regex { Utf8.tolerant(/\(\s*\{(?:\bdata\s*:\s*\{[^{}]*+\}|(?!\b(?:origin|source)\b)[^)]){0,500}+\b(?:origin|source)\b/) }
         # `self`, `globalThis` and a bare call are the window in a page and the worker's own scope in a worker
@@ -98,7 +110,8 @@ module Gori
         # bundle has a fraction of this many.
         MAX_HANDLERS = 64
         # An argument that is one plain name, `(e)` / `(t, e)`: the handler hands the event on.
-        class_getter plain_argument : Regex { Utf8.tolerant(/[(,]\s*([\w$]+)(?=\s*[,)])/) }
+        # Closure gives its own event, whose `h` is the browser's.
+        class_getter plain_argument : Regex { Utf8.tolerant(/[(,]\s*([\w$]+)(?:\.[\w$]{1,2})?(?=\s*[,)])/) }
         # The event itself given to a function that decides whether to go on: `if(!trusted(e))return`,
         # `ours(e)&&run(e.data)`, `if(!J(hosts,e))`. That function is elsewhere, so the handler cannot
         # be judged here. Looked for where such a check sits, at the start. A type check
@@ -190,7 +203,8 @@ module Gori
             end
             weak ||= handler.weak?
             unchecked ||= handler.unchecked? &&
-                          !(PostMessage.consent_call.matches?(handler.body) && PostMessage.consent?(code.to_slice, handler.at))
+                          !(PostMessage.consent_call.matches?(handler.body) && PostMessage.consent?(code, handler.at)) &&
+                          !(PostMessage.consent_answer.matches?(handler.body) && PostMessage.consent_name.matches?(code))
             break if weak && unchecked
           end
           {unchecked, weak}
@@ -231,14 +245,17 @@ module Gori
         def self.each_handler(code : String, stripped : String, sieve : TextSieve::Sieve? = nil, & : Handler ->) : Nil
           bytes = code.to_slice
           live = live_bytes(code, stripped)
-          judged = 0
+          judged = lookups = 0
           methods = {} of String => {Int32, String}?
           listeners.each do |(re, gate)|
             next if JsScan.absent?(sieve, re) || gate.try(&.matches?(code)) == false
             code.scan(re) do |m|
               next if live[m.byte_begin(0)] == ' '.ord
               receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
-              next unless JsScan.window?(receiver)
+              unless JsScan.window?(receiver)
+                next if receiver.nil? || receiver.empty? || (lookups += 1) > MAX_LOOKUPS
+                next unless JsScan.window_named?(live, m.byte_begin(0), receiver)
+              end
               return if (judged += 1) > MAX_HANDLERS
               yield in_place(bytes, live, m, receiver, methods)
             end
@@ -249,10 +266,19 @@ module Gori
             at = m.byte_begin(0)
             next if live[at] == ' '.ord
             receiver = JsScan.receiver_before(bytes, at)
-            next unless JsScan.window?(receiver)
+            unless JsScan.window?(receiver)
+              next if receiver.nil? || receiver.empty? || (lookups += 1) > MAX_LOOKUPS
+              next unless JsScan.window_named?(live, at, receiver)
+            end
             return if (judged += 1) > MAX_NAMED
-            next unless found = definition(live, at, m[1])
-            yield by_name(bytes, live, at, found, receiver, true, false)
+            if m[1]?
+              methods[m[2]] = method(live, m[2]) unless methods.has_key?(m[2])
+              found = methods[m[2]]
+            else
+              found = definition(live, at, m[2])
+            end
+            # A method may leave the check to another of its object.
+            yield by_name(bytes, live, at, found, receiver, true, !m[1]?.nil?) if found
           end
         end
 
@@ -298,6 +324,8 @@ module Gori
         end
 
         MAX_NAMED = 16
+        # Receivers looked up per script, for one that is the window under another name.
+        MAX_LOOKUPS = 32
         # Sender checks read per script, over all of its handlers.
         MAX_SCRIPT_CHECKS = 128
 
@@ -347,9 +375,24 @@ module Gori
         # An origin that is only written to the log is not checked.
         class_getter logged : Regex { Utf8.tolerant(/\bconsole\s*\.\s*\w+\s*\([^()]*\)/) }
 
+        # The origin that an answer is sent to, `e.source.postMessage(x,e.origin)`: whoever asked gets it.
+        # Group 1 is what it says.
+        class_getter answered : Regex { Utf8.tolerant(/\.\s*postMessage\s*(?:\?\.\s*)?\(((?:[^()]|\([^()]*+\))*?),\s*(?:[\w$]+\s*\??\.\s*origin|\{\s*targetOrigin\s*:\s*[\w$]+\s*\??\.\s*origin\s*\})\s*(?:,[^()]{0,100})?\)/) }
+        # A handler that is one statement, `{if("ping"===e.data)` or `"ping"===e.data&&` in front of it.
+        class_getter only_answers : Regex { Utf8.tolerant(/\A\s*\{?\s*(?:if\s*\((?:[^(){};]|\([^(){};]*\))*\)\s*\{?|(?:[^(){};=&]*+(?:===?[^(){};=&]*+)?&&)++)?\s*(?:return\b\s*)?\(?\s*[\w$.?]*\s*\)?\s*;?[\s}]*\z/) }
+
         def self.checks_origin?(body : String) : Bool
           body = body.gsub(logged, "") if logged.matches?(body)
-          sender_check.matches?(body) || source_named.matches?(body)
+          return true if source_named.matches?(body)
+          return false unless sender_check.matches?(body)
+          return true unless answered.matches?(body)
+          plain = true
+          rest = body.gsub(answered) do |_, m|
+            plain &&= literal_payload.matches?("#{m[1]},")
+            ""
+          end
+          # `pong` for a `ping` tells nobody anything.
+          sender_check.matches?(rest) || (plain && only_answers.matches?(rest))
         end
 
         def self.event_judged?(body : String, param : String?) : Bool
@@ -510,7 +553,7 @@ module Gori
             return false if (read += 1) > MAX_CALLS
             text = call_text(bytes, m.byte_end(0)) || next
             next if !PostMessage.wildcard_target.matches?(text) || tells_nothing?(text, html)
-            next if PostMessage.consent?(bytes, m.byte_begin(0))
+            next if PostMessage.consent?(code, m.byte_begin(0))
             return true if (posts += 1) > MAX_POSTS || !own_window?(bytes, live, m.byte_begin(0))
           end
           false
@@ -524,9 +567,10 @@ module Gori
         # A consent request, on its way up to whichever frame holds the framework, or the handler that
         # waits for its answer. A stub is given the names (`}("__tcfapi","__tcfapiCall")`), so they stand
         # near it and not in it.
-        def self.consent?(bytes : Bytes, pos : Int32) : Bool
+        def self.consent?(code : String, pos : Int32) : Bool
           from = {pos - CONSENT_WINDOW, 0}.max
-          PostMessage.consent_protocol.matches?(Utf8.text(bytes[from, {pos + CONSENT_WINDOW, bytes.size}.min - from]))
+          near = Utf8.text(code.to_slice[from, {pos + CONSENT_WINDOW, code.bytesize}.min - from])
+          consent_protocol.matches?(near) || (consent_answer.matches?(near) && consent_name.matches?(code))
         end
 
         # Does the `.postMessage` at `pos` post to the window the script runs in?

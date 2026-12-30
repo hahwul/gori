@@ -228,6 +228,37 @@ module Gori
           from
         end
 
+        # Does the code around `at` call the window `name`: `$window`, `w=window`, or the parameter of a function
+        # that is called with it, `!function(w,d){…}(window,document)`? A socket or a worker has a short name
+        # as well, so any other name is none.
+        def self.window_named?(live : Bytes, at : Int32, name : String) : Bool
+          return true if name == "$window"
+          from = {at - NAMED_BEFORE, 0}.max
+          owner = declared_at(live, from, at, name)
+          return given_window?(live, owner, name) if owner > from
+          Utf8.text(live[from, at - from]).scan(JsScan.window_kept).any? { |m| m[1] == name }
+        end
+
+        class_getter window_kept : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=\s*+window\s*+(?=[,;)}\n])/) }
+        NAMED_BEFORE =  8_000
+        CALL_BEHIND  = 64_000
+
+        # Is `window` what the function whose body begins at `owner` is called with, at once, for `name`?
+        private def self.given_window?(live : Bytes, owner : Int32, name : String) : Bool
+          # `(w)=>{`, whose owner is the `>`.
+          open = live[owner] == '{'.ord ? owner : skip_space(live, owner + 1, live.size)
+          return false unless live[open]? === '{'
+          head = Utf8.text(live[{owner - HEAD_WINDOW, 0}.max..owner]).rchop.rstrip.rchop("=>").rchop('=').rstrip
+          return false unless place = JsScan.parameters.match(head).try { |m| (m[2]? || m[3]).split(',').index { |word| word.strip == name } }
+          i = handler_end(live, open, CALL_BEHIND)
+          return false unless live[i]? === '}'
+          i = skip_space(live, i + 1, live.size)
+          i = skip_space(live, i + 1, live.size) if live[i]? === ')'
+          return false unless live[i]? === '('
+          given = Utf8.text(live[i + 1, {HEAD_WINDOW, live.size - i - 1}.min]).partition(')')[0]
+          given.split(',')[place]?.try(&.strip) == "window"
+        end
+
         # Is `at` in the function whose body begins at `owner`, as `declared_at` gives it?
         def self.inside?(code : Bytes, owner : Int32, at : Int32) : Bool
           return false if at < owner
