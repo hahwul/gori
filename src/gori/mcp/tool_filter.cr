@@ -159,7 +159,7 @@ module Gori
             hits = profile(pattern[1..], all)
             return hits if hits.is_a?(String)
           else
-            hits = all.select { |name| matches?(pattern, name) }
+            hits = matching_tools(pattern, all)
             if hits.empty?
               return "--tools: #{pattern.inspect} matches no tool#{suggestion(pattern, all)}"
             end
@@ -239,10 +239,15 @@ module Gori
       # Shell-style `*` only — the one metacharacter the prefix families need. Anchored at
       # both ends so `list_*` cannot also match `x_list_y`, and matched case-sensitively
       # because every tool name is lowercase.
-      private def self.matches?(pattern : String, name : String) : Bool
-        return true if pattern == "*"
-        return pattern == name unless pattern.includes?('*')
+      private def self.matching_tools(pattern : String, all : Array(String)) : Array(String)
+        return all if pattern == "*"
+        return all.select(&.==(pattern)) unless pattern.includes?('*')
+        # Split once per term, not once per registered tool.
         parts = pattern.split('*')
+        all.select { |name| matches?(parts, name) }
+      end
+
+      private def self.matches?(parts : Array(String), name : String) : Bool
         pos = 0
         parts.each_with_index do |part, i|
           next if part.empty?

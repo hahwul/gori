@@ -249,3 +249,94 @@ describe "Gori::MCP::Serialize.emit_grpc_messages (compressed)" do
     end
   end
 end
+
+describe Gori::MCP::Serialize do
+  it "keeps raw bytes recoverable only where allowed at every UTF-8 block boundary" do
+    [0, 62, 63, 64, 127].each do |width|
+      ["한글", "\xff", "\xe1\x80", "\0x\xff", "\u{1f600}"].each do |tail|
+        value = "x" * width + tail
+        Gori::MCP::Serialize.head_text(value.to_slice).should eq(value.scrub)
+        [false, true].each do |allowed|
+          payload = JSON.build do |j|
+            j.object do
+              Gori::MCP::Serialize.emit_lossy_text(j, "value", value)
+              Gori::MCP::Serialize.emit_head_base64(j, "head", value.to_slice, allowed)
+            end
+          end
+          fields = JSON.parse(payload).as_h
+          fields["value"].as_s.should eq(value.scrub)
+          fields.has_key?("head_lossy").should eq(!value.valid_encoding?)
+          fields.has_key?("head_base64").should eq(allowed && !value.valid_encoding?)
+          fields.has_key?("value_base64").should eq(!value.valid_encoding?)
+          fields["value_base64"]?.try { |raw| Base64.decode(raw.as_s).should eq(value.to_slice) }
+        end
+      end
+    end
+  end
+
+  it "reports a masked header anywhere in a sparse list unless explicitly included" do
+    public_head = "HTTP/1.1 200 OK\r\nX: \xff\r\n\r\n".to_slice
+    private_head = "GET / HTTP/1.1\r\nCookie: sid=hidden\r\n\r\n".to_slice
+    heads = [nil, public_head, private_head, nil] of Bytes?
+    Gori::MCP::Serialize.header_bytes_redacted?(true, heads).should be_false
+    Gori::MCP::Serialize.header_bytes_redacted?(false, heads).should be_true
+    Gori::MCP::Serialize.header_bytes_redacted?(false, heads.reverse).should be_true
+    Gori::MCP::Serialize.header_bytes_redacted?(false, heads.first(2)).should be_false
+  end
+end
+
+describe Gori::MCP::Serialize do
+  it "only marks SSE data truncated beyond the character limit" do
+    limit = Gori::MCP::Serialize::SSE_DATA_MAX
+    row = Gori::Store::FlowRow.new(1_i64, 0_i64, "http", "GET", "x.test", 80, "/", 200, 0_i64, Gori::Store::FlowState::Complete)
+    head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+    payload = "한" * (limit - 1) + "😀"
+    body = "data: #{payload}\n\ndata: #{payload}X\n\n"
+    detail = Gori::Store::FlowDetail.new(row, "HTTP/1.1", Bytes.empty, nil, head.to_slice, body.to_slice)
+    raw = JSON.build { |j| j.object { Gori::MCP::Serialize.emit_sse_events(j, detail) } }
+    rows = JSON.parse(raw)["sse_events"]["events"].as_a
+    rows.map(&.["data"].as_s).should eq([payload, payload])
+    rows.first["data_truncated"]?.should be_nil
+    rows.last["data_truncated"].as_bool.should be_true
+  end
+end
+
+describe Gori::MCP::Serialize do
+  it "redacts after blank lines and preserves surrounding message bytes" do
+    text = "Cookie: testA\r\n\n한글: text\nAuthorization: testB\r\n"
+    a = Gori::Redact.redacted_value("Cookie", "testA")
+    b = Gori::Redact.redacted_value("Authorization", "testB")
+    Gori::MCP::Serialize.redact_message_lines(text, false).should eq("Cookie: #{a}\r\n\n한글: text\nAuthorization: #{b}\r\n")
+    Gori::MCP::Serialize.redact_message_lines(text, true).should eq(text)
+  end
+end
+
+describe Gori::MCP::Serialize do
+  it "keeps a full four-byte preview and the next event after discarding a large tail" do
+    data = "😀" * Gori::MCP::Serialize::SSE_DATA_MAX
+    row = Gori::Store::FlowRow.new(1_i64, 0_i64, "https", "GET", "a.test", 443, "/", 200, 0_i64, Gori::Store::FlowState::Complete)
+    head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+    body = "id: a\ndata: #{data}\n\ndata: #{data}\ndata: #{"x" * 200_000}\n\ndata: next\n\n"
+    detail = Gori::Store::FlowDetail.new(row, "HTTP/1.1", Bytes.empty, nil, head.to_slice, body.to_slice)
+    raw = JSON.build { |j| j.object { Gori::MCP::Serialize.emit_sse_events(j, detail) } }
+    events = JSON.parse(raw)["sse_events"]["events"].as_a
+    events.map(&.["data"].as_s).should eq([data, data, "next"])
+    events.map(&.["data_truncated"]?.try(&.as_bool)).should eq([nil, true, nil])
+    events.last["id"].as_s.should eq("a")
+  end
+end
+
+describe "SSE character preview" do
+  it "counts the last scalar correctly beside an ASCII prefix and a malformed suffix" do
+    max = Gori::MCP::Serialize::SSE_DATA_MAX
+    row = Gori::Store::FlowRow.new(1_i64, 0_i64, "https", "GET", "a.test", 443, "/", 200, 0_i64, Gori::Store::FlowState::Complete)
+    head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+    prefix = "a" * (max - 1)
+    body = "data: #{prefix}b\xff\n\ndata: #{prefix}한\n\n"
+    detail = Gori::Store::FlowDetail.new(row, "HTTP/1.1", Bytes.empty, nil, head.to_slice, body.to_slice)
+    json = JSON.build { |j| j.object { Gori::MCP::Serialize.emit_sse_events(j, detail) } }
+    events = JSON.parse(json)["sse_events"]["events"].as_a
+    events.map(&.["data"].as_s).should eq([prefix + "b", prefix + "한"])
+    events.map(&.["data_truncated"]?.try(&.as_bool)).should eq([true, nil])
+  end
+end

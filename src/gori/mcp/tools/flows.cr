@@ -31,10 +31,14 @@ module Gori
       HISTORY_FIELDS = HISTORY_METADATA_FIELDS + HISTORY_CONTEXT_FIELDS
       FLOW_FORMATS   = %w[json curl python fetch go httpie csrf]
 
+      # Build the membership index once. Preserve the array order for the schema.
+      private HISTORY_FIELD_NAMES = HISTORY_FIELDS.to_set
+
       @[Tool("list_history", requires: ["get_flow", "ql_reference"])]
       private def list_history(h) : Result
         fields = present?(h, "fields") ? str_list(h, "fields").to_set : nil
-        if fields && !(unknown = fields - HISTORY_FIELDS.to_set).empty?
+        if fields && !fields.subset_of?(HISTORY_FIELD_NAMES)
+          unknown = fields - HISTORY_FIELD_NAMES
           return err("unknown row fields: #{unknown.to_a.join(", ")}", "INVALID_ARGUMENT", field: "fields")
         end
         req_lim = optional_int_arg(h, "limit")
@@ -225,18 +229,20 @@ module Gori
         has_more = rows.size > limit
         # `since` tails OLDEST-first, so the extra row is the NEWEST one — dropping from the
         # end is right in both directions, since each read returns its own order already.
-        rows = rows.first(limit) if has_more
+        # Each history_rows call returns a fresh page owned by this
+        # request. Trim its sentinel and any byte-budget tail in place.
+        rows.truncate(0, limit) if has_more
         # Under REPLY_ROWS_BUDGET (#1649): a cut page is a short page with `has_more`, and its
         # cursor is the last row it carried, so paging resumes exactly there.
-        rows = store.with_late_columns(rows)
-        parts = fit_rows(rows) { |rj, r, _| history_row(rj, r, row_columns(r, prepared, include_sensitive, matcher), fields) }
+        rows = history_columns(rows, fields)
+        parts = history_parts(rows, fields, prepared, include_sensitive, matcher)
         cut = parts.size < rows.size
         if cut
-          rows = rows.first(parts.size)
+          rows.truncate(0, parts.size)
           has_more = true
         end
         tailing = !since_id.nil?
-        Result.new(JSON.build do |j|
+        Result.new(page_json(parts) do |j|
           j.object do
             j.field "returned", rows.size
             j.field "limit", limit
@@ -259,16 +265,20 @@ module Gori
         end)
       end
 
-      # Project before fit_rows budgets the reply; the existing serializer owns redaction
-      # and provenance, so selection cannot change either or lose a cursor to hidden bytes.
-      private def history_row(j : JSON::Builder, row : Store::FlowRow,
-                              columns : Array({String, String})?, fields : Set(String)?) : Nil
-        return Serialize.flow_row(j, row, columns) unless fields
-        full = JSON.parse(JSON.build { |builder| Serialize.flow_row(builder, row, columns) }).as_h
-        j.object do
-          full.each do |key, value|
-            j.field key, value if fields.includes?(key) || !HISTORY_METADATA_FIELDS.includes?(key)
-          end
+      # TTFB is optional metadata. Error text is mandatory context, but
+      # only Error and Aborted rows use it (Store#fill_late_columns).
+      private def history_columns(rows : Array(Store::FlowRow), fields : Set(String)?) : Array(Store::FlowRow)
+        if fields && !fields.includes?("ttfb_us") && rows.none? { |r| r.state.error? || r.state.aborted? }
+          return rows
+        end
+        store.with_late_columns(rows)
+      end
+
+      private def history_parts(rows : Array(Store::FlowRow), fields : Set(String)?,
+                                prepared : Gori::DisplayColumns::Prepared, include_sensitive : Bool,
+                                matcher : Redact::Matcher?) : Array(String)
+        buffered_rows(rows, rows.size == 1 && fields ? 64 : 512) do |json, row, _|
+          Serialize.flow_row(json, row, row_columns(row, prepared, include_sensitive, matcher), fields: fields)
         end
       end
 
@@ -394,11 +404,11 @@ module Gori
         filtered_out = ids.select { |id| drop.includes?(id) }
         # Under REPLY_ROWS_BUDGET (#1649). A set has no cursor, so a cut names the rows it did
         # not carry, in the order asked: passing `remaining_ids` back as `ids` fetches the rest.
-        rows = store.with_late_columns(rows)
-        parts = fit_rows(rows) { |rj, r, _| history_row(rj, r, row_columns(r, prepared, include_sensitive, matcher), fields) }
+        rows = history_columns(rows, fields)
+        parts = history_parts(rows, fields, prepared, include_sensitive, matcher)
         remaining = rows[parts.size..].map(&.id)
 
-        Result.new(JSON.build do |j|
+        Result.new(page_json(parts) do |j|
           j.object do
             j.field "returned", parts.size
             j.field "requested_ids", ids.size

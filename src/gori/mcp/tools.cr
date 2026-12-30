@@ -705,7 +705,7 @@ module Gori
 
       # How many tools this server's `tools/list` carries.
       def served_count : Int32
-        Tools.served_names(@tool_filter, @allow_actions, @denied_permissions, @disabled_features).size
+        TOOL_NAMES.count { |name| serves?(name) }
       end
 
       # The ONE home for "is it in tools/list", asked of the two flags rather than of a
@@ -1897,7 +1897,11 @@ module Gori
       @catalogue_json : String?
 
       def catalogue_json : String
-        @catalogue_json ||= JSON.build { |j| emit_catalogue(j) }
+        # Both the full and read-only catalogues average just over 1 KiB
+        # per entry. Size the first buffer to the visible tools only.
+        @catalogue_json ||= String.build(2 + 1152 * served_count) do |io|
+          JSON.build(io) { |j| emit_catalogue(j) }
+        end
       end
 
       def list(j : JSON::Builder) : Nil
@@ -3445,6 +3449,39 @@ module Gori
           break unless budget.add(JSON.build { |rj| yield rj, r, i })
         end
         budget.parts
+      end
+
+      # A page can contain hundreds of short rows. Reuse a JSON builder
+      # only within the page, copying each finished row before rewinding.
+      # The last row can own the buffer, including an oversized first row.
+      private def buffered_rows(rows : Array(T), capacity : Int32,
+                                & : JSON::Builder, T, Int32 ->) : Array(String) forall T
+        return [] of String if rows.empty?
+        budget = RowBudget.new
+        io = String::Builder.new(capacity)
+        json = JSON::Builder.new(io)
+        rows.each_with_index do |row, i|
+          json.document do
+            yield json, row, i
+          end
+          if i == rows.size - 1 || io.bytesize >= REPLY_ROWS_BUDGET
+            budget.add(io.to_s)
+            break
+          end
+          break unless budget.add(String.new(io.buffer, io.bytesize))
+          io.back(io.bytesize)
+        end
+        budget.parts
+      end
+
+      # The page envelope needs room even for zero or one result.
+      # Keep the default for a single oversized first row.
+      private def page_json(parts : Array(String), &) : String
+        bytes = parts.sum(0_i64, &.bytesize.to_i64)
+        capacity = bytes > REPLY_ROWS_BUDGET ? 64 : bytes.to_i + parts.size + 256
+        String.build(capacity) do |io|
+          JSON.build(io) { |j| yield j }
+        end
       end
 
       # REPLY_ROWS_BUDGET for a page collected one serialized row at a time, for the callers

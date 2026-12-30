@@ -378,3 +378,13 @@ describe Gori::MCP::ToolFilter do
     end
   end
 end
+
+describe Gori::MCP::ToolFilter do
+  it "reuses a glob across names without carrying a partial match" do
+    known = ["ab", "aba", "abaa", "aaba", "목록_a"]
+    none = {} of String => Array(String)
+    names_for("a**b*a", known, none).should eq(["aaba", "aba", "abaa"])
+    names_for("*,-a*a", known, none).should eq(["ab", "목록_a"])
+    names_for("ab*ba", ["aba", "abba"], none).should eq(["abba"])
+  end
+end
