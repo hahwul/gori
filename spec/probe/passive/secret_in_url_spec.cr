@@ -448,10 +448,14 @@ describe Gori::Probe::Passive::SecretInUrl do
       {"/api/search?q=shoes&session_token=#{uuid}", "/api/orders?query=open&sessionToken=#{uuid}"}.each { |target| {target, rate(store, target)}.should eq({target, Severity::High}) }
       {"/api/places?q=1600%20Amph&session_token=#{uuid}", "/geocode?query=main&sessiontoken=#{uuid}"}.each { |target| {target, rate(store, target)}.should eq({target, nil}) }
       rate(store, "/search/searchbox/v1/suggest?q=1600&session_token=#{uuid}", "api.mapbox.com").should be_nil
+      rate(store, "/api/searchAddress?q=1600&session_token=#{uuid}").should be_nil
+      rate(store, "/orders?q=shoes&session_token=#{uuid}", "marketplace.example.com").should eq(Severity::High)
+      rate(store, "/api/replace?q=a&session_token=#{uuid}").should eq(Severity::High)
       held = ->(target : String, cookie : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: target, req_headers: "Cookie: #{cookie}\r\n").find(&.code.==("secret_in_url")).try(&.severity) }
       held.call("/x?session=kfqa-wzpt-mbnx", "session=kfqa-wzpt-mbnx").should eq(Severity::Medium)
       held.call("/x?session=kfqa-wzpt-mbnx", "theme=kfqa-wzpt-mbnx").should be_nil
       held.call("/x?session=undefined", "session=undefined").should be_nil
+      held.call("/app?session=dashboard", "login_redirect=/dashboard").should be_nil
       held.call("/g/collect?v=2&tid=G-AB12CD34EF&sid=1798609351", "user_session=1798609351").should be_nil
     end
   end
@@ -460,13 +464,15 @@ describe Gori::Probe::Passive::SecretInUrl do
     with_store do |store|
       {"/x?tipsw=300", "/x?dispsw=12", "/x?ps=1&psw=640", "/tx?tokenHash=0x#{"ab" * 32}", "/files?pwd=/home", "/files?pwd=/srv/www/a.B"}
         .each { |target| {target, rate(store, target)}.should eq({target, nil}) }
-      {"/x?psw=Xk29sdfj", "/x?user_psw=Xk29sdfj", "/x?pwd=/aB3dE5fG"}.each { |target| {target, rate(store, target)}.should eq({target, Severity::High}) }
+      {"/x?psw=Xk29sdfj", "/x?user_psw=Xk29sdfj", "/x?txtPsw=Xk29sdfj", "/x?j_psw=Xk29sdfj", "/x?psw-repeat=Xk29sdfj", "/x?pwd=/aB3dE5fG"}.each { |target| {target, rate(store, target)}.should eq({target, Severity::High}) }
       rate(store, "/confirm?token_hash=#{"ab" * 28}").should eq(Severity::Medium)
     end
   end
 
   it "is through a thousand sessions in one address at once" do
     with_store do |store|
+      long = "/#{"plac" * 20_000}?q=1&" + "sessiontoken=3f8a1c2e-7b4d-4e9a-9c1f-5d6e7f8a9b0c&" * 1_500
+      Time.measure { rate(store, long) }.should be < 400.milliseconds
       target = "/x?" + (1..4_000).join('&') { |i| "sid=opening-keynote-#{i.to_s(2).tr("01", "ab")}" }
       cookie = (1..4_000).join("; ") { |i| "c#{i}=v#{i}" }
       detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, req_headers: "Cookie: #{cookie}\r\n")

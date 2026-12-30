@@ -76,6 +76,7 @@ module Gori
           getter files : Set(String) { @path.split('/').map(&.partition('.')[0]).to_set }
           getter? login : Bool { values.each_key.any? { |name| LOGIN_NAMES.includes?(name) } }
           getter? login_id : Bool { login? || values.each_key.any? { |name| LOGIN_IDS.includes?(name) } }
+          getter? address_search : Bool { SecretInUrl.address_search.matches?("#{@host}#{@path}") }
 
           def initialize(@pairs : Array({String, String}), @host : String, @path : String)
           end
@@ -170,10 +171,10 @@ module Gori
         private def typed_search?(query : Query, name : String, value : String) : Bool
           return false unless name == "sessiontoken" && SecretInUrl.uuid.matches?(value)
           return true if query.named?("input") || query.named?("placeid")
-          (query.named?("q") || query.named?("query")) && SecretInUrl.address_search.matches?("#{query.host}#{query.path}")
+          (query.named?("q") || query.named?("query")) && query.address_search?
         end
 
-        class_getter address_search : Regex { /\bmapbox\.com|\bgoogleapis\.com|place|address|geo|autocomplete|suggest|searchbox/i }
+        class_getter address_search : Regex { /\bmapbox\.com|\bgoogleapis\.com|(?:(?<![A-Za-z])(?i:places?|address(?:es)?|geo(?:cod(?:e|er|ing))?)|(?<=[a-z])(?:Places?|Address(?:es)?|Geo(?:cod(?:e|er|ing))?))(?![a-z])|(?i:autocomplete|suggest|searchbox)/ }
 
         # What a page says of a credential, in the place of one: `/login?token=expired`, `?session=timed_out`.
         class_getter status_word : Regex { /\A(?:(?:session|token|link|code|password|login|auth)[_\- ]?(?:has[_\- ]?|is[_\- ]?)?)?(?:expired?|invalid|missing|required|revoked|sent|failed|failure|errors?|success(?:ful)?|ok|updated|changed|reset|time[_\- ]?(?:d[_\- ]?)?out|denied|not[_\- ]?found|empty|valid(?:ated)?|verified|unverified|confirmed|used|already[_\- ]?used|incorrect|mismatch)\z/i }
@@ -658,7 +659,7 @@ module Gori
         # `opening-keynote` or the visit of a search all the same, where the cookie of a session holds it.
         private def logged_in_by?(ctx : Context, name : String, value : String) : Bool
           return false unless name == "sessiontoken" || (name.in?("sid", "session", "sessionid") && SecretInUrl.term.matches?(value))
-          value.size >= 8 && ctx.cookie_holds?(value) && login_holds?(ctx, value)
+          value.size >= 8 && !SecretInUrl.plain_word.matches?(value) && ctx.cookie_holds?(value) && login_holds?(ctx, value)
         end
 
         # Azure signs what its bearer may do, by a version (`sv=…&sp=cw&se=…&sig=…`); a file that is put or deleted
@@ -689,7 +690,7 @@ module Gori
         # (`user_pass`, `txtPass`; `bypass` and `boarding_pass` are not), as is `pw` (`userPw`,
         # `mb_pw`; not `pwa` or `pw_width`). `password_hint` and `password_strength` stay out. Also what
         # a login form calls it in Portuguese, Spanish, French, German and Dutch.
-        class_getter password_word : Regex { /(?:(?:password|passwd|passwrd|pwd|pswd|senha|contrasen?a|motdepasse|mdp|passwort|kennwort|wachtwoord)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase|(?:\A|user|usr|login|admin|auth|member|mem|mb|new|old|cur|current|conf(?:irm)?|repeat|my)ps?w)\d?\z/ }
+        class_getter password_word : Regex { /(?:(?:password|passwd|passwrd|pwd|pswd|senha|contrasen?a|motdepasse|mdp|passwort|kennwort|wachtwoord)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase|(?:\A|user|usr|login|admin|auth|member|mem|mb|new|old|cur|current|conf(?:irm)?|repeat|my)ps?w|(?:txt|db|smtp|ftp|wifi|j)psw|(?:\A|user|login|my|txt)psw(?:new|old|current|confirm(?:ation)?|again|repeat))\d?\z/ }
 
         def self.password_name?(name : String) : Bool
           SecretInUrl.password_word.matches?(name.downcase.delete("^a-z0-9"))
