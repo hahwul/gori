@@ -96,6 +96,9 @@ describe Gori::Probe::Passive::GraphqlSuggestions do
     with_store do |store|
       [%q(Field 'nme' doesn't exist on type 'User' (Did you mean `name`?)),
        %q(Unknown field \"nme\" on type \"User\". Did you mean \"name\"?),
+       %q(Enum \"Color\" cannot represent non-enum value: \"RED\". Did you mean the enum value \"RED\"?),
+       %q(InputObject 'UserInput' doesn't accept argument 'nme' (Did you mean `name`?)),
+       %q(No such type Usr, so it can't be a fragment condition (Did you mean `User`?)),
        %q(Field \u0027nme\u0027 is not defined by type \u0027UserInput\u0027. Did you mean \u0027name\u0027?),
       ].each do |message|
         body = %({"errors":[{"message":"#{message}"}]})
