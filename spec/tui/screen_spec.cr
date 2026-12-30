@@ -430,3 +430,379 @@ describe Gori::Tui::Screen do
     Screen.draw_width(line).should eq(4)
   end
 end
+
+describe Gori::Tui::Screen do
+  it "measures a segmented character exactly like the corresponding string" do
+    (0..255).each do |cp|
+      Screen.grapheme_cols(cp.chr).should eq(Screen.grapheme_cols(cp.chr.to_s))
+    end
+    "한👩�\u{301}\u{200d}\u{202e}\u{fe0f}".each_char do |ch|
+      Screen.grapheme_cols(ch).should eq(Screen.grapheme_cols(ch.to_s))
+    end
+  end
+end
+
+describe Screen do
+  it "counts only visible, nonblank cells in a watched ASCII run" do
+    backend = MemoryBackend.new(8, 2)
+    view = Screen.new(backend)
+    view.watch = [Rect.new(1, 0, 2, 1), Rect.new(6, 1, 2, 1)]
+    view.text(-2, 0, "xxa  bcde", Theme.text)
+    view.text(4, 1, "ab  ", Theme.text)
+    view.inked?.should be_false
+    view.text(4, 1, "ab  xyz", Theme.text)
+    backend.row(1).should eq("    ab …")
+    view.inked?.should be_true
+  end
+
+  it "clips watched horizontal and vertical rules before checking for ink" do
+    view = Screen.new(MemoryBackend.new(8, 4))
+    view.watch = [Rect.new(0, 1, 0, 2), Rect.new(7, 2, 1, 1), Rect.new(8, 0, 4, 3)]
+    view.hline(-3, 1, 16)
+    view.hline(-1, 2, 8)
+    view.rule_column(7, -2, 4, Theme.border, Theme.panel)
+    view.rule_column(8, 0, 4, Theme.border, Theme.panel)
+    view.inked?.should be_false
+    view.rule_column(7, 2, Int32::MAX, Theme.accent, Theme.bg, heavy: true)
+    view.inked?.should be_true
+  end
+
+  it "reports a clipped stroke only when it meets a watched box" do
+    backend = MemoryBackend.new(8, 2)
+    view = Screen.new(backend)
+    view.watch = [Rect.new(2, 0, 1, 1)]
+    view.hline(-2, 0, 4, '█', attr: Attribute::Bold)
+    view.inked?.should be_false
+    view.hline(2, 0, 2, '█', attr: Attribute::Bold)
+    view.inked?.should be_true
+    backend.row(0).should eq("████    ")
+  end
+
+  it "renders all printable ASCII chars and one-byte strings with their own colours" do
+    grid = MemoryBackend.new(95, 2)
+    screen = Screen.new(grid)
+    (32..126).each do |o|
+      x = o - 32
+      screen.cell(x, 0, o.chr, Theme.text, Theme.bg)
+      screen.cell(x, 1, o.chr.to_s, Theme.accent, Theme.panel)
+      grid.grid[0][x].should eq(o.chr)
+      grid.grid[1][x].should eq(o.chr)
+      grid.fg_at(x, 0).should eq(Theme.text)
+      grid.bg_at(x, 1).should eq(Theme.panel)
+    end
+  end
+
+  it "keeps nonempty Braille patterns exact across screens and palette changes" do
+    2.times do |i|
+      grid = MemoryBackend.new(85, 3)
+      screen = Screen.new(grid)
+      fg = i == 0 ? Theme.accent : Theme.muted
+      255.times do |j|
+        ch = (0x2801 + j).chr
+        x, y = j % 85, j // 85
+        screen.cell(x, y, i == 0 ? ch : ch.to_s, fg)
+        grid.grid[y][x].should eq(ch)
+        grid.fg_at(x, y).should eq(fg)
+      end
+    end
+  end
+
+  it "preserves wide-cell ink and visible labels after replacing a cacheful of glyphs" do
+    grid = MemoryBackend.new(28, 3)
+    screen = Screen.new(grid)
+    screen.watch = [Rect.new(1, 1, 1, 1)]
+    (Screen::GLYPH_CELL_CAP + 17).times do |i|
+      ch = (0x4e00 + i).chr
+      screen.cell(0, 0, ch, Theme.text)
+      grid.grid[0][0].should eq(ch)
+    end
+    screen.inked?.should be_false
+    screen.cell(0, 1, "一", Theme.accent)
+    screen.inked?.should be_true
+    screen.cell(4, 2, '\u007f', Theme.text)
+    screen.cell(12, 2, "\u0000", Theme.text)
+    grid.row(2).should contain("⟨DEL⟩")
+    grid.row(2).should contain("⟨NUL⟩")
+  end
+
+  it "never handles a compound or a standalone invisible character as a cached letter" do
+    grid = MemoryBackend.new(38, 3)
+    screen = Screen.new(grid)
+    ["a", "한", "🌍", "a\u0301", "👨‍👩‍👧", "🇰🇷"].each_with_index do |glyph, x|
+      screen.cell(x * 3, 0, glyph, Theme.text)
+      screen.cell(x * 3, 1, glyph, Theme.accent)
+      grid.cluster_grid[0][x * 3].should eq(glyph)
+      grid.cluster_grid[1][x * 3].should eq(glyph)
+    end
+    2.times do |i|
+      screen.cell(i * 12, 2, "\u200b", Theme.text)
+    end
+    grid.row(2).scan("⟨ZWSP⟩").size.should eq(2)
+  end
+
+  it "tracks ink for a printable Char without counting spaces or clipped glyphs" do
+    grid = MemoryBackend.new(4, 1)
+    screen = Screen.new(grid)
+    screen.watch = [Rect.new(1, 0, 1, 1)]
+    screen.cell(1, 0, ' ', Theme.accent)
+    screen.cell(0, 0, '!', Theme.accent)
+    screen.cell(1, 1, '~', Theme.accent)
+    screen.inked?.should be_false
+    screen.cell(1, 0, '~', Theme.accent)
+    screen.inked?.should be_true
+    grid.row(0).should eq("!~  ")
+  end
+
+  it "keeps the original bytes for incomplete and malformed standalone strings" do
+    grid = MemoryBackend.new(24, 1)
+    screen = Screen.new(grid)
+    ["\xe1\x80", "\xed\xa0\x80", "\xf0\x9f\x92", "\xf4\x90\x80\x80", "é", "한", "🌿"].each_with_index do |g, i|
+      screen.cell(i * 3, 0, g, Theme.accent)
+      grid.cluster_grid[0][i * 3].should eq(g)
+    end
+  end
+
+  it "keeps a measured label with its own cluster and source colour" do
+    grid = MemoryBackend.new(36, 1)
+    screen = Screen.new(grid)
+    text = "a\u034fe\u0301b\u034f"
+    colors = [Theme.accent, Theme.text, Theme.muted, Theme.text, Theme.panel]
+    screen.styled_text(0, 0, text, colors, Theme.text).should eq(13)
+    grid.cluster_row(0).should start_with("a⟨CGJ⟩e\u0301b⟨CGJ⟩")
+    grid.fg_at(5, 0).should eq(Theme.accent)
+    grid.fg_at(6, 0).should eq(Theme.muted)
+    grid.fg_at(7, 0).should eq(Theme.panel)
+  end
+
+  it "respects the display cap while keeping the full source offsets" do
+    [63, 64, 4096].each do |count|
+      glyph = "e" + "\u0301" * count
+      grid = MemoryBackend.new(12, 1)
+      screen = Screen.new(grid)
+      width = count < 64 ? 1 : 4
+      screen.text(0, 0, glyph + "x", Theme.text).should eq(width + 1)
+      grid.cluster_grid[0][0].should eq("e" + "\u0301" * 63)
+      grid.grid[0][width].should eq('x')
+      Screen.column_for(glyph + "x", width).should eq(count + 1)
+    end
+  end
+
+  it "retains the base of a keycap when the plain prefix ends at the clipping edge" do
+    grid = MemoryBackend.new(9, 2)
+    screen = Screen.new(grid)
+    line = "Title 1️⃣!"
+    screen.text(0, 0, line, Theme.text, width: 7).should eq(7)
+    grid.row(0).should eq("Title …  ")
+    screen.text(0, 1, line, Theme.text, width: 9).should eq(9)
+    grid.cluster_grid[1][6].should eq("1️⃣")
+    grid.cont_grid[1][7].should be_true
+    grid.grid[1][8].should eq('!')
+  end
+
+  it "clips a plain prefix on the left before checking the watched region" do
+    grid = MemoryBackend.new(12, 2)
+    screen = Screen.new(grid)
+    screen.watch = [Rect.new(0, 0, 2, 2)]
+    screen.text(-3, 0, "ABC  de한", Theme.text).should eq(6)
+    screen.inked?.should be_false
+    screen.text(-3, 1, "ABC Zde한", Theme.accent).should eq(6)
+    screen.inked?.should be_true
+    grid.row(1).should start_with(" Zde한")
+    grid.fg_at(1, 1).should eq(Theme.accent)
+  end
+
+  it "agrees with the Unicode table for all basic Han ideographs and Hangul syllables" do
+    [0x4e00..0x9fff, 0xac00..0xd7a3].each do |range|
+      range.each do |cp|
+        Gori::UnicodeReveal.label(cp).should be_nil
+        Termisu::UnicodeWidth.codepoint_width(cp).should eq(2)
+        Screen.grapheme_cols(cp.chr).should eq(2)
+      end
+    end
+  end
+
+  it "keeps controls and selectors beside wide letters visible" do
+    grid = MemoryBackend.new(40, 1)
+    view = Screen.new(grid)
+    text = "가\u034f漢\ufe0f\u200b"
+    view.text(0, 0, text, Theme.text).should eq(Screen.draw_width(text))
+    grid.cluster_row(0).should start_with("가 ⟨CGJ⟩漢 ⟨VS16⟩⟨ZWSP⟩")
+  end
+
+  it "clips ASCII selections before recording overlap and background colour" do
+    grid = MemoryBackend.new(8, 1)
+    view = Screen.new(grid)
+    view.watch = [Rect.new(0, 0, 2, 1)]
+    view.char_span_bg(-3, 0, "ABC  title", 1, 8, Theme.panel)
+    grid.row(0).should eq("  tit   ")
+    view.inked?.should be_false
+    grid.bg_at(0, 0).should eq(Theme.panel)
+    grid.bg_at(5, 0).should eq(Color.default)
+    view.char_span_bg(-3, 0, "ABCD title", 0, 4, Theme.panel)
+    view.inked?.should be_true
+  end
+
+  it "paints a whole selected cluster with its own label at a partial character boundary" do
+    grid = MemoryBackend.new(32, 1)
+    view = Screen.new(grid)
+    text = "abce\u0301x\u034fz"
+    view.char_span_bg(0, 0, text, 4, 6, Theme.panel)
+    grid.cluster_row(0).should start_with("   e\u0301x⟨CGJ⟩ ")
+    grid.bg_at(2, 0).should eq(Color.default)
+    grid.bg_at(9, 0).should eq(Theme.panel)
+    grid.bg_at(10, 0).should eq(Color.default)
+  end
+
+  it "indexes clipped style runs by source position and falls back when colours run out" do
+    grid = MemoryBackend.new(9, 2)
+    view = Screen.new(grid)
+    colors = [Theme.accent, Theme.text, Theme.muted, Theme.accent]
+    view.styled_text(-2, 0, "ABCDEFGHI", colors, Theme.panel, width: 6).should eq(4)
+    grid.row(0).should eq("CDE…     ")
+    grid.fg_at(0, 0).should eq(Theme.muted)
+    grid.fg_at(1, 0).should eq(Theme.accent)
+    grid.fg_at(2, 0).should eq(Theme.panel)
+    grid.fg_at(3, 0).should eq(Theme.panel)
+    view.styled_text(0, 1, "ABCDEF", colors, Theme.panel, width: 4)
+    grid.fg_at(3, 1).should eq(Theme.accent)
+  end
+
+  it "preserves colour ownership at the last ASCII base before a combining mark" do
+    grid = MemoryBackend.new(18, 1)
+    view = Screen.new(grid)
+    colors = [Theme.text, Theme.muted, Theme.accent, Theme.text, Theme.muted]
+    view.styled_text(0, 0, "ABe\u0301한", colors, Theme.panel).should eq(5)
+    grid.cluster_grid[0][2].should eq("e\u0301")
+    grid.fg_at(2, 0).should eq(Theme.accent)
+    grid.fg_at(3, 0).should eq(Theme.muted)
+  end
+
+  it "measures a printable lead before keycaps, CRLF and zero-width labels" do
+    prefix = "album " * 20
+    ["1️⃣a", "Z\u0301\r\n", "e\u034f漢", "가\u200b", "\u0600\xff"].each do |ending|
+      line = prefix + ending
+      Screen.display_width(line).should eq(prefix.size + Screen.display_width(ending))
+      Screen.draw_width(line).should eq(prefix.size + Screen.draw_width(ending))
+      Screen.draw_width_upto(line, prefix.size + 1).should eq(prefix.size + Screen.draw_width_upto(ending, 1))
+    end
+  end
+
+  it "distinguishes caret and selected character after a printable lead" do
+    text = "Title 1️⃣漢"
+    Screen.column_for(text, 7).should eq(6)
+    Screen.pointer_hit(text, 7).should eq(Screen::PointerHit.new(9, 6))
+    Screen.pointer_hit(text, 7, width: 8).character.should be_nil
+    Screen.pointer_hit(text, 9).should eq(Screen::PointerHit.new(10, 9))
+    Screen.pointer_hit(text, Int32::MAX).character.should be_nil
+  end
+
+  it "fits a mixed title without orphaning the final ASCII base" do
+    Screen.fit("Title 1️⃣B", 7).should eq("Title …")
+    Screen.fit("Title 1️⃣B", 8).should eq("Title …")
+    Screen.fit("Title 1️⃣B", 9).should eq("Title 1️⃣B")
+    Screen.fit("Title e\u0301BB", 8).should eq("Title e\u0301…")
+    Screen.fit("Hello\u0600\t", 14).should eq("Hello\u0600…")
+  end
+
+  it "measures a compound badge literally across narrow and wide letters" do
+    ["e\u034f", "한\ufe0f", "o\u0301\u034f", "👩‍🎓\u034f", "a\u034f\u0301"].each do |glyph|
+      visible = Gori::UnicodeReveal.visible(glyph).not_nil!
+      expected = visible.each_grapheme.sum { |g| Termisu::UnicodeWidth.grapheme_width(g.to_s).to_i }
+      Screen.display_width(glyph).should eq(expected)
+      Screen.draw_width(glyph).should eq(expected)
+    end
+  end
+
+  it "draws badge punctuation and keeps combining marks on the closing bracket" do
+    grid = MemoryBackend.new(24, 1)
+    view = Screen.new(grid)
+    view.cell(1, 0, "e\u034f\u0301", Theme.accent, Theme.panel)
+    grid.cluster_row(0).should start_with(" e⟨CGJ⟩\u0301")
+    grid.cluster_grid[0][6].should eq("⟩\u0301")
+    grid.fg_at(6, 0).should eq(Theme.accent)
+    grid.bg_at(6, 0).should eq(Theme.panel)
+  end
+
+  it "clips a named character at both bracket positions and keeps the visible ink" do
+    grid = MemoryBackend.new(6, 3)
+    view = Screen.new(grid)
+    view.watch = [Rect.new(4, 0, 1, 3)]
+    view.cell(5, 0, '\u200b', Theme.accent, Theme.panel)
+    grid.row(0).should eq("     ⟨")
+    view.inked?.should be_false
+    view.cell(2, 1, '\u200b', Theme.accent, Theme.panel)
+    grid.row(1).should eq("  ⟨ZWS")
+    view.inked?.should be_true
+    view.cell(0, 2, '\u200b', Theme.muted)
+    grid.row(2).should eq("⟨ZWSP⟩")
+  end
+
+  it "does not mark the blank inside a multiword badge as ink" do
+    grid = MemoryBackend.new(28, 1)
+    view = Screen.new(grid)
+    view.watch = [Rect.new(12, 0, 1, 1)]
+    view.cell(0, 0, '\u3000', Theme.accent, Theme.panel)
+    grid.row(0).should start_with("⟨IDEOGRAPHIC SPACE⟩")
+    view.inked?.should be_false
+    grid.bg_at(12, 0).should eq(Theme.panel)
+  end
+
+  it "keeps a trailing jamo with its Hangul syllable across every final consonant" do
+    [0xac00, 0xac1c, 0xd788].each do |first|
+      28.times do |offset|
+        letter = (first + offset).chr.to_s
+        text = letter + "\u11a8" + "X"
+        Screen.cluster_end(text, 1).should eq(2)
+        Screen.cluster_start(text, 1).should eq(0)
+        Screen.caret_glyph(text, 0).should eq(letter + "\u11a8")
+        vowel = letter + "\u1161"
+        Screen.cluster_end(vowel, 1).should eq(offset == 0 ? 2 : 1)
+      end
+    end
+  end
+
+  it "agrees with Unicode grapheme breaks at both ends of each wide letter range" do
+    [0x4dff, 0x4e00, 0x9fff, 0xa000, 0xabff, 0xac00, 0xd7a3, 0xd7a4].each do |cp|
+      ["\u1161", "\u11a8", "\u0301", "\ufe0f", "春"].each do |next_char|
+        text = cp.chr.to_s + next_char + " 옆"
+        Screen.cluster_end(text, 1).should eq(text.graphemes.first.size)
+      end
+    end
+  end
+
+  it "retains the final ASCII base at either side of a block boundary" do
+    [0, 1, 30, 31, 32, 33, 62, 63, 64, 65, 95, 96, 127].each do |size|
+      prefix = "a" * size
+      keycap = prefix + "1️⃣한"
+      Screen.draw_width(keycap).should eq(size + 4)
+      Screen.column_for(keycap, size + 1).should eq(size)
+      Screen.column_for_click(keycap, size + 1).should eq(size + 3)
+      Screen.draw_width_upto(keycap, size + 1).should eq(size + 2)
+      Screen.fit(prefix + "e\u0301XYZ", size + 2).should eq(prefix + "e\u0301…")
+    end
+  end
+
+  it "does not skip named controls or adjacent combining marks inside an ASCII block" do
+    65.times do |i|
+      prefix = "B" * i
+      line = prefix + "\t" + "C" * (64 - i) + "끝"
+      Screen.display_width(line).should eq(71)
+      Screen.display_width(prefix + "e\u0301").should eq(i + 1)
+      Screen.display_width(prefix + "\u007f").should eq(i + 5)
+    end
+  end
+
+  it "clips a coloured run without consuming an unseen continuation in the next block" do
+    grid = MemoryBackend.new(8, 2)
+    view = Screen.new(grid)
+    prefix = "x" * 63
+    source = prefix + "1️⃣한"
+    colours = Array.new(source.size, Theme.text)
+    colours[63] = Theme.accent
+    view.styled_text(-60, 0, source, colours, Theme.muted, Theme.panel)
+    grid.cluster_grid[0][3].should eq("1️⃣")
+    grid.fg_at(3, 0).should eq(Theme.accent)
+    view.text(-60, 1, source, Theme.text, width: 64)
+    grid.row(1).should start_with("xxx…")
+  end
+end

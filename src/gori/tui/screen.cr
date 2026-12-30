@@ -671,11 +671,39 @@ module Gori::Tui
 
     private def note_ink(x : Int32, y : Int32, g : String) : Nil
       return unless w = @watch
-      return if @inked || g == " "
+      return if @inked
+      # A glyph covers at most two columns, even at the edge of a watched box.
+      return if w.size == 1 && x + 1 < w.first.x
+      return if g == " "
       # The companion must also yield when only a continuation overlaps.
       @inked = w.any? do |spot|
         spot.contains?(x, y) || (spot.x == x + 1 && spot.contains?(x + 1, y) &&
           Termisu::UnicodeWidth.grapheme_width(g) == 2)
+      end
+    end
+
+    # Every cell of a clipped rule is ink. Test the whole span
+    # against the companion's rectangles before writing it in bulk.
+    @[NoInline]
+    private def note_rule(left : Int32, top : Int32, right : Int32, bottom : Int32) : Nil
+      return if @inked
+      return unless spots = @watch
+      @inked = spots.any? do |spot|
+        !spot.empty? && spot.x < right && spot.y < bottom && spot.right > left && spot.bottom > top
+      end
+    end
+
+    # Only the part inside a watched box can cover the companion.
+    # This slice is visible printable ASCII. An ellipsis is a separate cell.
+    @[NoInline]
+    private def note_ascii(x : Int32, y : Int32, bytes : Bytes) : Nil
+      return if @inked
+      return unless spots = @watch
+      @inked = spots.any? do |spot|
+        next false unless spot.y <= y < spot.bottom
+        left = {x, spot.x}.max
+        right = {x + bytes.size, spot.right}.min
+        left < right && bytes[left - x, right - left].any? { |byte| byte != 0x20 }
       end
     end
 
@@ -686,6 +714,10 @@ module Gori::Tui
     # they reach this table; the remaining ASCII entries are interned as usual.
     ASCII_CELL = Array(String).new(128) { |i| (i < 0x20 || i == 0x7f) ? " " : i.unsafe_chr.to_s }
 
+    # The artwork uses up to 255 nonempty Braille patterns. Only
+    # remember patterns that passed the standard single-cell checks.
+    private BRAILLE_CELL = Array(String?).new(255, nil)
+
     # The same interning for NON-ASCII single-cell glyphs — box-drawing borders (│ ─ ╭ ╮ …),
     # the scroll gauge (┃), block/marker glyphs (█ ▎ ✓ ▲ ▼ …) — which ASCII_CELL can't cover yet
     # are drawn across every frame's chrome, so `Char#to_s` per cell was a fresh String for each
@@ -694,7 +726,7 @@ module Gori::Tui
     # is dropped and re-warms next frame (cheap). A class-level constant map (like ASCII_CELL) so it
     # survives Screen's per-frame rebuild; the binding is constant, the Hash it holds is the cache.
     GLYPH_CELL_CAP   = 1024
-    GLYPH_CELL_CACHE = {} of Int32 => String
+    private GLYPH_CELL_CACHE = {} of Int32 => String
 
     def initialize(@backend : Backend)
       @width, @height = @backend.size
@@ -710,16 +742,196 @@ module Gori::Tui
       # count. Skips grapheme clustering + the per-glyph `g.to_s` String each call. A control
       # byte (width 0, e.g. \t/\r) or any >=0x80 byte (a multibyte lead/continuation) falls
       # through to the exact grapheme walk. Empty string → bytesize 0 (old early return).
-      return str.bytesize if printable_ascii?(str)
-      w = 0
-      each_measured_grapheme(str) { |_, width| w += width }
+      return 1 if str.bytesize == 1 && 0x20 <= str.byte_at(0) <= 0x7e
+      n = ascii_count(str, str.bytesize)
+      return n if n == str.bytesize
+      offset, w = simple_columns(str, n > 0 ? n - 1 : 0)
+      return w if offset == str.bytesize
+      each_display_grapheme(str, offset) { |_, width| w += width }
       w
+    end
+
+    @[AlwaysInline]
+    private def self.narrow_letter?(cp : Int32) : Bool
+      0x20 <= cp <= 0x7e || 0xae <= cp < 0x300
+    end
+
+    # Printable ASCII, precomposed Hangul syllables and ordinary CJK
+    # letters always break from each other. The next scalar can still
+    # extend the last one, so restart there on unfamiliar input.
+    private def self.simple_columns(str : String, offset : Int32, limit : Int32? = nil) : {Int32, Int32}
+      columns = offset
+      if offset <= str.bytesize - 6
+        offset, columns = letter_prefix(str, offset, limit, lookahead: true)
+      end
+      last = offset
+      previous = -1
+      extensions = 0
+      advance = 0
+      while offset < str.bytesize
+        cp, size = column_scalar(str, offset)
+        width = if narrow_letter?(cp)
+                  1
+                elsif WideLetter.includes?(cp)
+                  2
+                elsif 0x1100 <= cp <= 0x1112
+                  size = decomposed_syllable_bytes(str, offset)
+                  break if size == 0
+                  cp = -1
+                  2
+                elsif flag_pair?(str, offset, cp)
+                  size = 8
+                  2
+                elsif simple_extension?(previous, cp)
+                  # The base counts as one character. A run of plain marks
+                  # past the cap shows a single marker. Save its width in
+                  # advance too, so a later selector can rewind the cluster.
+                  extensions += 1
+                  extra = extension_width(extensions)
+                  advance += extra
+                  columns += extra
+                  # A trailing jamo cannot attach across a combining mark.
+                  previous = cp
+                  offset += size
+                  next
+                else
+                  break
+                end
+        # Only stop at a confirmed break. A following VS15 can still
+        # narrow the previous glyph, even at the edge of the viewport.
+        return {offset, columns} if limit && columns >= limit
+        last = offset
+        previous = cp
+        extensions = 0
+        advance = width
+        columns += width
+        offset += size
+      end
+      offset == str.bytesize ? {offset, columns} : {last, columns - advance}
+    end
+
+    @[AlwaysInline]
+    private def self.extension_width(count : Int32) : Int32
+      count == UnicodeReveal::GLYPH_MAX ? badge_width(UnicodeReveal::OVERFLOW_MARKER) : 0
+    end
+
+    # Only printable ASCII and three-byte wide letters can pass here.
+    # When a mark or selector follows, read the last letter again with
+    # the extension rules so its width can still change.
+    # With a column limit, stop as soon as a two-column letter can
+    # reach the edge. A hit test can keep the pointed letter when
+    # another plain letter proves that the two cannot form a cluster.
+    private def self.letter_prefix(str : String, start : Int32, limit : Int32? = nil, *, lookahead : Bool = false) : {Int32, Int32}
+      # A wide title may contain several long ASCII runs. Probe once,
+      # then keep the column count across interruptions. Using separate
+      # blocks leaves the short-run loop with a single byte increment.
+      if (!limit || limit - start >= 64) && str.bytesize - start >= 64 && AsciiBytes.printable?(str.to_slice[start + 24, 16])
+        scan_letters(str, start, limit, lookahead) do |offset, wide|
+          remaining = str.bytesize - offset
+          remaining = Math.min(remaining, limit - (offset - wide)) if limit
+          scan_printable(str.to_slice[offset, remaining], remaining)
+        end
+      else
+        scan_letters(str, start, limit, lookahead) { 1 }
+      end
+    end
+
+    private def self.scan_letters(str : String, start : Int32, limit : Int32?, lookahead : Bool, &) : {Int32, Int32}
+      # Each wide letter contributes one more byte than columns.
+      # Both counts stay within str.bytesize: a successful wide_letter
+      # guarantees three bytes remain, and wide never exceeds offset.
+      offset = start
+      wide = 0
+      while offset < str.bytesize
+        break if limit && offset &- wide >= limit
+        if 0x20 <= str.byte_at(offset) <= 0x7e
+          offset &+= yield offset, wide
+          next
+        end
+        break if wide_letter(str, offset) < 0
+        offset &+= 3
+        wide &+= 1
+      end
+      columns = offset &- wide
+      return {offset, columns} if offset == start || offset == str.bytesize
+      return {offset, columns} if lookahead && plain_letter(str, offset) >= 0
+      str.byte_at(offset - 1) < 0x80 ? {offset - 1, columns - 1} : {offset - 3, columns - 2}
+    end
+
+    # For a small remaining budget or less than two wide letters,
+    # go straight to the cluster walker instead of making a second pass.
+    private def self.bounded_letters(str : String, start : Int32, limit : Int32) : {Int32, Int32}
+      return {start, start} if limit - start <= 3 || str.bytesize - start < 6
+      letter_prefix(str, start, limit, lookahead: true)
+    end
+
+    # Only decode forms the column shortcut accepts. A negative value
+    # falls through to the normal grapheme reader without consuming bytes.
+    @[AlwaysInline]
+    private def self.column_scalar(str : String, offset : Int32) : {Int32, Int32}
+      lead = str.byte_at(offset)
+      return {lead.to_i, 1} if 0x20 <= lead <= 0x7e
+      if 0xe1 <= lead <= 0xed && offset <= str.bytesize - 3
+        return {DisplayScalar.three_bytes(str, offset) || -1, 3}
+      end
+      if 0xc2 <= lead <= 0xcc && offset < str.bytesize - 1
+        tail = str.byte_at(offset + 1)
+        return {((lead.to_i & 31) << 6) | (tail.to_i & 63), 2} if (tail & 0xc0) == 0x80
+      end
+      {-1, 0}
+    end
+
+    # Start only at a known boundary. A pair of regional indicators
+    # uses two columns (GB12/GB13). Leave the last pair available for
+    # the full reader if an odd indicator, mark or selector follows.
+    @[AlwaysInline]
+    private def self.flag_pair?(str : String, offset : Int32, cp : Int32) : Bool
+      # The scalar reader returns -1 for four-byte encodings.
+      cp == -1 && offset <= str.bytesize - 8 && indicator?(str, offset) && indicator?(str, offset + 4)
+    end
+
+    @[AlwaysInline]
+    private def self.indicator?(str : String, offset : Int32) : Bool
+      # U+1F1E6 through U+1F1FF have consecutive four-byte UTF-8
+      # encodings. The caller checked that both complete words fit.
+      word = IO::ByteFormat::BigEndian.decode(UInt32, str.to_slice[offset, 4])
+      0xf09f87a6_u32 <= word <= 0xf09f87bf_u32
+    end
+
+    # A modern Hangul initial and vowel with an optional final form
+    # one two-column syllable (GB6/GB7). Leave the boundary decision to
+    # simple_columns so a selector or another jamo can still join it.
+    @[AlwaysInline]
+    private def self.decomposed_syllable_bytes(str : String, offset : Int32) : Int32
+      return 0 if offset > str.bytesize - 6
+      # Modern vowels U+1161..U+1175 encode as E1 85 A1..B5.
+      return 0 unless str.byte_at(offset + 3) == 0xe1 && str.byte_at(offset + 4) == 0x85
+      return 0 unless 0xa1 <= str.byte_at(offset + 5) <= 0xb5
+      return 6 if offset > str.bytesize - 9
+      return 6 unless str.byte_at(offset + 6) == 0xe1
+      # U+11A8..U+11C2 spans two UTF-8 ranges. Check them separately
+      # to exclude invalid continuation bytes in between.
+      tail = IO::ByteFormat::BigEndian.decode(UInt16, str.to_slice[offset + 7, 2])
+      0x86a8 <= tail <= 0x86bf || 0x8780 <= tail <= 0x8782 ? 9 : 6
+    end
+
+    # These marks add no columns to the ordinary bases above. A trailing
+    # consonant joins either form of precomposed Hangul (GB7/GB8).
+    private def self.simple_extension?(base : Int32, cp : Int32) : Bool
+      return false if base < 0
+      0x300 <= cp <= 0x33f || 0x3099 <= cp <= 0x309a ||
+        (0x11a8 <= cp <= 0x11ff && 0xac00 <= base <= 0xd7a3)
     end
 
     # Whether every byte is printable ASCII (0x20..0x7e) — one byte, one width-1 cell.
     # Shared with wrap/highlight fast paths so controls cannot take the one-cell shortcut.
     def self.printable_ascii?(str : String) : Bool
-      printable_prefix?(str, str.bytesize)
+      return 0x20 <= str.byte_at(0) <= 0x7e if str.bytesize == 1
+      printable_ascii?(str.to_slice)
+    end
+
+    private def self.lookahead_size(str : String, count : Int32) : Int32
+      count < str.bytesize ? count + 1 : str.bytesize
     end
 
     # One byte of lookahead proves the last ASCII cell is a complete
@@ -727,33 +939,179 @@ module Gori::Tui
     # take the Unicode path. Never ask for the length in characters here:
     # that can decode the entire unseen tail of a freshly loaded line.
     def self.printable_prefix?(str : String, columns : Int32) : Bool
-      n = columns < str.bytesize ? columns + 1 : str.bytesize
+      n = lookahead_size(str, columns)
       printable_ascii?(str.to_slice[0, n])
     end
 
     def self.printable_ascii?(bytes : Bytes) : Bool
-      # Test eight cells at once, even on an unaligned slice of a scrolled line.
-      # A high bit marks non-ASCII, subtracting 0x20 flags controls, and adding
-      # one flags DEL. A borrow or carry can only start at an invalid byte, so
-      # it cannot change the answer for the whole word.
-      while bytes.size >= 8
-        word = IO::ByteFormat::SystemEndian.decode(UInt64, bytes)
-        flags = word | (word &- 0x2020202020202020_u64) | (word &+ 0x0101010101010101_u64)
-        return false unless (flags & 0x8080808080808080_u64).zero?
-        bytes += 8
-      end
-      bytes.all? { |b| b >= 0x20_u8 && b <= 0x7e_u8 }
+      AsciiBytes.printable?(bytes)
     end
 
     # Count source characters and bytes separately from the displayed
     # glyph. In particular, a Prepend character and one invalid byte can
     # occupy exactly as many bytes as a single replacement character.
     def self.each_measured_grapheme(str : String, &) : Nil
-      offset = 0
-      each_cluster_end(str, 0) do |stop, chars, last, invalid|
-        glyph = chars == 1 ? last : display_cluster(str, offset, stop, chars, invalid)
-        yield glyph, visible_grapheme_width(glyph), stop, chars
+      each_display_grapheme(str) { |glyph, width, stop, chars| yield glyph, width, stop, chars }
+    end
+
+    # Keep recent short clusters local to one walk. A slot is just a
+    # hint. Always check the entire original byte sequence before reuse.
+    # Even when a label is drawn, key it by the original valid glyph.
+    # A cached cluster is at least three bytes, so an empty key is unused.
+    private struct RecentGlyphs
+      private SLOTS = 16
+      @entries = StaticArray({String, String?, Int32}, SLOTS).new({"", nil, 0})
+
+      def fetch(bytes : Bytes, &) : {String, String?, Int32}
+        # Sample three different positions. On a flag, the fourth byte
+        # distinguishes the first indicator and the last byte the second.
+        middle = Math.min((bytes.size - 1) // 2, 3)
+        index = (bytes.size ^ bytes[0].to_i ^ bytes[-1].to_i ^ bytes[middle].to_i) % SLOTS
+        entry = @entries[index]
+        unless entry[0].empty?
+          return entry if entry[0].to_slice == bytes
+          # Check up to two more slots before evicting a glyph. Only
+          # a full two-slot collision pays for the third comparison.
+          index = (index + 1) % SLOTS
+          other = @entries[index]
+          return other if other[0].to_slice == bytes
+          unless other[0].empty?
+            index = (index + 1) % SLOTS
+            third = @entries[index]
+            return third if third[0].to_slice == bytes
+          end
+        end
+        @entries[index] = yield
+      end
+    end
+
+    # CRLF is the only multi-character ASCII cluster (UAX #29 GB3).
+    # Derive the two visible labels and their width with the usual rules.
+    private CRLF_DISPLAY = measured_glyph("\r\n", 2)
+
+    private def self.measure_cluster(str : String, start : Int32, stop : Int32, chars : Int32, invalid : Bool)
+      return CRLF_DISPLAY if !invalid && stop - start == 2
+      glyph = invalid ? scrub_cluster(str, start, stop, chars) : display_cluster(str, start, stop, chars, false)
+      measured_glyph(glyph, chars)
+    end
+
+    private def self.measured_glyph(glyph : String, chars : Int32)
+      visible, width = if hangul_cluster?(glyph, chars)
+                         {nil, 2}
+                       elsif columns = accent_width(glyph, chars)
+                         {nil, columns}
+                       else
+                         UnicodeReveal.measure_glyph(glyph, chars)
+                       end
+      {glyph, visible, visible ? badge_width(visible) : width}
+    end
+
+    # A run of plain letters has a boundary between every pair.
+    # Return a negative value where the full grapheme rules must take over.
+    @[AlwaysInline]
+    private def self.plain_letter(str : String, offset : Int32) : Int32
+      byte = str.byte_at(offset)
+      0x20 <= byte <= 0x7e ? byte.to_i : wide_letter(str, offset)
+    end
+
+    # These ranges start at U+3041 and end at U+D7A3. Check both
+    # continuation bytes. The range check also excludes surrogates.
+    @[AlwaysInline]
+    private def self.wide_letter(str : String, offset : Int32) : Int32
+      return -1 if offset > str.bytesize - 3
+      a = str.byte_at(offset)
+      return -1 unless 0xe3 <= a <= 0xed
+      # The three-byte guard above bounds both additions. Flipping
+      # the high bit leaves both bytes below 64 only for 10xxxxxx.
+      b, c = str.byte_at(offset &+ 1), str.byte_at(offset &+ 2)
+      return -1 unless ((b ^ 0x80) | (c ^ 0x80)) < 0x40
+      cp = ((a.to_i & 15) << 12) | ((b.to_i & 63) << 6) | (c.to_i & 63)
+      WideLetter.includes?(cp) ? cp : -1
+    end
+
+    # Keep the replacement with the exact glyph we measured. Drawing a
+    # compound glyph can then reuse its display decision, even when nil.
+    protected def self.each_display_grapheme(str : String, offset : Int32 = 0, &) : Nil
+      # Do not consume the last letter if the following scalar might
+      # attach to it. Start the general reader at that letter instead.
+      if offset < str.bytesize
+        cp = plain_letter(str, offset)
+        while cp >= 0
+          width = cp < 0x80 ? 1 : 2
+          ending = offset + (width == 1 ? 1 : 3)
+          following = ending < str.bytesize ? plain_letter(str, ending) : -1
+          break if following < 0 && ending < str.bytesize
+          yield cp.chr, width, ending, 1, nil
+          offset = ending
+          cp = following
+        end
+        return if offset == str.bytesize
+      end
+      recent = RecentGlyphs.new
+      each_cluster_end(str, offset) do |stop, chars, last, invalid|
+        if chars == 1
+          yield last, visible_grapheme_width(last), stop, chars, nil
+        else
+          size = stop - offset
+          glyph, visible, columns = if !invalid && 3 <= size <= 32
+                                      recent.fetch(str.to_slice[offset, size]) do
+                                        measure_cluster(str, offset, stop, chars, false)
+                                      end
+                                    else
+                                      measure_cluster(str, offset, stop, chars, invalid)
+                                    end
+          yield glyph, columns, stop, chars, visible
+        end
         offset = stop
+      end
+    end
+
+    # A segmented group of two or more Hangul syllable components
+    # has at least two columns before Termisu caps it at two. Exclude
+    # marks, selectors and long clusters which can need a display label.
+    private def self.hangul_cluster?(glyph : String, chars : Int32) : Bool
+      return false unless chars <= UnicodeReveal::GLYPH_MAX && glyph.bytesize == 3 * chars
+      glyph.each_char do |ch|
+        cp = ch.ord
+        return false unless 0x1100 <= cp <= 0x11ff || 0xac00 <= cp <= 0xd7a3
+      end
+      true
+    end
+
+    # The caller already knows this is one valid cluster. A plain letter
+    # and its simple extensions keep the base width. Selectors, named
+    # controls and clusters with an overflow marker need the full rules.
+    private def self.accent_width(glyph : String, chars : Int32) : Int32?
+      return 1 if glyph.bytesize == 3 && 0x20 <= glyph.byte_at(0) <= 0x7e && glyph.byte_at(1) == 0xcc
+      return if chars > UnicodeReveal::GLYPH_MAX
+      cp, offset = column_scalar(glyph, 0)
+      columns = if narrow_letter?(cp)
+                  1
+                elsif WideLetter.includes?(cp)
+                  2
+                else
+                  return
+                end
+      while offset < glyph.bytesize
+        mark, size = column_scalar(glyph, offset)
+        return unless simple_extension?(cp, mark)
+        offset += size
+        cp = mark
+      end
+      columns
+    end
+
+    # The boundary reader counted replacement characters as it went.
+    # Copy the same decoded scalars into the display string, keeping
+    # the original byte offsets for clipping and selection.
+    private def self.scrub_cluster(str : String, start : Int32, stop : Int32, chars : Int32) : String
+      reader = Char::Reader.new(str, start)
+      count = Math.min(chars, UnicodeReveal::SCREEN_MAX)
+      String.build(Math.min(stop - start, count * 4) + 2) do |io|
+        count.times do
+          io << reader.current_char
+          reader.next_char
+        end
       end
     end
 
@@ -772,24 +1130,56 @@ module Gori::Tui
     @[AlwaysInline]
     private def self.visible_grapheme_width(ch : Char) : Int32
       return 1 if ' ' <= ch <= '~'
+      return 2 if WideLetter.includes?(ch.ord)
+      # The spacing characters after SOFT HYPHEN and before the combining
+      # marks all have width one and no reveal label.
+      return 1 if 0xae <= ch.ord < 0x300
       # A standalone labelled character always draws as ⟨name⟩. Measure
       # the label directly, without building and segmenting the badge.
-      if name = UnicodeReveal.label(ch.ord)
+      name, width = UnicodeReveal.label_and_width(ch)
+      if name
         return 2 + name.bytesize if printable_ascii?(name)
         return visible_grapheme_width(ch.to_s)
       end
-      Termisu::UnicodeWidth.codepoint_width(ch.ord).to_i32
+      width
     end
 
     private def self.visible_grapheme_width(grapheme : String) : Int32
-      if visible = UnicodeReveal.visible(grapheme)
-        width = 0
-        visible.each_grapheme do |badge_glyph|
-          width += Termisu::UnicodeWidth.grapheme_width(badge_glyph.to_s)
+      visible = UnicodeReveal.visible(grapheme)
+      visible ? badge_width(visible) : Termisu::UnicodeWidth.grapheme_width(grapheme).to_i32
+    end
+
+    private def self.badge_width(visible : String) : Int32
+      # A plain letter followed by one label, such as 字⟨CGJ⟩.
+      # Both brackets take one column. Extra marks or further labels
+      # fail the printable ASCII check and keep the full grapheme rules.
+      if visible.bytesize >= 8 && visible.ends_with?("⟩")
+        cp = plain_letter(visible, 0)
+        if cp >= 0
+          start = cp < 0x80 ? 1 : 3
+          size = visible.bytesize - start - 6
+          if size > 0 && visible.to_slice[start, 3] == "⟨".to_slice && printable_ascii?(visible.to_slice[start + 3, size])
+            return (start == 1 ? 1 : 2) + 2 + size
+          end
         end
-        width
-      else
-        Termisu::UnicodeWidth.grapheme_width(grapheme).to_i32
+      end
+      width = 0
+      each_badge_cell(visible) { |_, cols| width += cols }
+      width
+    end
+
+    # Replacement text is already valid and labelled. Measure the
+    # resulting glyphs literally, without interpreting their names again.
+    protected def self.each_badge_cell(text : String, &) : Nil
+      start = 0
+      each_cluster_end(text, 0) do |stop, chars, last|
+        if chars == 1
+          yield last, Termisu::UnicodeWidth.codepoint_width(last.ord).to_i32
+        else
+          glyph = text.byte_slice(start, stop - start)
+          yield glyph, Termisu::UnicodeWidth.grapheme_width(glyph).to_i32
+        end
+        start = stop
       end
     end
 
@@ -808,10 +1198,13 @@ module Gori::Tui
       return 0 if target <= 0
       # ASCII fast path: 1 char == 1 cluster == 1 column (see draw_width), so the column IS
       # the index. Keeps every click off the grapheme walk + its per-glyph `to_s` String.
-      return {target, str.bytesize}.min if printable_prefix?(str, target)
-      acc = 0
-      i = 0
-      each_measured_grapheme(str) do |_, width, _, chars|
+      stop = lookahead_size(str, target)
+      n = ascii_count(str, stop)
+      return {target, str.bytesize}.min if n == stop
+      start, acc, i = column_anchor(str, n, target)
+      return i - 1 if target < acc
+      return i if start == str.bytesize
+      each_position(str, start) do |width, _, chars|
         acc += {width, 1}.max
         return i if target < acc
         i += chars
@@ -846,13 +1239,14 @@ module Gori::Tui
       return PointerHit.new(0, nil) if target < 0
       return PointerHit.new(0, str.empty? ? nil : 0) if target == 0 && width.nil?
       # Include the pointed cell itself. Its cluster may extend past the viewport.
-      cells = target < str.bytesize ? target + 1 : str.bytesize
-      if printable_prefix?(str, cells)
-        return ascii_hit(str.bytesize, target, left, width, painted)
-      end
-      acc = 0
-      i = 0
-      each_measured_grapheme(str) do |_, measured, stop, chars|
+      cells = lookahead_size(str, target)
+      probe = lookahead_size(str, cells)
+      n = ascii_count(str, probe)
+      return ascii_hit(str.bytesize, target, left, width, painted) if n == probe
+      start, acc, i = column_anchor(str, n, target)
+      return letter_hit(str, start, acc, i, target, left, width, painted) if target < acc
+      return PointerHit.new(i, nil) if start == str.bytesize
+      each_position(str, start) do |measured, stop, chars|
         w = {measured, 1}.max
         # (w + 1) // 2 keeps a 1-wide cluster flooring (its only cell is its near half) while
         # splitting a 2-wide one down the middle.
@@ -865,6 +1259,71 @@ module Gori::Tui
         i += chars
       end
       PointerHit.new(i, nil)
+    end
+
+    # Modern decomposed syllables have two cells but two or three
+    # source characters. Only skip a syllable with a confirmed boundary.
+    private def self.each_position(str : String, start : Int32, &) : Nil
+      initial = initial_jamo?(str, start)
+      while start < str.bytesize
+        if initial
+          size = decomposed_syllable_bytes(str, start)
+          break if size == 0
+          chars = size // 3
+          width = 2
+        else
+          cp = plain_letter(str, start)
+          break if cp < 0
+          size = cp < 0x80 ? 1 : 3
+          width = cp < 0x80 ? 1 : 2
+          chars = 1
+        end
+        stop = start + size
+        # Reuse the boundary check at the start of the next syllable.
+        initial = initial_jamo?(str, stop)
+        break if stop < str.bytesize && !initial && plain_letter(str, stop) < 0
+        yield width, stop, chars
+        start = stop
+      end
+      return if start == str.bytesize
+      each_display_grapheme(str, start) { |_, measured, ending, count| yield measured, ending, count }
+    end
+
+    @[AlwaysInline]
+    private def self.initial_jamo?(str : String, offset : Int32) : Bool
+      # Modern initials U+1100..U+1112 have exactly these three UTF-8 bytes.
+      offset <= str.bytesize - 3 && str.byte_at(offset) == 0xe1 &&
+        str.byte_at(offset + 1) == 0x84 && 0x80 <= str.byte_at(offset + 2) <= 0x92
+    end
+
+    # Include the pointed letter only at a confirmed cluster boundary.
+    # Each wide letter takes three bytes and two columns, so bytes
+    # minus columns counts those letters exactly.
+    private def self.column_anchor(str : String, ascii : Int32, target : Int32) : {Int32, Int32, Int32}
+      # The first non-ASCII byte may start a mark on the preceding letter.
+      prefix = ascii > 0 ? ascii - 1 : 0
+      # A plain letter consumes at least as many bytes as columns.
+      # A target beyond the bytes cannot stop this run early.
+      if target >= str.bytesize
+        offset, columns = letter_prefix(str, prefix)
+        return {offset, columns, columns - (offset - columns)}
+      end
+      letter_anchor(str, prefix, target + 1)
+    end
+
+    protected def self.letter_anchor(str : String, start : Int32, stop : Int32) : {Int32, Int32, Int32}
+      offset, columns = letter_prefix(str, start, stop, lookahead: true)
+      {offset, columns, columns - (offset - columns)}
+    end
+
+    # The last byte distinguishes a one-column letter from a wide one.
+    # The far half of a wide letter moves the caret to its right edge.
+    private def self.letter_hit(str, stop, columns, count, target, left, width, painted) : PointerHit
+      w = str.byte_at(stop - 1) < 0x80 ? 1 : 2
+      index = count - 1
+      caret = target == columns - w ? index : count
+      character = index unless clipped_pointer?(columns - w, w, left, width, painted.try(&.covers?(index))) { stop < str.bytesize }
+      PointerHit.new(caret, character)
     end
 
     private def self.ascii_hit(size : Int32, target : Int32, left : Int32, width : Int32?,
@@ -972,7 +1431,34 @@ module Gori::Tui
     # Printable ASCII always has the default break property, including
     # when the next codepoint joins it. Skip the Unicode table lookup.
     private def self.grapheme_property(ch : Char) : String::Grapheme::Property
-      ' ' <= ch <= '~' ? String::Grapheme::Property::Any : String::Grapheme::Property.from(ch)
+      return String::Grapheme::Property::Any if ' ' <= ch <= '~'
+      cp = ch.ord
+      # The basic Hangul Jamo block consists of three contiguous runs.
+      if 0x1100 <= cp <= 0x11ff
+        return String::Grapheme::Property::L if cp < 0x1160
+        return cp < 0x11a8 ? String::Grapheme::Property::V : String::Grapheme::Property::T
+      end
+      # Common emoji controls, paired flag letters and combining marks
+      # have fixed break properties. The state machine still determines
+      # the boundary, including GB11 and runs of regional indicators.
+      case cp
+      when 0x200d
+        return String::Grapheme::Property::ZWJ
+      when 0x1f1e6..0x1f1ff
+        return String::Grapheme::Property::RegionalIndicator
+      when 0x1f324..0x1f393, 0x1f39e..0x1f3f0, 0x1f400..0x1f4fd,
+           0x1f5fa..0x1f64f, 0x1f680..0x1f6c5, 0x1f947..0x1f9ff
+        # Common pictographs in joined emoji. Leave gaps between
+        # these ranges to the Unicode table.
+        return String::Grapheme::Property::ExtendedPictographic
+      when 0x300..0x36f, 0xfe00..0xfe0f, 0x1f3fb..0x1f3ff, 0x20e3, 0x3099..0x309a
+        return String::Grapheme::Property::Extend
+      end
+      return String::Grapheme::Property.from(ch) unless WideLetter.includes?(cp)
+      return String::Grapheme::Property::Any if cp < 0xac00
+      # Each group of 28 precomposed Hangul syllables starts with LV
+      # and continues with the 27 possible trailing consonants (LVT).
+      (cp - 0xac00) % 28 == 0 ? String::Grapheme::Property::LV : String::Grapheme::Property::LVT
     end
 
     # Like String#each_grapheme from a known boundary, yielding the end
@@ -991,6 +1477,18 @@ module Gori::Tui
         boundary, state = String::Grapheme.break?(previous, current, state)
         if boundary
           yield reader.pos, chars, last, invalid
+          # Two printable ASCII characters always break from each other.
+          # Only start at a proven boundary, and leave the last character
+          # for the reader in case a mark or selector follows. The break
+          # property and state both stay Any throughout the run.
+          if current == String::Grapheme::Property::Any
+            pos = reader.pos
+            while pos < str.bytesize - 1 && 0x20 <= str.byte_at(pos) <= 0x7e && 0x20 <= str.byte_at(pos &+ 1) <= 0x7e
+              yield pos &+ 1, 1, str.byte_at(pos).chr, false
+              pos &+= 1
+            end
+            reader.pos = pos if reader.pos != pos
+          end
           chars = 0
           invalid = false
         end
@@ -1019,6 +1517,11 @@ module Gori::Tui
     # unsafe codepoints, so draw, caret and pointer advance over the same columns.
     def self.grapheme_cols(g : String) : Int32
       {display_width(g), 1}.max
+    end
+
+    # A single-codepoint cluster has already been segmented by the caller.
+    def self.grapheme_cols(g : Char) : Int32
+      {visible_grapheme_width(g), 1}.max
     end
 
     # Columns `str` occupies when DRAWN: `grapheme_cols` summed over grapheme CLUSTERS,
@@ -1051,9 +1554,12 @@ module Gori::Tui
       # every caller splits on '\n' first (TextArea#text= also rstrips the '\r'). So each
       # ASCII char is its own cluster and the cluster sum IS the char count. Keeps the hot
       # path off the grapheme walk + its per-glyph `g.to_s` String, as the siblings do.
-      return str.size if printable_ascii?(str)
-      w = 0
-      each_measured_grapheme(str) { |_, width| w += {width, 1}.max }
+      return 1 if str.bytesize == 1 && 0x20 <= str.byte_at(0) <= 0x7e
+      n = ascii_count(str, str.bytesize)
+      return n if n == str.bytesize
+      offset, w = simple_columns(str, n > 0 ? n - 1 : 0)
+      return w if offset == str.bytesize
+      each_display_grapheme(str, offset) { |_, width| w += {width, 1}.max }
       w
     end
 
@@ -1064,9 +1570,14 @@ module Gori::Tui
     # multi-MB single line must never be measured in full. Exact for lines under `limit`.
     def self.draw_width_upto(str : String, limit : Int32) : Int32
       return 0 if str.empty? || limit <= 0
-      return {str.bytesize, limit}.min if printable_prefix?(str, limit)
-      w = 0
-      each_measured_grapheme(str) do |_, width|
+      # Read one extra byte to confirm the boundary, and keep the
+      # prefix length so a later combining mark needs no second scan.
+      stop = lookahead_size(str, limit)
+      n = ascii_count(str, stop)
+      return {str.bytesize, limit}.min if n == stop
+      offset, w = simple_columns(str, n > 0 ? n - 1 : 0, limit)
+      return w if w >= limit || offset == str.bytesize
+      each_display_grapheme(str, offset) do |_, width|
         w += {width, 1}.max
         return w if w >= limit
       end
@@ -1077,20 +1588,48 @@ module Gori::Tui
              attr : Attribute = Attribute::None) : Nil
       return unless x >= 0 && y >= 0 && x < @width && y < @height
       if grapheme.is_a?(Char)
-        o = grapheme.ord
-        if name = UnicodeReveal.label(o)
-          put_badge(x, y, name, fg, bg, attr)
-          return
-        end
-        # ASCII → interned cell; other non-ASCII interns (glyph_cell). Unsafe codepoints were
-        # handled above, so neither cache receives a source control.
-        g = o < 128 ? ASCII_CELL[o] : (grapheme.control? ? " " : glyph_cell(o, grapheme))
+        put_character(x, y, grapheme, fg, bg, attr)
+      elsif grapheme.bytesize == 1 && 0x20 <= grapheme.byte_at(0) < 0x7f
+        put_glyph(x, y, grapheme, fg, bg, attr)
+      elsif ch = single_character(grapheme)
+        put_character(x, y, ch, fg, bg, attr)
+      elsif visible = UnicodeReveal.visible(grapheme)
+        put_visible(x, y, visible, fg, bg, attr)
       else
-        if visible = UnicodeReveal.visible(grapheme)
-          put_visible(x, y, visible, fg, bg, attr)
-          return
+        put_glyph(x, y, grapheme, fg, bg, attr)
+      end
+    end
+
+    # Only a complete UTF-8 scalar can share the Char path. A combining
+    # sequence or malformed string still needs the full grapheme rules.
+    private def single_character(text : String) : Char?
+      n = text.bytesize
+      return text.byte_at(0).chr if n == 1 && text.byte_at(0) < 0x80
+      return unless 2 <= n <= 4 && text.byte_at(0) >= 0xc2
+      reader = Char::Reader.new(text)
+      reader.current_char if reader.current_char_width == n && reader.error.nil?
+    end
+
+    @[AlwaysInline]
+    private def put_character(x, y, ch, fg, bg, attr) : Nil
+      if ' ' <= ch <= '~'
+        put_glyph(x, y, ASCII_CELL[ch.ord], fg, bg, attr)
+      else
+        put_other_character(x, y, ch, fg, bg, attr)
+      end
+    end
+
+    private def put_other_character(x, y, ch, fg, bg, attr) : Nil
+      o = ch.ord
+      # A cached character already passed the same visibility checks.
+      unless g = cached_cell(o)
+        unless WideLetter.includes?(o)
+          if name = UnicodeReveal.label(o)
+            put_badge(x, y, name, fg, bg, attr)
+            return
+          end
         end
-        g = grapheme
+        g = ch.control? ? " " : remember_cell(o, ch)
       end
       put_glyph(x, y, g, fg, bg, attr)
     end
@@ -1107,12 +1646,10 @@ module Gori::Tui
         return put_visible(x, y, "⟨#{name}⟩", fg, bg, attr)
       end
       put_glyph(x, y, "⟨", fg, bg, attr)
-      name.each_byte do |byte|
-        x += 1
-        return if x >= @width
-        put_glyph(x, y, ASCII_CELL[byte], fg, bg, attr)
-      end
-      put_glyph(x + 1, y, "⟩", fg, bg, attr) if x + 1 < @width
+      x += 1
+      count = {name.bytesize, @width - x}.min
+      paint_ascii(x, y, name, 0, count, fg, bg, attr)
+      put_glyph(x + count, y, "⟩", fg, bg, attr) if x + count < @width
     end
 
     # `cell` accepts one source grapheme, but a named badge is ordinary multi-cell text. Expand
@@ -1121,24 +1658,36 @@ module Gori::Tui
     private def put_visible(x : Int32, y : Int32, text : String, fg : Color, bg : Color,
                             attr : Attribute) : Nil
       col = x
-      text.each_grapheme do |g|
-        cluster = g.to_s
-        width = Termisu::UnicodeWidth.grapheme_width(cluster).to_i32
+      Screen.each_badge_cell(text) do |glyph, width|
         width = 1 if width <= 0
         break if col + width > @width
-        put_glyph(col, y, cluster, fg, bg, attr)
+        put_glyph(col, y, badge_cell(glyph), fg, bg, attr)
         col += width
       end
     end
 
-    # Interned String for a non-ASCII glyph codepoint (see GLYPH_CELL_CAP): returns the cached
-    # single-char String, allocating (and caching) only the first time a given glyph is drawn.
-    private def glyph_cell(o : Int32, ch : Char) : String
-      if s = GLYPH_CELL_CACHE[o]?
-        return s
+    private def badge_cell(glyph : Char | String) : String
+      case glyph
+      when String   then glyph
+      when ' '..'~' then ASCII_CELL[glyph.ord]
+      when '⟨'      then "⟨"
+      when '⟩'      then "⟩"
+      else               glyph.to_s
       end
-      GLYPH_CELL_CACHE.clear if GLYPH_CELL_CACHE.size >= GLYPH_CELL_CAP
-      GLYPH_CELL_CACHE[o] = ch.to_s
+    end
+
+    private def cached_cell(o : Int32) : String?
+      return BRAILLE_CELL[o - 0x2801] if 0x2801 <= o <= 0x28ff
+      GLYPH_CELL_CACHE[o]?
+    end
+
+    private def remember_cell(o : Int32, ch : Char) : String
+      if 0x2801 <= o <= 0x28ff
+        BRAILLE_CELL[o - 0x2801] = ch.to_s
+      else
+        GLYPH_CELL_CACHE.clear if GLYPH_CELL_CACHE.size >= GLYPH_CELL_CAP
+        GLYPH_CELL_CACHE[o] = ch.to_s
+      end
     end
 
     # Draw captured or edited text without classic-console ASCII substitution.
@@ -1160,21 +1709,82 @@ module Gori::Tui
       # display width == char count, so skip fit()'s full-width pre-scan, the second
       # grapheme walk, and the truncation String builder. Same ellipsis semantics.
       if Screen.printable_prefix?(str, limit)
-        return draw_ascii(x, y, str, limit, bg, attr) { fg }
+        return draw_ascii(x, y, str, limit, fg, bg, attr)
       end
-      draw_unicode(x, y, str, limit, bg, attr) { fg }
+      prefix = draw_ascii_prefix(x, y, str, limit, fg, bg, attr)
+      draw_unicode(x, y, str, limit, bg, attr, prefix) { fg }
+    end
+
+    # Leave the last printable byte for the grapheme walker. A following
+    # mark or keycap might belong to it, or it might become an ellipsis.
+    protected def self.plain_prefix(str : String, limit : Int32) : Int32
+      n = ascii_count(str, {limit, str.bytesize}.min)
+      n > 0 ? n - 1 : 0
+    end
+
+    # Keep short labels on the inlined word check. Longer or mixed
+    # input needs the exact prefix for the Unicode walk.
+    @[AlwaysInline]
+    private def self.ascii_count(str : String, stop : Int32) : Int32
+      bytes = str.to_slice[0, stop]
+      return stop if stop < 32 && AsciiBytes.printable?(bytes)
+      scan_printable(bytes, stop)
+    end
+
+    private def self.scan_printable(bytes : Bytes, stop : Int32) : Int32
+      original = bytes
+      # Test eight words per iteration on long labels, then locate
+      # the first exception within the remaining block.
+      while bytes.size >= 64
+        break unless AsciiBytes.printable?(bytes[0, 64])
+        bytes += 64
+      end
+      if bytes.size >= 32 && AsciiBytes.printable?(bytes[0, 32])
+        bytes += 32
+      end
+      while bytes.size >= 8
+        break unless AsciiBytes.printable?(bytes[0, 8])
+        bytes += 8
+      end
+      # The last word may overlap a checked block. Its right edge
+      # stays inside the requested prefix, including on a clipped line.
+      return stop if 0 < bytes.size < 8 && stop >= 8 && AsciiBytes.printable?(original[stop - 8, 8])
+      bytes.each_with_index do |b, i|
+        return stop - bytes.size + i unless 0x20 <= b < 0x7f
+      end
+      stop
+    end
+
+    private def draw_ascii_prefix(x, y, str, limit, fg, bg, attr, colors = nil, offset = 0) : Int32
+      count = Screen.plain_prefix(str, limit)
+      return 0 if count == 0
+      paint_ascii(x, y, str, 0, count, fg, bg, attr, colors, offset)
+      count
+    end
+
+    # The caller has already bounded the right end and checked the bytes.
+    private def paint_ascii(x, y, str, start, stop, fg, bg, attr, colors = nil, offset = 0) : Nil
+      return unless 0 <= y < @height
+      i = {start, -x}.max
+      return if i >= stop
+      bytes = str.to_slice[i, stop - i]
+      note_ascii(x + i, y, bytes) if @watch
+      if colors && offset + i < colors.size
+        @backend.styled_ascii_span(x + i, y, bytes, fg, bg, colors, offset + i)
+      else
+        @backend.ascii_span(x + i, y, bytes, fg, bg, attr)
+      end
     end
 
     # Yield only whole clusters that will survive clipping. Return the byte
     # offset for an ellipsis, or nil if none is needed. The end byte tells
     # us whether an exact fit has more text without decoding the next cluster.
-    protected def self.each_fitting_grapheme(str : String, limit : Int32, &) : Int32?
-      start = 0
-      left = limit
-      each_measured_grapheme(str) do |glyph, width, stop, chars|
+    protected def self.each_fitting_grapheme(str : String, limit : Int32, start : Int32 = 0, used : Int32 = start, &) : Int32?
+      left = limit - used
+      each_display_grapheme(str, start) do |glyph, width, stop, chars, visible|
         cols = {width, 1}.max
         return start if cols > left || (limit > 1 && cols == left && stop < str.bytesize)
-        yield glyph, cols, chars, stop
+        yield glyph, cols, chars, stop, visible, width
         left -= cols
         break if left == 0
         start = stop
@@ -1186,15 +1796,19 @@ module Gori::Tui
     # a control with … can join it to a Prepend character (UAX #29 GB9b),
     # changing both the cluster's width and which colour owns the ellipsis.
     private def draw_unicode(x : Int32, y : Int32, str : String, limit : Int32, bg : Color,
-                             attr : Attribute, & : Int32 -> Color) : Int32
-      col = last_col = x
-      index = last_index = 0
+                             attr : Attribute, prefix : Int32 = 0, & : Int32 -> Color) : Int32
+      col = last_col = x + prefix
+      index = last_index = prefix
       pending = nil.as((Char | String)?)
-      cut = Screen.each_fitting_grapheme(str, limit) do |glyph, cols, chars|
+      replacement = nil.as(String?)
+      last_width = 0
+      cut = Screen.each_fitting_grapheme(str, limit, prefix) do |glyph, cols, chars, _, visible, width|
         if last = pending
-          cell(last_col, y, last, yield(last_index), bg, attr)
+          put_measured(last_col, y, last, replacement, last_width, yield(last_index), bg, attr)
         end
         pending = glyph
+        replacement = visible
+        last_width = width
         last_col = col
         last_index = index
         col += cols
@@ -1206,7 +1820,7 @@ module Gori::Tui
           cell(last_col, y, joined, yield(last_index), bg, attr)
           return last_col + Screen.grapheme_cols(joined)
         end
-        cell(last_col, y, last, yield(last_index), bg, attr)
+        put_measured(last_col, y, last, replacement, last_width, yield(last_index), bg, attr)
       end
       if cut
         cell(col, y, '…', yield(index), bg, attr)
@@ -1215,20 +1829,35 @@ module Gori::Tui
       col
     end
 
+    private def put_measured(x, y, glyph, replacement, width, fg, bg, attr) : Nil
+      return unless 0 <= x < @width && 0 <= y < @height
+      if glyph.is_a?(Char)
+        if ' ' <= glyph <= '~'
+          text = ASCII_CELL[glyph.ord]
+        elsif WideLetter.includes?(glyph.ord)
+          text = cached_cell(glyph.ord) || remember_cell(glyph.ord, glyph)
+        else
+          return put_other_character(x, y, glyph, fg, bg, attr)
+        end
+      elsif replacement
+        return put_visible(x, y, replacement, fg, bg, attr)
+      else
+        text = glyph
+      end
+      note_ink(x, y, text)
+      @backend.put_cluster(x, y, text, width, fg, bg, attr)
+    end
+
     # Plain and styled runs use the same clipping rule. An ellipsis inherits
     # the colour of the first omitted character, just as in the fitted run.
-    private def draw_ascii(x : Int32, y : Int32, str : String, limit : Int32, bg : Color,
-                           attr : Attribute, & : Int32 -> Color) : Int32
+    private def draw_ascii(x : Int32, y : Int32, str : String, limit : Int32, fg : Color, bg : Color,
+                           attr : Attribute, colors : Array(Color)? = nil, offset : Int32 = 0) : Int32
       truncate = str.bytesize > limit && limit >= 2
       draw = truncate ? limit - 1 : {str.bytesize, limit}.min
-      # The caller checked the visible prefix and bounded it at the right edge.
-      if 0 <= y < @height
-        i = {0, -x}.max
-        while i < draw
-          put_glyph(x + i, y, ASCII_CELL[str.byte_at(i)], yield(i), bg, attr)
-          i += 1
-        end
-        cell(x + draw, y, '…', yield(draw), bg, attr) if truncate
+      paint_ascii(x, y, str, 0, draw, fg, bg, attr, colors, offset)
+      if truncate
+        color = colors.try(&.[offset + draw]?) || fg
+        cell(x + draw, y, '…', color, bg, attr)
       end
       x + draw + (truncate ? 1 : 0)
     end
@@ -1242,20 +1871,33 @@ module Gori::Tui
       return if x1 <= x0
       y0 = {rect.y, 0}.max
       y1 = {rect.bottom, @height}.min
-      fg = Theme.text
-      (y0...y1).each { |yy| @backend.fill_span(x0, yy, x1 - x0, fg, bg) }
+      return if y1 <= y0
+      @backend.fill_rect(x0, y0, x1 - x0, y1 - y0, Theme.text, bg)
+    end
+
+    def rule_column(x : Int32, y : Int32, h : Int32, fg : Color, bg : Color, *, heavy : Bool = false) : Nil
+      return unless 0 <= x < @width && h > 0
+      top = {y, 0}.max
+      bottom = {y.to_i64 + h, @height}.min.to_i
+      return if top >= bottom
+      note_rule(x, top, x + 1, bottom) if @watch
+      @backend.rule_column(x, top, bottom - top, heavy, fg, bg)
     end
 
     def hline(x : Int32, y : Int32, w : Int32, ch : Char = '─',
-              fg : Color = Theme.border, bg : Color = Theme.bg) : Nil
+              fg : Color = Theme.border, bg : Color = Theme.bg, attr : Attribute = Attribute::None) : Nil
       return unless 0 <= y < @height && w > 0 && x < @width
       left = {0, x}.max
       right = {x.to_i64 + w, @width}.min.to_i
       return if right <= left
-      if ch == '─' && !@watch
+      if ch == '─' && attr == Attribute::None
+        note_rule(left, y, right, y + 1) if @watch
         @backend.rule_span(left, y, right - left, fg, bg)
+      elsif ch == '█'
+        note_rule(left, y, right, y + 1) if @watch
+        @backend.block_span(left, y, right - left, fg, bg, attr)
       else
-        (left...right).each { |col| cell(col, y, ch, fg, bg) }
+        (left...right).each { |col| cell(col, y, ch, fg, bg, attr) }
       end
     end
 
@@ -1276,22 +1918,40 @@ module Gori::Tui
 
     def self.fit(str : String, w : Int32) : String
       return "" if w <= 0
-      if printable_prefix?(str, w)
+      probe = lookahead_size(str, w)
+      n = ascii_count(str, probe)
+      if n == probe
         return str if str.bytesize <= w
         return str.byte_slice(0, 1) if w == 1
-        return String.build(w - 1 + "…".bytesize) do |io|
-          io.write(str.to_slice[0, w - 1])
-          io << '…'
-        end
+        return ellipsize(str, w - 1, w)
       end
-      cut = each_fitting_grapheme(str, w) do |_, _, _, stop|
+      start, used = bounded_letters(str, n > 0 ? n - 1 : 0, w)
+      return str if start == str.bytesize && used <= w
+      # The confirmed prefix reached the edge. Its final letter either
+      # fills the last column or straddles it, so replace just that letter
+      # with the ellipsis. Each extra byte over the column count denotes
+      # one wide letter, and the replacement keeps the character count.
+      if used >= w
+        cut = start - (str.byte_at(start - 1) < 0x80 ? 1 : 3)
+        return ellipsize(str, cut, used - (start - used))
+      end
+      cut = each_fitting_grapheme(str, w, start, used) do |_, _, _, stop|
         # Keep the original bytes even when the decoded glyph is U+FFFD.
         return str.byte_slice(0, stop) if w == 1
       end
       return str unless cut
-      String.build(cut + "…".bytesize) do |io|
-        io.write(str.to_slice[0, cut])
-        io << '…'
+      ellipsize(str, cut)
+    end
+
+    # The prefix ends at a verified byte boundary. Copy it verbatim,
+    # including any malformed bytes, then append one ellipsis.
+    private def self.ellipsize(str : String, cut : Int32, chars : Int32 = 0) : String
+      total = cut + "…".bytesize
+      String.new(total) do |buffer|
+        bytes = Slice.new(buffer, total)
+        bytes[0, cut].copy_from(str.to_slice[0, cut])
+        bytes[cut, "…".bytesize].copy_from("…".to_slice)
+        {total, chars}
       end
     end
 
@@ -1337,23 +1997,41 @@ module Gori::Tui
       # Never size or snap a distant selection endpoint just to paint this row.
       limit = {x1, right - x, line.bytesize}.min
       if Screen.printable_prefix?(line, limit)
-        {x0, 0}.max.upto(limit - 1) do |i|
-          cell(x + i, y, line.byte_at(i).unsafe_chr, fg, bg)
-        end
+        start = {0, x0}.max
+        paint_ascii(x, y, line, start, limit, fg, bg, Attribute::None)
         return
       end
 
       # Intersect the selection with whole clusters as we draw. This snaps
       # both ends outwards without copying the prefix or the selected text.
-      pos = 0
-      Screen.each_measured_grapheme(line) do |glyph, measured, _, chars|
+      pos = paint_selection_prefix(x, y, line, limit, x0, fg, bg)
+      x += pos
+      # A prefix reaching x0 columns has at most x0 characters, even
+      # when a two-column letter straddles the limit. None is selected.
+      offset = pos
+      if x0 > pos
+        offset, columns, index = Screen.letter_anchor(line, pos, {x0, limit}.min)
+        x += columns - pos
+        pos = index
+        return if x >= right || offset == line.bytesize
+      end
+      Screen.each_display_grapheme(line, offset) do |glyph, measured, _, chars, visible|
         cols = {measured, 1}.max
         break if x + cols > right
         pos += chars
-        cell(x, y, glyph, fg, bg) if pos > x0
+        put_measured(x, y, glyph, visible, measured, fg, bg, Attribute::None) if pos > x0
         x += cols
         break if pos >= x1 || x >= right
       end
+    end
+
+    # Printable ASCII has equal byte, character and column offsets.
+    # Leave the final letter for a possible combining mark in the suffix.
+    private def paint_selection_prefix(x, y, line, limit, x0, fg, bg) : Int32
+      return 0 unless limit > 1 && 0x20 <= line.byte_at(0) <= 0x7e
+      pos = Screen.plain_prefix(line, limit)
+      paint_ascii(x, y, line, {0, x0}.max, pos, fg, bg, Attribute::None) if x0 < pos
+      pos
     end
 
     # `sel` is a half-open {from, to} CHARACTER range into `value` to tint as the selection
@@ -1587,9 +2265,10 @@ module Gori::Tui
       return text(x, y, str, fg, bg, width: room) unless colors
       return x if room == 0
       if Screen.printable_prefix?(str, room)
-        return draw_ascii(x, y, str, room, bg, Attribute::None) { |i| colors[offset + i]? || fg }
+        return draw_ascii(x, y, str, room, fg, bg, Attribute::None, colors, offset)
       end
-      draw_unicode(x, y, str, room, bg, Attribute::None) { |i| colors[offset + i]? || fg }
+      prefix = draw_ascii_prefix(x, y, str, room, fg, bg, Attribute::None, colors, offset)
+      draw_unicode(x, y, str, room, bg, Attribute::None, prefix) { |i| colors[offset + i]? || fg }
     end
   end
 end

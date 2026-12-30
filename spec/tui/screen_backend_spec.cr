@@ -100,6 +100,96 @@ module Gori::Tui
   end
 
   describe TermisuBackend do
+    it "skips only unselected characters before a mixed selection" do
+      ["봄날에는하늘이맑다", "AB春C가나D가\u11a8안녕", "한글ABC漢字か\u3099끝", "A日B月C水D金E木", "봄날에는👩🏿‍🎤노래를"].each do |line|
+        [-2, 0, 1].each do |left|
+          [2, 5, 9, 13, 26].each do |width|
+            (0..line.size).each do |first|
+              actual = EagerRefBackend.new(28, 1)
+              expected = EagerRefBackend.new(28, 1)
+              Screen.new(actual).char_span_bg(left, 0, line, first, first + 3, Theme.panel, width)
+              reference = Screen.new(expected)
+              col = pos = 0
+              line.each_grapheme do |g|
+                glyph = g.to_s
+                w = Screen.grapheme_cols(glyph)
+                break if col + w > width
+                if pos < first + 3 && pos + glyph.size > first
+                  reference.cell(left + col, 0, glyph, Theme.text, Theme.panel)
+                end
+                pos += glyph.size
+                col += w
+              end
+              Gori::Tui.buffers_identical(actual.buffer, expected.buffer, 28, 1).should be_nil
+            end
+          end
+        end
+      end
+    end
+
+    it "keeps a partial selection aligned across printable words and a combining mark" do
+      [1, 7, 8, 15, 16, 31, 32, 65].each do |n|
+        line = "S" * n + "e\u0301春x"
+        [-4, 0, 2].each do |left|
+          actual = EagerRefBackend.new(80, 1)
+          expected = EagerRefBackend.new(80, 1)
+          a = Screen.new(actual)
+          b = Screen.new(expected)
+          start = {0, n - 3}.max
+          a.char_span_bg(left, 0, line, start, n + 2, Theme.panel, 80)
+          (start...n).each { |i| b.cell(left + i, 0, 'S', Theme.text, Theme.panel) }
+          b.cell(left + n, 0, "e\u0301", Theme.text, Theme.panel)
+          Gori::Tui.buffers_identical(actual.buffer, expected.buffer, 80, 1).should be_nil
+        end
+      end
+    end
+
+    it "redraws measured emoji, combining clusters and cut selections like eager cells" do
+      term = FakeTerm.new(14, 3)
+      backend = TermisuBackend.new(term, ascii: false)
+      eager = EagerRefBackend.new(14, 3)
+      ["e\u0301A한🇰🇷", "👩‍💻一❤️B", "a\u034f一☀️", "う\u3099🙂1️⃣", "✍️\r\n"].each do |line|
+        [backend, eager].each do |sink|
+          screen = Screen.new(sink)
+          screen.fill(Rect.new(0, 0, 14, 3), Theme.bg)
+          screen.text(1, 0, line, Theme.text, Theme.bg, Attribute::Bold)
+          screen.char_span_bg(0, 1, line, 1, 6, Theme.panel)
+          screen.text(9, 2, line, Theme.accent)
+        end
+        backend.flush
+        Gori::Tui.buffers_identical(term.buffer, eager.buffer, 14, 3).should be_nil
+      end
+    end
+
+    it "uses original character offsets for styled text after a compound glyph and resize" do
+      term = FakeTerm.new(12, 2)
+      backend = TermisuBackend.new(term, ascii: false)
+      screen = Screen.new(backend)
+      term.resize(7, 2)
+      backend.resize(7, 2)
+      colors = [Theme.accent, Theme.accent, Theme.text, Theme.accent, Theme.text, Theme.text]
+      screen.styled_text(0, 0, "e\u0301한A中한", colors, Theme.text)
+      backend.flush
+      term.buffer.get_cell(1, 0).not_nil!.fg.should eq(Theme.text)
+      term.buffer.get_cell(2, 0).not_nil!.continuation?.should be_true
+      term.buffer.get_cell(3, 0).not_nil!.fg.should eq(Theme.accent)
+      term.buffer.get_cell(5, 0).not_nil!.continuation?.should be_true
+      term.buffer.get_cell(6, 0).not_nil!.grapheme.should eq(" ")
+    end
+
+    it "watches only occupied columns and observes a changed watch rectangle" do
+      screen = Screen.new(TermisuBackend.new(FakeTerm.new(24, 2), ascii: false))
+      spots = [Rect.new(18, 0, 3, 1)]
+      screen.watch = spots
+      screen.text(0, 0, "한글 e\u0301", Theme.text)
+      screen.inked?.should be_false
+      spots[0] = Rect.new(1, 0, 1, 1)
+      screen.text(0, 0, "e\u0301 ", Theme.text)
+      screen.inked?.should be_false
+      screen.text(0, 0, "한", Theme.text)
+      screen.inked?.should be_true
+    end
+
     it "repaints a wide letter after its replacement failed but its neighbour changed" do
       term = FakeTerm.new(3, 1)
       backend = TermisuBackend.new(term, ascii: false)
@@ -543,6 +633,26 @@ module Gori::Tui
       term.buffer.get_cell(7, 29).not_nil!.grapheme.should eq("Y")
     end
 
+    it "clips uniform ASCII on wide boundaries without bypassing watches or styled cells" do
+      term = FakeTerm.new(8, 2)
+      backend = TermisuBackend.new(term)
+      s = Screen.new(backend)
+      s.text(0, 0, "한 글", Theme.text)
+      s.text(0, 1, "한 글", Theme.text)
+      backend.flush
+      s.text(1, 0, "abc", Theme.red, Theme.panel, Attribute::Underline).should eq(4)
+      s.text(-2, 1, "abcdef", Theme.accent, width: 5).should eq(3)
+      s.watch = [Rect.new(5, 0, 1, 1)]
+      s.text(4, 0, " W", Theme.green)
+      s.inked?.should be_true
+      s.styled_text(6, 1, "DE", [Theme.red, Theme.green], Theme.text)
+      backend.flush
+      (0..5).map { |x| term.buffer.get_cell(x, 0).not_nil!.grapheme }.join.should eq(" abc W")
+      term.buffer.get_cell(1, 0).not_nil!.attr.should eq(Attribute::Underline)
+      (0..2).map { |x| term.buffer.get_cell(x, 1).not_nil!.grapheme }.join.should eq("cd…")
+      term.buffer.get_cell(7, 1).not_nil!.fg.should eq(Theme.green)
+    end
+
     it "retries rejected rows and still presents idle frames" do
       term = FakeTerm.new(6, 10)
       backend = TermisuBackend.new(term)
@@ -894,6 +1004,129 @@ module Gori::Tui
       screen.fill(Rect.new(-5, 0, 5, h), Theme.accent_bg) # off the left
       buffered.flush
       fake.set_calls.should eq(0)
+    end
+  end
+end
+
+module Gori::Tui
+  describe TermisuBackend do
+    it "releases wide glyphs on both sides of a rule and keeps verbatim strokes" do
+      [true, false].each do |ascii|
+        term = FakeTerm.new(8, 3)
+        backend = TermisuBackend.new(term, ascii: ascii)
+        view = Screen.new(backend)
+        3.times { |y| view.text(0, y, "한한한한", Theme.text) }
+        backend.flush
+        view.rule_column(1, -1, 5, Theme.text, Theme.bg)
+        view.verbatim { view.rule_column(4, 0, 3, Theme.text, Theme.bg, heavy: true) }
+        view.hline(1, 1, 6, '█', Theme.text, Theme.bg, Attribute::Bold)
+        backend.flush
+        expected = Termisu::Buffer.new(8, 3)
+        3.times do |y|
+          4.times { |x| expected.set_cell(2 * x, y, "한", fg: Theme.text, bg: Theme.bg) }
+          expected.set_cell(1, y, ascii ? "|" : "│", fg: Theme.text, bg: Theme.bg)
+          expected.set_cell(4, y, "┃", fg: Theme.text, bg: Theme.bg)
+        end
+        6.times { |x| expected.set_cell(1 + x, 1, "█", fg: Theme.text, bg: Theme.bg, attr: Attribute::Bold) }
+        Gori::Tui.buffers_identical(term.buffer, expected, 8, 3).should be_nil
+        term.reset_counts
+        backend.flush
+        term.set_calls.should eq(0)
+      end
+    end
+
+    it "preserves both wide-cell edges and colour offsets on a styled span" do
+      term = FakeTerm.new(9, 1)
+      backend = TermisuBackend.new(term, ascii: false)
+      view = Screen.new(backend)
+      view.text(0, 0, "가나다라", Theme.text)
+      backend.flush
+      colors = [Theme.text, Theme.muted, Theme.accent]
+      view.styled_text(1, 0, "ABCDEZ", colors, Theme.text, Theme.panel)
+      backend.flush
+      term.buffer.get_cell(0, 0).not_nil!.grapheme.should eq(" ")
+      term.buffer.get_cell(2, 0).not_nil!.fg.should eq(Theme.muted)
+      term.buffer.get_cell(3, 0).not_nil!.fg.should eq(Theme.accent)
+      term.buffer.get_cell(6, 0).not_nil!.grapheme.should eq("Z")
+      term.buffer.get_cell(7, 0).not_nil!.grapheme.should eq(" ")
+      calls = term.set_calls
+      backend.flush
+      term.set_calls.should eq(calls)
+    end
+
+    it "accepts a single wide letter only when its continuation fits" do
+      term = FakeTerm.new(4, 2)
+      backend = TermisuBackend.new(term, ascii: false)
+      view = Screen.new(backend)
+      view.cell(2, 0, '힣', Theme.text)
+      view.cell(3, 1, '一', Theme.accent)
+      backend.flush
+      term.buffer.get_cell(2, 0).not_nil!.grapheme.should eq("힣")
+      term.buffer.get_cell(3, 1).not_nil!.grapheme.should eq(" ")
+    end
+
+    it "tracks partial writes and failed flushes after a full canvas" do
+      term = FakeTerm.new(8, 3)
+      backend = TermisuBackend.new(term, ascii: false)
+      view = Screen.new(backend)
+      view.fill(Rect.new(0, 0, 8, 3), Theme.bg)
+      view.text(0, 0, "abc", Theme.text)
+      backend.flush
+      view.fill(Rect.new(0, 0, 8, 1), Theme.panel)
+      view.cell(7, 2, 'z', Theme.text)
+      term.reject = true
+      backend.flush
+      term.reject = false
+      backend.flush
+      term.buffer.get_cell(7, 2).not_nil!.grapheme.should eq("z")
+      view.cell(3, 1, 'Y', Theme.accent)
+      backend.flush
+      term.buffer.get_cell(3, 1).not_nil!.grapheme.should eq("Y")
+    end
+
+    it "matches Termisu at both edges of clipped plain ASCII spans" do
+      term = FakeTerm.new(4, 2)
+      backend = TermisuBackend.new(term, ascii: false)
+      backend.ascii_span(-3, 0, "01234567".to_slice, Theme.accent, Theme.panel, Attribute::Bold)
+      backend.ascii_span(2, 1, "ABCD".to_slice, Theme.text, Theme.bg, Attribute::Underline)
+      backend.flush
+      "3456".each_char_with_index do |ch, i|
+        cell = term.buffer.get_cell(i, 0).not_nil!
+        {cell.grapheme, cell.attr}.should eq({ch.to_s, Attribute::Bold})
+      end
+      term.buffer.get_cell(2, 1).not_nil!.grapheme.should eq("A")
+      term.buffer.get_cell(3, 1).not_nil!.grapheme.should eq("B")
+    end
+
+    it "keeps box, block and Braille scalars narrow and measures extensions separately" do
+      term = FakeTerm.new(3, 1)
+      backend = TermisuBackend.new(term, ascii: false)
+      [0x2500..0x259f, 0x2800..0x28ff].each do |range|
+        range.each do |cp|
+          Termisu::UnicodeWidth.codepoint_width(cp).should eq(1)
+          backend.put(2, 0, cp.chr, Theme.text, Theme.bg, Attribute::None)
+          backend.flush
+          term.buffer.get_cell(2, 0).not_nil!.grapheme.should eq(cp.chr.to_s)
+        end
+      end
+      backend.put(0, 0, "─\u0301", Theme.text, Theme.bg, Attribute::None)
+      backend.flush
+      term.buffer.get_cell(0, 0).not_nil!.grapheme.should eq("─\u0301")
+    end
+
+    it "preserves styles and clears adjacent continuations when writing a label" do
+      term = FakeTerm.new(8, 1)
+      backend = TermisuBackend.new(term, ascii: false)
+      view = Screen.new(backend)
+      view.text(0, 0, "가나다라", Theme.text)
+      backend.flush
+      view.cell(1, 0, '\u200b', Theme.accent, Theme.panel, Attribute::Bold)
+      backend.flush
+      " ⟨ZWSP⟩ ".each_char_with_index do |ch, x|
+        cell = term.buffer.get_cell(x, 0).not_nil!
+        cell.grapheme.should eq(ch.to_s)
+        cell.attr.should eq(Attribute::Bold) if 1 <= x <= 6
+      end
     end
   end
 end
