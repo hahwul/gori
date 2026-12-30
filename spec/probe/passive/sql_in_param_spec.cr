@@ -258,4 +258,12 @@ describe Gori::Probe::Passive::SqlInParam do
       sql_hits(store, method: "POST", ct: "text/plain", body: "sql: SELECT id, email FROM users WHERE id = 5").should be_empty
     end
   end
+
+  it "does not take the statement in a trace for one the server runs" do
+    with_store do |store|
+      body = %({"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[{"key":"db.statement","value":{"stringValue":"SELECT id, name FROM users WHERE id = 7"}}]}]}]}]})
+      sql_hits(store, target: "/v1/traces", method: "POST", ct: "application/json", body: body).should be_empty
+      sql_hits(store, target: "/api/report", method: "POST", ct: "application/json", body: %({"stringValue":"SELECT id, name FROM users WHERE id = 7"})).size.should eq(1)
+    end
+  end
 end

@@ -46,7 +46,7 @@ module Gori
         class_getter sign_in_page : Regex { /(?<![a-z])(?:log-?_?[io]n|sign-?_?(?:in|on))(?![a-z]|[\-_](?:and|history|activity|security|settings|methods?|options?|alerts?|sessions?))|\/sessions?(?:\/|\z)|auth\/?\z/ }
         # Where one that failed, or is not done yet, sends the browser on; and a token on the way there.
         class_getter not_yet : Regex { /err(?:or|=)|fail|denied|invalid|(?:in|not.{0,3})correct|disabled|suspend|unauth|expired|retry|(?<!un)(?<!b)locked|blocked(?![\-_](?:dates?|days?|times?|slots?))|wrong|verif|approv(?!als|ed)|challenge|captcha|passcode|webauthn|authenticator|u2f|(?:second|two).?(?:factor|step)|login=|(?<![a-z])(?:t?otp|mfa|2fa|err|bad|duo|sms|pin(?!-?board)|codes?|choose.?method|security.?questions?)(?![a-z])|send.?code|[?&](?:msg|message|reason|alert|notice)=|[?&#]\w{0,20}(?:token|jwt|ticket)=/ }
-        class_getter yes : Regex { Utf8.tolerant(/"(?:success|ok|authenticated|is_?authenticated|logged_?in|is_?logged_?in)"\s*+:\s*+(?:true|1)\b|"(?:status|result)"\s*+:\s*+"(?:success|ok|succeeded)"/i) }
+        class_getter yes : Regex { Utf8.tolerant(/"(?:success|ok|authenticated|is_?authenticated|logged_?in|is_?logged_?in)"\s*+:\s*+(?:true|1)\b|"(?:status|result)"\s*+:\s*+(?:"(?:success|ok|succeeded)"|true\b)|"(?:error|has_?errors?)"\s*+:\s*+false\b/i) }
         class_getter no : Regex { Utf8.tolerant(/"(?:success|ok|valid|authenticated|is_?authenticated|logged_?in|is_?logged_?in)"\s*+:\s*+(?:false|0|null)|"code"\s*+:\s*+[45]\d\d\b|"errors?"\s*+:\s*+(?:"[^"]|true|\{\s*+"|\[\s*+[^\]\s])/i) }
         # A refusal that only the message says, in an envelope that says yes: `{"ok":true,"message":"Wrong password"}`.
         class_getter refusal : Regex { Utf8.tolerant(/"(?:message|msg|(?:error|err|status|result|return|ret)_?(?:message|msg|text)|reason|detail|description)"\s*+:\s*+"[^"]{0,160}?(?:invalid|incorrect|wrong|fail|denied|not[ _](?:found|match|exist|valid|correct|allowed|registered|recogni[sz]ed|authori[sz]ed)|(?:does|do|did)(?: not|n.t) (?:match|exist)|(?<!un)(?<!b)locked|disabled|suspended|unauth|mismatch|try again|no such|일치하지|잘못|실패|올바르지|존재하지|정확하지|틀[렸립]|正しく(?:あり|な)|失敗|错误|錯誤|失败|不正确|不存在)/i) }
@@ -149,7 +149,8 @@ module Gori
           when 301, 302, 303 then moved_on?(ctx, resp.headers.get?("Location"), path)
           when 204           then true
           when 200, 201
-            return false unless Gori::MediaType.json_document?(ctx.content_type)
+            # PHP says `text/html` of what it echoes.
+            return false unless Gori::MediaType.json_document?(ctx.content_type) || ctx.json_answer?
             return false unless (text = ctx.body_text) && text.bytesize <= MAX_BODY
             SessionNotRotated.yes.matches?(text) && !SessionNotRotated.no.matches?(text) && !SessionNotRotated.hands_out.matches?(text) &&
               !SessionNotRotated.refusal.matches?(spelled(text))

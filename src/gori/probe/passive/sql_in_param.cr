@@ -2,6 +2,7 @@ require "uri"
 require "../../raw_json"
 require "../../ascii_bytes"
 require "./rule"
+require "./sent"
 require "./sql_statement"
 
 module Gori
@@ -90,6 +91,7 @@ module Gori
           each_candidate(app) do |name, value, where|
             break if (budget -= 1) < 0
             next unless hit = judge(ctx, name, value, where)
+            break if Sent.report?(app, named: false) # `db.statement` of a trace
             acc << Detection.new("sql_in_param", Category::INFOLEAK, ctx.host, ctx.url,
               "SQL statement in request parameter", hit.severity, "#{hit.label}: #{hit.keyword}", ctx.fid)
             break

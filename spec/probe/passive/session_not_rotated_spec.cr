@@ -189,4 +189,17 @@ describe Gori::Probe::Passive::SessionNotRotated do
       login(store, cookies: "_ga=#{ID}; ai_session=#{ID}").should be_empty
     end
   end
+
+  it "reads JSON that is served as a page, and a yes of other words" do
+    with_store do |store|
+      detail = ->(answer : String) do
+        probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", content_type: "text/html", body: answer, target: "/ajax/login.php",
+          method: "POST", req_body: "email=a%40b.test&password=hunter22", req_headers: "Content-Type: application/x-www-form-urlencoded\r\nCookie: PHPSESSID=#{ID}\r\n")
+      end
+      found = ->(answer : String) { probe_check(Gori::Probe::Passive::SessionNotRotated.new, detail.call(answer)).size }
+      [%({"success":true}), %({"error":false,"user":{"id":7}}), %({"status":true})].each { |answer| {answer, found.call(answer)}.should eq({answer, 1}) }
+      [%({"success":false}), %({"error":true}), %({"error":false,"otp_required":true}), "<p>success</p>", %({"status":1})]
+        .each { |answer| {answer, found.call(answer)}.should eq({answer, 0}) }
+    end
+  end
 end

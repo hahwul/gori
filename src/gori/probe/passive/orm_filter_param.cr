@@ -57,11 +57,11 @@ module Gori
         # A column that no API should answer a question about. A bare `token` is a coin on half the sites
         # that filter by one, and `salt` is on food.
         class_getter secret : Regex do
-          /passw(?:or)?d|(?:\A|_)pwd|passphrase|passcode|(?:reset|recovery?|access|refresh|auth|api|session|remember|invit[a-z]{1,5}|verif[a-z]{1,8}|confirm[a-z]{0,5}|activation|magic|login)_?token|secret(?!ar)|(?:\A|_)t?otp(?:\z|_)|(?:api|private)_?key|credential|(?:\A|_)ssn\z/i
+          /passw(?:or)?d|(?:\A|_)pwd|passphrase|passcode|(?:reset|recovery?|access|refresh|auth|api|session|remember|invit[a-z]{1,5}|verif[a-z]{1,8}|confirm[a-z]{0,5}|activation|magic|login)_?token|(?<!top_)(?<!top)secret(?!ar|_?santa)|(?:\A|_)t?otp(?:\z|_)|(?:api|private)_?key|credentials?_|(?:\A|_)ssn\z/i
         end
 
         # A column that is only about one: when it changed, how long it is, whether there is one.
-        class_getter about : Regex { /\A(?:has|is|needs?|uses?|shows?)(?:_|[A-Z])|(?:_at|At|_id|Id|(?i:(?<!js)on|(?<!mess)age|date|time|expir\w*|enabled|required|changed|updated|modified|requested|last_?set|last_?used|count|status|type|name|hint|policy|less|length|strength|attempts?|level|sent|permissions?|options?))\z/ }
+        class_getter about : Regex { /\A(?:has|is|needs?|uses?|shows?)(?:_|[A-Z])|(?:_at|At|_id|Id|(?i:(?<!js)on|(?<!mess)age|date|time|expir\w*|enabled|required|changed|updated|modified|requested|last_?set|last_?used|count|status|type|name|hint|policy|less|length|strength|attempts?|level|sent|protected|permissions?|options?))\z/ }
 
         def self.secret?(column : String) : Bool
           secret.matches?(column) && !about.matches?(column)

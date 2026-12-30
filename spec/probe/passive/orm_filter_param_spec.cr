@@ -163,4 +163,12 @@ describe Gori::Probe::Passive::OrmFilterParam do
       (Time.instant - started).should be < 2.seconds
     end
   end
+
+  it "tells a secret from what is only called one" do
+    with_store do |store|
+      {"filter[passwordProtected][eq]=true", "filter[top_secret][eq]=true"}.each { |query| filters(store, "/x?#{query}").should be_empty, query }
+      {"filter[secret_santa][contains]=a", "filter[credential][contains]=MD"}.each { |query| filters(store, "/x?#{query}").map(&.[0]).should_not contain(MEDIUM), query }
+      filters(store, "/x?filter[secret][contains]=a").map(&.[0]).should eq([MEDIUM])
+    end
+  end
 end

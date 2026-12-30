@@ -139,4 +139,14 @@ describe Gori::Probe::Passive::ResetLinkFromClient do
       probe_check(Gori::Probe::Passive::ResetLinkFromClient.new, detail).size.should eq(1)
     end
   end
+
+  it "reads the host alone where the server puts the rest to it" do
+    with_store do |store|
+      {"host", "frontendHost", "origin"}.each do |name|
+        links(store, "/api/auth/forgot-password", %({"email":"ann@acme.test","#{name}":"app.acme.test"})).should eq([{LOW, "#{name} (JSON): app.acme.test"}]), name
+      end
+      [%({"email":"ann@acme.test","domain":"acme.test"}), %({"email":"ann@acme.test","host":"web"}), %({"email":"ann@acme.test","linkedinUrl":"https://linkedin.example/in/ann"})]
+        .each { |body| links(store, "/api/invitations", body).should be_empty, body }
+    end
+  end
 end
