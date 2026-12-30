@@ -990,7 +990,7 @@ module Gori
               own = template.try { |t| names_only?(bytes, t, b) } || !prefixed?(bytes, calls, lo, b)
               next if whole_url && own && !own_part_taken?(bytes, lo, b, e, skip_space(bytes, e, hi), hi)
               next if query && whole_query?(bytes, b, e, lo)
-              return label if reach(bytes, calls, Use::Request, label, lo, b, e, hi).yes?
+              return label if reach(bytes, nil, calls, Use::Request, label, lo, b, e, hi).yes?
             end
           end
           nil

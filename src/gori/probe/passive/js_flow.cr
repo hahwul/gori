@@ -51,13 +51,13 @@ module Gori
           sources.each do |(spans, label)|
             each_span_in(spans, lo, from) do |b, e|
               next unless hands_on?(bytes, before, label, lo, b, e, from, hi, fixed)
-              reach = reach(bytes, before, use, label, lo, b, e, from)
+              reach = reach(bytes, twin, before, use, label, lo, b, e, from)
               return label if reach.yes?
               encoded ||= label if reach.encoded?
             end
             given.each do |(a, z, calls)|
               each_span_in(spans, a, z) do |b, e|
-                reach = reach(bytes, calls, use, label, a, b, e, z)
+                reach = reach(bytes, twin, calls, use, label, a, b, e, z)
                 return label if reach.yes?
                 encoded ||= label if reach.encoded?
               end
@@ -73,13 +73,100 @@ module Gori
 
         # How the source at [b, e) arrives, in a side of the statement that spans [lo, hi) and
         # holds `calls`.
-        private def self.reach(bytes : Bytes, calls : Array(Call), use : Use, label : String,
+        private def self.reach(bytes : Bytes, twin : Twin?, calls : Array(Call), use : Use, label : String,
                                lo : Int32, b : Int32, e : Int32, hi : Int32) : Reach
-          return Reach::No if judged?(bytes, calls, lo, b, e, hi) || lookup_key?(bytes, lo, b)
+          return Reach::No if judged?(bytes, calls, lo, b, e, hi) || lookup_key?(bytes, lo, b) || numbered?(bytes, twin, lo, b)
+          return Reach::No if calls.any? { |call| refreshes?(bytes, calls, call, label, b, e) }
           reach = cleaned(bytes, calls, use, b)
+          return Reach::No if use.markup? && twin && !reach.no? && unmarked?(bytes, twin, calls, lo, b, e, hi)
           return reach unless use.navigation? && reach.yes?
           steers?(bytes, calls, label, lo, b, e, hi) ? reach : Reach::No
         end
+
+        # Does the request `call` ask for the page's own URL, the source at [b, e)? What comes back is the page (a
+        # PJAX refresh). A part taken out of that URL is another matter.
+        private def self.refreshes?(bytes : Bytes, calls : Array(Call), call : Call, label : String, b : Int32, e : Int32) : Bool
+          return false unless call.kind.request? && call.holds?(b) && WHOLE_URL.includes?(label)
+          !steers?(bytes, calls.select { |inner| inner.open > call.open }, label, call.open + 1, b, e, call.close)
+        end
+
+        # Is the source at `b` in what a unary `+` makes a number of: `+new URLSearchParams(location.search).get("page")`?
+        private def self.numbered?(bytes : Bytes, twin : Twin?, lo : Int32, b : Int32) : Bool
+          i = b
+          loop do
+            while i > lo && (bytes[i - 1] == '.'.ord || ident_char?(bytes[i - 1].unsafe_chr))
+              i -= 1
+            end
+            i = skip_space_back(bytes, i, lo)
+            i = skip_space_back(bytes, word_start(bytes, i, lo), lo) if word_before?(bytes, lo, i, NEW)
+            return false unless i > lo
+            return unary?(bytes, twin, lo, i - 1) if bytes[i - 1] == '+'.ord
+            return false unless bytes[i - 1] == '('.ord
+            i = skip_space_back(bytes, i - 1, lo)
+          end
+        end
+
+        NEW = "new".to_slice
+
+        # Has the `+` at `at` nothing on its left to add to?
+        private def self.unary?(bytes : Bytes, twin : Twin?, lo : Int32, at : Int32) : Bool
+          i = skip_space_back(bytes, at, lo)
+          if twin && at - i > 1 # the `${` of a template is blank here
+            k = skip_space_back(twin.kept, twin.kept_at(at), 0)
+            return true if k > 1 && twin.kept[k - 2, 2] == PLACEHOLDER
+          end
+          return true if i == lo || word_before?(bytes, lo, i, RETURN)
+          return i < at && bytes[i - 2] != '+'.ord if bytes[i - 1] == '+'.ord # `"a"+ +x`, not `x++ +y`
+          UNARY_AFTER.includes?(bytes[i - 1])
+        end
+
+        PLACEHOLDER = "${".to_slice
+        UNARY_AFTER = "([{,;=:?&|!<>-*%^~".to_slice
+
+        # Has the chain of calls behind the source at [b, e) taken every tag out of it: `.replace(/</g,"&lt;")`, or
+        # `.replace(/[^\w-]/g,"")`? In a tag that is still open in front of it the quotes have to go too.
+        private def self.unmarked?(bytes : Bytes, twin : Twin, calls : Array(Call), lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+          kept = {'<', '"', '\''}.to_a
+          in_tag = nil
+          k = e
+          loop do
+            k = default_end(bytes, skip_space(bytes, k, hi), hi)
+            return false unless k < hi
+            k += 1 if bytes[k] == '?'.ord && k + 1 < hi && bytes[k + 1] == '.'.ord
+            case bytes[k]
+            when ')'.ord then k += 1
+            when '['.ord then k = close_of(bytes, k, hi)
+            when '.'.ord
+              start = skip_space(bytes, k + 1, hi)
+              stop = word_end(bytes, start, hi)
+              open = skip_space(bytes, stop, hi)
+              next k = stop unless open < hi && bytes[open] == '('.ord
+              k = close_of(bytes, open, hi)
+              next unless bytes[start, stop - start].in?(SEARCHES[0], SEARCHES[1])
+              in_tag = JsScan.tag_open.matches?(twin.text_at({b - TAG_WINDOW, lo}.max, b - {b - TAG_WINDOW, lo}.max)) if in_tag.nil?
+              what = twin.text_at(open + 1, PATTERN_WINDOW)
+              kept.reject! { |char| taken_out?(what, char) }
+              next if kept.includes?('<') || (in_tag && !kept.empty?)
+              return calls.none? { |call| call.kind.decoder? && call.holds?(b) && call.close >= k }
+            else return false
+            end
+          end
+        end
+
+        TAG_WINDOW     = 300
+        PATTERN_WINDOW =  80
+        class_getter tag_open : Regex { Utf8.tolerant(/<[A-Za-z][^<>]*\z/) }
+
+        # Does a `.replace(` with these arguments leave no `char`: `/[&<>]/g`, `/</g`, `"<"` of `.replaceAll(`, or
+        # `/[^\w-]/g`, which leaves nothing but what it names?
+        private def self.taken_out?(what : String, char : Char) : Bool
+          return true if JsScan.all_but.matches?(what)
+          m = JsScan.each_of.match(what) || return false
+          (m[1]? || m[2]? || m[3]).includes?(char)
+        end
+
+        class_getter all_but : Regex { Utf8.tolerant(%r{\A\s*/(?:\\[WD]|\[\^(?:\\[wds]|a-z|A-Z|0-9|\\?[ _.,:@+\-])++\])[+*]?/[a-z]*g[a-z]*\s*,}) }
+        class_getter each_of : Regex { Utf8.tolerant(%r{\A\s*(?:/\[(?!\^)((?:[^\]\\]|\\.)*+)\]\+?/[a-z]*g[a-z]*|/((?:[^/\\\[\](){}.*+?|^$]\|)*+[^/\\\[\](){}.*+?|^$])/[a-z]*g[a-z]*|["'`](.)["'`])\s*,}) }
 
         # What the calls around the source leave of it. Innermost first: `decodeURIComponent(
         # escape(…))` gives back what `escape` took.
@@ -448,7 +535,8 @@ module Gori
           "escape" => CallKind::Markup, "escapeHtml" => CallKind::Markup, "escapeHTML" => CallKind::Markup,
           "esc" => CallKind::Markup, "escape_html" => CallKind::Markup, "htmlEscape" => CallKind::Markup,
           "htmlEncode" => CallKind::Markup, "encodeHTML" => CallKind::Markup, "encodeHtml" => CallKind::Markup,
-          "filterXSS" => CallKind::Markup,
+          "filterXSS" => CallKind::Markup, "xss" => CallKind::Markup, "escapeExpression" => CallKind::Markup,
+          "htmlspecialchars" => CallKind::Markup, "htmlEntities" => CallKind::Markup, "createTextNode" => CallKind::Markup,
           "text" => CallKind::Markup, "parseInt" => CallKind::Number, "parseFloat" => CallKind::Number,
           "Number" => CallKind::Number, "test" => CallKind::Number,
           "fetch" => CallKind::Request, "get" => CallKind::Request, "post" => CallKind::Request,
@@ -503,12 +591,27 @@ module Gori
         private def self.call_kind(bytes : Bytes, lo : Int32, pos : Int32) : CallKind?
           stop = skip_space_back(bytes, pos, lo)
           return nil unless stop > lo
-          return CallKind::Plain if bytes[stop - 1].in?(')'.ord, ']'.ord) # `f()(…)`, `t[0](…)`
+          if bytes[stop - 1].in?(')'.ord, ']'.ord) # `f()(…)`, `t[0](…)`
+            stop = indirect_name(bytes, lo, stop) || return CallKind::Plain
+          end
           word = bytes[(start = word_start(bytes, stop, lo)), stop - start]
           return nil if word.empty? || word == RETURN
           CALL_KINDS.each { |(name, kind)| return kind if name == word }
           method_kind(bytes, lo, start, word)
         end
+
+        # Where the name ends in the `(0,r.sanitize)` that ends at `stop`, as a bundler calls what a module imports.
+        private def self.indirect_name(bytes : Bytes, lo : Int32, stop : Int32) : Int32?
+          return unless bytes[stop - 1] == ')'.ord
+          name = i = skip_space_back(bytes, stop - 1, lo)
+          while i > lo && (bytes[i - 1] == '.'.ord || ident_char?(bytes[i - 1].unsafe_chr))
+            i -= 1
+          end
+          front = skip_space_back(bytes, i, lo)
+          name if i < name && front - 3 >= lo && bytes[front - 3, 3] == INDIRECT
+        end
+
+        INDIRECT = "(0,".to_slice
 
         # The same for the names that say enough only behind the right object, or behind any.
         private def self.method_kind(bytes : Bytes, lo : Int32, start : Int32, word : Bytes) : CallKind
@@ -647,8 +750,7 @@ module Gori
                                    b : Int32, e : Int32, from : Int32, hi : Int32, fixed : Bool) : Bool
           return !fixed && carried?(bytes, lo, b, e, hi) if calls.any? { |call| call.kind.condition? && call.holds?(b) }
           if request = calls.find { |call| call.kind.request? && call.holds?(b) }
-            # The page's own URL brings back the page (a PJAX refresh).
-            return false if WHOLE_URL.includes?(label) && !own_part_taken?(bytes, request.open + 1, b, e, skip_space(bytes, e, from), from)
+            return false if refreshes?(bytes, calls, request, label, b, e)
             return true if request.close >= from # `$.get(url,t=>el.innerHTML=t)`
           end
           joined?(bytes, e, from) || (!fixed && carried?(bytes, lo, b, e, hi))

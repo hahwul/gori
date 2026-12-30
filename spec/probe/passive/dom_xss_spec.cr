@@ -1082,5 +1082,48 @@ describe Gori::Probe::Passive::DomXss do
         dom(store, body: html_script(%q(box.innerHTML=tpl.replace(location.hash,"");))).should be_empty
       end
     end
+
+    it "knows an escaper that a bundler calls indirectly, or that is written out by hand" do
+      with_store do |store|
+        {
+          "box.innerHTML=(0,r.sanitize)(location.hash.slice(1))", "box.innerHTML=(0, util_1.escapeHtml)(location.hash.slice(1))",
+          "box.innerHTML=Handlebars.Utils.escapeExpression(location.hash)", "box.append(document.createTextNode(location.hash))",
+          %q(box.innerHTML=new URLSearchParams(location.search).get("q").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")),
+          %q(box.innerHTML="<b>"+(p.get(location.hash)||"").replace(/[&<>"']/g,esc)+"</b>"), %q(box.innerHTML=location.hash.replace(/[^\w-]/g,"")),
+          %q(box.innerHTML="<a title='"+location.hash.replace(/[<>"']/g,"")+"'>"), %q(box.innerHTML=location.hash.replaceAll("<","&lt;")),
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {
+          "box.innerHTML=(0,i.default)(location.hash.slice(1))", "box.innerHTML=(1,r.sanitize)(location.hash.slice(1))",
+          %q(box.innerHTML=location.hash.replace(/</,"&lt;")), %q(box.innerHTML=location.hash.replace(/<script>/g,"")),
+          %q(box.innerHTML=location.hash.replace(/<[^>]+>/g,"")), %q(box.innerHTML=location.hash.replace(/[^<\w]/g,"")),
+          %q(box.innerHTML="<a title='"+location.hash.replace(/</g,"&lt;")+"'>"), %q(box.innerHTML=location.hash.replace(/&/g,"&amp;")),
+          %q(box.innerHTML=decodeURIComponent(location.hash.replace(/</g,"&lt;"))),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
+
+    it "takes a value behind a unary plus for a number" do
+      with_store do |store|
+        {
+          "box.innerHTML=`Page ${+new URLSearchParams(location.search).get('page')}`", "box.innerHTML='a'+ +location.hash.slice(1)",
+          "var n=+(location.hash.slice(1));box.innerHTML=n", "box.innerHTML=f(+location.hash.slice(1))",
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {"box.innerHTML='a'+location.hash.slice(1)", "box.innerHTML=f()+location.hash", "box.innerHTML=x++ +location.hash"}.each do |code|
+          dom(store, body: html_script(code)).size.should eq(1), code
+        end
+      end
+    end
+
+    it "takes an awaited request for the page itself for a refresh" do
+      with_store do |store|
+        {"box.innerHTML=await(await fetch(location.href)).text()", "$.get(location.href,t=>{box.innerHTML=t})"}.each do |code|
+          dom(store, body: html_script(code)).should be_empty, code
+        end
+        {
+          "box.innerHTML=await(await fetch(location.hash.slice(1))).text()",
+          "box.innerHTML=await(await fetch(new URL(location.href).searchParams.get('u'))).text()",
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
   end
 end
