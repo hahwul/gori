@@ -248,10 +248,14 @@ describe Gori::Probe::Passive::SharedCache do
       severity = ->(name : String) {
         dets(store, "cacheable_set_cookie", resp_headers: "Cache-Control: public, max-age=600\r\nSet-Cookie: #{name}=abc; Path=/\r\n").first?.try(&.severity)
       }
-      {"_gh_sess", "SESS49960de5880e8c687434170f6476605b", "wordpress_logged_in_ab", ".AspNetCore.Identity", "connect.sid", "SID", "koa.sess", "CASTGC", "_identity"}.each do |name|
+      {"_gh_sess", "SESS49960de5880e8c687434170f6476605b", "wordpress_logged_in_ab", ".AspNetCore.Identity", "connect.sid", "SID", "koa.sess", "CASTGC", "_identity",
+       "Authorization", "CF_Authorization", "PrestaShop-0f1e2d3c4b5a69788796a5b4c3d2e1f0", "be_typo_user", "AWSELBAuthSessionCookie-0"}.each do |name|
         severity.call(name).should eq(Gori::Store::Severity::High), name
       end
-      {"anonymousId", "kndctr_1_AdobeOrg_identity"}.each { |name| severity.call(name).should eq(Gori::Store::Severity::Medium), name }
+      {"anonymousId", "author_id", ".AspNetCore.Mvc.CookieTempDataProvider"}.each { |name| severity.call(name).should eq(Gori::Store::Severity::Medium), name }
+      # A firewall's, a pixel's and a setting, whatever they are called.
+      {"cookiesession1", "aws-waf-token", "ai_session", "didomi_token", "ttcsid", "_gd_session", ".AspNet.Consent",
+       "kndctr_1_AdobeOrg_identity"}.each { |name| severity.call(name).should be_nil, name }
     end
   end
 

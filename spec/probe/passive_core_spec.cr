@@ -1045,7 +1045,8 @@ describe "Gori::Probe::Passive (new patterns)" do
         head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
         ["__gads=ID", "hubspotutk=a", "_dd_s=rum", "_gcl_aw=GCL", "CookieConsent=x", "__stripe_mid=a",
          "AMCV_0123%40AdobeOrg=1", "intercom-device-id-abc=1", "_shopify_y=a", "cto_bundle=x", "ph_phc_abc_posthog=1",
-         "theme=dark; lang=ko", "TS01a2b3c4=x; GCLB=y"].each do |cookie|
+         "theme=dark; lang=ko", "TS01a2b3c4=x; GCLB=y", "ai_user=x; ai_session=y", "ttcsid=1; ttcsid_ABC=2",
+         "dtCookie=v_4; rxVisitor=1; rxvt=2", "crisp-client%2Fsession%2Fab=x", "aws-waf-token=x"].each do |cookie|
           probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
             body: %({"stores":[]}), req_headers: "Cookie: #{cookie}\r\n")).should_not contain("cacheable_json")
         end

@@ -160,6 +160,20 @@ describe Gori::Probe::Passive::Cookies do
     end
   end
 
+  it "asks a load balancer's cookie for no SameSite, and an analytics one for no narrower Domain" do
+    with_store do |store|
+      codes = ->(cookie : String, host : String) { cookie_codes(store, cookie, host: host).select(&.starts_with?("cookie_")) }
+      {"AWSALB", "cookiesession1", "f5avraaaaaaaaaaaaaaaa_session_", "BNI_persistence"}.each do |name|
+        codes.call("#{name}=x; Secure; HttpOnly; Path=/", "acme.test").should be_empty, name
+      end
+      codes.call("__cf_bm=x; Secure; HttpOnly; Domain=acme.test", "app.acme.test").should be_empty
+      codes.call("dtCookie=v_4; Path=/; SameSite=Lax; Domain=acme.test", "app.acme.test").should eq(["cookie_no_secure"])
+      # An application's own, and the login a load balancer keeps for one.
+      codes.call("basket=x; Secure; HttpOnly; Domain=acme.test", "app.acme.test").should eq(["cookie_broad_domain", "cookie_no_samesite"])
+      codes.call("AWSELBAuthSessionCookie-0=x; Secure; HttpOnly", "acme.test").should eq(["cookie_no_samesite"])
+    end
+  end
+
   it "asks no HttpOnly of the number an embedded service gives a browser" do
     with_store do |store|
       sent = ->(cookie : String, site : String, dest : String) do

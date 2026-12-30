@@ -35,12 +35,15 @@ module Gori
 
         # Cookies a CDN, a bot manager or a load balancer adds on its own: no session of the
         # application's, and nothing its code can set a flag on. Exact names, except where the vendor
-        # issues a family under one prefix.
-        EDGE_NAMES = {"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss",
+        # issues a family under one prefix. `AWSELBAuthSessionCookie-0` is none of them: a load balancer
+        # that signs its visitors in keeps the login there.
+        EDGE_NAMES = {"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss", "bm_lso",
                       "ak_bmsc", "_abck", "sbsd", "sbsd_o", "aka_a2", "gclb", "gaesa", "pxcts", "tipmix",
-                      "x-ms-routing-name"}.map(&.to_slice)
-        EDGE_PREFIXES = {"__cf", "awsalb", "awselb", "arraffinity", "applicationgatewayaffinity", "bigipserver",
-                         "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px", "akacd_", "akaalb_", "akavpau_"}.map(&.to_slice)
+                      "x-ms-routing-name", "awselb", "awselbcors", "aws-waf-token", "cookiesession1",
+                      "barra_counter_session"}.map(&.to_slice)
+        EDGE_PREFIXES = {"__cf", "awsalb", "arraffinity", "applicationgatewayaffinity", "bigipserver",
+                         "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px", "akacd_", "akaalb_", "akavpau_", "akaas_",
+                         "bni_", "f5avr"}.map(&.to_slice)
 
         def self.edge?(name : String) : Bool
           edge?(name.to_slice)
@@ -89,7 +92,9 @@ module Gori
             # REJECTS the whole cookie — it is shared with nobody, so the "widened audience"
             # claim would be false here. `check_prefix` already reports that as
             # cookie_prefix_violation; a broad-domain finding on top of it is a pure FP.
-            if !name.starts_with?(HOST_PREFIX) && (dom = broad_domain(ctx, flags))
+            # Nor for an analytics or edge cookie, which holds nothing that a sibling could use.
+            tracking = CacheableApi.tracking?(name.to_slice)
+            if !tracking && !name.starts_with?(HOST_PREFIX) && (dom = broad_domain(ctx, flags))
               acc << Detection.new("cookie_broad_domain", Category::COOKIES, ctx.host, ctx.url,
                 "Cookie scoped to a parent domain", Store::Severity::Info,
                 "#{name} (Domain=#{dom})", ctx.fid)
@@ -101,11 +106,12 @@ module Gori
             samesite = flags["samesite"]?.try(&.downcase)
             visit = embedded && !SharedCache.session_ish.matches?(name)
             check_secure(ctx, name, visit, acc) if ctx.scheme == "https" && !has_secure && !prefixed && !needs_secure?(flags, samesite)
-            unless flags.has_key?("httponly") || visit || script_read_csrf?(name) || CacheableApi.tracking?(name.to_slice)
+            unless flags.has_key?("httponly") || visit || script_read_csrf?(name) || tracking
               acc << cookie(ctx, "cookie_no_httponly", "Cookie without HttpOnly flag", Store::Severity::Low, name)
             end
             if samesite.nil?
-              acc << cookie(ctx, "cookie_no_samesite", "Cookie without SameSite attribute", Store::Severity::Low, name)
+              # The edge's are not the application's to set.
+              acc << cookie(ctx, "cookie_no_samesite", "Cookie without SameSite attribute", Store::Severity::Low, name) unless Cookies.edge?(name)
             elsif !{"none", "lax", "strict"}.includes?(samesite)
               acc << cookie(ctx, "cookie_invalid_samesite", "Cookie has an invalid SameSite attribute",
                 Store::Severity::Low, name)

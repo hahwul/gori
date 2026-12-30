@@ -143,9 +143,19 @@ module Gori
                             "s_cc", "s_sq", "s_vi", "s_fid", "_scid", "_scid_r", "_sctr", "_pin_unauth",
                             "_rdt_uuid", "li_fat_id", "_mkto_trk", "_vwo_uuid", "_vwo_uuid_v2",
                             "_shopify_y", "_shopify_s", "__qca", "cto_bundle", "optimizelyenduserid", "tealeafakasid",
-                            "lang", "language", "locale", "next_locale", "i18next", "i18n_redirected", "theme", "tz", "timezone"}.map(&.to_slice)
+                            "lang", "language", "locale", "next_locale", "i18next", "i18n_redirected", "theme", "tz", "timezone",
+                            # Named after a session or a token, and there before anyone signs in: Application
+                            # Insights, consent dialogs, pixels, session replay and monitoring scripts.
+                            "ai_session", "ai_user", "didomi_token", "ttcsid", "tasessionid", "tltsid", "analytics_session_id",
+                            "quantummetricsessionid", "quantummetricuserid", "rl_session", "rl_anonymous_id", "rl_user_id",
+                            "_gd_session", "_gd_visitor", "_gd_svisitor", "_parsely_session", "_parsely_visitor", "s_sess",
+                            "s_pers", "s_ecid", "mbox", "utag_main", "__kla_id", "rt", "_cb", "fccdcf", "_pubcid", "_sp_su",
+                            "lotame_domain_check", "wcs_bt", "_fwb", "_shopify_analytics", "_shopify_marketing",
+                            "dtcookie", "dtsa", "dtpc", "dtlatc", "rxvisitor", "rxvt", ".aspnet.consent", ".aspnetcore.culture"}.map(&.to_slice)
         TRACKING_PREFIXES = {"_ga_", "_gat_", "_gac_", "_gcl_", "_dc_gtm_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm",
-                             "_pk_id", "_pk_ses", "_ym_", "amp_", "ph_phc_", "sbjs_"}.map(&.to_slice)
+                             "_pk_id", "_pk_ses", "_ym_", "amp_", "ph_phc_", "sbjs_", "ttcsid_",
+                             "analytics_session_id.", "crisp-client", "kndctr_", "_evga_", "_sfid_", "_sp_id.", "_sp_ses.",
+                             "_cs_", "hm_lvt_", "hm_lpvt_", "adrum_"}.map(&.to_slice)
         MIXPANEL_PREFIX = "mp_".to_slice
         MIXPANEL_SUFFIX = "_mixpanel".to_slice
 

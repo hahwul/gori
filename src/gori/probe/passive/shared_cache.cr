@@ -43,8 +43,8 @@ module Gori
         # `XSRF-TOKEN` and `remember_me` all land here.
         # Also Drupal's `SESS` and a hash, GitHub's `_gh_sess`, WordPress's `wordpress_logged_in_…` and
         # ASP.NET's own; not the `sId` of `anonymousId`. Koa's is `koa.sess`, and those of CAS, OpenAM,
-        # Mellon and TYPO3 say nothing of the kind.
-        class_getter session_ish : Regex { /session|sess_|(?:_|\b)sess\b|(?:_|\b)sso\b|(?:\A|keycloak)_identity\b|\b(?:castgc|tgc|iplanetdirectorypro|mellon-cookie|fe_typo_user|li_at|mysapsso2|obssocookie|xf_user)\b|sess[0-9a-f]{16}|sessid|auth(?!or)|token|jwt|login|logged_?in|remember|csrf|xsrf|\.aspnet|(?-i:sid|SID|Sid)\b/i }
+        # Mellon, TYPO3 and PrestaShop say nothing of the kind. `Authorization` is one, and `author_id` is not.
+        class_getter session_ish : Regex { /session|sess_|(?:_|\b)sess\b|(?:_|\b)sso\b|(?:\A|keycloak)_identity\b|\b(?:castgc|tgc|iplanetdirectorypro|mellon-cookie|[fb]e_typo_user|li_at|mysapsso2|obssocookie|xf_user)\b|sess[0-9a-f]{16}|sessid|\Aprestashop-[0-9a-f]{32}\z|auth(?!or(?!i[sz]ation))|token|jwt|login|logged_?in|remember|csrf|xsrf|\.aspnet(?!(?:core)?\.(?:consent|culture|mvc\.cookietempdata))|(?-i:sid|SID|Sid)\b/i }
 
         MAX_COOKIE_NAMES = 3
 
