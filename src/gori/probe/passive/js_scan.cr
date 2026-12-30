@@ -28,7 +28,7 @@ module Gori
         # Inline <script>…</script>; group 1 = attributes, group 2 = body. `[\s\S]` matches
         # across newlines without depending on the DOTALL flag; non-greedy stops at the first
         # closing tag.
-        class_getter script_block : Regex { Utf8.tolerant(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/i) }
+        class_getter script_block : Regex { Utf8.tolerant(/<script\b([^>]*+)>((?:[^<]++|<(?!\/script\s*>))*+)<\/script\s*>/i) }
         # A src= attribute (external script — its inline body is empty) or a non-executable
         # <script type> (data/template island, not JS).
         class_getter has_src : Regex { /(?<![\w-])src\s*=/i }
@@ -867,7 +867,7 @@ module Gori
         class_getter router_sources : Array({Regex, String}) do
           ([
             {/\buseParams\s*+\)?\s*+\(/, "useParams()"}, # `(0,r.useParams)()` in a bundle
-            {/\$?\broute\.params\b/, "route.params"},
+            {/\broute\.params\b/, "route.params"},
             {/\bmatch\.params\b/, "match.params"}, # React Router 4 and 5
             # Angular's, and AngularJS's.
             {/\bsnapshot\.(?:params|paramMap|queryParams|queryParamMap)\b/, "route.snapshot"},
@@ -1299,6 +1299,14 @@ module Gori
         end
 
         private MESSAGE_EVENT = "messageEvent".to_slice
+
+        # Is the value at `pos` what `name` is set to, `name = …`?
+        def self.assigned_to?(bytes : Bytes, pos : Int32, name : String) : Bool
+          i = skip_space_back(bytes, pos, 0)
+          return false unless i > 0 && bytes[i - 1] == '='.ord
+          i = skip_space_back(bytes, i - 1, 0)
+          bytes[word_start(bytes, i, 0)...i] == name.to_slice
+        end
 
         # Where the function whose body starts at `from` ends: its `}`, or for an arrow's bare
         # expression the `)`, `,` or `;` after it. `window` bytes on at most.

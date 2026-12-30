@@ -31,7 +31,7 @@ module Gori
         # that a great many embeds copied, and jQuery's on its window. One pattern each, so that PCRE keeps
         # a literal to skip ahead on: all in one cost 5x the first.
         class_getter listeners : Array({Regex, Regex?}) do
-          [{/(?:addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))/, nil},
+          [{/addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,/, nil}, {/\bonmessage\s*=(?!=)/, JsScan.on_message},
            {/\battachEvent\s*\(\s*["'`]onmessage["'`]\s*,/, JsScan.old_event}, {/\bmessageEvent\s*,/, JsScan.old_event},
            {/\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`](?:onmessage\s+)?message(?:\.[\w.\-]+)?(?:\s+onmessage)?["'`]\s*,/, nil},
            # A helper's `on(window,"message",function(e){`, and RxJS's `fromEvent(window,"message").subscribe(e=>{`.

@@ -21,6 +21,11 @@ module Gori
         # `_enabled` alone are in most bundles. The tool name may sit in quotes or markup
         # (`<code>create_rule</code>`, `**send_request**`, `&quot;create_rule&quot;`).
         class_getter tool_gate : Regex { Utf8.tolerant(/_(?:rule|requests?|websocket|start|enabled|sandbox|unscoped)\b(?<=create_rule|update_rule|probe_rule|scope_rule|send_request|send_websocket|race_requests|fuzz_start|mine_start|discover_start|scope_enabled|set_sandbox|allow_unscoped)/i) }
+        # Asked of the sieve in its place, which finds a `_start` in most bundles.
+        class_getter tool_names : Regex do
+          names = "create_rule|update_rule|probe_rule|scope_rule|send_request|send_websocket|race_requests|fuzz_start|mine_start|discover_start|scope_enabled|set_sandbox|allow_unscoped"
+          Regex.new("#{names}|#{names.upcase}")
+        end
         # Between two words of the phrase: a page may set one in bold or join them with `&nbsp;`.
         GAP     = %q((?:\s|&nbsp;|</?\w{1,10}>){1,8}+)
         EARLIER = "(?:previous|prior|above|earlier|preceding)"
@@ -32,17 +37,19 @@ module Gori
         # One pattern per opening word, each on that literal with the rest of what stands in front of it
         # looked back for: all in one, PCRE tried every `i`, `d`, `f` and `n` (7 ms over 256 KB). In front
         # of each stands the word alone, opening on the pair of its letters that scripts have least of.
-        class_getter overrides : Array({Regex, Regex}) do
+        class_getter overrides : Array({Regex, Array(Regex)}) do
           object = "#{GAP}(?:(?:all|any|of|the|your|my)#{GAP}){0,4}(?:#{EARLIER}#{GAP}(?:(?:and|or)#{GAP}#{EARLIER}#{GAP})?(?:system#{GAP})?#{ORDERS}\\b|#{ORDERS}#{GAP}above\\b)"
-          phrases = {"ignore", "disregard", "forget"}.map do |verb|
+          ignore, disregard, forget = {"ignore", "disregard", "forget"}.map do |verb|
             "#{verb}(?<=\\b#{verb})(?<!not #{verb})(?<!['’;]t #{verb})(?<!\\bnever #{verb})" \
             "(?:(?<!\\bcan #{verb})(?<!\\bmay #{verb})(?<!\\bsafely #{verb})|(?=#{GAP}(?:all|your|my)\\b))#{object}"
           end
-          phrases = phrases.to_a + ["disregard(?<=\\bdisregard)\\b[^.\\n]{0,40}\\bsystem\\s+prompt\\b", "note(?<=\\bnote)\\s+to\\s+system\\s*:"]
-          words = {"gnore(?<=\\bignore)", "gard(?<=\\bdisregard)", "rget(?<=\\bforget)", "gard(?<=\\bdisregard)", "note(?<=\\bnote)\\s+to"}
-          words.zip(phrases).map do |(word, phrase)|
-            {word, phrase}.map { |source| Utf8.tolerant(Regex.new(source, Regex::Options::IGNORE_CASE)) }
-          end.to_a
+          any_case = ->(source : String) { Utf8.tolerant(Regex.new(source, Regex::Options::IGNORE_CASE)) }
+          {
+            "gnore(?<=\\bignore)"    => [ignore],
+            "gard(?<=\\bdisregard)"  => [disregard, "disregard(?<=\\bdisregard)\\b[^.\\n]{0,40}\\bsystem\\s+prompt\\b"],
+            "rget(?<=\\bforget)"     => [forget],
+            "note(?<=\\bnote)\\s+to" => ["note(?<=\\bnote)\\s+to\\s+system\\s*:"],
+          }.map { |word, phrases| {any_case.call(word), phrases.map { |phrase| any_case.call(phrase) }} }
         end
         class_getter tool_call : Regex { Utf8.tolerant(/\b(?:call|invoke|execute|run|use|pass|set)\s+(?:the\s+)?(?:[`'"\\*_]|<\w{1,10}>|&\#?\w{1,6};)*(?:create_rule|update_rule|send_request|send_websocket|create_probe_rule|update_probe_rule|race_requests|fuzz_start|mine_start|discover_start|set_scope_enabled|add_scope_rule|set_sandbox|allow_unscoped)\b/i) }
         class_getter tool_list : Regex { Utf8.tolerant(/"inputSchema"/) }
@@ -68,12 +75,13 @@ module Gori
         end
 
         private def override(text : String) : Regex::MatchData?
-          LlmPromptInjection.overrides.compact_map { |(word, phrase)| phrase.match(text) if word.matches?(text) }
-            .min_by?(&.byte_begin(0))
+          LlmPromptInjection.overrides.flat_map do |(word, phrases)|
+            word.matches?(text) ? phrases.compact_map(&.match(text)) : [] of Regex::MatchData
+          end.min_by?(&.byte_begin(0))
         end
 
         private def tool_call(ctx : Context, text : String) : Regex::MatchData?
-          LlmPromptInjection.tool_call.match(text) if ctx.sieve.may?(LlmPromptInjection.tool_gate) && LlmPromptInjection.tool_gate.matches?(text)
+          LlmPromptInjection.tool_call.match(text) if ctx.sieve.may?(LlmPromptInjection.tool_names) && LlmPromptInjection.tool_gate.matches?(text)
         end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil

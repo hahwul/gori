@@ -33,7 +33,7 @@ module Gori
         end
         # A listener's object with one peer, by its name or by what it is made from.
         class_getter peer_name : Regex { /port|worker|socket|channel|source|stream|\A(?:ws|es|sse|p[12])\z/i }
-        class_getter peer_made : Regex { Utf8.tolerant(/([\w$]+)\s*=\s*new\s+[\w$.]*(?:Socket|Worker|Channel|EventSource)\b/) }
+        class_getter peer_made : Regex { Utf8.tolerant(/\bnew\s+[\w$.]*(?:Socket|Worker|Channel|EventSource)\b/) }
         MAX_LISTENERS = 64
 
         # Does `e.data` in script `i` come from a message to the window? A port, a socket and a worker
@@ -61,7 +61,8 @@ module Gori
         # A window under a name of its own (`w` of `(function(w,d){…})(window,document)`) still counts.
         private def self.peer?(kept : String, receiver : String?) : Bool
           return true if receiver.nil? || receiver.empty? || peer_name.matches?(receiver)
-          kept.scan(peer_made) { |m| return true if m[1] == receiver }
+          bytes = kept.to_slice
+          kept.scan(peer_made) { |m| return true if JsScan.assigned_to?(bytes, m.byte_begin(0), receiver) }
           false
         end
 
