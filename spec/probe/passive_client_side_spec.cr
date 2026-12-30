@@ -453,7 +453,7 @@ describe "Gori::Probe::Passive::BodyLeaks (HTML sinks reach the client body cap)
   it "still matches uppercase markup through the literal prefilters" do
     with_store do |store|
       found = probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
-        body: %(<A TARGET="_BLANK" HREF="/x">x</A><IMG SRC="HTTP://acme.test/i.png">)))
+        body: %(<A TARGET="_BLANK" HREF="HTTPS://other.test/x">x</A><IMG SRC="HTTP://acme.test/i.png">)))
       found.should contain("reverse_tabnabbing")
       found.should contain("mixed_passive")
     end

@@ -36,14 +36,33 @@ module Gori
 
       # An HTML page without its scripts, one that never closes running to the end.
       def self.without_scripts(text : String) : String
+        without(text, SCRIPT_OPEN, SCRIPT_CLOSE) { text.bytesize }
+      end
+
+      # A page without the markup that a `<textarea>` or an `<xmp>` shows as text: the code to embed something.
+      # One that never closes is left as it is, since it may be a word in a script.
+      def self.without_shown(text : String) : String
+        text = without(text, "<textarea".to_slice, "</textarea".to_slice) { nil }
+        without(text, "<xmp".to_slice, "</xmp".to_slice) { nil }
+      end
+
+      # What of a page a browser reads as markup.
+      def self.markup(text : String) : String
+        without_shown(without_scripts(without_comments(text)))
+      end
+
+      # `text` without what is between each `open` and the next `close`. The block says where one that has no
+      # `close` ends.
+      private def self.without(text : String, open : Bytes, close : Bytes, & : -> Int32?) : String
         bytes = text.to_slice
-        script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN) || return text
+        at = AsciiBytes.index_ci(bytes, open) || return text
         io = String::Builder.new(bytes.size)
         pos = 0
-        while script
-          io.write(bytes[pos, script - pos])
-          pos = AsciiBytes.index_ci(bytes, SCRIPT_CLOSE, script) || bytes.size
-          script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN, pos)
+        while at
+          stop = AsciiBytes.index_ci(bytes, close, at) || yield || break
+          io.write(bytes[pos, at - pos])
+          pos = stop
+          at = AsciiBytes.index_ci(bytes, open, pos)
         end
         io.write(bytes[pos, bytes.size - pos])
         io.to_s

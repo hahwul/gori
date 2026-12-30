@@ -128,11 +128,62 @@ describe Gori::Probe::Passive::BodyLeaks do
     end
   end
 
+  it "reads a private address behind an escape and at the end of a sentence" do
+    with_store do |store|
+      ip = ->(body : String) { probe_analyze_html(store, body).select(&.code.==("private_ip_leak")).map(&.evidence) }
+      ip.call(%(<script>s={"api":"http:\\u002F\\u002F10.0.3.21:8080\\u002Fapi"}</script>)).should eq(["10.0.3.21"])
+      ip.call(%(<script>s="{\\u0022db\\u0022:\\u002210.0.3.21\\u0022}"</script>)).should eq(["10.0.3.21"])
+      ip.call(%(<a href="/go?to=http%3A%2F%2F10.0.3.21%2F">)).should eq(["10.0.3.21"])
+      ip.call("<p>The upstream is 10.0.3.21.</p>").should eq(["10.0.3.21"])
+      ip.call("<p>10.0.3.21.4 and x10.0.3.21 and 10.0.3.21a</p>").should be_empty
+    end
+  end
+
+  it "does not read a version in a table or a path as a private address" do
+    with_store do |store|
+      ip = ->(body : String) { probe_analyze_html(store, body).select(&.code.==("private_ip_leak")).map(&.evidence) }
+      ["<dt>Version</dt><dd>10.2.4.1</dd>", "<b>Build number:</b>&nbsp;<span class=\"v\">10.2.4.1</span>", "버전: 10.2.4.1",
+       %(<script src="/libs/player/10.2.4.1/player.min.js">), %(<a href="https:\\/\\/cdn.test\\/app\\/10.2.4.1\\/setup.exe">)]
+        .each { |body| {body, ip.call(body)}.should eq({body, [] of String?}) }
+      ["<dt>Version 2 runs on</dt><dd>10.2.4.1</dd>", %(<img src="http://10.2.4.1/logo.png">), "/api/nodes/10.2.4.1/metrics",
+       %(<a href="http:\\/\\/10.2.4.1\\/setup.exe">)].each { |body| {body, ip.call(body)}.should eq({body, ["10.2.4.1"]}) }
+    end
+  end
+
+  # The code to embed a player, and a script's own frame.
+  it "reads the markup of a page, not what it shows as text or has in a script" do
+    with_store do |store|
+      codes = ->(body : String) do
+        probe_codes_of(probe_analyze_html(store, body)).select(&.in?("mixed_content", "mixed_passive", "insecure_form_action", "inline_js_uri", "reverse_tabnabbing"))
+      end
+      embed = %(<iframe src="http://cdn.test/embed"></iframe><a href="javascript:go()" target="_blank">x</a>)
+      codes.call(embed).sort!.should eq(["inline_js_uri", "mixed_content"])
+      codes.call("<textarea readonly>#{embed}</textarea><xmp>#{embed}</xmp>").should be_empty
+      codes.call("<textarea readonly>#{embed}").should_not be_empty
+      codes.call(%(<script>f.src="javascript:var d=document.open();"</script><!-- <a href="javascript:go()"> -->)).should be_empty
+      codes.call(%(<form action="javascript:throw new Error(&#x27;React form unexpectedly submitted.&#x27;)">)).should be_empty
+    end
+  end
+
+  it "asks a new tab's link for noopener only where it leads to another site" do
+    with_store do |store|
+      found = ->(tag : String) { probe_codes_of(probe_analyze_html(store, tag)).includes?("reverse_tabnabbing") }
+      {"https://other.test/", "//other.test", "http://acme.test.evil.test/", "{{ item.url }}", "<%= url %>"}.each do |href|
+        found.call(%(<a target="_blank" href="#{href}">x</a>)).should be_true, href
+      end
+      {"/terms", "terms.html", "#top", "mailto:a@b.test", "https://acme.test/terms", "//ACME.test:443/x", ""}.each do |href|
+        found.call(%(<a target="_blank" href="#{href}">x</a>)).should be_false, href
+      end
+      found.call(%(<a target="_blank" data-href="https://other.test/">x</a>)).should be_false
+    end
+  end
+
   it "does not read the numbers of an SVG path as a private address" do
     with_store do |store|
       code = ->(body : String) { probe_codes_of(probe_analyze_html(store, body)).includes?("private_ip_leak") }
       code.call(%(<path d="M7.09,3.58,10.63.18.84-1.11,1.02,2.2"/>)).should be_false
       code.call(%(<path d="M7.09 3.58 10.71.75.47 .5 1.1z"/>)).should be_false
+      code.call(%(<path d="M31 5.31 38.48 10.78.46.22 1.24.59 1.24.59"/>)).should be_false
       code.call("up 10.0.0.1-10.0.0.9").should be_true
       code.call("load 0.58, 10.0.0.1, 10.0.0.2").should be_true
       code.call("version 1.5 10.0.0.1 is up").should be_true

@@ -25,7 +25,10 @@ module Gori
         # (127.0.0.1) is DELIBERATELY excluded: it is not an internal-network address, aids no
         # reconnaissance (everyone knows localhost), and is ubiquitous in JS bundles, source maps,
         # dev configs, and CSP report URIs — flagging it was almost pure false positive.
-        class_getter private_ip : Regex { Utf8.tolerant(/(?<![\w.])(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?![\w.])/) }
+        #
+        # A letter of an escape may stand in front of one (`http:\u002F\u002F10.0.0.1`), and the full stop of a
+        # sentence behind it.
+        class_getter private_ip : Regex { Utf8.tolerant(/(?:(?<![\w.])|(?<=\\u002[Ff7]|\\u0022|%2[Ff]|\\[nrt]))(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?!\w|\.\d)/) }
 
         # Server-side error / stack-trace signatures, each tightened to a specific frame or
         # exception shape so a mere SYMBOL MENTION in documentation / tutorials / package
@@ -325,12 +328,13 @@ module Gori
         # lookahead drops the ubiquitous no-op forms (javascript:void(0), javascript:;), a bare
         # value or comment, the browser's own navigation calls and the ASP.NET postback every
         # WebForms link is, each of which must be the whole URL. A comment holding a `%` is not one:
-        # a decoded newline ends it.
+        # a decoded newline ends it. React writes a `throw` into a form that it submits itself.
         class_getter inline_js_uri : Regex do
           Utf8.tolerant(/(?<![-\w])(?:href|src|action|formaction)\s*=\s*["']?javascript:
             (?!(?:\s|%20)*+(?:\(?void|;|"|'
               |(?:(?:return\s+)?(?:true|false)|undefined|null|0|\{\}|\/\*\*\/|\#
-                |(?:window\.)?(?:history\.(?:back|forward|go)|print|close|(?:location|history)\.reload)\(\s*-?\d?\s*\))?\s*;?\s*["'>]
+                |(?:(?:window|self|top|parent|document)\.)?(?:history\.(?:back|forward|go)|print|close|(?:location|history)\.reload)\(\s*-?\d?\s*\))?\s*;?\s*["'>]
+              |throw\s+new\s+Error\(
               |\/\/[^"'%<>\r\n]{0,1000}+["'>]
               |__doPostBack\((?:'|&\#39;)[^"'&<>]*(?:'|&\#39;)\s*,|WebForm_DoPostBackWithOptions\())/xi)
         end
@@ -576,9 +580,9 @@ module Gori
             # memory) or `m.begin` (a char index, which re-walks a non-ASCII body per candidate).
             # `Utf8.text` repairs a window cut mid-character.
             start = m.byte_begin(0)
-            from = {start - 24, 0}.max
+            from = {start - VERSION_WINDOW, 0}.max
             before = Utf8.text(text.to_slice[from, start - from])
-            next if version_context?(before)
+            next if version_context?(before) || file_version?(before, text.to_slice, m.byte_end(0))
             if path_data?(before, text.to_slice, m.byte_end(0))
               drawn = BodyLeaks.drawing.matches?(text) if drawn.nil?
               next if drawn
@@ -592,7 +596,19 @@ module Gori
         # either side, as it may in a table of measurements, so the text has to have a path at all.
         class_getter drawing : Regex { Utf8.tolerant(/<(?:path|svg)\b|u003[cC](?:path|svg)\b|\bd\\?["']?\s*[:=]\s*\\?["'`][Mm]|["'`]\s*[Mm]\s?-?\.?\d/) }
         class_getter fraction_before : Regex { Utf8.tolerant(/\.\d+[, \-]\z/) }
-        class_getter fraction_behind : Regex { Utf8.tolerant(/\A(?:[, ]-?|-)\d*\.\d++(?![.\d])/) }
+        # Two may be run together there as well (`10.78.46.22 1.24.59`), four numbers are an address.
+        class_getter fraction_behind : Regex { Utf8.tolerant(/\A(?:[, ]-?|-)\d*\.\d++(?:\.\d++)?(?![.\d])/) }
+
+        # `/libs/player/10.2.4.1/player.min.js`: the directory of a release.
+        class_getter dir_before : Regex { Utf8.tolerant(/(?<![\/:\\])\\?\/\z/) }
+        class_getter dir_behind : Regex { Utf8.tolerant(/\A\\?\/[\w.\-\/\\]{1,90}\.(?:m?js|css|map|woff2?|png|svg|jpe?g|gif|webp|wasm|json|zip|exe|dmg|msi)\b/) }
+
+        private def file_version?(before : String, bytes : Bytes, stop : Int32) : Bool
+          BodyLeaks.dir_before.matches?(before) &&
+            BodyLeaks.dir_behind.matches?(Utf8.text(bytes[stop, {FILE_WINDOW, bytes.size - stop}.min]))
+        end
+
+        FILE_WINDOW = 100
 
         private def path_data?(before : String, bytes : Bytes, stop : Int32) : Bool
           BodyLeaks.fraction_before.matches?(before) &&
@@ -619,11 +635,17 @@ module Gori
         # scan is a different, measurable trade from widening a tag scan.
         private def check_html_sinks(ctx : Context, acc : Array(Detection), text : String) : Nil
           check_mixed_content(ctx, acc, text) if ctx.scheme == "https" && BodyLeaks.http_gate.matches?(text)
-          if BodyLeaks.js_uri_gate.matches?(text) && BodyLeaks.inline_js_uri.matches?(text)
+          # Read again without scripts and code that is only shown, once there is a hit: a loader's
+          # `frame.src="javascript:…"` is no attribute.
+          markup = nil.as(String?)
+          if BodyLeaks.js_uri_gate.matches?(text) && BodyLeaks.inline_js_uri.matches?(text) &&
+             BodyLeaks.inline_js_uri.matches?(markup = Passive.markup(text))
             acc << Detection.new("inline_js_uri", Category::CLIENT, ctx.host, ctx.url,
               "javascript: URL in an HTML attribute", Store::Severity::Low, nil, ctx.fid)
           end
-          flag_reverse_tabnabbing(ctx, acc, text) if BodyLeaks.blank_gate.matches?(text)
+          if BodyLeaks.blank_gate.matches?(text) && opens_other_site?(ctx, text) && opens_other_site?(ctx, markup || Passive.markup(text))
+            flag_reverse_tabnabbing(ctx, acc)
+          end
         end
 
         # `[^<>]`, not `[^>]`: a body of unclosed `<meta` tags made each of them read to the end.
@@ -644,7 +666,7 @@ module Gori
           return if cleartext_targets(text).none?
           # A conditional comment for old IE is where many themes still name an `http://` script.
           # Taken out only after a hit, so a clean page is not copied.
-          text = Passive.without_comments(text)
+          text = Passive.without_shown(Passive.without_comments(text))
           return if upgrades_requests?(ctx, text)
           active, passive, form = cleartext_targets(text)
           if active
@@ -679,14 +701,22 @@ module Gori
         # link is on nearly every page, so scoring it as a vulnerability buried the findings that
         # are one. Kept rather than deleted because the note is still true, and Info is the tier
         # this codebase already uses for it (mixed_passive, missing_referrer_policy).
-        private def flag_reverse_tabnabbing(ctx : Context, acc : Array(Detection), text : String) : Nil
+        private def flag_reverse_tabnabbing(ctx : Context, acc : Array(Detection)) : Nil
+          acc << Detection.new("reverse_tabnabbing", Category::HEADERS, ctx.host, ctx.url,
+            "target=\"_blank\" link without rel=noopener", Store::Severity::Info, nil, ctx.fid)
+        end
+
+        # The address of a link, without its scheme when it has a host of its own.
+        class_getter link_href : Regex { Utf8.tolerant(/(?<![-\w])href\s*=\s*["']?\s*(?:(?:https?:)?\/\/([^\/"'\s>?#]*)|[{<$%])/i) }
+
+        # A link that may go to a page of someone else: not one of the site's own, to an address or to nothing.
+        private def opens_other_site?(ctx : Context, text : String) : Bool
           text.scan(BodyLeaks.anchor_blank) do |m|
-            tag = m[0]
-            next if BodyLeaks.rel_noopener.matches?(tag)
-            acc << Detection.new("reverse_tabnabbing", Category::HEADERS, ctx.host, ctx.url,
-              "target=\"_blank\" link without rel=noopener", Store::Severity::Info, nil, ctx.fid)
-            break
+            next if BodyLeaks.rel_noopener.matches?(m[0]) || !(href = BodyLeaks.link_href.match(m[0]))
+            host = href[1]? || return true # a template's
+            return true unless host.partition(':')[0].compare(ctx.host, case_insensitive: true) == 0
           end
+          false
         end
 
         private def leak(ctx : Context, code : String, title : String, sev : Store::Severity, evidence : String?) : Detection
@@ -717,11 +747,15 @@ module Gori
         # separators, as in `version: 10.0.1.2` or `{"version":"10.0.0.0"}`) — an incidental
         # earlier mention ("Our firmware serves 10.0.0.5") must NOT suppress a genuine IP leak.
         # A cache buster is a version too, `/style.css?ver=10.4.2.1`.
-        class_getter version_context : Regex { /(?:version|build|assembly|revision|firmware|[?&;]v(?:er)?)["'\s:=]*\z/i }
+        # Tags may stand between the two (`<dt>Version</dt><dd>10.2.4.1</dd>`), other words may not.
+        class_getter version_context : Regex do
+          /(?:\bver(?:sion)?s?\.?|version|build|release|assembly|revision|firmware|[?&;]v|버전|バージョン|版本)(?:[ _\-]?(?:name|number|no|string|id)\.?)?(?:["'\s:=#]|&nbsp;|<\/?\w{1,10}[^<>]{0,60}>)*+\z/i
+        end
+
+        VERSION_WINDOW = 80
 
         private def version_context?(pre : String) : Bool
-          tail = pre.size > 24 ? pre[(pre.size - 24)..] : pre
-          BodyLeaks.version_context.matches?(tail)
+          BodyLeaks.version_context.matches?(pre)
         end
       end
     end
