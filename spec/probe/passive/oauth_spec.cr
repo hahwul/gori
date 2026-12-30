@@ -203,6 +203,11 @@ describe Gori::Probe::Passive::OAuthAuthorization do
       }.each { |target| {target, oauth_codes(store, target)}.should eq({target, [] of String}) }
       refused = probe_analyze(store, resp_head: "HTTP/1.1 400 Bad Request\r\n\r\n", status: 400, target: "/login/oauth/authorize?client_id=app&scope=user")
       probe_codes_of(refused).should_not contain("oauth_no_csrf_protection")
+      {"https://app.test/cb?error=invalid_request" => 0, "/login" => 1}.each do |back, count|
+        sent = probe_analyze(store, resp_head: "HTTP/1.1 302 Found\r\nLocation: #{back}\r\n\r\n", status: 302, target: "/login/oauth/authorize?client_id=app&scope=user")
+        found = sent.select(&.code.==("oauth_no_csrf_protection"))
+        {back, found.map(&.evidence)}.should eq({back, ["no response_type"] * count})
+      end
     end
   end
 

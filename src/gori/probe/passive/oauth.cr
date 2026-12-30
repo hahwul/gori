@@ -34,11 +34,11 @@ module Gori
           return unless params = authorization_params(ctx)
           return unless response_type = response_type(params)
           types = response_type.tr(",", " ").split(' ', remove_empty: true) # Facebook: `token,signed_request`
-          shown = response_type.scrub[0, 64]
+          shown = params.has_key?("response_type") ? "response_type=#{response_type.scrub[0, 64]}" : "no response_type"
 
           if types.includes?("token")
             emit(acc, ctx, "oauth_implicit_flow", "OAuth implicit grant in use", weight(params),
-              "response_type=#{shown}")
+              shown)
           end
           check_proof(ctx, acc, params, types, shown)
         end
@@ -63,10 +63,10 @@ module Gori
           elsif types.includes?("code")
             if value(params, "state") || value(params, "nonce")
               emit(acc, ctx, "oauth_no_pkce", "OAuth authorization request without PKCE", Store::Severity::Info,
-                "response_type=#{shown}")
+                shown)
             else
               emit(acc, ctx, "oauth_no_csrf_protection", "OAuth authorization request without PKCE, state or nonce",
-                weight(params), "response_type=#{shown}")
+                weight(params), shown)
             end
           end
         end
@@ -121,7 +121,13 @@ module Gori
           return false unless ctx.req.method == "GET" && target.includes?("client_id=")
           path = target.byte_slice(0, query).rstrip('/')
           return false unless path.ends_with?("/oauth/authorize") || path.ends_with?("/dialog/oauth") || path.ends_with?("/oauth/v2/authorize")
-          (target.includes?("redirect_uri=") || target.includes?("scope=")) && !ctx.row.status.try(&.>=(400))
+          (target.includes?("redirect_uri=") || target.includes?("scope=")) && !refused?(ctx)
+        end
+
+        # `Location: https://app.acme.test/cb?error=invalid_request`
+        private def refused?(ctx : Context) : Bool
+          return true if ctx.row.status.try(&.>=(400))
+          ctx.response.try(&.headers.get?("Location")).try(&.matches?(/[?&#]error=/)) || false
         end
 
         # `URI::Params.parse` also splits on `;`, which no authorization server does: an

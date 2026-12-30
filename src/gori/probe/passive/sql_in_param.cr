@@ -91,7 +91,8 @@ module Gori
           each_candidate(app) do |name, value, where|
             break if (budget -= 1) < 0
             next unless hit = judge(ctx, name, value, where)
-            break if Sent.report?(app, named: false) # `db.statement` of a trace
+            # A trace has the statements that ran, `db.statement`, and an address like `/analytics/query` takes them.
+            next if (hit.severity.low? || CredentialToThirdParty.outsider?(ctx.host)) && Sent.report?(app, named: false)
             acc << Detection.new("sql_in_param", Category::INFOLEAK, ctx.host, ctx.url,
               "SQL statement in request parameter", hit.severity, "#{hit.label}: #{hit.keyword}", ctx.fid)
             break

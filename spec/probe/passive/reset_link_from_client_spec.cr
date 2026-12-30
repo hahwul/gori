@@ -149,4 +149,15 @@ describe Gori::Probe::Passive::ResetLinkFromClient do
         .each { |body| links(store, "/api/invitations", body).should be_empty, body }
     end
   end
+
+  it "takes the name of an app, a step, a version or a person for no host" do
+    with_store do |store|
+      {"com.acme.app", "web.signup", "v1.2", "Kim.Minsu", "storefront.web"}.each do |value|
+        links(store, "/api/auth/forgot-password", %({"email":"ann@acme.test","origin":"#{value}"})).should be_empty, value
+      end
+      {"app.acme.co.kr", "acme.shop:8443", "localhost.localdomain.local"}.each do |value|
+        links(store, "/api/auth/forgot-password", %({"email":"ann@acme.test","origin":"#{value}"})).size.should eq(1), value
+      end
+    end
+  end
 end
