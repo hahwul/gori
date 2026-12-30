@@ -9,7 +9,7 @@ module Gori::CLI
     import_project export_project diff_projects]
 
   # The global --config and version scans skip separate values of these options.
-  private MCP_VALUE_OPTIONS = %w[--db --project --workspace --tools --since]
+  private MCP_VALUE_OPTIONS = %w[--db --project --workspace --tools --since --approval-fd]
 
   private def self.check_mcp_values(args : Array(String), on_arg_error : Proc(String, NoReturn)) : Nil
     # OptionParser consumes even a following --read-only as a required value.
@@ -36,6 +36,7 @@ module Gori::CLI
     insecure_upstream = false
     read_only = false
     tools_spec = nil.as(String?)
+    approval_fd = nil.as(String?)
     use_active_project = false
     no_project = false
     pin_project = false
@@ -71,6 +72,9 @@ module Gori::CLI
       p.on("--insecure-upstream", "Skip upstream TLS verification for every tool that sends to a target (send_request, fuzz, grpc_reflect, session refresh, …); OAST servers are always verified") { insecure_upstream = true }
       p.on("--read-only", "Disable action tools and open the selected project without a writer.\n" \
                           "While unbound, create_project can still create files or update project metadata.") { read_only = true }
+      p.on("--approval-fd=FD", "Review pending approvals over a private inherited Unix socket pair (trusted host only)") do |v|
+        approval_fd = mcp_option_value("--approval-fd", v, approval_fd, on_arg_error)
+      end
       p.on("--tools=SPEC", mcp_tools_help) do |v|
         tools_spec = mcp_option_value("--tools", v.strip, tools_spec, on_arg_error)
       end
@@ -93,7 +97,7 @@ module Gori::CLI
       on_arg_error.call(error)
     end
 
-    server = {db_path: db_path, project: project, workspace: workspace,
+    server = {db_path: db_path, project: project, workspace: workspace, approval_fd: approval_fd,
               insecure_upstream: insecure_upstream, read_only: read_only, tools_spec: tools_spec,
               use_active_project: use_active_project, no_project: no_project, pin_project: pin_project}
     # A report, not a server: every serving and install flag beside it would be accepted and
@@ -116,6 +120,7 @@ module Gori::CLI
     db_path = opts[:db_path]
     project = opts[:project]
     workspace = opts[:workspace]
+    approval_fd = opts[:approval_fd]
     insecure_upstream = opts[:insecure_upstream]
     read_only = opts[:read_only]
     tools_spec = opts[:tools_spec]
@@ -175,6 +180,7 @@ module Gori::CLI
     end
 
     unless install_targets.empty?
+      abort "gori mcp: --approval-fd cannot be installed" if approval_fd
       # Settings.path_override is `--config`, already stripped from argv by CLI.run before
       # dispatch — so run_mcp never sees the flag and can only read it back from here.
       if pin_project && !(db_path.try(&.presence) || project.try(&.presence) || workspace.try(&.presence) || use_active_project)
@@ -185,6 +191,8 @@ module Gori::CLI
         use_active_project, no_project, Settings.path_override, tools_spec, pin_project, workspace)
       exit(ok ? 0 : 1)
     end
+
+    approval_socket = approval_fd.try { |fd| mcp_approval_socket(fd) }
 
     # Logs to STDERR ONLY — STDOUT is reserved for the JSON-RPC stream.
     Log.setup(:info, StderrLog.new)
@@ -254,7 +262,7 @@ module Gori::CLI
         selection_source: selection.source, workspace_root: nil, project_id: nil,
         bind_error: bind_error, tool_filter: tool_filter, denied_permissions: denied, asked_permissions: asked,
         disabled_features: disabled_features, usage_log: usage_log)
-      serve_mcp(server, tool_filter, read_only, advertised)
+      serve_mcp(server, tool_filter, read_only, advertised, approval_socket)
       server.current_store.try(&.close) # bound later by create/switch_project
       server.signalled.try { |s| exit 128 + s.value }
       return
@@ -304,7 +312,7 @@ module Gori::CLI
           selection_source: "unbound", workspace_root: nil, project_id: nil,
           bind_error: reason, tool_filter: tool_filter, denied_permissions: denied, asked_permissions: asked,
           disabled_features: disabled_features, usage_log: usage_log)
-        serve_mcp(server, tool_filter, read_only, advertised)
+        serve_mcp(server, tool_filter, read_only, advertised, approval_socket)
         server.current_store.try(&.close) # bound later by create/switch_project
         server.signalled.try { |s| exit 128 + s.value }
         return
@@ -316,7 +324,7 @@ module Gori::CLI
         selection_source: selection.source, workspace_root: selection.workspace_root,
         project_id: project_id, tool_filter: tool_filter, denied_permissions: denied, asked_permissions: asked,
         disabled_features: disabled_features, usage_log: usage_log)
-      serve_mcp(server, tool_filter, read_only, advertised)
+      serve_mcp(server, tool_filter, read_only, advertised, approval_socket)
     ensure
       # A `switch_project` left another store live; it closes too (its budget lease goes back).
       server.try(&.current_store).try(&.close)
@@ -361,13 +369,46 @@ module Gori::CLI
     end
   end
 
+  # No listener or rendezvous file. The launcher owns the other endpoint
+  # and must keep both ends away from agents and their child processes.
+  private def self.mcp_approval_socket(value : String) : UNIXSocket
+    {% if flag?(:unix) %}
+      fd = value.to_i?
+      abort "gori mcp: --approval-fd needs an inherited descriptor above 2" unless fd && fd > 2
+      abort "gori mcp: --approval-fd needs a private Unix stream socket pair" unless mcp_approval_stream?(fd)
+      socket = UNIXSocket.new(fd: fd)
+      socket.close_on_exec = true
+      socket
+    {% else %}
+      abort "gori mcp: --approval-fd requires Unix"
+    {% end %}
+  end
+
+  {% if flag?(:unix) %}
+    # Datagram sockets do not report EOF when the host disconnects. Check
+    # both endpoints too, since an accepted connection can have an unnamed peer.
+    private def self.mcp_approval_stream?(fd : Int32) : Bool
+      # SO_TYPE is not bound by Crystal on Linux, Darwin or the BSDs.
+      option = {% if flag?(:linux) %} 3 {% else %} 0x1008 {% end %}
+      kind = 0
+      len = LibC::SocklenT.new(sizeof(Int32))
+      return false unless LibC.getsockopt(fd, LibC::SOL_SOCKET, option, pointerof(kind), pointerof(len)) == 0
+      return false unless kind == LibC::SOCK_STREAM
+      addr = uninitialized LibC::Sockaddr
+      len = LibC::SocklenT.new(sizeof(LibC::Sockaddr))
+      return false unless LibC.getsockname(fd, pointerof(addr), pointerof(len)) == 0 && addr.sa_family == LibC::AF_UNIX && len == 2
+      len = LibC::SocklenT.new(sizeof(LibC::Sockaddr))
+      LibC.getpeername(fd, pointerof(addr), pointerof(len)) == 0 && addr.sa_family == LibC::AF_UNIX && len == 2
+    end
+  {% end %}
+
   # A bound, unbound or degraded start spends the same context. Weigh the
   # server's own catalogue once, before it accepts requests on stdin.
   private def self.serve_mcp(server : MCP::Server, tool_filter : MCP::ToolFilter?,
-                             read_only : Bool, advertised : Array(String)) : Nil
+                             read_only : Bool, advertised : Array(String), approval_socket : UNIXSocket?) : Nil
     Log.info { mcp_catalogue_banner(tool_filter, read_only, advertised, server.catalogue_bytes) }
     server.trap_shutdown_signals
-    server.run
+    server.run(approval_socket)
   end
 
   def self.mcp_catalogue_banner(tool_filter : MCP::ToolFilter?, read_only : Bool,

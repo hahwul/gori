@@ -323,6 +323,7 @@ module Gori
         @ws_jobs.clear
         @store.try(&.close)
         @store = nil
+        forget_approvals
         @note_snapshot = nil
         @oast_mcp.reject! { |_, o| !o.store_session_id.nil? } # see `bind_project`
         @project_name = @project_slug = @project_id = @db_path = @workspace_root = @selection_source = nil

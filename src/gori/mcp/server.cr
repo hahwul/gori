@@ -125,7 +125,7 @@ module Gori
       # Returns only once the worker has drained: a response written after `run` returned
       # would be a response the caller (and every spec that reads `output` afterwards)
       # never sees.
-      def run : Nil
+      def run(approval_socket : UNIXSocket? = nil) : Nil
         # Crystal's STDOUT exits the process with status 141 on EPIPE, skipping every `ensure`
         # below: a client that died mid-call left a `save_results` run `running` forever. Off,
         # the write raises IO::Error, which `send` turns into `@closed` and a clean shutdown.
@@ -134,6 +134,11 @@ module Gori
         work = Channel(Proc(Nil)).new(WORK_QUEUE)
         drained = Channel(Nil).new(1)
         spawn(name: "mcp-worker") { work_loop(work, drained) }
+        stopped = Channel(Nil).new
+        if socket = approval_socket
+          @tools.enable_host_reviews
+          spawn(name: "mcp-approvals") { review_loop(socket, work, stopped) }
+        end
         begin
           first_line = true
           @input.each_line do |line|
@@ -153,14 +158,50 @@ module Gori
           # otherwise keep every live job sending until it expired (`Tools#shutting_down!`).
           @tools.shutting_down!
           @courier.try(&.stop)
+          stopped.close
+          approval_socket.try(&.close)
           work.close
           drained.receive
+          @tools.forget_approvals
           # After the worker has drained, so a still-running switch_project cannot re-announce
           # behind us. The store is closed by the caller (cli/mcp.cr); the marker is ours (#815).
           @tools.stop_jobs_for_shutdown
           @tools.close_ws_sessions(wait: true) # live WS sessions must not outlive the process (#1630)
           @tools.deregister_oast_for_shutdown  # nor an ad-hoc OAST registration
           @tools.release_presence
+        end
+      end
+
+      # Only the private socket reader touches this IO. A stalled host must not
+      # block the worker or mix a review response into MCP stdout. Losing the
+      # review channel ends the hosted session, including queued actions.
+      private def review_loop(socket : UNIXSocket, work : Channel(Proc(Nil)), stopped : Channel(Nil)) : Nil
+        while line = socket.gets(4096)
+          break unless line.ends_with?('\n') && line.valid_encoding?
+          reply = Channel(String).new(1)
+          work.send(-> do
+            response = begin
+              @tools.host_review(line)
+            rescue
+              %({"error":"internal"})
+            end
+            reply.send(response)
+            nil
+          end)
+          select
+          when response = reply.receive
+            socket.puts(response)
+            socket.flush
+          when stopped.receive?
+            break
+          end
+        end
+      rescue IO::Error | Channel::ClosedError
+      ensure
+        unless socket.closed?
+          @closed = true
+          @input.close rescue nil
+          socket.close rescue nil
         end
       end
 

@@ -4,6 +4,8 @@
 
 ### New features
 
+- Trusted Unix hosts can review pending MCP approvals alongside the TUI. You can allow Match & Replace edits for one project and session while keeping global rules and other writes separate (#2503)
+
 - Linux releases now include DEB and RPM packages for x86_64 and ARM64. `gori update` explains how to upgrade from a downloaded package (#2471)
 - Probe finds GraphQL CSRF, CSRF tokens that the server does not check, JWTs accepted under a key anyone can know (algorithm confusion, `kid` of `/dev/null`) and values pasted unencoded into backend requests (#2465, #2469)
 - Probe finds XSS that escaping does not stop (`javascript:` links, script strings, attributes without quotes, values decoded after escaping), sign-in proxy headers that anyone can forge, access control missing on older API versions, signed URLs that nobody verifies and SSRF by its DNS error. It asks directories and storage buckets for their listing (#2495)

@@ -1057,13 +1057,13 @@ private def running_discover_job(tools : Gori::MCP::Tools) : Gori::MCP::Tools::D
   djob
 end
 
-private def with_isolated_projects(&)
+private def with_isolated_projects(asked_permissions = nil, &)
   root = File.tempname("gori-projhome")
   Dir.mkdir_p(root)
   prev = ENV["GORI_HOME"]?
   prev_layer = Gori::Env.layer
   ENV["GORI_HOME"] = root
-  tools = Gori::MCP::Tools.new(nil, allow_actions: true, verify_upstream: false)
+  tools = Gori::MCP::Tools.new(nil, allow_actions: true, verify_upstream: false, asked_permissions: asked_permissions)
   begin
     yield tools
   ensure
@@ -1095,6 +1095,34 @@ describe "Gori::MCP::Tools project switch refusals" do
       djob.live?.should be_true
       djob.finalized = true
       mcp_ok_json(tools, "switch_project", %({"project":#{slug.to_json}}))["switched"].as_bool.should be_true
+    end
+  end
+
+  it "drops pending reviews, answers and rule grants on switch and explicit unbind" do
+    with_isolated_projects(Set{"write"}) do |tools|
+      tools.enable_host_reviews
+      mcp_ok_json(tools, "create_project", %({"name":"First"}))
+      mcp_ok_json(tools, "create_project", %({"name":"Second"}))
+      args = JSON.parse(%({"pattern":"x","replacement":"y"}))
+      list = -> { JSON.parse(tools.host_review(%({"op":"list"}))) }
+      [%({"project":"Second"}), %({"unbind":true})].each do |target|
+        tools.call("create_rule", args).error_code.should eq("APPROVAL_PENDING")
+        snapshot = list.call
+        card = snapshot["pending"][0]
+        answer = {op: "decide", session: snapshot["session"], project: snapshot["project"],
+                  id: card["id"], token: card["token"], decision: "project_rules"}.to_json
+        JSON.parse(tools.host_review(answer))["ok"].as_bool.should be_true
+        tools.call("create_rule", args).is_error.should be_false
+        tools.call("create_note", JSON.parse(%({"text":"held"}))).error_code.should eq("APPROVAL_PENDING")
+        mcp_ok_json(tools, "switch_project", target)
+        after = list.call
+        after["pending"].as_a.should be_empty
+        after["resolved"].as_a.should be_empty
+        after["project"].should_not eq(snapshot["project"])
+        JSON.parse(tools.host_review(answer))["error"].should eq("stale")
+      end
+      mcp_ok_json(tools, "switch_project", %({"project":"Second"}))
+      tools.call("create_rule", args).error_code.should eq("APPROVAL_PENDING")
     end
   end
 

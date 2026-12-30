@@ -160,3 +160,15 @@ describe Gori::Store, "#1585 approval cards" do
     end
   end
 end
+
+describe Gori::Store, "approval closure" do
+  it "does not accept a stale approval after the event feed was cleared" do
+    with_store do |store|
+      store.record_agent_question("Allow?", nil, ["Allow once", "Deny"], "Deny", "host", 1_i64, Int64::MAX, approval: true)
+      q = store.open_agent_questions(0_i64, 0_i64).first
+      store.clear_events.should be_true
+      store.close_agent_question(q, "answered", "Allow once", "operator", "host").should eq(-1)
+      store.agent_question_answers([q.id]).should be_empty
+    end
+  end
+end

@@ -120,6 +120,12 @@ module Gori
         payload: AgentQuestion.payload_json(AgentReply.cap_detail(detail), choices, default, target, pid, expires_at, approval), actor: "mcp")
     end
 
+    # Retention trims a prefix and a clear removes the entire feed. One
+    # primary-key lookup detects missing cards without loading their details.
+    def oldest_event_id : Int64?
+      @db.scalar("SELECT MIN(id) FROM events").as(Int64?)
+    end
+
     # The operator's closing message for each of `ids` that has one, by question id. Only rows
     # the operator wrote (`source: "operator"`, the TUI's answer or dismissal), so an expiry —
     # or anything else — is never read as an answer.
@@ -198,6 +204,13 @@ module Gori
       payload = AgentMessage.payload_json(question.target, from_tab, [] of Int64,
         in_reply_to: question.id, outcome: outcome, question: question.question, approval: question.approval)
       insert_event_unless(source, AgentMessage::KIND, "info", text, payload: payload, actor: actor) do |c|
+        # An approval may expire in the writer queue or disappear when the
+        # feed is cleared. Check under the same write lock as the one-answer rule.
+        if question.approval && outcome != AgentQuestion::OUTCOME_EXPIRED
+          next true if question.expired?(Time.utc.to_unix_ms * 1000)
+          next true unless c.query_one?("SELECT id FROM events WHERE id = ? AND kind = ? AND source = 'agent'",
+                             question.id, AgentQuestion::KIND, as: Int64)
+        end
         closed_question_ids(c, question.id - 1, question.id).includes?(question.id)
       end
     end

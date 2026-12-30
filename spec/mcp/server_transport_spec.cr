@@ -1118,3 +1118,50 @@ describe Gori::MCP::Server do
     end
   end
 end
+
+{% if flag?(:unix) %}
+  describe "MCP host approval socket" do
+    it "keeps decisions off stdio and ends the session when the host disconnects" do
+      with_store do |store|
+        UNIXSocket.pair do |agent, stdio|
+          UNIXSocket.pair do |host, socket|
+            agent.read_timeout = host.read_timeout = 5.seconds
+            server = Gori::MCP::Server.new(store, allow_actions: true, verify_upstream: true,
+              asked_permissions: Set{"write"}, input: stdio, output: stdio)
+            done = Channel(Nil).new(1)
+            spawn do
+              server.run(socket)
+              done.send(nil)
+            end
+            agent.puts INIT
+            agent.gets.not_nil!
+            agent.puts %({"jsonrpc":"2.0","method":"notifications/initialized"})
+            agent.puts %({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_note","arguments":{"text":"hidden"}}})
+            held = agent.gets.not_nil!
+            held.should contain("APPROVAL_PENDING")
+            host.puts %({"op":"list"})
+            snapshot = JSON.parse(host.gets.not_nil!)
+            snapshot["version"].should eq(1)
+            snapshot.to_json.should_not contain("hidden")
+            card = snapshot["pending"][0]
+            held.should_not contain(card["token"].as_s)
+            answer = {op: "decide", session: snapshot["session"], project: snapshot["project"],
+                      id: card["id"], token: card["token"], decision: "deny"}
+            agent.puts({jsonrpc: "2.0", id: 3, method: "decide", params: answer}.to_json)
+            JSON.parse(agent.gets.not_nil!)["error"]["code"].should eq(-32601)
+            host.puts answer.to_json
+            JSON.parse(host.gets.not_nil!)["ok"].as_bool.should be_true
+            host.puts %({"op":"list"})
+            JSON.parse(host.gets.not_nil!)["resolved"][0]["decision"].should eq("deny")
+            host.close
+            select
+            when done.receive
+            when timeout(5.seconds)
+              fail "host disconnect did not terminate the MCP session"
+            end
+          end
+        end
+      end
+    end
+  end
+{% end %}

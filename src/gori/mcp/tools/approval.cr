@@ -20,6 +20,7 @@ module Gori
       APPROVAL_HOST      = "Always this host"
       APPROVAL_HOST_PORT = "Always host:port"
       APPROVAL_ALWAYS    = "Always (this server)"
+      APPROVAL_RULES     = "Project rules (this session)"
       APPROVAL_DENY      = "Deny"
 
       # The `send` tools whose every target passes `Outbound#check` and, when held, comes back
@@ -46,7 +47,29 @@ module Gori
       # One approval this server put to the operator: the call it holds, the groups it asks
       # for, and the host:port for a per-host one.
       record PendingApproval, id : Int64, tool : String, digest : String, groups : Array(String),
-        host : String?, port : Int32?, expires_at : Int64, facts : String? = nil, request : String? = nil
+        host : String?, port : Int32?, expires_at : Int64, scope : String, subject_id : Int64?,
+        facts : String? = nil, request : String? = nil, review_token : String? = nil
+
+      # Only Match & Replace mutations. In particular a new tool in the same feature
+      # (or even the same permission group) never inherits this consent.
+      RULE_WRITES   = %w[create_rule create_rule_from_preset update_rule set_rule_enabled delete_rule]
+      GLOBAL_WRITES = %w[create_custom_color update_custom_color delete_custom_color
+        save_wordlist rename_wordlist delete_wordlist]
+
+      @project_rules_allowed = false
+
+      private def approval_scope(name : String, h) : String
+        return "global" if GLOBAL_WRITES.includes?(name)
+        if h["scope"]?.try(&.as_s?).try(&.downcase) == "global" || h["new_scope"]?.try(&.as_s?).try(&.downcase) == "global"
+          if name.in?("set_rule_enabled", "set_color_rule_enabled") && !bool_arg(h, "everywhere", false)
+            return "global_rule_override"
+          end
+          return "global"
+        end
+        return "project_rules" if RULE_WRITES.includes?(name) && rule_scope(h) == Store::RuleScope::Project
+        return "projects" if TOOL_PERMISSIONS[name]? == "projects"
+        "project"
+      end
 
       APPROVAL_HOST_SHOWN =  80
       APPROVAL_FACT_MAX   = 120
@@ -139,10 +162,25 @@ module Gori
         groups.empty? ? nil : pending_approval(groups)
       end
 
+      private def apply_write_grant(asks : Set(String), name : String, h) : Nil
+        return unless @asked_permissions.includes?("write") && !@call_approved.includes?("write")
+        case approval_scope(name, h)
+        when "global", "global_rule_override"
+          # A group-wide TUI answer on another write cannot cover global data.
+          asks.add("write")
+        when "project_rules"
+          # Do not silently answer a second already-open question.
+          return unless @project_rules_allowed
+          return if @approvals.each_value.any? { |a| a.digest == @calling_digest && a.groups.includes?("write") }
+          asks.delete("write")
+        end
+      end
+
       # The groups this call asks for before dispatch. A per-host tool leaves `send`, and its
       # waiver, to Layer 1.
       private def call_approval_groups(name : String, h) : Array(String)
         asks = approval_asks
+        apply_write_grant(asks, name, h)
         per_host = HOST_APPROVED_TOOLS.includes?(name)
         groups = [] of String
         if (g = call_permission(name, h, asks)) && !(g == "send" && per_host)
@@ -192,8 +230,11 @@ module Gori
         now = Time.utc.to_unix_ms * 1000
         # Counted before the card is written, as `AgentPresence.tui_windows?` asks.
         windows = AgentPresence.tui_windows?(@db_path)
+        scope = approval_scope(tool, @calling_args)
         approval = @approvals.each_value.find { |a| a.tool == tool && a.digest == digest && a.expires_at > now } ||
-                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64, @calling_facts, approval_shown(tool, host_card: !host.nil?)), titles, now)
+                   approval_card(st, PendingApproval.new(0_i64, tool, digest, groups, host, port, 0_i64,
+                     scope, @calling_args["id"]?.try(&.as_i64?), @calling_facts,
+                     approval_shown(tool, host_card: !host.nil?), @host_reviews.try { Random::Secure.hex(16) }), titles, now)
         return approval if approval.is_a?(Result)
         err("this '#{tool}' call is waiting for the operator's approval in gori (approval id #{approval.id}; " \
             "\"#{titles}\" is set to ask). Do not wait on it: carry on, and when the operator's answer arrives " \
@@ -217,6 +258,7 @@ module Gori
       # What to add when the card may be in front of nobody: "waiting" alone reads as if
       # someone were looking at it. Empty when a gori TUI is open.
       private def approval_reach(windows : Int32?) : String
+        return "" if @host_reviews
         case windows
         when 0
           " No gori TUI is open on this project, so nobody can see the card yet: the next one to open " \
@@ -248,6 +290,20 @@ module Gori
         end)
       end
 
+      # Hosted sessions offer the same bounded choices in both windows. An exec
+      # card for a rule is a separate question and cannot grant any rule writes.
+      private def approval_choices(a : PendingApproval) : Array(String)
+        if a.scope == "project_rules" && a.groups == ["write"]
+          [APPROVAL_ONCE, APPROVAL_RULES, APPROVAL_DENY]
+        elsif a.review_token || a.scope.in?("global", "global_rule_override")
+          [APPROVAL_ONCE, APPROVAL_DENY]
+        elsif a.host
+          [APPROVAL_ONCE, APPROVAL_HOST, APPROVAL_HOST_PORT, APPROVAL_DENY]
+        else
+          [APPROVAL_ONCE, APPROVAL_ALWAYS, APPROVAL_DENY]
+        end
+      end
+
       # Write the card for `want` (its id and expiry not yet set) and track it, or the refusal.
       private def approval_card(st : Store, want : PendingApproval, titles : String, now : Int64) : PendingApproval | Result
         expires_at = (Time.utc + AgentQuestion::EXPIRES_DEFAULT_MINUTES.minutes).to_unix_ms * 1000
@@ -260,8 +316,7 @@ module Gori
         # The request first: it is what the answer allows.
         detail = "#{want.request.try { |r| "#{r}\n\n" }}#{session_label} asked gori mcp to run #{tool}#{target}#{want.facts.try { |f| " with #{f}" }}. " \
                  "#{titles} is set to ask in Settings › AI › MCP permissions."
-        # Every per-host tool passes the dialled port, so a host card always offers host:port.
-        choices = host ? [APPROVAL_ONCE, APPROVAL_HOST, APPROVAL_HOST_PORT, APPROVAL_DENY] : [APPROVAL_ONCE, APPROVAL_ALWAYS, APPROVAL_DENY]
+        choices = approval_choices(want)
         label = session_label
         pid = Process.pid.to_i64
         id = st.record_agent_question(question, detail, choices, APPROVAL_DENY, label, pid, expires_at, approval: true)
@@ -285,25 +340,45 @@ module Gori
         return unless st = @store
         now = Time.utc.to_unix_ms * 1000
         answers = st.agent_question_answers(@approvals.keys)
+        oldest = st.oldest_event_id || Int64::MAX
         @approvals.values.each do |a|
           m = answers[a.id]?
-          unless m
-            @approvals.delete(a.id) if a.expires_at <= now
+          if a.id < oldest || (!m && a.expires_at <= now)
+            expire_approval(a, removed: a.id < oldest)
             next
           end
+          next unless m
           @approvals.delete(a.id)
-          key = {a.tool, a.digest}
-          answer = m.outcome == AgentQuestion::OUTCOME_ANSWERED ? m.text : APPROVAL_DENY
-          case answer
-          when APPROVAL_ONCE   then allow_once(key, a)
-          when APPROVAL_ALWAYS then @always_groups.concat(a.groups)
-          when APPROVAL_HOST
-            grant_host(st, key, a, a.host)
-          when APPROVAL_HOST_PORT
-            grant_host(st, key, a, a.host.try { |h| "#{h}:#{a.port}" })
-          else @deny_once << key
-          end
+          apply_approval(st, a, approval_answer(a, m))
         end
+      end
+
+      private def apply_approval(st : Store, a : PendingApproval, answer : String) : Nil
+        key = {a.tool, a.digest}
+        @host_reviews.try(&.resolved(a.id, answer))
+        case answer
+        when APPROVAL_ONCE   then allow_once(key, a)
+        when APPROVAL_RULES  then @project_rules_allowed = true
+        when APPROVAL_ALWAYS then @always_groups.concat(a.groups)
+        when APPROVAL_HOST
+          grant_host(st, key, a, a.host)
+        when APPROVAL_HOST_PORT
+          grant_host(st, key, a, a.host.try { |h| "#{h}:#{a.port}" })
+        else @deny_once << key
+        end
+      end
+
+      private def expire_approval(a : PendingApproval, *, removed : Bool) : Nil
+        @approvals.delete(a.id)
+        # The courier still has to post expiry for a card retained in the feed.
+        forget_question(a.id) if removed
+        @host_reviews.try(&.resolved(a.id, "expired"))
+      end
+
+      private def approval_answer(a : PendingApproval, m : AgentMessage) : String
+        return APPROVAL_DENY unless m.approval && m.target == "pid:#{Process.pid}" && m.created_at < a.expires_at
+        return APPROVAL_DENY unless m.outcome == AgentQuestion::OUTCOME_ANSWERED && approval_choices(a).includes?(m.text)
+        m.text
       end
 
       # A host grant, persisted for the project. One that did not commit still lets the call
@@ -340,6 +415,8 @@ module Gori
       # A rebind to another project: an answer given there is not one for this project, an
       # "Always (this server)" included, since the agent chooses where it rebinds.
       def forget_approvals : Nil
+        @project_rules_allowed = false
+        @host_reviews.try(&.clear)
         @always_groups.clear
         @approvals.clear
         @once_grants.clear
