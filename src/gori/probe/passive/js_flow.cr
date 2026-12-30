@@ -464,10 +464,10 @@ module Gori
         class_getter own_value : Regex { Utf8.tolerant(/\b(?:var|let|const)\s++([\w$]{1,2}+)\s*+=(?!=)\s*+(?:this\b|(?![\w$.]*(?i:e?vent|evt|data|detail|messag|msg|payload))[\w$]++(?:\.[\w$]++)++)\s*+[,;]/) }
         # An event has its `data` from the sender; one that is given to it makes it another object
         # (`e.data=e.data||{};t.open("GET",u(e.url,e.data))`).
-        class_getter data_given : Regex { Utf8.tolerant(/(?<![\w$.])(?!(?:msg|message|evt?|event)\.)([\w$]++)\.data\s*+=(?!=)(?!\s*+(?:JSON\.parse\(\s*+\1\.data\s*+\)|\1\.originalEvent\b|[\w$]++\.data\s*+[;,)}]))/) }
+        class_getter data_given : Regex { Utf8.tolerant(/(?<![\w$.])(?!(?:msg|message|evt?|event)\.)([\w$]++)\.data\s*+=(?!=)(?!\s*+(?:\1\.originalEvent\b|[\w$]++\.data\s*+[;,)}]|(?!\1\.data\s*+(?:\|\||\?))[^;,{}]{0,80}?(?<![\w$.])\1\.data\b))/) }
         # A function that is given a message, up to its body: `w.onmessage=function(e){`,
         # `ws.addEventListener("message",e=>{`. The group is what the message comes to.
-        class_getter message_callback : Regex { Utf8.tolerant(/(?:((?:[\w$]++\.){1,6})(?:onmessage\s*+=|addEventListener\s*+\(\s*+["'`] {7}["'`]\s*+,)|["'`] {7}["'`]\s*+,)\s*+\(?\s*+(?:async\b\s*+)?(?:function\b[^(){}]{0,80}\([^()]{0,80}\)|\(?[\w$,\s]{1,80}\)?\s*=>)\s*\z/) }
+        class_getter message_callback : Regex { Utf8.tolerant(/(?:(?<![\w$.])((?:[\w$]++\.){0,6})(?:onmessage\s*+=|addEventListener\s*+\(\s*+["'`] {7}["'`]\s*+,)|["'`] {7}["'`]\s*+,)\s*+\(?\s*+(?:async\b\s*+)?(?:function\b[^(){}]{0,80}\([^()]{0,80}\)|\(?[\w$,\s]{1,80}\)?\s*=>)\s*\z/) }
         # What sends one that the page made for itself.
         class_getter channel_made : Regex { Utf8.tolerant(/\A\s*+new\s++(?:(?:window|self|globalThis)\.)?(?:(?:Shared)?Worker|WebSocket|BroadcastChannel|MessageChannel|EventSource)\b/) }
         class_getter channel_name : Regex { /(?:\A|[._$])(?:ws|sse|\w*(?:socket|worker|channel|event_?source))\z/i }

@@ -48,8 +48,9 @@ module Gori
                        "errorcode", "traceid", "requestid", "timestamp", "servertime"}
         SAYS_HOW = Set{"status", "code", "ret", "message", "msg", "created", "result", "errmsg", "errormessage"}
         # A code or an address in a sentence is someone's.
-        class_getter own_text : Regex { Utf8.tolerant(/@|\d{5}|\A(?=\D*\d)(?=[^a-z]*[a-z])\S{10,}\z/) }
+        class_getter own_text : Regex { Utf8.tolerant(/@|\d{5}|(?:\d[ \-.]?){7}|\A(?=\D*\d)(?=[^a-z]*[a-z])\S{10,}\z/) }
         class_getter result_code : Regex { Utf8.tolerant(/\A[A-Z][A-Z0-9_]{2,60}(?:::.{0,120})?\z/) }
+        class_getter plain_result : Regex { /\A\s*(?:ok|okay|success(?:ful(?:ly)?)?|succeed(?:ed)?|done|fail(?:ed|ure)?|error|true|false|yes|no|none|null)?[.!]?\s*\z/i }
         MAX_SENTENCE = 200
         # A parameter that names a function, and a function that was made up for one call. `define({…})` with
         # `?module=define` is a file as any other.
@@ -149,12 +150,16 @@ module Gori
           return member.as_h?.nil? && member.as_a?.nil? if ENVELOPE.includes?(name)
           return false unless SAYS_HOW.includes?(name)
           case value
-          when String then value.size <= MAX_SENTENCE && !Jsonp.own_text.matches?(value)
-          when Array  then value.all? { |part| part.as_s?.try { |text| Jsonp.result_code.matches?(text) } }
+          when String then name == "result" ? Jsonp.plain_result.matches?(value) : sentence?(value)
+          when Array  then value.empty? || (name == "ret" && value.all? { |part| part.as_s?.try { |text| Jsonp.result_code.matches?(text) } })
           when Hash   then false
-          when Number then name != "result" || value.in?(0, 1)
+          when Number then name == "result" ? value.in?(0, 1) : -100_000 < value < 100_000
           else             true
           end
+        end
+
+        private def sentence?(value : String) : Bool
+          value.size <= MAX_SENTENCE && !Jsonp.own_text.matches?(value)
         end
 
         # An `error` member that says something went wrong. Many an API sends `"error":null`,

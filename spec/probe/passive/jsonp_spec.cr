@@ -168,7 +168,8 @@ describe Gori::Probe::Passive::Jsonp do
       }.each { |json| {json, told.call("handleMe(#{json})")}.should eq({json, false}) }
       [%({"result":{"name":"a"}}), %({"status":200,"n":3}), %({"message":[{"text":"hi"}]}), %(["a"]),
        %({"code":0,"result":"kim@acme.test"}), %({"message":"Your code is 483920"}), %({"status":"ok","code":"4/0AdQt8qhVb1"}),
-       %({"user":{"status":"paid","version":3}}), %({"result":[[7421,"kim"]]}), %({"data":{"message":"hi"}}), %({"ok":true,"result":18250.75})]
+       %({"user":{"status":"paid","version":3}}), %({"result":[[7421,"kim"]]}), %({"data":{"message":"hi"}}), %({"ok":true,"result":18250.75}),
+       %({"result":"010-1234-5678"}), %({"code":483920}), %({"result":["ADMIN","EDITOR"]}), %({"result":"Kim Lee"})]
         .each { |json| {json, told.call("handleMe(#{json})")}.should eq({json, true}) }
       kept = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nCross-Origin-Resource-Policy: same-site\r\n\r\n",
         content_type: "application/javascript", body: %(handleMe({"id":42})), target: "/api/me?callback=handleMe", req_headers: "Cookie: sid=s3cr3t\r\n")

@@ -1232,4 +1232,13 @@ describe Gori::Probe::Passive::DomXss do
         .each { |code| {code, dom(store, body: html_script(code)).size}.should eq({code, 0}) }
     end
   end
+
+  it "reads the message of a handler that assigns to it" do
+    with_store do |store|
+      ["function h(e){e.data=decode(e.data);box.innerHTML=e.data}window.addEventListener(\"message\",h);",
+       "onmessage=function(e){e.data=decode(e.data);box.innerHTML=e.data};"].each do |code|
+        {code, probe_codes_of(dom(store, body: html_script(code))).includes?("dom_xss")}.should eq({code, true})
+      end
+    end
+  end
 end

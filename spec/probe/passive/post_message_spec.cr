@@ -615,12 +615,16 @@ describe Gori::Probe::Passive::PostMessage do
         "ours(e)?run(e.data):drop()", "if(A&&ours(cfg,e)){run(e.data)}", "if(ours(e)===!1)return;run(e.data)",
         "if(!this.allowed(e,this.hosts()))return;run(e.data)", "if(!ours({hosts:{a:1}},e))return;run(e.data)", %q(if(!ours(e,"a;b{"))return;run(e.data)),
         "if(!ours(e,[#{(1..40).join(',') { |i| %("https://a#{i}.acme.test") }}]))return;run(e.data)",
-        "const f=frameOf(e);if(!f)return;f.show(e.data)",
+        "const f=frameOf(e);if(!f)return;f.show(e.data)", "e.data&&a(e)&&run(e.data)", "if(getOrigin(e)!==HOST)return;run(e.data)",
+        "if((0,o.senderOf)(e)!==frame.contentWindow)return;run(e.data)", "if(trusts(e)===undefined)return;run(e.data)",
       }.each { |body| {body, js(store, listen % body).includes?("postmessage_no_origin")}.should eq({body, false}) }
       {
         "log(e)||run(e.data)".sub("log", "console.log"), "track(e);run(e.data)", "const m=parse(e);if(ready)run(m,e.data)", "if(isObject(e))run(e.data)",
-        %q(if("resize"===_.get(e,"data.type"))run(e.data)), %q(e&&hasOwn.call(e,"data")&&run(e.data)), "if(e.data&&typeOf(e)===NAV)run(e.data)",
+        %q(if("resize"===_.get(e,"data.type"))run(e.data)), %q(e&&hasOwn.call(e,"data")&&run(e.data)), "if(!isJson(e))return;run(e.data)", "bus.emit(e)&&run(e.data)", "if(e.data&&typeOf(e)===NAV)run(e.data)",
         "const h=on[e.data.type];if(h&&h(e))return;run(e.data)", "if(!e.data)return;const m=parse(e);if(!m)return;go(m.url)",
+        "if(!e.data)return;const u=url(e);if(u)location.href=u", "if(!e.data)return;const m=parse(e);if(!m)return;const{type:n}=m;on[n]()",
+        "if(o.cb&&!1===o.cb(e))return;run(e.data)", "if(!o.cb||o.cb(e))run(e.data)", "if(o.cb?.(e))return;run(e.data)",
+        %q(if("function"==typeof o.cb&&!1===o.cb.call(this,e))return;run(e.data)),
       }.each { |body| {body, js(store, listen % body).includes?("postmessage_no_origin")}.should eq({body, true}) }
     end
   end
@@ -637,6 +641,8 @@ describe Gori::Probe::Passive::PostMessage do
         %q(var n="run-"+Math.random();window.addEventListener("message",e=>{e.data===n?t():run(e.data)});),
         %q(function a(){var n="id"+Math.random();return n}function b(n,t){window.addEventListener("message",e=>{e.data===n&&t(e)})}),
         %q(window.addEventListener("message",e=>{queue.waitUntil(run(e.data))});),
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{if(e.data===n)return t();run(e)});),
+        %q(var n="run-"+Math.random();window.addEventListener("message",e=>{e.data===n?t():run(e)});),
       }.each { |code| {code, js(store, code).includes?("postmessage_no_origin")}.should eq({code, true}) }
     end
   end
@@ -647,7 +653,9 @@ describe Gori::Probe::Passive::PostMessage do
       js(store, listen % "e.origin.startsWith('https://a.com')&&e.source===frame.contentWindow").should_not contain("postmessage_weak_origin")
       js(store, listen % "e.origin.startsWith('https://a.com')||e.source===frame.contentWindow").should contain("postmessage_weak_origin")
       js(store, listen % "e.origin.startsWith('https://a.com')").should contain("postmessage_weak_origin")
-      js(store, listen % "e.origin.startsWith('https://a.com')&&e.source===window.parent").should contain("postmessage_weak_origin")
+      ["window.parent", "globalThis.parent", "(window.opener||window.parent)", "w"].each do |window|
+        {window, js(store, listen % "e.origin.startsWith('https://a.com')&&e.source===#{window}").includes?("postmessage_weak_origin")}.should eq({window, true})
+      end
     end
   end
 
@@ -656,7 +664,8 @@ describe Gori::Probe::Passive::PostMessage do
       post = ->(what : String) { js(store, "parent.postMessage(#{what},\"*\");").includes?("postmessage_wildcard") }
       [%q({type:"a",data:{event:"register"}}), %q(open?"opened":"closed"), %q({h:document.body.scrollHeight}), %q({a:[1,"b"]})]
         .each { |what| {what, post.call(what)}.should eq({what, false}) }
-      [%q({type:"a",data:{token:t}}), %q(open?user:"closed"), %q({h:user.name}), %q({a:[1,b]}), %q(user.loggedIn?"in":"out")]
+      [%q({type:"a",data:{token:t}}), %q(open?user:"closed"), %q({h:user.name}), %q({a:[1,b]}), %q(user.loggedIn?"in":"out"),
+       %q(signedIn?"in":"out"), %q(hasAccount?1:0), %q(n?"in":"out")]
         .each { |what| {what, post.call(what)}.should eq({what, true}) }
     end
   end
@@ -679,7 +688,8 @@ describe Gori::Probe::Passive::PostMessage do
       [%q(e=>{e.data==="close"&&modal.hide()}), %q(function(){reload()}), %q(e=>{if(e.data==="ping")parent.postMessage("pong","*")})]
         .each { |handler| {handler, severity.call(handler)}.should eq({handler, low}) }
       [%q(e=>{if(e.data==="token")parent.postMessage({token:t},"*")}), %q(e=>{e.data==="logout"&&fetch("/logout",{method:"POST"})}),
-       %q(function({data:t}){api[t.name]()}), %q(function(...t){run(t[0].data)})]
+       %q(function({data:t}){api[t.name]()}), %q(function(...t){run(t[0].data)}), %q(e=>{e.data==="logout"&&axios.post("/logout")}),
+       %q(function(e){e.data&&cb.apply(this,arguments)})]
         .each { |handler| {handler, severity.call(handler)}.should eq({handler, medium}) }
     end
   end
@@ -692,6 +702,9 @@ describe Gori::Probe::Passive::PostMessage do
       js(store, "#{bridge}window.__tcfapi&&go();").should_not contain("postmessage_no_origin")
       js(store, %q(parent.postMessage({callId:n,token:t},"*");) + "#{far}window.__gpp&&go();").should contain("postmessage_wildcard")
       js(store, %q(parent.postMessage({W:{command:"ping",callId:n}},"*");) + "#{far}window.__gpp&&go();").should_not contain("postmessage_wildcard")
+      # Another bridge has a command and an id as well.
+      js(store, %q(frame.postMessage({command:"login",callId:n,token:t},"*");) + "#{far}window.__gpp&&go();").should contain("postmessage_wildcard")
+      js(store, %q(window.addEventListener("message",e=>{const{callId:t,command:n,args:r}=e.data;api[n](...r)});) + "#{far}window.__gpp&&go();").should contain("postmessage_no_origin")
     end
   end
 
@@ -700,6 +713,22 @@ describe Gori::Probe::Passive::PostMessage do
       listen = %q(window.addEventListener("message",e=>{handle({debug:!1},e)});)
       js(store, "function handle(o,t){run(t.data)}#{listen}").should contain("postmessage_no_origin")
       js(store, "function handle(o,t){if(t.origin!==HOST)return;run(t.data)}#{listen}").should_not contain("postmessage_no_origin")
+      # Given the message as well, it is the sender's whatever becomes of the event.
+      both = %q(window.addEventListener("message",e=>handle(e.data,e));)
+      js(store, "function handle(d,t){go(d,t)}#{both}").should contain("postmessage_no_origin")
+      js(store, "function handle(d,t){location.href=d.url}#{both}").should contain("postmessage_no_origin")
+      js(store, "function handle(d,t){if(t.origin!==HOST)return;go(d,t)}#{both}").should_not contain("postmessage_no_origin")
+    end
+  end
+
+  it "reports a secret that a server wrote into the answer to a signal" do
+    with_store do |store|
+      page = ->(what : String) do
+        probe_analyze_html(store, %(<script>window.addEventListener("message",e=>{if(e.data==="ask")opener.postMessage(#{what},"*")});</script>))
+          .find(&.code.==("postmessage_no_origin")).try(&.severity)
+      end
+      page.call(%({token:"k3j9x7q2m5v8b1n4c6z0"})).should eq(Gori::Store::Severity::Medium)
+      page.call(%("pong")).should eq(Gori::Store::Severity::Low)
     end
   end
 end

@@ -120,7 +120,7 @@ module Gori
           return false if comma.empty?
           json = type.includes?(";base64") ? Base64.decode_string(payload) : URI.decode(payload)
           json = json.scrub
-          return false if json.includes?(%("sections")) # each has a map of its own
+          return false if json.matches?(/"sections"\s*:/) # each has a map of its own
           return true if json.matches?(/"mappings"\s*:\s*"[;,]*"/) && !json.matches?(/"sources(?:Content)?"\s*:\s*\[\s*"/)
           # Or of one that has no name and no text (`"sources":[""],"sourcesContent":[" "]`).
           json.matches?(/"sources"\s*:\s*\[\s*(?:""\s*,?\s*)*+\]/) && json.matches?(/"sourcesContent"\s*:\s*\[\s*(?:"(?:\s|\\[nrt])*+"\s*,?\s*)*+\]/)
