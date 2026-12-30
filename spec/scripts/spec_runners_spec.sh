@@ -12,7 +12,7 @@ cp scripts/{bench,script}_check.sh "$tmp/typecheck/scripts/"
 cd "$tmp"
 unset GC_INITIAL_HEAP_SIZE GC_USE_ENTIRE_HEAP
 unset GORI_SPEC_BATCH_FILES GC_FREE_SPACE_DIVISOR GORI_SPEC_COMPILER CRYSTAL_OPTS MALLOC_CONF GC_MARKERS
-unset GORI_SPEC_WORKERS GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR GORI_WINDOWS_SMOKE_SHARD GC_UNMAP_THRESHOLD
+unset GORI_SPEC_WORKERS GORI_SPEC_TIMINGS_DIR GORI_SPEC_JUNIT_DIR GC_UNMAP_THRESHOLD
 export GORI_SPEC_CACHE=0
 export PATH="$tmp/bin:$PATH"
 
@@ -319,8 +319,8 @@ files = ["new", "slow here", "same", "slow elsewhere"]
 os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
 assert win.schedule(files) == (files, 5)
 weights.write_text("file\tlight\tseconds\twindows_seconds\n"
-                   "slow elsewhere\t0\t99\t11\nslow here\t1\t0\t12\n"
-                   "removed\t1\t0\t100\nsame\t0\t1\t12\n")
+                   "slow elsewhere\t0\t99\t9\nslow here\t1\t0\t10\n"
+                   "removed\t1\t0\t100\nsame\t0\t1\t10\n")
 order = ["slow here", "same", "slow elsewhere", "new"]
 assert win.schedule(files) == (order, 7)
 for runner in ("self-hosted", ""):
@@ -329,10 +329,10 @@ for runner in ("self-hosted", ""):
 os.environ["RUNNER_ENVIRONMENT"] = "github-hosted"
 weights.write_text("".join(f"{file}\t0\t0\t25\n" for file in files))
 assert win.schedule(files) == (files, 9)
-many = files + ["fifth", "sixth"]
-weights.write_text("".join(f"{file}\t0\t0\t12\n" for file in many))
-assert win.schedule(many) == (many, 10)
-weights.write_text("same\t0\t11\n")
+many = files + ["fifth", "sixth", "seventh", "eighth"]
+weights.write_text("".join(f"{file}\t0\t0\t10\n" for file in many))
+assert win.schedule(many) == (many, 12)
+weights.write_text("same\t0\t9\n")
 assert win.schedule(files) == (["same", "new", "slow here", "slow elsewhere"], 5)
 weights.unlink()
 
@@ -706,24 +706,21 @@ done > win-groups
 diff -u <(sort ci-groups) <(sort win-groups)
 diff -u <(printf '0\tspec/a_spec.cr\n') shard-0
 diff -u <(printf '0\tspec/b_spec.cr\n') win-shard-0
-# The smoke runner starts later. Assign it fewer batches without changing
-# the files or the order within any build. Linux ignores the Windows load.
+# Each dedicated Windows runner starts at zero load. With ten builds,
+# the runner preparing the compiler gets the least expensive one.
 (
-  mkdir -p smoke/{scripts,spec}
-  cp scripts/spec_shard.sh smoke/scripts/
-  cd smoke
-  for f in a b c; do
-    dd if=/dev/zero of="spec/${f}_spec.cr" bs=1048576 count=0 seek=2 2>/dev/null
+  mkdir -p matrix/{scripts,spec}
+  cp scripts/spec_shard.sh matrix/scripts/
+  cd matrix
+  for i in {0..9}; do
+    file="spec/${i}_spec.cr"
+    dd if=/dev/zero of="$file" bs=1048576 count=0 seek=2 2>/dev/null
+    printf '%s\t0\t0\t%s\n' "$file" "$i" >> scripts/spec_weights.tsv
   done
-  scripts/spec_shard.sh --windows 1 2 > normal
-  diff -u <(echo spec/b_spec.cr) normal
-  export GORI_WINDOWS_SMOKE_SHARD=1
-  diff -u normal <(scripts/spec_shard.sh 1 2)
-  diff -u <(printf 'spec/a_spec.cr\nspec/b_spec.cr\n') <(scripts/spec_shard.sh --windows 0 2)
-  diff -u <(echo spec/c_spec.cr) <(scripts/spec_shard.sh --windows 1 2)
-  # With just two builds the smoke runner still has work.
-  mv spec/c_spec.cr spare
-  diff -u normal <(scripts/spec_shard.sh --windows 1 2)
+  for i in {0..9}; do
+    diff -u <(echo "spec/$((9-i))_spec.cr") \
+      <(RUNNER_ENVIRONMENT=github-hosted scripts/spec_shard.sh --windows "$i" 10)
+  done
 )
 for size in 0 257 invalid; do
   if GORI_SPEC_BATCH_FILES=$size scripts/run_specs.sh local spec/demo; then exit 1; fi
@@ -993,7 +990,7 @@ check_windows_order() {
   local runner=$1 longest=$2 first=$3 slow=${4:-0}
   printf '%s\t1\t0\t0\n' spec/tui/y_spec.cr 'spec/tui/z light_spec.cr' > scripts/spec_weights.tsv
   awk -F '\t' -v longest="$longest" -v slow="$slow" '
-    $1 == 0 { print $2 "\t0\t0\t" (NR <= slow ? 12 : 3) }
+    $1 == 0 { print $2 "\t0\t0\t" (NR <= slow ? 10 : 3) }
     $1 == 1 && !seen++ { print $2 "\t0\t0\t" longest }
   ' measured-plan >> scripts/spec_weights.tsv
   diff -u <(awk -F '\t' -v first="$first" '$1 == first { print $2 }' measured-plan) \
@@ -1003,12 +1000,12 @@ check_windows_order self-hosted 57 0
 check_windows_order github-hosted 57 1
 # Five workers need 52.8 seconds plus the cost of starting 88 processes.
 check_windows_order github-hosted 54 0
-# Four 12-second files add four slots. The first batch costs 34.90 seconds.
+# Four 10-second files add four slots. The first batch costs 34.01 seconds.
 check_windows_order github-hosted 35 1 4
 check_windows_order github-hosted 34 0 4
-# Six long files still use only ten slots. The first batch costs 33.21s.
-check_windows_order github-hosted 34 1 6
-check_windows_order github-hosted 33 0 6
+# Eight long files still use only twelve slots. The first batch costs 27.84s.
+check_windows_order github-hosted 28 1 8
+check_windows_order github-hosted 27 0 8
 check_windows_order self-hosted 44 0 4
 # Two long Linux files make the first batch cost 288 / 6 = 48s.
 # The second batch is bounded by its one long file.

@@ -1,7 +1,7 @@
 # A hosted runner builds one batch at a time. Limit resident compiler pages
 # only on disposable Windows runners. The OS can page out private memory
 # above this budget, so report that separately from the peak working set.
-param([string] $Bash, [switch] $WithTui)
+param([string] $Program, [switch] $WithTui)
 
 $ErrorActionPreference = 'Stop'
 $hosted = $IsWindows -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
@@ -18,7 +18,7 @@ public static class CompilerMemory {
 '@
 }
 
-$start = [System.Diagnostics.ProcessStartInfo]::new($Bash)
+$start = [System.Diagnostics.ProcessStartInfo]::new($Program)
 $start.UseShellExecute = $false
 foreach ($arg in $args) {
     $start.ArgumentList.Add($arg)
@@ -30,9 +30,6 @@ $names = @('crystal', 'gori-crystal', 'spec')
 $budget = 4352MB
 $limit = $budget - 64MB
 if ($WithTui) {
-    # The last shard normally compiles below 2 GiB. Reserve another
-    # 768 MiB for ConPTY and the clipboard check if that shard grows.
-    $limit = $budget - 768MB
     $names += 'gori', 'python', 'powershell', 'cmd', 'conhost', 'OpenConsole', 'winpty-agent'
 }
 $build = [System.Diagnostics.Process]::Start($start)

@@ -3,7 +3,7 @@
 # for the native tools let a Linux runner check both build paths.
 set -euo pipefail
 script="$PWD/scripts/build-windows.sh"
-unset GORI_VCPKG_CACHE_HIT GORI_WINDOWS_SMOKE_SHARD GORI_WINDOWS_COMPILER
+unset GORI_VCPKG_CACHE_HIT GORI_WINDOWS_COMPILER
 unset GC_USE_ENTIRE_HEAP GC_INITIAL_HEAP_SIZE
 unset GORI_SPEC_COMPILER CRYSTAL_OPTS GC_FREE_SPACE_DIVISOR GC_MARKERS GC_UNMAP_THRESHOLD
 tmp=$(mktemp -d)
@@ -16,6 +16,11 @@ if command -v pwsh >/dev/null; then
     > "$tmp/arguments" || status=$?
   [[ $status == 37 ]]
   diff -u <(printf '%s\n' --specs changed 'HEAD^1' 'with spaces') "$tmp/arguments"
+  # The standalone ConPTY step launches Python directly through the monitor.
+  status=0
+  pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 -WithTui python3 \
+    -X utf8 -c 'import sys; sys.exit(19 if sys.flags.utf8_mode else 1)' || status=$?
+  [[ $status == 19 ]]
   # Check simultaneous residency separately from the per-process peaks.
   # Process names and working sets on a Linux host vary across images.
   cat >"$tmp/workers.ps1" <<'PS'
@@ -75,46 +80,6 @@ PS
     echo 'Windows tests: sampled combined working set 11 KiB'
     echo 'Windows smoke: sampled combined working set 31 KiB') "$tmp/metrics"
 fi
-
-# The TUI and shard must both start before either exits. A FIFO rendezvous
-# would deadlock a serial implementation, so bound each run of the stub.
-(
-  mkdir -p "$tmp/smoke"/{bin,scripts}
-  smoke="$PWD/.github/actions/setup-windows/smoke.sh"
-  cd "$tmp/smoke"
-  export PATH="$PWD/bin:$PATH" GORI_WINDOWS_SMOKE_SHARD=9 CRYSTAL_LIBRARY_PATH=libs
-  mkfifo ready
-  cat > bin/python <<'TUI'
-#!/usr/bin/env bash
-set -eu
-[[ $* == '-X utf8 .github/actions/setup-windows/tui.py' ]]
-if [[ $MODE == full ]]; then read -r message <ready; fi
-echo tui >> steps
-exit "${TUI_STATUS:-0}"
-TUI
-  cat > scripts/run_specs.sh <<'SPECS'
-#!/usr/bin/env bash
-set -eu
-[[ $* == 'windows shard 9 10' && $CRYSTAL_LIBRARY_PATH == libs ]]
-echo specs >> steps
-echo ready >ready
-exit "${SPEC_STATUS:-0}"
-SPECS
-  chmod +x bin/python scripts/run_specs.sh
-  for mode in changed none; do
-    : >steps
-    MODE=$mode timeout 10 bash "$smoke"
-    [[ $(cat steps) == tui ]]
-  done
-  for result in 0 17 29; do
-    : >steps
-    status=0
-    MODE=full TUI_STATUS=$((result == 17 ? result : 0)) SPEC_STATUS=$((result == 29 ? result : 0)) \
-      timeout 10 bash "$smoke" || status=$?
-    [[ $status == "$result" ]]
-    diff -u <(printf 'specs\ntui\n') steps
-  done
-)
 
 cd "$tmp"
 export VCPKG_ROOT="$tmp/vcpkg root"
@@ -208,11 +173,9 @@ diff -u <(printf 'vcpkg\ncheck\nshards\nbuild --no-debug\n') steps
 
 # An exact hit skips only vcpkg. Both builds still verify the overlay.
 : >steps
-export GITHUB_OUTPUT="$tmp/outputs"
-GORI_WINDOWS_SMOKE_SHARD=6 GORI_VCPKG_CACHE_HIT=true bash "$script" dummy.cr bin/dummy.exe --no-debug
+GORI_VCPKG_CACHE_HIT=true bash "$script" dummy.cr bin/dummy.exe --no-debug
 GORI_VCPKG_CACHE_HIT=true bash "$script" --specs shard 0 1
 diff -u <(printf 'check\nshards\nbuild --no-debug\ncheck\nshards\nbuild --no-debug\nrun\n') steps
-[[ $(cat "$GITHUB_OUTPUT") == "library-path=$PWD/.windows-openssl;libs;C:/vcpkg/installed/x64-windows-static/lib" ]]
 : >steps
 if GORI_VCPKG_CACHE_HIT=true SELECTED_VERSION=wrong bash "$script" dummy.cr bin/dummy.exe; then exit 1; fi
 diff -u <(printf 'check\n') steps

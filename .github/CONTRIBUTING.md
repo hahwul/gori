@@ -134,7 +134,7 @@ in shard 2. The runner applies the lower limit after assigning batches to CI.
 Use `scripts/spec_shard.sh --batches spec` to see the local plan without compiling.
 Inspect the third Linux shard with `scripts/spec_shard.sh --plan 2 9` or the third
 Windows CI shard with
-`RUNNER_ENVIRONMENT=github-hosted GORI_WINDOWS_SMOKE_SHARD=9 scripts/spec_shard.sh --windows --plan 2 10`.
+`RUNNER_ENVIRONMENT=github-hosted scripts/spec_shard.sh --windows --plan 2 10`.
 
 Batches over 20 files can use the compiler prepared by `just build light`
 or `just spec-compiler`. Test runs only look for an existing installation.
@@ -213,17 +213,16 @@ serial. When GNU time is installed the runner logs the sum of the parallel
 workers' individual peak RSS values, which can occur at different times.
 
 Windows selects a test scope only for pull requests. Pushes and manual
-runs start the full suite immediately. The checkout safety and scheduling
+runs start the full suite immediately. The checkout and build script
 checks run independently and must pass for the Windows build to pass.
 
-Full runs use nine dedicated test runners. After the static app build and
-HTTP smoke check, the application runner runs the tenth shard alongside
-the ConPTY check. Each has its own database and both must finish successfully.
-The planner budgets 165 seconds for the extra build and smoke checks. Windows
-prepares native dependencies once per runner and builds one static executable
-per batch. The Windows workflow reuses installed vcpkg libraries on an exact
-cache hit for the runner image, architecture, manifest and build script. A
-partial hit seeds a normal install. Every build checks the OpenSSL version.
+Full runs start ten test runners alongside the static app build. The
+application runner runs the HTTP and ConPTY smoke checks without waiting
+for the test shards. Windows prepares native dependencies once per runner
+and builds one static executable per batch. The workflow reuses installed
+vcpkg libraries on an exact cache hit for the runner image, architecture,
+manifest and build script. A partial hit seeds a normal install. Every
+build checks the OpenSSL version.
 
 Windows CI caches a native version of the same compiler for the smoke
 application and batches over 20 files. Its frontend writes up to four
@@ -232,7 +231,7 @@ Crystal to generate an object file. The parent waits for all workers
 before invoking Crystal's static MSVC link command. Release builds and
 local Windows builds continue to use stock Crystal.
 
-On a cache miss, Windows shard 0 of a full run builds the compiler with
+On a cache miss, Windows shard 9 of a full run builds the compiler with
 four threads using the pinned toolchain. It runs a static executable with
 an ECR macro and checks that a compile error propagates before saving the
 compiler executable. Other runners start with stock Crystal immediately.
@@ -247,7 +246,7 @@ each Windows runner. A full cache hit lets all runners use the same driver.
 
 After compilation, Windows uses Python 3 to run one process per file.
 GitHub-hosted runners start with five slots. Each file with a recorded
-Windows time of at least 15 seconds adds one slot, up to ten per batch.
+Windows time of at least 10 seconds adds one slot, up to twelve per batch.
 This lets shorter files run while longer files wait on I/O. Local and
 self-hosted runs keep four slots.
 The two files listed in `SERIAL` in `scripts/windows_specs.py` run alone
@@ -413,13 +412,13 @@ batches run. Windows records the last attempt when a file is retried.
 Other runs still stop at the first failed batch. Full Linux builds log the
 compiler wall time and maximum individual process RSS in KiB. On hosted
 Windows runners the build step asks Windows to cap each large Crystal
-compiler process at a 4,352 MiB resident working set. The shard sharing
-the runner with ConPTY uses a 3,584 MiB cap to leave room for the TUI.
+compiler process at a 4,288 MiB resident working set. This leaves 64 MiB
+of the 4.25 GiB budget for the waiting driver and sampling overhead.
 Private memory can be larger and Windows may page it out. Twice a second
 the step checks individual process peaks and samples private bytes and
 the sum of the current compiler working sets. It records the test processes
 separately. During the ConPTY step it also samples the combined working set
-of the compiler, tests, application and console helpers. These sums can
+of the application and console helpers. These sums can
 count shared pages more than once and exclude other programs on the runner.
 
 To refresh `scripts/spec_weights.tsv`, generate an inventory for each full

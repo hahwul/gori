@@ -56,10 +56,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # Nine dedicated test runners plus the existing smoke runner for full runs.
-  GORI_WINDOWS_SMOKE_SHARD: '9'
-
 jobs:
   # Pushes and manual runs already know the scope. Only a PR needs
   # the first parent of the merge commit to select its test matrix.
@@ -95,7 +91,7 @@ jobs:
             .github/actions/setup-windows
             scripts
             spec/scripts
-      - name: Check vcpkg checkout safety and smoke scheduling
+      - name: Check vcpkg checkout safety and Windows builds
         run: bash spec/scripts/build_windows_spec.sh
 
   # Start the application build alongside the dedicated spec runners.
@@ -141,22 +137,17 @@ jobs:
           wait "$pid"
           ./bin/gori.exe run history | tee "$RUNNER_TEMP/history.txt"
           test "$(grep -c example.com "$RUNNER_TEMP/history.txt")" -eq 2
-      - name: TUI smoke (ConPTY) and remaining specs
+      - name: TUI smoke (ConPTY)
         # Keep the TUI and its redirected stdout in a separate home.
-        # Only a full run shares this runner with a test shard.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
-          MODE: ${{ needs.scope.outputs.mode || 'full' }}
-          CRYSTAL_LIBRARY_PATH: ${{ steps.build.outputs.library-path }}
-          GORI_SPEC_EXAMPLE_TIMEOUT: "60"
-          GORI_SPEC_TIMINGS_DIR: bin/timings/${{ env.GORI_WINDOWS_SMOKE_SHARD }}
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: |
-          pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 -WithTui "$(cygpath -w "$BASH")" \
-            .github/actions/setup-windows/smoke.sh
+          pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 -WithTui python \
+            -X utf8 .github/actions/setup-windows/tui.py
 
-      # Publish once from the smoke job. All ten test jobs restore the
+      # Publish once from the smoke job. All test jobs restore the
       # same libraries and would otherwise race to save the same key.
       - name: Save vcpkg libraries
         if: steps.setup.outputs.vcpkg-key != '' && steps.setup.outputs.vcpkg-hit != 'true'
@@ -165,26 +156,18 @@ jobs:
           path: C:/vcpkg/installed
           key: ${{ steps.setup.outputs.vcpkg-key }}
 
-      - name: Save example timings
-        if: ${{ !cancelled() && (needs.scope.outputs.mode || 'full') == 'full' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: spec-times-windows-${{ env.GORI_WINDOWS_SMOKE_SHARD }}-${{ github.run_attempt }}
-          path: bin/timings/${{ env.GORI_WINDOWS_SMOKE_SHARD }}/*.tsv
-          retention-days: 7
-          if-no-files-found: ignore
-
   specs:
     needs: scope
     if: >-
       ${{ !cancelled() && (github.event_name != 'pull_request' ||
           (needs.scope.result == 'success' && needs.scope.outputs.mode != 'none')) }}
     # Compiling all specs together spikes memory before sharding can help.
-    # Each runner builds just the files that it will execute.
+    # Run every batch alongside the app build. Even the lightest batch
+    # would add another compile and test run after the smoke build.
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON((needs.scope.outputs.mode || 'full') == 'full' && '[0,1,2,3,4,5,6,7,8]' || '[0]') }}
+        shard: ${{ fromJSON((needs.scope.outputs.mode || 'full') == 'full' && '[0,1,2,3,4,5,6,7,8,9]' || '[0]') }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -197,7 +180,8 @@ jobs:
       - uses: ./.github/actions/setup-windows
         id: setup
         with:
-          prepare-compiler: ${{ (needs.scope.outputs.mode || 'full') == 'full' && matrix.shard == 0 }}
+          # The last shard gets the lightest batch on a full run.
+          prepare-compiler: ${{ (needs.scope.outputs.mode || 'full') == 'full' && matrix.shard == 9 }}
       - name: Build and run selected specs
         env:
           GORI_VCPKG_CACHE_HIT: ${{ steps.setup.outputs.vcpkg-hit }}
@@ -208,10 +192,9 @@ jobs:
           TEMP: ${{ runner.temp }}
         run: |
           if [ "$MODE" = "full" ]; then
-            test "${{ strategy.job-total }}" = "$GORI_WINDOWS_SMOKE_SHARD"
             export GORI_SPEC_TIMINGS_DIR="bin/timings/${{ matrix.shard }}"
             pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$(cygpath -w "$BASH")" \
-              scripts/build-windows.sh --specs shard "${{ matrix.shard }}" "$((GORI_WINDOWS_SMOKE_SHARD + 1))"
+              scripts/build-windows.sh --specs shard "${{ matrix.shard }}" "${{ strategy.job-total }}"
           else
             pwsh -NoProfile -File .github/actions/setup-windows/measure.ps1 "$(cygpath -w "$BASH")" \
               scripts/build-windows.sh --specs changed 'HEAD^1'
