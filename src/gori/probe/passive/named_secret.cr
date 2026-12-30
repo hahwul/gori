@@ -47,10 +47,13 @@ module Gori
         end
 
         # A literal of Basic authentication in a script: `Authorization:"Basic YXBwOnMzY3IzdA=="`, and the pair a
-        # script encodes itself, `"Basic "+btoa("app:s3cr3t")`.
+        # script encodes itself, `"Basic "+btoa("app:s3cr3t")`, or by way of a variable.
         class_getter basic : Regex do
-          Utf8.tolerant(/Basic (?<=["'`]Basic )(?:([A-Za-z0-9+\/]{8,300}={0,2})["'`]|(?:["'`]\s{0,4}(?:\+|\.concat\()|\$\{)\s{0,4}(?:(?:window|self|globalThis)\.)?btoa\(\s{0,4}["'`]([^"'`\\\s:${}<>]{1,64}:[^"'`\\\s${}<>]{4,128})["'`]\s{0,4}\))/)
+          Utf8.tolerant(/Basic (?<=["'`]Basic )(?:([A-Za-z0-9+\/]{8,300}={0,2})["'`]|(?:["'`]\s{0,80}+(?:\+|\.concat\()|\$\{)\s{0,80}+(?:(?:(?:window|self|globalThis)\.)?#{ENCODED_PAIR}|([\w$]{1,64}+)(?![\w$.(\[])))/)
         end
+        ENCODED_PAIR = /btoa\(\s{0,80}+["'`]([^"'`\\\s:${}<>]{1,64}:[^"'`\\\s${}<>]{4,128})["'`]\s{0,80}+\)/
+        class_getter pair : Regex { Utf8.tolerant(ENCODED_PAIR) }
+        class_getter pair_name : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]{1,64}+)\s{0,4}=\s{0,80}+(?:(?:window|self|globalThis)\.)?\z/) }
         BASIC = "Authorization: Basic"
 
         # A password nobody chose: a guide's (`user:pass`, `client_id:client_secret`, `Aladdin:open sesame`,
@@ -63,17 +66,51 @@ module Gori
         def self.basic?(ctx : Context, text : String) : Bool
           return false unless (ctx.html? || ctx.js?) && served?(ctx) && basic.matches?(text)
           code = Code.new(text.to_slice, ctx.html?)
+          pairs = nil
           read = 0
           text.scan(basic) do |m|
             break if (read += 1) > MAX_VALUES
-            encoded = m[1]?
-            next unless chosen?(encoded ? decoded(encoded) : m[2])
-            # The closing quote, or the call, is code and not a sample inside of another string.
-            at = m.byte_begin(0) + (encoded ? "Basic ".bytesize + encoded.bytesize : m[0].byte_index("btoa") || 0)
-            return true if code.at(at) == text.to_slice[at] && !OAuthClientSecret.command?(text, m.byte_begin(0))
+            if m[3]?
+              pairs ||= kept_pairs(text, code)
+              return true if kept_pair?(pairs, m, code)
+            elsif basic_literal?(text, code, m)
+              return true
+            end
           end
           false
         end
+
+        private def self.basic_literal?(text : String, code : Code, m : Regex::MatchData) : Bool
+          encoded = m[1]?
+          return false unless chosen?(encoded ? decoded(encoded) : m[2])
+          # The closing quote, or the call, is code and not a sample inside of another string.
+          at = m.byte_begin(0) + (encoded ? "Basic ".bytesize + encoded.bytesize : m[0].byte_index("btoa") || 0)
+          code.at(at) == text.to_slice[at] && !OAuthClientSecret.command?(text, m.byte_begin(0))
+        end
+
+        # The variables that hold such a pair, and where they get it: `const credentials=btoa("app:s3cr3t")`.
+        private def self.kept_pairs(text : String, code : Code) : Array({String, Int32})
+          found = [] of {String, Int32}
+          read = 0
+          text.scan(pair) do |m|
+            break if (read += 1) > MAX_VALUES
+            at = m.byte_begin(0)
+            next unless code.at(at) == 'b'.ord && chosen?(m[1])
+            from = {at - PAIR_NAME, 0}.max
+            name = Utf8.text(text.to_slice[from, at - from])[pair_name, 1]? || next
+            found << {name, at}
+          end
+          found
+        end
+
+        # Is the variable in `m` one of them? In a minified bundle another `e` stands a function further.
+        private def self.kept_pair?(pairs : Array({String, Int32}), m : Regex::MatchData, code : Code) : Bool
+          return false unless code.at(m.byte_begin(3)) == m[3].to_slice[0]
+          pairs.any? { |(name, from)| name == m[3] && (0..PAIR_USE).includes?(m.byte_begin(0) - from) }
+        end
+
+        PAIR_NAME =   200
+        PAIR_USE  = 2_000
 
         # Is there a password in `pair` that somebody chose?
         private def self.chosen?(pair : String?) : Bool

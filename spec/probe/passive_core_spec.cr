@@ -1094,7 +1094,11 @@ describe "Gori::Probe::Passive (new patterns)" do
         code.call("/api/me.json", "Cache-Control: private, max-age=31536000, immutable\r\n", authed).should be_true
         code.call("/api/documents/8812", "Cache-Control: max-age=31536000, immutable\r\n", authed).should be_true
         code.call("/api/users/john.doe", "Cache-Control: max-age=31536000, immutable\r\n", authed).should be_true
-        code.call("/a/horizon.specrules-5654ba2e.json", "Cache-Control: public, max-age=31536000\r\n", authed).should be_false
+        ["/a/horizon.specrules-5654ba2e.json", "/feeds/product-feed-5654ba2e.json", "/data/menu-2026-5654ba2e.json"]
+          .each { |path| code.call(path, "Cache-Control: public, max-age=31536000\r\n", authed).should be_false, path }
+        # A record's id is no hash of its content.
+        ["/api/users/1a2b3c4d-1a2b-4c3d-8e9f-1a2b3c4d5e6f.json", "/api/export-507f1f77bcf86cd799439011.json", "/data/report_20261230.json"]
+          .each { |path| code.call(path, "Cache-Control: public, max-age=31536000\r\n", authed).should be_true, path }
         code.call("/a/horizon.specrules-5654ba2e.json", "Cache-Control: public, max-age=3600\r\n", authed).should be_true
         ["report-20261230", "user_10000042", "550e8400-e29b-41d4-a716-446655440000", "550e8400-e29b-41d4-a716-4466554400ab"].each do |name|
           code.call("/a/#{name}.json", "Cache-Control: public, max-age=31536000\r\n", authed).should be_true, name

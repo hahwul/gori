@@ -224,7 +224,7 @@ module Gori
         # archives. `image/svg+xml` is XML text (and an XSS carrier), so it is not one of them.
         # `application/octet-stream` is deliberately absent: it is the sniffable type
         # `MimeConfusion` and `ExposedConfig` read, and it labels served text files routinely.
-        BINARY_MEDIA_PREFIXES = {"image/", "audio/", "video/", "font/"}
+        BINARY_MEDIA_PREFIXES = {"image/", "audio/", "video/", "font/", "application/vnd.openxmlformats-", "application/vnd.oasis.opendocument."}
         BINARY_MEDIA_TYPES    = {"application/wasm", "application/font-woff", "application/x-font-woff",
                                  "application/x-font-ttf", "application/x-font-otf",
                                  "application/vnd.ms-fontobject", "application/zip",
@@ -445,20 +445,28 @@ module Gori
           # A cap can split the last character of a mislabelled text body, so that tail is not
           # held against it.
           return @body_text = nil if binary_media? && !Unicode.valid?(Context.whole_chars(slice))
-          if slice.size > BINARY_CAP && !ct_low.try(&.matches?(Context.text_type)) && slice[0, 1024].includes?(0_u8) && !Utf8.valid?(Context.whole_chars(slice))
+          if slice.size > BINARY_CAP && unnamed_binary?(slice)
             slice = slice[0, BINARY_CAP]
             @body_text_cut = true
           end
           @body_text = Utf8.text(slice)
         end
 
-        # What is read of a binary body whose type does not say that it is one. A database, a Git index
-        # or a heap dump says what it is where it begins, and 64 KB of one took longer to repair than a
-        # page takes to scan.
+        # What is read of a binary body whose type does not say that it is one (Protobuf, map tiles, a stream
+        # of video): 64 KB of one took longer to repair than a page takes to scan.
         BINARY_CAP = 16 * 1024
 
-        # A dump that a server calls text is read like one.
-        class_getter text_type : Regex { /text|json|xml|script|html/ }
+        # A dump that a server calls text, or gives no type, is read like a text.
+        class_getter text_type : Regex { /\A[^;]*(?:text|json|xml|script|html)/ }
+
+        # What holds texts of an application between its bytes: databases, and memory.
+        STORES = {"SQLite format 3", "JAVA PROFILE", "PGDMP", "REDIS0", "\u{7f}ELF"}
+
+        private def unnamed_binary?(slice : Bytes) : Bool
+          return false unless type = ct_low.presence
+          return false if type.matches?(Context.text_type) || !slice[0, 1024].includes?(0_u8)
+          STORES.none? { |opening| slice[0, opening.bytesize] == opening.to_slice } && !Utf8.valid?(Context.whole_chars(slice))
+        end
 
         # `body_text` of a response whose type says nothing about its content: nil when the bytes are
         # not text, judged on them before anything is copied.

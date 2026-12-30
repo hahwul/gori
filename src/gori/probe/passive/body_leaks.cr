@@ -305,7 +305,7 @@ module Gori
             {/\bTwig[\\]{1,2}Error[\\]{1,2}[A-Z]\w{1,30}Error(?::| with message | in \\?["\'])/, "Twig error", Shown::OnError},
             {/FreeMarker template error(?: \(|:)/, "FreeMarker error", Shown::OnError},
             {/\bSQLCODE[:=] ?-\d{1,5}, SQLSTATE[:=]/, "DB2 error", Shown::OnError},
-            {/\bQueryFailedError: |"driverError"\s*:\s*\{\s*"(?:length"\s*:\s*\d|errno"|sqlState"|code"\s*:\s*"(?:ER_|SQLITE_|\d))|"name"\s*:\s*"Sequelize(?:Database|UniqueConstraint|ForeignKeyConstraint)Error"/, "SQL error", Shown::OnError},
+            {/\bQueryFailedError: |"driverError"\s*:\s*\{\s*"(?:length"\s*:\s*\d|errno"|errorNum"|sqlState"|code"\s*:\s*"(?:ER_|SQLITE_|\d))|"name"\s*:\s*"(?:QueryFailed|Sequelize(?:Database|UniqueConstraint|ForeignKeyConstraint))Error"/, "SQL error", Shown::OnError},
             # CGI::Carp's `fatalsToBrowser`.
             {/<h1>Software error:<\/h1>/, "Perl error", Shown::OnError},
           ] of {Regex, String, Shown} | {Regex, String, Shown, Regex}).map do |entry|

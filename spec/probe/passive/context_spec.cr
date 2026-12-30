@@ -117,11 +117,11 @@ describe Gori::Probe::Passive::Context do
 
   describe "a binary body that no type says is one" do
     data = Bytes.new(40_000) { |i| i % 7 == 0 ? 0_u8 : (0x80 + i % 60).to_u8 }
-    "SQLite format 3".to_slice.copy_to(data)
+    "MAPTILE\0".to_slice.copy_to(data)
     "<?php eval($_GET[1]);".to_slice.copy_to(data[30_000, 21])
 
     it "is read where it begins, and whole by an operator's rule" do
-      {nil, "application/octet-stream", "application/x-protobuf"}.each do |type|
+      {"application/octet-stream", "application/x-protobuf", %(application/octet-stream; name="report.html")}.each do |type|
         ctx = ctx_for(data, type, "HTTP/1.1 200 OK\r\n\r\n")
         ctx.body_text.should eq(String.new(data[0, Passive::Context::BINARY_CAP]).scrub)
         ctx.operator_body_text.should eq(String.new(data).scrub)
@@ -129,7 +129,11 @@ describe Gori::Probe::Passive::Context do
       end
     end
 
-    it "is read whole where the server calls it text" do
+    it "is read whole where it is a database, or where the server gives it no type or calls it text" do
+      base = data.dup.tap { |copy| "SQLite format 3\0".to_slice.copy_to(copy) }
+      ctx_for(base, "application/octet-stream", "HTTP/1.1 200 OK\r\n\r\n").body_text.should eq(String.new(base).scrub)
+      ctx_for(data, nil, "HTTP/1.1 200 OK\r\n\r\n").body_text.should eq(String.new(data).scrub)
+      ctx_for(data, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "HTTP/1.1 200 OK\r\n\r\n").body_text.should be_nil
       {"text/plain", "application/json", "text/css", "text/xml"}.each { |type| ctx_for(data, type, TEXT_HEAD).body_text.should eq(String.new(data).scrub) }
       # A character that the 64 KB end in makes no text a binary one.
       text = "a\0" + "é" * 40_000

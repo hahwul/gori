@@ -44,6 +44,12 @@ describe Gori::Probe::Passive::NamedSecret do
       [%(fetch("/api",{headers:{Authorization:'Basic #{basic.call(pair)}'}})), %(x.setRequestHeader("Authorization","Basic #{basic.call(pair)}")),
        %(h.Authorization=`Basic #{basic.call(pair)}`), %(h.Authorization="Basic "+btoa("#{pair}")), %(h.Authorization=`Basic ${btoa("#{pair}")}`), %(h.Authorization="Basic ".concat(window.btoa("#{pair}")))]
         .each { |code| {code, named(store, code)}.should eq({code, [{medium, "Authorization: Basic"}]}) }
+      # By way of a variable, and over two lines.
+      [%(h.Authorization="Basic " +\n        btoa(\n          "#{pair}"\n        );), "const credentials = btoa('#{pair}');\nh.Authorization=`Basic ${credentials}`;",
+       %(var e=window.btoa("#{pair}");x.set("Authorization","Basic "+e)), %(let t=btoa("#{pair}");h.a="Basic ".concat(t);)]
+        .each { |code| {code, named(store, code)}.should eq({code, [{medium, "Authorization: Basic"}]}) }
+      [%(var e=btoa("#{pair}");h.a="Basic "+t;), %(var e=btoa("#{pair}");h.a="Basic "+e.token;), %(var e=btoa("#{pair}");h.a="Basic "+e(1);), %(var e=btoa("user:password");h.a="Basic "+e;),
+       %(localStorage.k=btoa("#{pair}");h.a="Basic "+k;), %(var e=btoa("#{pair}");#{"f();" * 600}h.a="Basic "+e;)].each { |code| {code[-40..], named(store, code)}.should eq({code[-40..], [] of {Gori::Store::Severity, String?}}) }
       named(store, "<script>var a='Basic #{basic.call(pair)}'</script>", ct: "text/html").should eq([{medium, "Authorization: Basic"}])
       # A guide's pair, a client with no secret, the user's name again, a sample in a string, a comment, text.
       ["user:pass", "username:password", "web:", "admin:admin", "Aladdin:open sesame", "app:YOUR_SECRET", "client_id:client_secret", "clientId:clientSecret", "API_KEY:API_SECRET", "elastic:changeme", "anonymous:anonymous@", "no pair in here"]

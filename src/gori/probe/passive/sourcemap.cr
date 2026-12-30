@@ -93,12 +93,18 @@ module Gori
         # a server may put `)]}'` in front of it. A stylesheet's is left out here too.
         class_getter map_path : Regex { /\A[^?#]{1,1000}(?<!\.css)\.map(?:[?#]|\z)/i }
         class_getter map_open : Regex { Utf8.tolerant(/\A(?:\)\]\}'?[^\n]{0,40}\n)?\s*+\{\s*+"version"\s*+:\s*+"?3"?\s*+,\s*+"(?:file|sources|sourcesContent|sourceRoot|names|mappings|sections|debugId)"\s*+:/) }
-        # Of no source, or of a stylesheet's.
-        class_getter not_a_script : Regex { Utf8.tolerant(/"sources"\s*+:\s*+\[\s*+(?:\]|"[^"]{1,1000}\.(?:s?css|less|sass|styl)")/) }
+        # A list of sources, and one that names more than stylesheets. An indexed map has a list in each of its
+        # sections, and may open with an empty one.
+        class_getter sources : Regex { Utf8.tolerant(/"sources"\s*+:\s*+\[/) }
+        class_getter script_sources : Regex do
+          sheet = /[^"?]{1,1000}\.(?:s?css|less|sass|styl)(?:\?[^"]{0,200})?"/
+          Utf8.tolerant(/"sources"\s*+:\s*+\[\s*+(?:"#{sheet}\s*+,\s*+){0,100}+"(?!#{sheet})[^"]/)
+        end
 
         private def check_served(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response.try { |resp| (200..299).includes?(resp.status) } && (text = ctx.body_text)
-          return if !SourceMap.map_open.matches?(text) || SourceMap.not_a_script.matches?(text)
+          return unless SourceMap.map_open.matches?(text)
+          return if SourceMap.sources.matches?(text) && !SourceMap.script_sources.matches?(text)
           name = Utf8.subject(ctx.req.target).partition('?')[0].rpartition('/')[2]
           return if SourceMap.public_library?(name.sub(/(?:\.m?js)?\.map\z/i, ".js"))
           acc << Detection.new("sourcemap_exposed", Category::INFOLEAK, ctx.host, ctx.url,

@@ -20,13 +20,16 @@ module Gori
         # What separates the lines of a PEM block in a served page (see "private key block" below).
         PEM_BREAK = %q((?:[\s"'`+,]|\\+[nr]|<br ?/?>|&#1[03];)++)
 
+        # A password made of the words of a README and a number, `mysecretpassword1`.
+        README_PASSWORD = %q((?:password|passwd|pass|p4ssw0rd|passw0rd|secret|secure|strong|username|user|database|db|root|admin|super|your|my|the|app|some|random|test|example|here|redacted|postgres|mysql|mongo|[_\-])++\d{0,4})
+
         # From a database URI's `://` to its `@`. Every match of that pattern holds one, and unlike
         # the scheme alternation in front it opens on a literal, so it is the pattern's prefilter.
         #
         # The password is no slot for one (`<password>`, `#{password}`, `$db_password`, `%PASSWORD%`),
         # nor MongoDB's example. On a host with no dot, which is a compose file's, it is not made of
         # the words a README writes there either (`mysecretpassword`, `password123`).
-        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your)?[_\-]?pass(?:word|wd)?@|changeme@|secret@|yourpass|&lt;|%3C|(?:password|passwd|pass|p4ssw0rd|passw0rd|secret|secure|strong|username|user|database|db|root|admin|super|your|my|the|app|some|random|test|example|here|redacted|postgres|mysql|mongo|[_\-])++\d{0,4}@(?![\w\-]+\.))|[<{\[•]|[#]\{|\$[{\x28]|%\x28|%[A-Z_]+%@|\$(?:[A-Z_]+|\w*(?:[Pp]ass|[Pp]wd|[Ss]ecret|[Cc]red)\w*)@|\*{3}|\d{1,5};|D1fficultP%40ssw0rd@)[^\s:@\/]{8,}@)
+        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your)?[_\-]?pass(?:word|wd)?@|changeme@|secret@|yourpass|&lt;|%3C|README_PASSWORD@(?![\w\-]+\.))|[<{\[•]|[#]\{|\$[{\x28]|%\x28|%[A-Z_]+%@|\$(?:[A-Z_]+|\w*(?:[Pp]ass|[Pp]wd|[Ss]ecret|[Cc]red)\w*)@|\*{3}|\d{1,5};|D1fficultP%40ssw0rd@)[^\s:@\/]{8,}@).sub("README_PASSWORD", README_PASSWORD)
 
         # A vendor's own placeholder: the key format with its random part written as a run
         # (`hooks.slack.com/services/T00000000/B00000000/XXXXXXXX…`, `AKIAXXXXXXXXXXXXXXXX`,
@@ -51,8 +54,24 @@ module Gori
         # its dashes.
         def self.placeholder?(match : String) : Bool
           return true if masked.matches?(match)
+          return jdbc_sample?(match) if match.starts_with?("jdbc:")
           !match.includes?('@') && !match.includes?(';') && !match.starts_with?('-') && sample.matches?(match)
         end
+
+        # A README's, by its host or its password, and `user=postgres&password=postgres` or its words on a
+        # host with no dot, as in a URI.
+        private def self.jdbc_sample?(match : String) : Bool
+          host = match[jdbc_host, 1]? || return false
+          password = match.rpartition("assword=")[2]
+          return true if sample_host.matches?(host) || sample_password.matches?(password)
+          !host.includes?('.') && (password == match[jdbc_user, 1]? || readme_password.matches?(password))
+        end
+
+        class_getter jdbc_host : Regex { /\Ajdbc:[a-z0-9:]{3,30}:\\?\/\\?\/([^\s:\/\\?;,]{1,200})/ }
+        class_getter jdbc_user : Regex { /[?&;][Uu]ser(?:[Nn]ame)?=([^&;]{1,128})/ }
+        class_getter sample_host : Regex { /(?:\A|[.\-])(?:(?:your|my)(?:[\-_.]|host|server|db|database|domain|company)|example\.(?:com|org|net)\z)|\A(?:host|hostname|server|servername|address)\z/i }
+        class_getter sample_password : Regex { /([A-Za-z0-9])\1{7}|[Yy]our|YOUR|(?i:example|placeholder|replace|redacted)/ }
+        class_getter readme_password : Regex { /\A(?i:#{README_PASSWORD})\z/ }
 
         # The third field is an optional prefilter, true of every text the pattern matches, and the last
         # is what `TextSieve` asks of one. A caller reading a short value can ignore both.
@@ -271,7 +290,7 @@ module Gori
             {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse|mssql|sqlserver)(?:\+[a-z0-9_]{1,20})?(?!:\\?\/\\?\/([^\s:@\/]{1,64}):\1@[\w\-]+(?![\w.\-]))#{DB_USERINFO}(?!localhost|127\.0\.0\.1|\[::1\]|(?:[\w\-]+\.){0,4}example\.(?:com|org|net|mongodb\.net)\b)[\w.\-]+/,
              "database URI with inline credentials", /#{DB_USERINFO}/},
             # And as JDBC does, with the password behind the address: `jdbc:postgresql://db1:5432/app?user=app&password=…`.
-            {/\bjdbc:[a-z0-9:]{3,30}:\\?\/\\?\/(?!localhost|127\.)[^\s"'<>?;]{3,200}[?;](?:[^\s"'<>]{0,200}?[&;])?[Pp]assword=(?![\[(:.]|[xX]{4}|(?i:(?:my|your|new|db|the|some)?[_\-]?(?:pass(?:word|wd)?|passw0rd|p4ssw0rd|secret|changeme|root|admin|test)\d{0,4})(?![^\s"'<>&;]))[^\s"'<>&;${}%*\\]{6,}/, "database URI with inline credentials", /\bjdbc:/},
+            {/\bjdbc:[a-z0-9:]{3,30}:\\?\/\\?\/(?!localhost|127\.)[^\s"'<>?;]{3,200}[?;](?:[^\s"'<>]{0,200}?[&;])?[Pp]assword=(?![xX]{4}|(?:\[[^\s"'<>&;]{0,60}\]|\([^\s"'<>&;]{0,60}\)|:\w{1,60}+|\.{3,60}+|(?i:(?:my|your|new|db|the|some)?[_\-]?(?:pass(?:word|wd)?|passw0rd|p4ssw0rd|secret|changeme|root|admin|test)))(?![^\s"'<>&;]))[^\s"'<>&;${}%*\\]{6,}/, "database URI with inline credentials", /\bjdbc:/},
             # The same as .NET writes it (`Server=db1;Database=app;User Id=sa;Password=…`), which takes a
             # user and a password that is a value: a script assigns `password=o.password;`, `getPass(a)` or
             # `null`. The words of a README are none either, when they are all there is, nor is the user's

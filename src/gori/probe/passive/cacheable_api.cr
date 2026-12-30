@@ -229,8 +229,9 @@ module Gori
         end
 
         # The other way to say `immutable`: a year for every cache, of a file with a hash for a name
-        # (`horizon.specrules-5654ba2e.json`), and not a date, a number or the end of a UUID.
-        class_getter hashed_file : Regex { /(?<!-[0-9a-f]{4})[.\-_](?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,64}\.(?:json|map)\z/ }
+        # (`horizon.specrules-5654ba2e.json`), and not a date, a number, the end of a UUID or a record's id in
+        # MongoDB, which has 24 digits.
+        class_getter hashed_file : Regex { /(?<!-[0-9a-f]{4}-[0-9a-f]{4})[.\-_](?=[a-f]*\d)(?=\d*[a-f])(?![0-9a-f]{24}\.)[0-9a-f]{8,64}\.(?:json|map)\z/ }
 
         private def a_year?(parts : Array(String)) : Bool
           CacheControl.directive?(parts, "public") && (CacheControl.int(parts, "max-age") || 0) >= 31_536_000

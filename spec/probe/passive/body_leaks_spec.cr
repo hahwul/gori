@@ -510,6 +510,8 @@ describe Gori::Probe::Passive::BodyLeaks do
         "FreeMarker template error (DEBUG mode; use RETHROW in production!):"                               => ["FreeMarker error"],
         "DB2 SQL Error: SQLCODE=-104, SQLSTATE=42601, SQLERRMC=x"                                           => ["DB2 error"],
         %q({"query":"SELECT u.id FROM user u","parameters":[],"driverError":{"length":109,"severity":"X"}}) => ["SQL error"],
+        %q({"name":"QueryFailedError","driverError":{"name":"error"}})                                      => ["SQL error"],
+        %q({"driverError":{"errorNum":942,"offset":14}})                                                    => ["SQL error"],
         %q({"name":"SequelizeUniqueConstraintError","fields":{"email":"a"}})                                => ["SQL error"],
       }.each { |body, labels| {body, leaks(store, body)}.should eq({body, labels}) }
       ["Meet at new York (12:30:15)", "    at the office, 10:30:15", "see lib/page.ex:7: the index/2 function", "Look at line 12.", "at a.pl line",

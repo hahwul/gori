@@ -251,7 +251,17 @@ describe Gori::Probe::Passive::Secrets do
      "/img/#{"a1" * 16}-us1.png", "/i18n/#{"a1" * 16}-us1", "#{"0" * 32}-us1", "#{"0123456789abcdef" * 2}-us6",
      "jdbc:postgresql://db1:5432/app?user=app&password=[password]", "jdbc:postgresql://db1:5432/app?user=app&password=Password123",
      "jdbc:postgresql://db1:5432/app?user=app&password=password", "jdbc:postgresql://db1:5432/app?user=app&password=${DB_PASSWORD}",
-     "jdbc:postgresql://localhost:5432/app?user=app&password=#{PROBE_KEY_TAIL[0, 14]}", "jdbc:postgresql://db1:5432/app?ssl=true"].each { |value| hits.call(value).should be_empty, value }
+     "jdbc:postgresql://localhost:5432/app?user=app&password=#{PROBE_KEY_TAIL[0, 14]}", "jdbc:postgresql://db1:5432/app?ssl=true",
+     # A README's compose file, its words and its hosts.
+     "jdbc:postgresql://postgres:5432/keycloak?user=keycloak&amp;password=keycloak", "jdbc:postgresql://db:5432/app?user=app&password=mysecretpassword",
+     "jdbc:mysql://host:3306/db?user=foo&password=foobar1", "jdbc:mysql://db.example.com:3306/app?user=app&password=Hunter2024x",
+     "jdbc:mysql://your-db.acme.test/app?user=app&password=Hunter2024x", "jdbc:mysql://db.acme.test/app?user=app&password=:dbPassword",
+     "postgres://app:mysecretpassword1@db/app"].each { |value| hits.call(value).should be_empty, value }
+    # On a real host a weak one counts, whatever it opens on.
+    ["Admin2024", "Corp12345678", ".Qm7vT2xLp9", "[Qm7vT2x"].each do |password|
+      value = "jdbc:postgresql://db1.acme.test:5432/app?user=app&password=#{password}"
+      hits.call(value).should eq(["database URI with inline credentials"]), value
+    end
   end
 
   # A longer or shorter run of the same characters is something else, and so are the tokens and ids

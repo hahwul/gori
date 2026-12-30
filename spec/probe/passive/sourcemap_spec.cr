@@ -42,6 +42,13 @@ describe Gori::Probe::Passive::SourceMap do
         .each { |target| maps(store, target: target, content_type: "application/json", body: map.to_slice).should be_empty, target }
       maps(store, target: "/css/app.map", content_type: "application/json", body: %({"version":3,"sources":["../a.scss"],"names":[]}).to_slice).should be_empty
       maps(store, target: "/loader.js.map", content_type: "application/json", body: %({"version":3,"sources":[],"names":[],"mappings":""}).to_slice).should be_empty
+      # An indexed map, whose own list or first section is empty, and one that opens with the stylesheets.
+      list = %("sources":["webpack:///src/App.module.css","webpack:///src/App.tsx"])
+      [%({"version":3,"sources":[],"sections":[{"offset":{"line":0,"column":0},"map":{"version":3,#{list}}}]}),
+       %({"version":3,"sections":[{"map":{"version":3,"sources":[]}},{"map":{"version":3,#{list}}}]}), %({"version":3,#{list}})].each do |body|
+        maps(store, target: "/_next/static/chunks/1a2b.js.map", content_type: "application/json", body: body.to_slice).size.should eq(1), body
+      end
+      maps(store, target: "/css/app.map", content_type: "application/json", body: %({"version":3,"sources":["a.scss", "b.scss?1f"]}).to_slice).should be_empty
       maps(store, target: "/world.map", content_type: "application/json", body: %({"version":3,"tiles":[]}).to_slice).should be_empty
       maps(store, target: "/app.js.map", resp_head: "HTTP/1.1 404 Not Found\r\n\r\n", content_type: "application/json", status: 404, body: map.to_slice).should be_empty
     end
