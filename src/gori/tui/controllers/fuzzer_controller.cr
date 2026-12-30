@@ -1209,7 +1209,7 @@ module Gori::Tui
       rec = Store::RepeaterRecord.new(
         0_i64, v.result_target_origin, result.request || Bytes.empty, v.result_http2?, false,
         nil, 0, head, result.body, nil, result.duration_us, nil, nil, http3: v.result_http3?)
-      return unless detail = Probe.detail_from_repeater(rec)
+      return unless detail = Probe.detail_from_repeater(rec, sent_at: Time.utc)
       @probe_rows << detail
     rescue
       # Probe must never break the Fuzzer UX

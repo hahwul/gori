@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/mcp_harness"
 
 # `send_request{flow_id}` with per-send edits: the capture goes out with only what the caller
 # named changed, as `gori run repeater <flow-id> -X/--path/-H/--rm-header/-d` sends it.
