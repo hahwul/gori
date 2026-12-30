@@ -1,5 +1,6 @@
 require "db"
 require "json"
+require "weak_ref"
 require "../dial_address"
 
 module Gori
@@ -173,8 +174,53 @@ module Gori
     # caller polling a large value for change — the Notes set is one JSON row, megabytes for a
     # big engagement — does not copy the whole value out on every poll just to find it equal.
     def setting_is?(key : String, value : String?) : Bool
-      hit = @db.query_one?("SELECT value IS ? FROM settings WHERE key = ?", value, key, as: Int64)
-      value.nil? ? hit.nil? : hit == 1
+      SettingCheck.compare(@db, key, value)
+    end
+
+    # A repeated read of one large, immutable setting. SQLite's data_version
+    # counts commits by other connections only. Compare it on the SAME reader
+    # and check total_changes() for writes through that reader too. A different
+    # pool member, an unavailable counter or any change requires the full
+    # comparison. Never pin a pooled connection between calls.
+    class SettingCheck
+      getter key : String, value : String?
+      @reader : WeakRef(DB::Connection)?
+      @version = 0_i64
+      @changes = 0_i64
+
+      def initialize(@key : String, @value : String?)
+      end
+
+      def self.compare(db, key : String, value : String?) : Bool
+        hit = db.query_one?("SELECT value IS ? FROM settings WHERE key = ?", value, key, as: Int64)
+        value.nil? ? hit.nil? : hit == 1
+      end
+
+      def matches?(reader : DB::Connection) : Bool
+        # Read both counters before the row. A concurrent commit can then
+        # force an extra comparison but cannot certify a stale value.
+        version = reader.scalar("PRAGMA main.data_version").as(Int64)
+        changes = reader.scalar("SELECT total_changes()").as(Int64)
+        if @reader.try(&.value).try(&.same?(reader)) && @version == version && @changes == changes
+          return true
+        end
+        @reader = nil
+        return false unless SettingCheck.compare(reader, key, value)
+        @reader = WeakRef(DB::Connection).new(reader)
+        @version = version
+        @changes = changes
+        true
+      end
+    end
+
+    def setting_is?(check : SettingCheck) : Bool
+      value = check.value
+      return setting_is?(check.key, value) unless value && value.bytesize >= 32 * 1024
+      begin
+        @db.using_connection { |reader| check.matches?(reader) }
+      rescue DB::Error
+        setting_is?(check.key, value)
+      end
     end
 
     # Returns whether the write committed (false = store busy/locked/closing). Most callers

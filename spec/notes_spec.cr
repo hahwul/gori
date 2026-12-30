@@ -2,6 +2,45 @@ require "./spec_helper"
 require "../src/gori/notes"
 
 describe Gori::Notes do
+  it "keeps closing hashes separate from attached hashes at byte boundaries" do
+    [63, 64, 65, 4096].each do |n|
+      head = "가" + "z" * n + "C#"
+      Gori::Notes.title("  ## #{head} \t### \t\ntext").should eq(head)
+      Gori::Notes.title("# #{head}### \t").should eq(head + "###")
+      Gori::Notes.title("# " + "a" * n + String.new(Bytes[255])).not_nil!.should start_with("# ")
+    end
+  end
+
+  it "preserves plain first lines and the exact offset after a Markdown heading" do
+    ["!title", "a line\n# Heading", "제목", "#reference", ""].each do |text|
+      Gori::Notes.body_offset(text).should eq(0)
+    end
+    ["# Title\r\n", "\uFEFF  \n## 제목\r", "   ### Hello\n"].each do |prefix|
+      Gori::Notes.body_offset(prefix + "body").should eq(prefix.bytesize)
+    end
+  end
+
+  it "counts adjacent LF bytes at both ends of dense blocks" do
+    (125..131).each do |len|
+      ["\n", "\r\n", "a\n", "word\n"].each do |unit|
+        text = "\n\n" + unit * len + "x" * 512 + "\n" + unit * len
+        Gori::Notes.line_count(text).should eq(4 + len * 2)
+      end
+    end
+  end
+
+  it "cuts previews by character without shortening a title that fits" do
+    ["a", "🎯", "한", String.new(Bytes[255])].each do |unit|
+      [40, 120, 200].each do |limit|
+        label = unit * limit
+        Gori::Notes.prefix_cut(label, limit).should be_nil
+        Gori::Notes.title_preview(label, limit).should eq(label)
+        Gori::Notes.prefix_cut(label + "x", limit).should eq(label.bytesize)
+        Gori::Notes.title_preview(label + "x", limit).should eq(unit * (limit - 1) + "…")
+      end
+    end
+  end
+
   it "returns the exact stored source only for a self-contained document" do
     with_store do |store|
       store.set_setting("notes", "legacy")
@@ -437,5 +476,101 @@ describe Gori::Notes::RevisionConflict do
       expect_raises(Gori::Notes::RevisionConflict) { Gori::Notes.delete(store, id, expected: first) }
       Gori::Notes.load(store).texts.should eq(["first\nsecond"])
     end
+  end
+end
+
+describe Gori::Notes do
+  it "keeps title and body handling aligned at the ATX indentation limit" do
+    ["body", "한글", "\t# h", "    # h", "# \xff"].each do |line|
+      Gori::Notes.body_offset(line + "\nrest").should eq(0)
+    end
+    Gori::Notes.body("   # title\r\n한글").should eq("한글")
+    Gori::Notes.title(" # title ###\rnext").should eq("title")
+  end
+end
+
+describe Gori::Notes do
+  it "caps sanitized names after leading punctuation and drops a separator at the cut" do
+    title = "# ..//-" + "한" * 47 + " /:→rest"
+    Gori::Notes.export_basename(title, 0).should eq("한" * 47 + ".md")
+    Gori::Notes.export_basename("# ... /NUL.txt", 0).should eq("note-NUL.txt.md")
+  end
+end
+
+describe Gori::Notes do
+  it "keeps escaped characters and revision bytes across word boundaries in long stored lines" do
+    with_store do |store|
+      entries = Array.new(24) do |i|
+        Gori::Notes::NoteEntry.new(i.to_i64 + 1, ("a" * i + "한글\"\\\n\t" + "😀" * 50) * 3)
+      end
+      raw = Gori::Notes.serialize(0, entries, 25_i64)
+      store.set_setting("notes.docs", raw)
+      doc, source, token = Gori::Notes.load_with_revision(store, "local")
+      source.should eq(raw)
+      doc.notes.should eq(entries)
+      token.should eq(Gori::Notes.revision(doc, "local"))
+    end
+  end
+end
+
+describe Gori::Notes do
+  it "keeps the strict snapshot flag tied to canonical IDs and decoded contents" do
+    with_store do |store|
+      text = "a\n" + "한\t\"b\\c\r\n" * 128 + "z" * 4096
+      raw = Gori::Notes.serialize(0, [Gori::Notes::NoteEntry.new(Int64::MAX - 1, text)], Int64::MAX)
+      store.set_setting("notes.docs", raw)
+      doc, source, revision, canonical = Gori::Notes.load_snapshot(store, "p")
+      canonical.should be_true
+      doc.notes.first.text.should eq(text)
+      source.should eq(raw)
+      revision.should eq(Gori::Notes.revision(doc, "p"))
+
+      [raw.sub("9223372036854775807", "9223372036854775808"), raw.sub(":0", ":00"),
+       raw.sub("a", %q(\u0061)), raw.sub("a", "\xff"), raw.sub("a", "\u007f"), raw + " "].each do |row|
+        store.set_setting("notes.docs", row)
+        parsed, _, token, strict = Gori::Notes.load_snapshot(store, "p")
+        strict.should be_false
+        parsed.should eq(Gori::Notes.doc_from(row, nil))
+        token.should eq(Gori::Notes.revision(parsed, "p"))
+      end
+    end
+  end
+
+  it "shares ATX boundaries across stored strings and live lines" do
+    ["", " ", "   ", "    ", "\t"].each do |prefix|
+      [1, 6, 7].each do |count|
+        ["", " ", "\t", "\f", "\u00a0"].each do |separator|
+          first = prefix + "#" * count + separator + "제목"
+          heading = prefix.bytesize <= 3 && prefix != "\t" && count <= 6 && separator.in?(" ", "\t")
+          text = "\uFEFF\r\n" + first + "\r\nbody\rnext"
+          result = {heading ? "제목" : first.strip, "body"}
+          Gori::Notes.title_and_detail(text).should eq(result)
+          Gori::Notes.title_and_detail(text.each_line).should eq(result)
+          Gori::Notes.body(text).should eq(heading ? "body\rnext" : text)
+        end
+      end
+    end
+    Gori::Notes.body_offset("# bad\xff\nbody").should eq(0)
+    Gori::Notes.title_and_detail("#\r\r\n# name\r\r\nline").should eq({"name", "line"})
+  end
+end
+
+describe "Notes.parse stored rows" do
+  it "agrees with the general reader on exact rows and rejects truncated input" do
+    texts = ["", "A\r\nB\t\"\\", "x\0z", "한글", "🙂", "A\x7f", "\r" * 65]
+    entries = texts.map_with_index { |text, i| Gori::Notes::NoteEntry.new(2_i64*i + 1, text) }
+    raw = Gori::Notes.serialize(2, entries, Int64::MAX)
+    Gori::Notes.parse(raw).should eq(Gori::Notes::Doc.new(2, entries, Int64::MAX))
+    Gori::Notes.parse(raw).should eq(Gori::Notes.parse(" " + raw))
+    Gori::Notes.parse(raw.rchop).should be_nil
+    Gori::Notes.parse(raw + "?").should be_nil
+  end
+
+  it "still repairs repeated IDs and retains out-of-order and older notes" do
+    raw = %({"cur":0,"next_id":6,"notes":[{"id":5,"text":"first"},{"id":5,"text":"second"},{"id":1,"text":"third"}]})
+    doc = Gori::Notes.parse(raw).not_nil!
+    doc.notes.map(&.id).should eq([5, 6, 1])
+    doc.next_id.should eq(7)
+    Gori::Notes.parse(%({"notes":["legacy"]})).not_nil!.texts.should eq(["legacy"])
   end
 end
