@@ -96,7 +96,7 @@ module Gori
 
         # The page of a guide is a script too when Docusaurus or MDX built it, and prints a command line or a
         # block of code: `<pre><code class="language-js">`, Markdown's own fence.
-        class_getter command : Regex { Utf8.tolerant(/\bcurl\b|--data|\s-d\s|(?:\blanguage-(?:jsx?|tsx?|javascript|typescript|json5?|bash|sh|shell|zsh|console|curl|python|php|ruby|java|kotlin|go|golang|rust|csharp|swift|ya?ml|toml|ini|env|dotenv|properties|https?|html|xml|sql|graphql|diff|text|txt|plaintext)(?![\w\-])|```[a-z]{1,12}\b|<code\b)(?!.*(?:<\/code|<script|```))/m) }
+        class_getter command : Regex { Utf8.tolerant(/\bcurl\b|--data|\s-d\s|(?:\blanguage-(?:jsx?|tsx?|javascript|typescript|json[5c]?|bash|sh|shell(?:-session)?|powershell|zsh|console|py|rb|cpp|dart|hcl|markup|none|plain|curl|python|php|ruby|java|kotlin|go|golang|rust|csharp|swift|ya?ml|toml|ini|env|dotenv|properties|https?|html|xml|sql|graphql|diff|text|txt|plaintext)(?![\w\-])|```[a-z]{1,12}\b|<code\b)(?!.*(?:<\/code|<script|```))/m) }
 
         def self.command?(text : String, at : Int32) : Bool
           from = Math.max(0, at - 300)

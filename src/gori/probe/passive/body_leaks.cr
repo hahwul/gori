@@ -483,7 +483,7 @@ module Gori
 
         # JSON or one call with JSON (JSONP) that is served as a script, and what PHP printed in front of one.
         class_getter data_script : Regex do
-          Utf8.tolerant(/\A\s*+(?:\{\s*+"|\[\s*+[{\["]|(?:\/\*\*\/\s*+)?(?!(?:webpack|define\b|require\b|System\b|import\b))(?:typeof [\w$.]{1,80} === 'function' && )?[\w$.]{1,80}\(\s*+[{\[]\s*+["{\[]|<(?:br|b)\b|(?:PHP )?(?:Warning|Notice|Deprecated|Fatal error|Parse error): )/)
+          Utf8.tolerant(/\A\s*+(?:\{\s*+"|\[\s*+[{\["]|(?:\/\*\*\/\s*+)?(?!(?:webpack|wpJsonp|define\b|require(?:js)?\b|System\b|import\b|[\w$.]{0,60}(?:setIndex|[mM]essages|[lL]ocales?|[tT]ranslations?|register)\())(?:typeof [\w$.]{1,80} === 'function' && )?[\w$.]{1,80}\(\s*+(?:[{\[]\s*+["{\[]|\{\s*+(?:error|err|message|msg|result|success|status|code|ok)\s*+:)|<(?:br|b)\b|(?:PHP )?(?:Warning|Notice|Deprecated|Fatal error|Parse error): )/)
         end
 
         # Is what `pat` finds in this answer only written about? In a page it stands in a sample of code or heads
@@ -760,7 +760,7 @@ module Gori
             from = at = m.byte_begin(0)
             floor = {at - 8_000, 0}.max
             # A `<` may stand in an attribute in front of it.
-            4.times do
+            12.times do
               break unless from > floor && (from = bytes[floor...from].rindex('<'.ord.to_u8).try(&.+(floor)))
               return true if BodyLeaks.open_tag.matches?(Utf8.text(bytes[from...at]))
             end

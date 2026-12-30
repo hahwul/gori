@@ -174,6 +174,7 @@ describe Gori::Probe::Passive::BodyLeaks do
       codes.call(%(<pre>&lt;a href="javascript:alert(1)"&gt;</pre><p>Never use href="javascript:foo()"</p>)).should be_empty
       codes.call(%(<p>1 < 2</p><a class="a>b" href="javascript:foo()">x</a>)).should eq(["inline_js_uri"])
       codes.call(%(<a title=it's href="javascript:foo()">x</a>)).should eq(["inline_js_uri"])
+      codes.call(%(<a data-content="<b>Ann</b> <b>Sales</b> <i>x</i>" href="javascript:foo()">x</a>)).should eq(["inline_js_uri"])
       codes.call(%(<a data-x="#{"y" * 3_000}" href="javascript:foo()">x</a>)).should eq(["inline_js_uri"])
     end
   end
@@ -823,9 +824,9 @@ describe Gori::Probe::Passive::BodyLeaks do
       end
       sql = "SQLSTATE[42S22]: Column not found"
       warning = "<br />\n<b>Warning</b>:  Can't use x in <b>/srv/a.php</b> on line <b>12</b><br />\n"
-      [%({"ok":0,"error":"#{sql}"}), %(cb({"error":"#{sql}"});), %(/**/ typeof cb === 'function' && cb({"error":"#{sql}"});), "#{warning}var a=1;"]
+      [%({"ok":0,"error":"#{sql}"}), %(cb({"error":"#{sql}"});), %(cb({error:"#{sql}"});), %(/**/ typeof cb === 'function' && cb({"error":"#{sql}"});), "#{warning}var a=1;"]
         .each { |body| {body, found.call("application/javascript", body)}.should eq({body, ["medium"]}) }
-      [%(define(["a"],function(){return "#{sql}"})), %(webpackJsonp([[1],{2:function(e){e.exports="#{sql}"}}]))].each { |body| {body, found.call("application/javascript", body)}.should eq({body, ["low"]}) }
+      [%(define(["a"],function(){return "#{sql}"})), %(Search.setIndex({"docs":["#{sql}"]})), %(i18n.addMessages({"db":"#{sql}"})), %(requirejs(["a"],function(){return "#{sql}"})), %(webpackJsonp([[1],{2:function(e){e.exports="#{sql}"}}]))].each { |body| {body, found.call("application/javascript", body)}.should eq({body, ["low"]}) }
       title = "\nWarning: Undefined variable $title in /srv/header.php on line 5\n"
       found.call("text/html", "<title>#{title}</title><p>x</p>").should eq(["medium"])
     end
