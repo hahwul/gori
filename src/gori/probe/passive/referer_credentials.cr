@@ -104,7 +104,7 @@ module Gori
         private def credential_label(query : String) : String?
           # URI::Params treats semicolons as delimiters, although they are part of a form value.
           URI::Params.parse(query.gsub(';', "%3B")) do |name, value|
-            next if SecretInUrl.no_value?(value.strip)
+            next if SecretInUrl.no_value?(value.strip) || SecretInUrl.status_word.matches?(value.strip)
             # An apparent coalesced URL is ambiguous in this value. Commas elsewhere in
             # the query can belong to legitimate lists and do not affect a separate pair.
             next if RefererCredentials.joined_value.matches?(value)

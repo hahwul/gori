@@ -220,7 +220,7 @@ module Gori
           left = MAX_JWTS
           JwtWeaknesses.each_request_token(ctx.req.headers) do |place, token|
             return if (left -= 1) < 0
-            return place if issued_by?(token, site)
+            return place if issued_by?(token, site) || own_user?(place, token)
           end
           return unless text
           left = MAX_JWTS
@@ -229,6 +229,15 @@ module Gori
             return "the body" if issued_by?(m[0], site)
           end
           nil
+        end
+
+        USER_CLAIMS = {"email", "username", "user_name", "preferred_username", "user_id", "userId", "uid", "id", "sub"}
+
+        # A token that names a user and nobody who issued it is what an application signs for its own API. A
+        # service that takes one of its own knows it by the issuer, or gets it in another header.
+        private def own_user?(place : String, token : String) : Bool
+          return false unless place == "Authorization" && (claims = JwtExpiredAccepted.claims(token))
+          {"iss", "aud", "azp", "scope"}.none? { |name| claims.has_key?(name) } && USER_CLAIMS.any? { |name| claims.has_key?(name) }
         end
 
         # Issued by the page's site, or for it.

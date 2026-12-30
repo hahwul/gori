@@ -58,6 +58,18 @@ describe Gori::Probe::Passive::JwtWeaknesses do
       end
     end
 
+    it "rates keys that stand where the issuer is Low" do
+      with_store do |store|
+        weigh = ->(jku : String, iss : String) do
+          tok = token(%({"alg":"RS256","jku":"#{jku}"}), %({"sub":"1","iss":"#{iss}","exp":9999999999}))
+          key_inj(jwt(store, req_headers: "Authorization: Bearer #{tok}\r\n")).try(&.severity)
+        end
+        weigh.call("https://uaa.acme.test/token_keys", "https://uaa.acme.test/oauth/token").should eq(Gori::Store::Severity::Low)
+        weigh.call("https://evil.test/token_keys", "https://uaa.acme.test/oauth/token").should eq(Gori::Store::Severity::Medium)
+        weigh.call("https://uaa.acme.test/token_keys", "uaa").should eq(Gori::Store::Severity::Medium)
+      end
+    end
+
     it "flags a header carrying x5u" do
       with_store do |store|
         tok = token(%({"alg":"RS256","x5u":"https://evil.test/chain.pem"}),

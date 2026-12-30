@@ -168,4 +168,12 @@ describe Gori::Probe::Passive::InternalHostLeak do
     Gori::Probe::Passive::InternalHostLeak.internal_host.matches?(long).should be_false
     Gori::Probe::Passive::InternalHostLeak.internal_host.matches?("#{long}corp").should be_true
   end
+
+  it "takes the release in a header, and the client's own address, for no host" do
+    with_store do |store|
+      {"X-Generator: Sitecore 10.2.0.3", "X-App-Release: 10.2.0.3", "X-Api-Ver: 10.2.0.3", "X-Request-IP: 10.0.0.7"}
+        .each { |header| leaks(store, "#{header}\r\n").should be_empty, header }
+      {"X-Server: 10.2.0.3", "X-Generator: 10.2.0.3"}.each { |header| leaks(store, "#{header}\r\n").size.should eq(1), header }
+    end
+  end
 end

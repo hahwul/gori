@@ -128,9 +128,9 @@ module Gori
               (?<!AWSAccessKeyId%3[Dd].{20}|AWSAccessKeyId%253[Dd].{20}|AWSAccessKeyId\\u003[dDeE].{20}|AWSAccessKeyId\\x3[dDeE].{20})
               (?!(?<=<AWSAccessKeyId>.{20})<\/AWSAccessKeyId>\s*+<(?:\/Error|StringToSign|CanonicalRequest|SignatureProvided|RequestId|HostId|Resource)\b)
               (?!(?<=AWSAccessKeyId":".{20}|AWSAccessKeyId":[ ]".{20}|AWSAccessKeyId"[ ]value=".{20})["'](?![^{}]{0,1024}?[Ss]ecret)(?:[^{}]{0,1024}?["'][Pp]olicy["']|,?[^{}"']{0,40}["'][Xx]-[Aa]mz-[Ss]ecurity-[Tt]oken["']))/x, AWS_KEY_ID},
-            # GitHub's documentation prints one token under every prefix. The prefix stands in one piece in front:
-            # `gh` alone is in every other word of English.
-            {/\bgh[pousr]_(?!16C7e42F292c6912E7)(?:[0-9A-Za-z]{36}|(?<=ghr_)[0-9A-Za-z]{76})\b/, "GitHub token"},
+            # GitHub's documentation prints one token under every prefix. Each prefix is written out, here and
+            # below: in a class or cut off after three letters it is no literal of four for `TextSieve`.
+            {/\b(?:ghp_|gho_|ghu_|ghs_|ghr_)(?!16C7e42F292c6912E7)(?:[0-9A-Za-z]{36}|(?<=ghr_)[0-9A-Za-z]{76})\b/, "GitHub token"},
             {/\bgithub_pat_[0-9A-Za-z_]{22,}\b/, "GitHub fine-grained token"},
             # GitLab's stable rules cover classic and routable PATs, with an optional version field on routable tokens.
             {/pat-(?<=\bglpat-)(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{27,300}\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})(?![0-9A-Za-z_\-])/, "GitLab token"},
@@ -140,14 +140,14 @@ module Gori
             # early, a CSS class has none. The feed, incoming mail and feature flag tokens (`glft-`,
             # `glimt-`, `glffct-`) are left out: GitLab prints the first two in its own pages, and the
             # last goes to clients.
-            {/\bgl(?=[a-z]{2,5}-[a-z_\-]{0,19}[0-9A-Z])(?:(?:rtr?|rct|dt)-(?:(?:t\d_)?[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{23,300}+\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})|soat-[0-9A-Za-z_\-]{20}|agent-(?:[0-9A-Za-z_\-]{50}|[0-9A-Za-z_\-]{27,300}+\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})|oas-[0-9A-Za-z_\-]{64})(?![0-9A-Za-z_\-])/, "GitLab runner, deploy, agent, SCIM or app token"},
+            {/\b(?=gl[a-z]{2,5}-[a-z_\-]{0,19}[0-9A-Z])(?:(?:glrt-|glrtr-|glrct-|gldt-)(?:(?:t\d_)?[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{23,300}+\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})|glsoat-[0-9A-Za-z_\-]{20}|glagent-(?:[0-9A-Za-z_\-]{50}|[0-9A-Za-z_\-]{27,300}+\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})|gloas-[0-9A-Za-z_\-]{64})(?![0-9A-Za-z_\-])/, "GitLab runner, deploy, agent, SCIM or app token"},
             # Every issued Slack token carries numeric team/user/bot id segments, so a body with no
             # digit at all is the docs placeholder (`xoxb-your-bot-token`, `xoxb-xxxxxxxx-xxxx`).
             # The lookahead is BOUNDED (≤32, no digits in its own class): an unbounded `[0-9A-Za-z\-]*\d`
             # rescans the whole run from every `\b` start on a digit-less body, which is quadratic — a
             # `"xoxb-"`-repeat body stalled the passive fiber for seconds (#review). A real token carries
             # a numeric team/user id within its first bytes.
-            {/\bxox[baprs]-(?=[A-Za-z\-]{0,32}\d)[0-9A-Za-z\-]{10,}/, "Slack token"},
+            {/\b(?:xoxb|xoxa|xoxp|xoxr|xoxs)-(?=[A-Za-z\-]{0,32}\d)[0-9A-Za-z\-]{10,}/, "Slack token"},
             # Stripe LIVE keys only (test keys aren't sensitive); the prefix is distinctive.
             {/\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b/, "Stripe secret key"},
             {/\bSG\.[\w\-]{22}\.[\w\-]{43}(?![\w\-])/, "SendGrid API key"},
@@ -200,8 +200,8 @@ module Gori
             # Slack app-level token (`xapp-`), a shape the existing xox[baprs]- pattern does not
             # cover: different prefix, different body (version-counter, app id, 64 hex chars).
             {/\bxapp-\d-[A-Z0-9]+-\d+-[a-f0-9]{64}\b/, "Slack app-level token"},
-            {/\bshp(?:at|ss|ca|pa)_[0-9a-f]{32}\b/, "Shopify access token"},
-            {/\bsq0(?:atp|csp)-[A-Za-z0-9_\-]{20,}/, "Square access token"},
+            {/\b(?:shpat|shpss|shpca|shppa)_[0-9a-f]{32}\b/, "Shopify access token"},
+            {/\b(?:sq0atp|sq0csp)-[A-Za-z0-9_\-]{20,}/, "Square access token"},
             # Telegram bot token: the `<numeric id>:AA…` shape is the distinctive part. Anchored on
             # its `:AA`, with the id looked back for: opening on `\d{8,10}` made every digit of a
             # minified bundle a start to try, which was most of this whole list's time. In the API's
@@ -317,8 +317,8 @@ module Gori
             # user and a password that is a value: a script assigns `password=o.password;`, `getPass(a)` or
             # `null`. The words of a README are none either, when they are all there is, nor is the user's
             # name again on a host with no dot, as above.
-            {connection_string(password), "database connection string with a password", password},
-            {connection_string(pwd), "database connection string with a password", pwd},
+            {connection_string(/[Pp]assword\s?=/), "database connection string with a password", password},
+            {connection_string(/(?:PWD=|PWD =|Pwd=|Pwd =|pwd=|pwd =)/), "database connection string with a password", pwd},
             {/<machineKey [^>]{0,400}?(?:validation|decryption)Key="[0-9A-Fa-f]{32,}"/, "ASP.NET machineKey", /<machineKey /},
           ] of {Regex, String} | {Regex, String, Regex}).map { |entry| {Utf8.tolerant(entry[0]), entry[1], Utf8.tolerant(entry[2]?), TextSieve.needs(entry[0])} }
         end
@@ -328,9 +328,9 @@ module Gori
           "0123456789abcdef".each_char.join('|') { |digit| "#{prefix}#{digit}" }
         end
 
-        # By the name of its password without what it opens on, `key`: a pair of letters that PCRE skips ahead on.
+        # By the name of its password, `key`.
         private def self.connection_string(key : Regex) : Regex
-          /\b(?:[Dd]ata [Ss]ource|[Ss]erver|[Aa]ddress|[Hh]ost)\s?=\s?(?!localhost|127\.|\(|\.[;\\]|\[|<|\{)(?>([^;"'<>\r\n=.]{1,200});|[^;"'<>\r\n=]{1,200};)(?:[^;"'<>\r\n=]{1,60}=[^;"'<>\r\n]{0,200};){0,6}?\s?(?:[Uu]ser(?:\s?I[Dd]|\s?id|[Nn]ame)?|UID|[Uu]id)\s?=\s?([^;"'<>\r\n]{1,128})(?:;[^;"'<>\r\n=]{1,60}=[^;"'<>\r\n]{0,200}){0,6}?;\s?[Pp]a?#{key}\s?(?![\w$]{1,20}\.[A-Za-z_$][\w$.]{0,60}+[;,)|]|[A-Za-z_$][\w$.]{0,60}+(?:[(\[](?:["'\])]|[\w$.]{1,60}+[(\[\]),+])|\+["'])|(?(1)\2(?![^;"'<>\s\\&])|(?!))|(?:null|undefined|void|this|new|await)\b|[*<{$%#\[(]|1234\d{0,6}+(?![^;"'<>\s\\&])|(?i:my|your|pass|pwd|secret|change|xxx)|(?i:p[a@4]ssw[0o]rd|passwd|pass|pwd|secret|new|enter|str[0o]ng|username|user|database|db|root|admin|super|the|app|some|random|test|example|string|here|redacted|postgres|mysql|mongo|tiger|sa|[_\-]){1,12}+[\d!]{0,4}+(?![^;"'<>\s\\&]))[^;"'<>\s\\&]{4,128}/
+          /\b(?:[Dd]ata [Ss]ource|[Ss]erver|[Aa]ddress|[Hh]ost)\s?=\s?(?!localhost|127\.|\(|\.[;\\]|\[|<|\{)(?>([^;"'<>\r\n=.]{1,200});|[^;"'<>\r\n=]{1,200};)(?:[^;"'<>\r\n=]{1,60}=[^;"'<>\r\n]{0,200};){0,6}?\s?(?:[Uu]ser(?:\s?I[Dd]|\s?id|[Nn]ame)?|UID|[Uu]id)\s?=\s?([^;"'<>\r\n]{1,128})(?:;[^;"'<>\r\n=]{1,60}=[^;"'<>\r\n]{0,200}){0,6}?;\s?#{key}\s?(?![\w$]{1,20}\.[A-Za-z_$][\w$.]{0,60}+[;,)|]|[A-Za-z_$][\w$.]{0,60}+(?:[(\[](?:["'\])]|[\w$.]{1,60}+[(\[\]),+])|\+["'])|(?(1)\2(?![^;"'<>\s\\&])|(?!))|(?:null|undefined|void|this|new|await)\b|[*<{$%#\[(]|1234\d{0,6}+(?![^;"'<>\s\\&])|(?i:my|your|pass|pwd|secret|change|xxx)|(?i:p[a@4]ssw[0o]rd|passwd|pass|pwd|secret|new|enter|str[0o]ng|username|user|database|db|root|admin|super|the|app|some|random|test|example|string|here|redacted|postgres|mysql|mongo|tiger|sa|[_\-]){1,12}+[\d!]{0,4}+(?![^;"'<>\s\\&]))[^;"'<>\s\\&]{4,128}/
         end
 
         # A Google API key, held OUT of PATTERNS for the reason a JWT is (below): Google issues

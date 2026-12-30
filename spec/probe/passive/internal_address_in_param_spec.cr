@@ -169,4 +169,13 @@ describe Gori::Probe::Passive::InternalAddressInParam do
       end
     end
   end
+
+  it "knows an internal zone in the middle of a company's name" do
+    with_store do |store|
+      {"jenkins.corp.acme.example", "wiki.internal.acme.example"}
+        .each { |host| sent(store, "/api/image?src=https://#{host}/a.png", host: "shop.test").should eq(["src (query): https://#{host}/a.png"]), host }
+      {"corp.acme.example", "cdn.incorp.acme.example", "wiki.internal-tools.example"}
+        .each { |host| sent(store, "/api/image?src=https://#{host}/a.png", host: "shop.test").should be_empty, host }
+    end
+  end
 end

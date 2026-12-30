@@ -23,7 +23,14 @@ module Gori
         LEAD = "(?:x[-_])?(?:(?:auth(?:enticated)?|hasura|current|active|impersonated?|remote|forwarded)[-_]?)?"
         class_getter person : Regex { /\A#{LEAD}(?:user[-_]?(?:id|name|e?mail|no)|uid|login[-_]?id|(?:member|customer|employee|staff)[-_]?(?:id|no))\z|\Ax[-_](?:hasura|current|impersonated?|remote|forwarded)[-_]?user\z/i }
         class_getter right : Regex { /\A#{LEAD}(?:(?:user|member|account)[-_]?)?(?:roles?|permissions?|is[-_]?admin|admin|user[-_]?type|access[-_]?level)\z/i }
-        class_getter cookie : Regex { /(?:\A|;\s{0,4})((?:user[-_]?)?(?:roles?|permissions?)|is[-_]?admin|admin|(?:user[-_]?)?access[-_]?level)=([^;]{1,64})/i }
+        class_getter cookie : Regex { /(?:\A|;\s{0,4})((?:user[-_]?)?(?:roles?|permissions?)|user[-_]?type|is[-_]?(?:super[-_]?)?(?:admin|user|staff)|admin|(?:user[-_]?)?access[-_]?level|(?:user|login|member|customer|employee)[-_]?(?:id|no))=([^;]{1,64})/i }
+        # A `user_type` is as often a shop's word for whom it has before it, `buyer` or `member`.
+        class_getter kind : Regex { /admin|staff|manager|super|operator|moderator|employee|\A\d{1,2}\z/i }
+        # `roles=["ROLE_USER"]`, as it is or percent-encoded.
+        class_getter list : Regex { /\A\[\s?"([\w\-.:]{1,40})"(?:\s?,\s?"[\w\-.:]{1,40}"){0,8}\s?\]\z/ }
+        # The number of a user. A `uid` is a device's as often.
+        class_getter id_name : Regex { /(?:id|no)\z/i }
+        class_getter user_number : Regex { /\A(?!0+\z)\d{1,12}\z/ }
 
         class_getter nobody : Regex { /\A(?:-1|null|undefined|none|nil|nan|unknown|unauth(?:enticated|orized)?|not[-_ ]?logged[-_ ]?in|logged[-_ ]?out|\[object object\]|(?:role[-_])?(?:anonymous|anon|guest|visitor|public)(?:[-_].*)?)?\z/i }
         # An id of nobody: a right of 0 is still one.
@@ -85,12 +92,25 @@ module Gori
           app.req.headers.each do |header|
             next unless header.name.compare("Cookie", case_insensitive: true) == 0
             Utf8.subject(header.value).scan(ClientIdentityParam.cookie) do |m|
-              value = m[2].strip.strip('"')
+              value = plain_value(m[2])
+              if ClientIdentityParam.id_name.matches?(m[1])
+                found << evidence_text("#{m[1]} cookie") if ClientIdentityParam.user_number.matches?(value)
+                next
+              end
+              next if m[1].matches?(/type\z/i) && !ClientIdentityParam.kind.matches?(value)
               next if m[1].downcase.starts_with?("permission") && value.matches?(/\A(?:granted|denied|default|prompt)\z|necessary|analytics|marketing/i)
               next if ClientIdentityParam.nobody.matches?(value) || ClientIdentityParam.opaque.matches?(value) || !ClientIdentityParam.word.matches?(value)
               found << label("#{m[1]} cookie", value)
             end
           end
+        end
+
+        # Without the quotes and brackets of JSON.
+        private def plain_value(text : String) : String
+          value = text.includes?("%22") ? URI.decode(text).scrub : text
+          value = value.strip
+          return value.strip('"') unless ClientIdentityParam.list.matches?(value)
+          value.strip("[]").delete("\" ")
         end
       end
     end

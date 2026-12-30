@@ -27,7 +27,7 @@ module Gori
         # The name of such an address, bare: `resetUrl`, `redirect_to`, `clientURI`, `callbackURL`.
         class_getter address : Regex { /\A(?:redirect|callback|return|continue|next|success|landing)(?:to|page)?(?:ur[li]|link)?\z|\A(?:reset|password|recover|verif|confirm|activat|invit|accept|magic|login|signin|app|client|front|base|site|action|link|email|mail|target|portal|host|domain|origin)[a-z]{0,24}(?:ur[li]|link|href)\z|\A(?:origin|domain|host|link|ur[li])\z/ }
         # `inviterAvatarUrl`
-        class_getter picture : Regex { /(?:avatar|image|img|photo|picture|logo|icon|document|video|file|banner|thumbnail)(?:ur[li]|link|href)\z/ }
+        class_getter picture : Regex { /\Alinkedin|(?:avatar|image|img|photo|picture|logo|icon|document|video|file|banner|thumbnail)(?:ur[li]|link|href)\z/ }
         # An invitation that arrived already.
         class_getter answered : Regex { /\/(?:accept|decline|reject|rsvp|respond|join|template)s?\/?\z/i }
         # An invitation to a meeting brings the meeting's own `url`.
@@ -43,18 +43,25 @@ module Gori
         # `confirmUrl` of a payment is where the shopper returns to.
         class_getter payment : Regex { /\A(?:(?:total|order)?amount|orderid|price|goodsname|productname|cancelur[li])\z/ }
         class_getter absolute : Regex { /\Ahttps?:\/\/([^\/?#@\s]{3,255})/i }
+        # The host alone, to which the server puts the rest: `"frontendHost":"app.acme.test"`. A `domain` is whose
+        # accounts may join.
+        class_getter host_name : Regex { /\A(?:(?:front(?:end)?|app|base|site|client|portal|web|reset|redirect|callback)(?:host(?:name)?|domain|origin)|host|origin)\z/ }
+        # With an end that a host may have, which the name of an app (`com.acme.app`), of a step (`web.signup`) and
+        # of a person have none of.
+        class_getter host : Regex { /\A(?!(?:com|org|io)\.)(?:[a-z0-9\-]{1,63}\.){1,8}(?:[a-z]{2}|com|net|org|info|biz|edu|gov|app|dev|cloud|site|online|shop|store|tech|xyz|page|link|live|life|world|email|agency|digital|studio|space|website|club|group|team|bank|pro|systems|services|solutions|network|company|center|run|top|corp|one|test|example|local|localhost|internal|lan|xn--[a-z0-9\-]{1,59})(?::\d{1,5})?\/?\z/i }
         class_getter gate : Regex { Utf8.tolerant(/https?(?::|%3a)(?:\\?\/|%2f){2}/i) }
+        class_getter host_gate : Regex { Utf8.tolerant(/(?:host(?:_?name)?|domain|origin)["']?\s{0,4}[:=]\s{0,4}["']?[\w\-]{1,63}\.[\w\-]/i) }
 
         CHECKED = "googleapis.com"
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (app = ctx.app) && app.req.method.in?("POST", "PUT", "PATCH") && Sent.taken?(app)
-          return unless (text = app.input_text) && ResetLinkFromClient.gate.matches?(text)
+          return unless (text = app.input_text) && (ResetLinkFromClient.gate.matches?(text) || ResetLinkFromClient.host_gate.matches?(text))
           return if ctx.host.downcase.ends_with?(CHECKED)
           return unless (link = link(app)) && asked?(app, link)
           acc << Detection.new("reset_link_from_client", Category::INFOLEAK, ctx.host, ctx.url,
             "Client chooses the address of a mailed link", Store::Severity::Low,
-            evidence_text("#{link.name} (#{link.where}): #{Sent.shown(link.value)}", 120), ctx.fid)
+            evidence_text("#{link.name} (#{link.where}): #{Sent.shown(link.value).presence || link.value}", 120), ctx.fid)
         end
 
         # The address: named for the step itself, or in a request for one.
@@ -66,6 +73,7 @@ module Gori
           app.inputs.find do |input|
             bare = Sent.bare(input.name)
             next if ResetLinkFromClient.picture.matches?(bare) || (meeting && bare.in?("url", "uri", "link"))
+            next name && ResetLinkFromClient.host_name.matches?(bare) if ResetLinkFromClient.host.matches?(input.value)
             (ResetLinkFromClient.spoken.matches?(bare) || name.try(&.matches?(bare))) && ResetLinkFromClient.absolute.matches?(input.value)
           end
         end

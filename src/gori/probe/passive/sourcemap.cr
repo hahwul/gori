@@ -92,7 +92,7 @@ module Gori
         # The map itself, which leaves nothing to verify: every member may come first behind the version, and
         # a server may put `)]}'` in front of it. A stylesheet's is left out here too.
         class_getter map_path : Regex { /\A[^?#]{1,1000}(?<!\.css)\.map(?:[?#]|\z)/i }
-        class_getter map_open : Regex { Utf8.tolerant(/\A(?:\)\]\}'?[^\n]{0,40}\n)?\s*+\{\s*+"version"\s*+:\s*+"?3"?\s*+,\s*+"(?:file|sources|sourcesContent|sourceRoot|names|mappings|sections|debugId)"\s*+:/) }
+        class_getter map_open : Regex { Utf8.tolerant(/\A(?:\)\]\}'?[^\n]{0,40}\n)?\s*+\{\s*+(?:"file"\s*+:\s*+"[^"]{0,300}"\s*+,\s*+)?"version"\s*+:\s*+"?3"?\s*+,\s*+"(?:file|sources|sourcesContent|sourceRoot|names|mappings|sections|debugId)"\s*+:/) }
         # A list of sources, and one that names more than stylesheets. An indexed map has a list in each of its
         # sections, and may open with an empty one.
         class_getter sources : Regex { Utf8.tolerant(/"sources"\s*+:\s*+\[/) }

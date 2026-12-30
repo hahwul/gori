@@ -39,6 +39,11 @@ module Gori
         without(text, SCRIPT_OPEN, SCRIPT_CLOSE) { text.bytesize }
       end
 
+      # A page without its samples of code.
+      def self.without_samples(text : String) : String
+        without(text, "<code".to_slice, "</code".to_slice) { nil }
+      end
+
       # A page without the markup that a `<textarea>` or an `<xmp>` shows as text: the code to embed something.
       # One that never closes is left as it is.
       def self.without_shown(text : String) : String

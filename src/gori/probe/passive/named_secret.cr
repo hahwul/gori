@@ -19,12 +19,12 @@ module Gori
         # does. `NEXT_PUBLIC_` is how a framework ships a variable to the page, not what it is.
         class_getter other_name : Regex do
           made_up = /(?-i:(?<![a-z])test|Test|(?<![A-Z])TEST)|mock|fake|dummy|example|sample|demo|placeholder/i
-          action = /\A(?:get|set|create|generate|rotate|copy|reveal|show|enter|reset|delete)[_\-]?(?:(?:new|my|your|api|app|client|webhook)[_\-]?)?secret/i
-          /\A[_$]*secret[_$]*\z|client.?secret[_$]*\z|csrf|xsrf|nonce|visitor|guest|ephemeral|(?!(?-i:PUBLIC_(?!SECRET)))public|#{made_up}|#{action}/i
+          action = /\A(?:get|set|create|(?:re)?generate|rotate|roll|copy|reveal|show|enter|reset|delete|revoke|view|list|update|fetch|(?:in)?valid|missing|expired|wrong|bad)[_\-]?(?:(?:new|my|your|api|app|client|webhook|signing|shared)[_\-]?)?secret|(?-i:\A(?:refresh|verify|validate)(?:New|My|Your|Api|App|Client|Webhook|Signing|Shared)Secret)/i
+          /\A[_$]*secret[_$]*\z|client.?secret[_$]*\z|csrf|xsrf|nonce|(?-i:payment_?[sS]ession)|visitor|guest|ephemeral|(?!(?-i:PUBLIC_(?!SECRET)))public|#{made_up}|#{action}/i
         end
         # Words where a random value should be (a path, a class made of the name, a file, a sample), and
         # Stripe's key for tests.
-        class_getter words : Regex { /secret|passw|\A(?:sk|rk)_test_|\.(?:svg|png|jpe?g|gif|webp|css|js|json|woff2?|html?)\z|\A\.{0,2}\/?(?:[A-Za-z]+\d?[._\-\/])+[A-Za-z]+\d?\z/i }
+        class_getter words : Regex { /secret|passw|\A(?:sk|rk)_test_|\.(?:svg|png|jpe?g|gif|webp|css|js|json|woff2?|html?)\z|\A\.{0,2}\/?(?:[A-Za-z]+\d?[._\-\/])+[A-Za-z]+\d?\z|\A(?:\d?[a-z]+\d?-){2,}(?:[a-z]+\d?|\d{1,2})\z/i }
 
         NAME_WINDOW = 80
         # Values read per body, and names reported.
@@ -41,7 +41,7 @@ module Gori
           text.scan(literal) do |m|
             break if (read += 1) > MAX_VALUES || found.size == MAX_NAMES
             next unless secret?(m[1]) && (name = named(text, code, m.byte_begin(0), m.byte_begin(1), members))
-            next if name.matches?(/secret[_\-]?access|access[_\-]?key/i) && temporary?(text, m.byte_begin(0))
+            next if temporary?(text, name, m.byte_begin(0)) || digest_of_file?(text, name, m)
             found << name unless found.includes?(name)
           end
           found
@@ -133,10 +133,30 @@ module Gori
           !ctx.html? && !ctx.js? && JsonObjects.described.matches?(text)
         end
 
-        # A session token stands beside keys that were handed out for an upload.
-        class_getter session_token : Regex { Utf8.tolerant(/session[_\-]?token/i) }
+        # `{"settings-secret":"a882f0ac848b0b6b4ca7","vault":"2c1ee68372215b1ce064"}`: a chunk or a file by its
+        # name, beside another with a digest as long.
+        class_getter digest : Regex { /\A[0-9a-f]{16,128}\z/ }
+        class_getter other_digest : Regex { Utf8.tolerant(/(?:\A["'`]?\s{0,4},\s{0,4}|[{,]\s{0,4})["']?([\w$.\-\/]{1,64})["']?\s{0,4}:\s{0,4}["'`]([0-9a-f]{16,128})["'`](?=\s{0,4}(?:[,}]|\z))/) }
+        class_getter no_file : Regex { /id\z|key|token|secret|pass|salt|\A(?:build|release|revision|rev|version|commit|hash|sha)\z/i }
+        # No page or chunk is called so.
+        class_getter sure_name : Regex { /\A(?:jwt|session|signing|sign|app|api|webhook|cookie|auth|hmac|encryption|csrf|master|shared)[_\-]/i }
 
-        private def self.temporary?(text : String, at : Int32) : Bool
+        private def self.digest_of_file?(text : String, name : String, m : Regex::MatchData) : Bool
+          return false unless name.includes?('-') && digest.matches?(m[1]) && !sure_name.matches?(name)
+          from = {m.byte_begin(0) - DIGEST_WINDOW, 0}.max
+          around = Utf8.text(text.to_slice[from, {m.byte_end(0) + DIGEST_WINDOW, text.bytesize}.min - from])
+          around.scan(other_digest) { |other| return true if other[2].size == m[1].size && !no_file.matches?(other[1]) }
+          false
+        end
+
+        DIGEST_WINDOW = 240
+
+        # A session token stands beside keys that were handed out for an upload, and an empty slot for one beside
+        # any others.
+        class_getter session_token : Regex { Utf8.tolerant(/(?:session|security|sts)[_\-]?token(?:\\?["'`]?\s{0,4}[:=]\s{0,4}\\?["'`]|\s{0,4}>\s{0,4})[^\s"'`<>\\]{8}/i) }
+
+        private def self.temporary?(text : String, name : String, at : Int32) : Bool
+          return false unless name.matches?(/secret[_\-]?access|access[_\-]?key|tmp_?secret/i)
           from = {at - KEYS_WINDOW, 0}.max
           session_token.matches?(Utf8.text(text.to_slice[from, {2 * KEYS_WINDOW, text.bytesize - from}.min]))
         end

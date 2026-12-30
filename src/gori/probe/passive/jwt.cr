@@ -1,5 +1,6 @@
 require "json"
 require "./rule"
+require "./site"
 require "../../jwt"
 
 module Gori
@@ -220,7 +221,7 @@ module Gori
           return if alg.nil?
           check_alg(ctx, acc, location, alg, token)
           check_claims(ctx, acc, location, token)
-          check_header_params(ctx, acc, location, header)
+          check_header_params(ctx, acc, location, header, token)
         end
 
         private def check_alg(ctx : Context, acc : Array(Detection), location : String, alg : String, token : String) : Nil
@@ -283,13 +284,22 @@ module Gori
         # not itself a weakness — its injection risk lives entirely in how the server resolves
         # it (SQL/path lookup), which nothing in the token can reveal.
         private def check_header_params(ctx : Context, acc : Array(Detection), location : String,
-                                        header : Hash(String, JSON::Any)) : Nil
+                                        header : Hash(String, JSON::Any), token : String) : Nil
           keys = header.compact_map { |name, value| name.downcase if key_source?(name.downcase, value) }
           found = KEY_INJECTION_PARAMS.select { |name| keys.includes?(name) }
           return if found.empty?
           acc << det(ctx, "jwt_key_injection_header", Category::HEADERS,
-            "JWT header carries a key-injection parameter (jku/x5u/jwk)", Store::Severity::Medium,
+            "JWT header carries a key-injection parameter (jku/x5u/jwk)", found == ["jku"] && issuers_own?(header, token) ? Store::Severity::Low : Store::Severity::Medium,
             "#{location}: header has #{found.join("/")}")
+        end
+
+        # The keys stand where the issuer says it is (`"jku":"https://uaa.acme.com/token_keys"` of Cloud Foundry): how the
+        # token is made, whatever its reader makes of another address.
+        private def issuers_own?(header : Hash(String, JSON::Any), token : String) : Bool
+          keys = header.find { |name, _| name.compare("jku", case_insensitive: true) == 0 }.try(&.[1].as_s?)
+          issuer = payload_object(token).try(&.["iss"]?).try(&.as_s?)
+          host = Site.host(keys)
+          !host.nil? && host == Site.host(issuer)
         end
 
         # A name with no address in it (`"x5u":"ims_na1-key-at-1.cer"` of Adobe) fetches nothing.

@@ -162,6 +162,12 @@ describe Gori::Probe::Passive::CredentialToThirdParty do
       sent(store, host: "api.segment.io", body: %({"t":"#{jwt(%({"iss":"x","aud":["api","acme.test"]}))}"})).size.should eq(1)
       sent(store, host: "acme-api.example", headers: "Authorization: Bearer #{own}\r\n").should be_empty
       sent(store, host: "notsentry.io", headers: "Authorization: Bearer #{own}\r\n").should be_empty
+      # One of a user that names no issuer, as most applications sign their own.
+      user = jwt(%({"userId":7,"email":"ann@acme.test","iat":1767090000}))
+      sent(store, host: "api.segment.io", headers: "Authorization: Bearer #{user}\r\n").should eq(["JWT of app.acme.test in Authorization"])
+      sent(store, host: "api.segment.io", body: %({"t":"#{user}"})).should be_empty
+      sent(store, host: "api.segment.io", headers: "Authorization: Bearer #{jwt(%({"sub":"7","scope":"track"}))}\r\n").should be_empty
+      sent(store, host: "api.segment.io", headers: "Authorization: Bearer #{jwt(%({"workspace":"7"}))}\r\n").should be_empty
       sent(store, host: "sentry.io", headers: "Authorization: Bearer #{jwt(%({"iss":"https://sentry.io","sub":"7"}))}\r\n").should be_empty
     end
   end

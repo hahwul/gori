@@ -42,14 +42,27 @@ module Gori
 
         # Beside a number for a role these say whose it is.
         PERSON = Set{"uid", "name", "nickname", "phone", "uuid"}
+        NAMES  = Set{"name", "username", "nickname", "firstname", "fullname", "displayname", "email", "useremail", "phone", "loginid", "loginname", "login"}
 
         # A browser's permission to notify, the order of a column, whether a visitor has been here before.
-        NO_RIGHT = Set{"new", "returning", "visitor", "default", "granted", "denied", "prompt", "asc", "desc", "true", "false", "all", "any", "none", "null", "undefined"}
-        NOBODY   = Set{"null", "undefined", "guest", "anonymous", "0"}
-        YES_NO   = Set{"true", "false", "0", "1", "yes", "no", "y", "n"}
+        NO_RIGHT = Set{"new", "returning", "visitor", "default", "granted", "denied", "prompt", "asc", "desc", "true", "false", "all", "any", "none", "null", "undefined",
+                       "guest", "anonymous", "anon"}
+        NOBODY = Set{"null", "undefined", "guest", "anonymous", "0"}
+        YES_NO = Set{"true", "false", "0", "1", "yes", "no", "y", "n"}
+
+        # Whose members are the user's, however deep the page's store holds them: `{"state":{"user":{…}}}`.
+        ACCOUNT   = Set{"user", "currentuser", "userinfo", "account", "profile", "member"}
+        MAX_DEPTH = 4
+        # A role that is an object says its name in one of these.
+        ROLE_NAMES = {"name", "code", "slug", "type", "key"}
+        # What roles are called. Any other word, beside nobody's name or id, may be what a visitor said of
+        # their work: `{"role":"Marketing","companySize":"11-50"}`.
+        class_getter role_word : Regex { /admin|root|super|owner|staff|manag|moderat|editor|author|viewer|reader|writer|member|user|customer|client|sell|vendor|merchant|operat|agent|employee|student|teacher|parent|doctor|patient|subscri|premium|basic|free|vip|partner|supplier|role|contribut|maintain|tenant|driver|buyer|trial|paid|internal|support|\A[A-Z]+_[A-Z_]+\z|\A\d+\z|\A\w+[.:][\w.:*]+\z|관리|회원|직원|管理|会員|会员/i }
+        # A long id with digits in it, a UUID among them, which visitors get as well.
+        class_getter opaque : Regex { /\A(?=[^\d]{0,64}\d)[A-Za-z0-9_\-]{16,}\z/ }
 
         # Cookies of scripts that keep a state of their own. A name of consent has permissions too.
-        class_getter others : Regex { /consent|gdpr|ccpa|privacy|cookie_?(?:policy|settings|prefs?|preferences)|amplitude|mixpanel|posthog|segment|hotjar|intercom|hubspot|zendesk|drift|crisp|optimizely|vwo|braze|klaviyo|clevertap|moengage|pendo|heap|_hp2_|fullstory|datadog|borlabs|\Aajs_|(?:\A|[_\-.])(?:ga|gtm|analytics|tracking|utm|visitor|anon\w*|guest|experiments?|abtest|ab|csrf|xsrf|flash|newsletter|freshchat|filters?|columns?|cols?|grid|table|sort(?:ing)?)(?:\z|[_\-.])/i }
+        class_getter others : Regex { /consent|didomi|gdpr|ccpa|privacy|cookie_?(?:policy|settings|prefs?|preferences)|amplitude|mixpanel|posthog|segment|hotjar|intercom|hubspot|zendesk|drift|crisp|optimizely|vwo|braze|klaviyo|clevertap|moengage|pendo|heap|_hp2_|fullstory|datadog|borlabs|\Aajs_|(?:\A|[_\-.])(?:ga|gtm|analytics|tracking|utm|visitor|anon\w*|guest|experiments?|abtest|ab|csrf|xsrf|flash|newsletter|freshchat|filters?|columns?|cols?|grid|table|sort(?:ing)?)(?:\z|[_\-.])/i }
         # Names of a page's own state, and of a user's now and then: `subscription`, `chat_user`.
         class_getter vague : Regex { /(?:\A|[_\-.])(?:tour|sidebar|layout|push|notif\w*|subscri\w*|chat|device)(?:\z|[_\-.])/i }
 
@@ -111,22 +124,52 @@ module Gori
         end
 
         private def judge(ctx : Context, acc : Array(Detection), name : String, value : String, said : Set(String)) : Nil
-          return unless members = members(value)
-          return if any?(members, SEALS) { |member| filled?(member) }
-          ids = members.select { |key, member| id?(bare(key), member) }.keys
+          return unless members = unsealed(value)
+          named = named?(ctx, members)
+          ids = members.select { |key, member| id?(bare(key), member) && (named || !visitor?(member)) }.keys
           rights = rights(members, !ids.empty?)
           return if (ids.empty? || rights.empty?) && ClientStateUnsigned.vague.matches?(name)
           token = any?(members, TOKENS) { |member| filled?(member) }
+          weak = token || (!named && ids.empty? && hearsay?(members, rights))
           ids.clear if token || any?(members, TRACKS) { true }
-          return if rights.empty? && ids.empty?
-          held = "#{evidence_text(name)} (#{(rights + ids).first(MAX_NAMES).map { |key| evidence_text(key) }.join("/")})"
-          report(ctx, acc, held, !rights.empty?, token) if said.add?(held)
+          report(ctx, acc, name, rights, ids, weak, said)
         end
 
-        private def report(ctx : Context, acc : Array(Detection), held : String, right : Bool, token : Bool) : Nil
+        private def unsealed(value : String) : Hash(String, JSON::Any)?
+          members(value).try { |members| members unless any?(members, SEALS) { |member| filled?(member) } }
+        end
+
+        # Does a session or a name say that somebody signed in?
+        private def named?(ctx : Context, members : Hash(String, JSON::Any)) : Bool
+          any?(members, NAMES) { |member| !member.as_s?.presence.nil? } || ctx.session_sent? || session_set?(ctx)
+        end
+
+        private def session_set?(ctx : Context) : Bool
+          ctx.response.try(&.headers.get_all("Set-Cookie").any? { |line| CacheableApi.session_cookie?(line.partition(';')[0]) }) || false
+        end
+
+        # An id that nobody could guess says somebody signed in only beside a name or a session.
+        private def visitor?(member : JSON::Any) : Bool
+          member.as_s?.try { |id| ClientStateUnsigned.opaque.matches?(id) } || false
+        end
+
+        # Roles that nobody knows, and no number of a user beside them.
+        private def hearsay?(members : Hash(String, JSON::Any), rights : Array(String)) : Bool
+          return false if members["id"]?.try(&.raw).is_a?(Int64)
+          rights.all? do |key|
+            NAMED.includes?(bare(key)) && (members[key].as_s? || role_name(members[key])).try { |word| !ClientStateUnsigned.role_word.matches?(word) }
+          end
+        end
+
+        private def report(ctx : Context, acc : Array(Detection), name : String, rights : Array(String), ids : Array(String),
+                           weak : Bool, said : Set(String)) : Nil
+          return if (keys = rights + ids).empty?
+          held = "#{evidence_text(name)} (#{keys.first(MAX_NAMES).map { |key| evidence_text(key) }.join("/")})"
+          return unless said.add?(held)
+          right = !rights.empty?
           acc << Detection.new("client_state_unsigned", Category::COOKIES, ctx.host, ctx.url,
             right ? "Cookie holds an unsigned role or permission" : "Cookie holds an unsigned user id",
-            right && !token ? Store::Severity::Medium : Store::Severity::Low, held, ctx.fid)
+            right && !weak ? Store::Severity::Medium : Store::Severity::Low, held, ctx.fid)
         end
 
         # The members that are a role or a right, a number among them only when another says whose it is.
@@ -149,7 +192,16 @@ module Gori
           return unless object = object(value)
           members = object.dup
           object.each_value { |member| member.as_h?.try(&.each { |inner, deeper| members[inner] ||= deeper }) }
+          accounts(object, members, 1)
           members
+        end
+
+        private def accounts(object : Hash(String, JSON::Any), members : Hash(String, JSON::Any), depth : Int32) : Nil
+          object.each do |name, member|
+            next unless inner = member.as_h?
+            inner.each { |key, value| members[key] ||= value } if ACCOUNT.includes?(bare(name))
+            accounts(inner, members, depth + 1) if depth < MAX_DEPTH
+          end
         end
 
         private def someone_elses?(name : String) : Bool
@@ -175,16 +227,27 @@ module Gori
           elsif LEVELS.includes?(key)
             raw.is_a?(Int64) || (raw.is_a?(String) && 0 < raw.bytesize <= 256)
           else
-            NAMED.includes?(key) && named_right?(member, known)
+            NAMED.includes?(key) && named_right?(member, known, key)
           end
         end
 
+        # `"role":{"id":2,"name":"member"}`
+        private def role_object?(member : JSON::Any) : Bool
+          role_name(member).try { |text| !NO_RIGHT.includes?(text.downcase) } || false
+        end
+
+        private def role_name(member : JSON::Any) : String?
+          return unless role = member.as_h?
+          ROLE_NAMES.each { |name| role[name]?.try(&.as_s?).presence.try { |text| return text } }
+        end
+
         # A name, or a list of them. Consent keeps an object under `permissions`.
-        private def named_right?(member : JSON::Any, known : Bool) : Bool
+        private def named_right?(member : JSON::Any, known : Bool, key : String) : Bool
           case raw = member.raw
           when Int64  then known && raw >= 0
           when String then 0 < raw.bytesize <= 256 && !NO_RIGHT.includes?(raw.downcase)
           when Array  then !raw.empty? && raw.all? { |item| item.as_s? || item.as_i64? || item.as_h? }
+          when Hash   then known && key.in?("role", "userrole") && role_object?(member)
           else             false
           end
         end

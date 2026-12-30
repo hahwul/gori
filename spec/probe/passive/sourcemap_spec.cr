@@ -199,4 +199,11 @@ describe Gori::Probe::Passive::SourceMap do
       maps(store, body: map.call(%({"version":3,"sources":["","a.ts"],"sourcesContent":[" "," "],"mappings":"AAAA"}))).size.should eq(1)
     end
   end
+
+  it "reads a map that opens on the name of its file" do
+    with_store do |store|
+      maps(store, target: "/app.js.map", content_type: "application/json", body: %({"file":"app.js","version":3,"sources":["../src/a.ts"],"mappings":"AAAA"}).to_slice).size.should eq(1)
+      maps(store, target: "/app.js.map", content_type: "application/json", body: %({"file":"app.js","format":3,"sources":["a.ts"]}).to_slice).should be_empty
+    end
+  end
 end

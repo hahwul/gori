@@ -1,5 +1,6 @@
 require "./rule"
 require "./message_guard"
+require "./message_event"
 
 module Gori
   module Probe
@@ -46,9 +47,10 @@ module Gori
         # stands just before, as it does in a component. Any other name stays unjudged, since nothing
         # around the call can tell whether that function checks the origin. Nor can a method (group 1), when
         # the script has two of that name.
+        # `t.onMessage`, for what TypeScript writes in a constructor.
         class_getter named_listener : Regex do
           bound = /\s*(?:\.\s*bind\s*\([^()]{0,80}\)\s*)?/
-          Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,\s*(?:(?:\$|jQuery)\s*\.\s*proxy\s*\(\s*)?(this\s*\.\s*)?([\w$]+)#{bound}[,)]/)
+          Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,\s*(?:(?:\$|jQuery)\s*\.\s*proxy\s*\(\s*)?([\w$]+\s*\.\s*)?([\w$]+)#{bound}[,)]/)
         end
         # `function onMsg(e){`, `onMsg=function(e){`, `onMsg=e=>{`, `onMsg=useCallback(e=>{`. The groups
         # are the name (declared, then assigned) and the parameter (of a function, which may take the event
@@ -135,7 +137,11 @@ module Gori
         class_getter compared_answer : Regex { Utf8.tolerant(/(?<!true)(?<!false)(?<!![01])(?<!null)(?<!undefined)(?<!-1)(?<!\borigin)(?<!Origin)(?<!ORIGIN)(?<!\bhost)(?<!hostname)(?<!Host)(?<!HOST)(?<!contentWindow)(?<![=!\s])\s*[!=]==?\s*\z/) }
         class_getter in_condition : Regex { Utf8.tolerant(/\bif\s*+\((?:[^(){};]|\([^(){}]*+\))*+\z/) }
         class_getter kept_answer : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=\s*+\z/) }
-        class_getter answer_asked : Regex { Utf8.tolerant(/\A\s*+[;,]\s*+if\s*+\(\s*+!?\s*+([\w$]++)\s*+[)&|]/) }
+        class_getter answer_asked : Regex do
+          name = /([\w$]++)/
+          nothing = /(?:null|undefined|void 0)/
+          Utf8.tolerant(/\A\s*+[;,]\s*+(?|if\s*+\(\s*+(?|!?\s*+#{name}\s*+[)&|]|#{name}\s*+[!=]==?\s*+#{nothing}\s*+\)|#{nothing}\s*+[!=]==?\s*+#{name}\s*+\))|#{name}\s*+(?:&&|(?=\?\.)))/)
+        end
         # `debug&&console.log("msg",e)||0` decides nothing.
         class_getter logger : Regex { /(?:\A|\.)(?:log|debug|info|warn|error|trace)\z/i }
         CHECK_WINDOW    =  300
@@ -156,9 +162,15 @@ module Gori
           value = /(?:"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`$\\]*+`|-?[\d.]++|![01]|true|false|null|void 0)/
           # And how large the page is, which an embed tells the frame around it.
           size = /(?:[\w$]++\.){1,6}(?:scroll|offset|client|inner|outer)(?:Height|Width)\b(?:\s*[+\-]\s*\d++)?/
+          # A name of the script's own, `c.READY`, and no `env.API_TOKEN`. What the message is may be called that.
+          constant = /(?:[\w$]++\.)++(?=[A-Z])[A-Z0-9_]{3,}\b(?![.\[(])/
+          kind = /["']?(?:type|event|action|kind|name|cmd|command|method|topic|(?:message|event)(?:Type|Name))["']?\s*:\s*#{constant}/
+          value = /(?:#{value}|(?!(?:window|self|globalThis)\b)(?:[\w$]++\.)++(?=[A-Z])(?![A-Z0-9_]*(?:TOKEN|SECRET|KEY|JWT|SESSION|AUTH|PASS|USER|MAIL|[CX]SRF|CODE|COOKIE|CREDENTIAL|BEARER|NONCE|SIGNATURE|ACCOUNT|CUSTOMER))(?!(?:[A-Z0-9]*+_)*+(?:OTP|PIN|PWD|SID|UID|PHONE)(?![A-Z0-9]))[A-Z0-9_]{3,}\b(?![.\[(])|`[^`$\\]*+\$\{#{size}\}[^`$\\]*+`)/
           key = /(?:[\w$]++|"[^"\\\n]*+"|'[^'\\\n]*+')\s*:\s*/
-          flat = /(?:#{value}|#{size}|\{\s*(?:#{key}(?:#{value}|#{size})\s*,?\s*)*+\}|\[\s*(?:#{value}\s*,?\s*)*+\])/
-          object = /\{\s*(?:#{key}#{flat}\s*,?\s*)*+\}/
+          # `height:h`, `width:e[0].contentRect.width+20`, `height`.
+          side = /(?:(?:height|width)\s*(?=[,}])|["']?(?:height|width)["']?\s*:\s*(?:Math\.\w++\(\s*)?[\w$]++(?:\.[\w$]++|\[\d++\])*+(?:\s*[+\-]\s*\d++)?\s*\)?(?=\s*[,}]))/
+          flat = /(?:#{value}|#{size}|\{\s*(?:(?:#{side}|#{kind}|#{key}(?:#{value}|#{size}))\s*,?\s*)*+\}|\[\s*(?:#{value}\s*,?\s*)*+\])/
+          object = /\{\s*(?:(?:#{side}|#{kind}|#{key}#{flat})\s*,?\s*)*+\}/
           given = /(?:#{value}|#{object}|JSON\.stringify\(\s*#{object}\s*\))/
           Utf8.tolerant(/\A\s*(?:#{given}|(?![\w$.!]*(?i:log|auth|admin|user|member|session|premium|paid|role|sign|account|subscri|verif|owner|plan))!?(?:[\w$]++\.){0,4}+[\w$]{3,40}\s*\?\s*#{given}\s*:\s*#{given})\s*(?=,)/)
         end
@@ -240,7 +252,11 @@ module Gori
             end
             weak ||= handler.weak?
             if !unchecked && open_to_all?(names, handler)
-              PostMessage.signal?(handler.body, handler.param, ctx.html?) ? (signal = true) : (unchecked = true)
+              case PostMessage.taken(handler, ctx.html?)
+              in .message? then unchecked = true
+              in .signal?  then signal = true
+              in .nothing?
+              end
             end
             break if weak && unchecked
           end
@@ -280,25 +296,54 @@ module Gori
         # A window message handler: its body at [from, to), its parameter (nil when it is taken apart) and
         # what it was registered on, at `at`. `named` is one given by name, which counts only when it reads
         # the message. `relayed` is the function that the one written there gives the event to.
-        record Handler, body : String, at : Int32, from : Int32, to : Int32, param : String?, receiver : String?,
-          named : Bool, destructured : Bool, relayed : Bool do
+        class Handler
+          getter body : String
+          getter at : Int32
+          getter from : Int32
+          getter to : Int32
+          getter param : String?
+          getter receiver : String?
+          # What it takes from its event, written out.
+          getter event : MessageEvent { MessageEvent.read(body, param) }
+
+          def initialize(@body, @at, @from, @to, @param, @receiver, @named : Bool, @destructured : Bool, @relayed : Bool)
+          end
+
+          # Is the end of it out of sight?
+          def cut? : Bool
+            to - from >= JsScan::HANDLER_WINDOW
+          end
+
           def weak? : Bool
             text = PostMessage.without_addresses(body)
             PostMessage.weak_origin.matches?(text) && PostMessage.weak_origin.matches?(text.gsub(PostMessage.and_source, ""))
           end
 
           def unchecked? : Bool
-            return false if destructured || PostMessage.never_acts?(body, param) || PostMessage.checks_sender?(body) || PostMessage.event_judged?(body, param)
-            return false if relayed && PostMessage.asks_about?(body, param)
+            return false if PostMessage.never_acts?(body, param) || checks_sender? || PostMessage.event_judged?(body, param)
+            return false if @relayed && PostMessage.asks_about?(body, param)
             return false if param == "data" && PostMessage.data_origin.matches?(body)
-            named ? PostMessage.reads_message?(body, param) : !PostMessage.hands_event_on?(body, param)
+            @named ? PostMessage.reads_message?(body, param) : !PostMessage.hands_event_on?(body, param)
+          end
+
+          private def checks_sender? : Bool
+            return !idle_sender? if @destructured
+            PostMessage.checks_sender?(body) && !(MessageEvent.keeps_sender?(body) && idle_sender?)
+          end
+
+          # Is the origin taken from the event and then only logged, or what an answer is sent to:
+          # `({data:t,origin:n,source:r})=>r.postMessage({user:u},n)`? Not where the rest of the handler is
+          # out of sight.
+          private def idle_sender? : Bool
+            return false if param.nil? || cut? || PostMessage.consent_protocol.matches?(body)
+            event.known && !PostMessage.asks_sender_of?(event)
           end
 
           # The code of it that runs only for a sender of the page's own choice (`MessageGuard`). A consent
           # call is anybody's.
           def guarded(live : Bytes, raw : Bytes, limit : Int32) : {Array({Int32, Int32}), Int32}
             return {[] of {Int32, Int32}, 0} if weak? || PostMessage.consent_protocol.matches?(body)
-            MessageGuard.new(live, raw, from, to, destructured ? nil : param, {limit, MessageGuard::MAX_CHECKS}.min).spans
+            MessageGuard.new(live, raw, from, to, @destructured ? nil : param, {limit, MessageGuard::MAX_CHECKS}.min).spans
           end
         end
 
@@ -347,17 +392,37 @@ module Gori
             at = m.byte_begin(0)
             next unless windows.listens?(at)
             return if (judged += 1) > MAX_NAMED || !budget.handler?
-            next unless found = named_at(live, at, m, methods)
+            next unless found = named_at(bytes, live, at, m, methods)
             # A method may leave the check to another of its object.
             yield by_name(bytes, live, at, found, windows.receiver, true, !m[1]?.nil?)
           end
         end
 
         # The method or the function that the call `m` at `at` names, each method looked up once.
-        private def self.named_at(live : Bytes, at : Int32, m : Regex::MatchData, methods : Hash(String, {Int32, String}?)) : {Int32, String}?
-          return definition(live, at, m[2]) unless m[1]?
-          methods[m[2]] = method(live, m[2]) unless methods.has_key?(m[2])
+        private def self.named_at(bytes : Bytes, live : Bytes, at : Int32, m : Regex::MatchData, methods : Hash(String, {Int32, String}?)) : {Int32, String}?
+          return definition(live, at, m[2]) unless owner = m[1]?.try(&.rstrip(". \t\r\n"))
+          return assigned(live, at, owner, m[2]) unless owner == "this"
+          methods[m[2]] = method(live, bytes, m[2]) unless methods.has_key?(m[2])
           methods[m[2]]
+        end
+
+        # `n.onMessage=function(e){`, given to the same object in front of `at`.
+        private def self.assigned(live : Bytes, at : Int32, owner : String, name : String) : {Int32, String}?
+          needle = "#{owner}.#{name}".to_slice
+          i = {at - DEFINITION_WINDOW, 0}.max
+          found = nil
+          MAX_NAMESAKES.times do
+            break unless (i = AsciiBytes.index(live, needle, i)) && i < at
+            stop = i + needle.size
+            if whole_word?(live, i, stop) && (i == 0 || live[i - 1] != '.'.ord) && JsScan.in_scope?(live, i, at)
+              rest = Utf8.text(live[stop, {METHOD_WINDOW, live.size - stop}.min])
+              if rest.lstrip.starts_with?('=') && (m = method_head.match(rest))
+                found = (m[1]? || m[2]?).try { |param| {stop + m.byte_end(0), param} }
+              end
+            end
+            i = stop
+          end
+          found
         end
 
         # Tells the listener calls of one script that stand on a window from the others.
@@ -387,8 +452,9 @@ module Gori
           open = m.byte_end(0)
           open -= 1 if bytes[open - 1] == '{'.ord
           stop = JsScan.handler_end(live, open)
-          body, param = Utf8.text(bytes[open, stop - open]), m[1]? || m[2]? || m[3]?
-          if found = handed_to(live, body, param, at, methods)
+          body = Utf8.text(bytes[open, stop - open])
+          param = m[1]? || m[2]? || m[3]? || MessageEvent.taken.match(m[0]).try(&.[1])
+          if found = handed_to(bytes, live, body, param, at, methods)
             # Given the message too, it need not read it from the event.
             other = by_name(bytes, live, at, found, receiver, !reads_message?(body, param), true)
             # What goes on with the event itself, or gives the message beside it (`run(e.data,e)`), is judged by
@@ -479,7 +545,7 @@ module Gori
         class_getter data_origin : Regex { Utf8.tolerant(/(?<![\w$.])data\??\.(?:origin|source)\b/) }
 
         # An origin that is only written to the log is not checked.
-        class_getter logged : Regex { Utf8.tolerant(/\bconsole\s*\.\s*\w+\s*\([^()]*\)/) }
+        class_getter logged : Regex { Utf8.tolerant(/\bconsole\s*\.\s*\w+\s*\((?:[^()]|\((?:[^()]|\([^()]*+\))*+\))*+\)/) }
 
         # `body` without the origins of addresses that the message names, which say nothing of its sender:
         # `var {href:h}=e.data,u=new URL(h);u.origin.includes(HOST)`.
@@ -504,7 +570,8 @@ module Gori
         # Group 1 is what it says.
         class_getter answered : Regex { Utf8.tolerant(/\.\s*postMessage\s*(?:\?\.\s*)?\(((?:[^()]|\([^()]*+\))*?),\s*(?:[\w$]+\s*\??\.\s*origin|\{\s*targetOrigin\s*:\s*[\w$]+\s*\??\.\s*origin\s*\})\s*(?:,[^()]{0,100})?\)/) }
         # A handler that is one statement, `{if("ping"===e.data)` or `"ping"===e.data&&` in front of it.
-        class_getter only_answers : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:if\s*+\((?:[^(){};]|\([^(){};]*+\))*+\)\s*+\{?|(?:[^(){};=&]*+(?:===?[^(){};=&]*+)?&&)++)?\s*+(?:return\b\s*+)?\(?\s*+[\w$.?]*+\s*+\)?\s*+;?[\s}]*+\z/) }
+        # What sends others away in front of it does nothing by itself: `if(!save(e.data))return;` would.
+        class_getter only_answers : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:if\s*+\((?:[=!]==?+|[<>]=|[^(){};=]|(?:(?<![\w$)\]])|(?<=\.includes|\.indexOf|\.startsWith|\.has))\((?:[=!]==?+|[<>]=|[^(){};=])*+\))*+\)\s*+(?:return\b\s*+;|\{\s*+return\b\s*+;?\s*+\})\s*+)*+(?:if\s*+\((?:[^(){};]|\([^(){};]*+\))*+\)\s*+\{?|(?:[^(){};=&]*+(?:===?[^(){};=&]*+)?&&)++)?\s*+(?:return\b\s*+)?\(?\s*+[\w$.?]*+\s*+\)?\s*+;?[\s}]*+\z/) }
 
         def self.checks_origin?(body : String) : Bool
           body = without_addresses(body)
@@ -520,6 +587,13 @@ module Gori
           # `pong` for a `ping` tells nobody anything.
           sender_check.matches?(rest) || (plain && only_answers.matches?(rest))
         end
+
+        def self.asks_sender_of?(event : MessageEvent) : Bool
+          rest = without_addresses(event.body).gsub(logged, "").gsub(answered, ".postMessage()")
+          rest.scan(sender_read).any?(&.[1].==(event.param)) || checks_origin?(event.body)
+        end
+
+        class_getter sender_read : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)(?:\s*+\??\.\s*+originalEvent)?\s*+\??\.\s*+(?:origin|source(?!\s*+\??\.\s*+postMessage\b))\b/) }
 
         def self.event_judged?(body : String, param : String?) : Bool
           return false if param.nil? || param.empty?
@@ -550,7 +624,9 @@ module Gori
           return true if m[1]? || given[2]? || in_condition.matches?(before)
           return false unless name = kept_answer.match(before).try(&.[1])
           return false unless (asked = answer_asked.match(after)) && asked[1] == name
-          !read_again?(after.to_slice[asked.byte_end(1)..], name, param)
+          # `t?.show(e.data)` asks and goes on in one.
+          start = asked[0].ends_with?(name) ? asked.byte_begin(1) : asked.byte_end(1)
+          !read_again?(after.to_slice[start..], name, param)
         end
 
         private def self.one_of_several?(callee : String, before : String, after : String) : Bool
@@ -606,12 +682,15 @@ module Gori
 
         class_getter given_message : Regex { Utf8.tolerant(/\A\s*+(?:\?\s*+)?\.\s*+[\w$.]++\s*+\([^(){};]*?(?<![\w$.])([\w$]++)(?:\.data\b|\s*+[,)])/) }
 
-        # The message only told apart by what the script spells out (`"close"===e.data`, `e.data.type=="ready"`,
-        # `switch(e.data)`), or asked whether it is there. The groups are the event.
+        # The message only told apart by what the script knows (`"close"===e.data`, `e.data.type==c.READY`,
+        # `switch(e.data)`, `KNOWN.has(e.data.type)`), or asked whether it is there. The groups are the event.
         class_getter signal_read : Regex do
-          data = /(?<![\w$.])([\w$]++)\s*+\??\.\s*+data\b(?:\s*+\??\.\s*+[\w$]++)?/
+          event = /(?<![\w$.])([\w$]++)/
+          data = /#{event}\s*+\??\.\s*+data\b(?:\s*+\??\.\s*+[\w$]++){0,2}+/
           literal = /(?:"[^"\\\n]*+"|'[^'\\\n]*+'|`[^`\\$]*+`|-?\d++|![01]|true\b|false\b|null\b|void 0)/
-          Utf8.tolerant(/(?|(?:typeof\s++)?#{data}\s*+[!=]==?\s*+#{literal}|#{literal}\s*+[!=]==?\s*+(?:typeof\s++)?#{data}(?!\s*+[.\[(])|!\s*+#{data}(?!\s*+[.\[(])|#{data}\s*+&&|\b(?:if|switch)\s*+\(\s*+#{data}\s*+\))/)
+          known = /(?:#{literal}|[\w$]++(?:\.[\w$]++)*+(?!\s*+[.\[(]))/
+          whole = /(?!\s*+(?:[.\[(]|\?\.))/
+          Utf8.tolerant(/(?|(?:typeof\s++)?#{data}#{whole}\s*+[!=]==?\s*+#{known}|(?:#{literal}|(?<![\w$.)\]])[\w$]++(?:\.[\w$]++)*+)\s*+[!=]==?\s*+(?:typeof\s++)?#{data}#{whole}|!\s*+#{data}#{whole}|#{data}\s*+&&|#{data}\s*+\?(?![.?])|\b(?:if|switch)\s*+\(\s*+#{data}\s*+\)|(?:[\w$.]++|\[\s*+(?:#{literal}\s*+,?\s*+)++\])\.(?:has|includes|indexOf)\(\s*+#{data}\s*+\)|#{data}\s*+\??\.\s*+(?<=\.)(?:startsWith|endsWith|includes|indexOf)\(\s*+#{literal}\s*+\)|#{literal}\s*+in\s++#{data}#{whole}|#{data}\s*+[<>]=?\s*+\d++|(?:!\s*+)?#{event}\s*+(?:&&|\|\|)|\bif\s*+\(\s*+!?\s*+#{event}\s*+\)|#{event}\s*+\.\s*+(?:preventDefault|stopPropagation|stopImmediatePropagation)\(\s*+\))/)
         end
         class_getter any_event : Regex { Utf8.tolerant(/\b(?:arguments|event)\b/) }
         # What the user would be asked for, or that tells the sender something.
@@ -628,55 +707,149 @@ module Gori
           !(html && (private_literal.matches?(m[0]) || text_list.matches?(m[0])))
         end
 
-        # Does the handler do one thing whatever the message holds, or one for each of the messages it knows
-        # (`function(e){if(e.data==="close")modal.hide()}`)? Any site may ask for it, and give it nothing.
-        def self.signal?(body : String, param : String?, html : Bool) : Bool
-          return false if param.nil? || param.starts_with?('{') || sends_out?(body, html) || passed_on.matches?(body)
-          return !any_event.matches?(body) if param.empty?
-          rest = body.gsub(signal_read) { |text, m| m[1] == param ? " " : text }.to_slice
-          i = 0
-          while i = AsciiBytes.index(rest, param.to_slice, i)
-            return false if whole_word?(rest, i, i + param.bytesize)
-            i += param.bytesize
-          end
-          true
+        # What a handler takes from the sender: the message, one of the signals it knows, for each of which it
+        # does one thing (`function(e){if(e.data==="close")modal.hide()}`), or nothing, when it only logs the
+        # message. Any site may give a signal, and nothing with it.
+        enum Taken
+          Nothing
+          Signal
+          Message
         end
 
-        # A message that the script made up for itself: `var n="run-"+Math.random();…e.data===n&&t()`.
-        class_getter compared_name : Regex { Utf8.tolerant(/\.\s*+data\s*+[!=]==?\s*+([\w$]++)(?!\s*+[.\[(])|(?<![\w$.])([\w$]++)\s*+[!=]==?\s*+[\w$]++\.data\b(?!\s*+[.\[(])/) }
-        class_getter data_read : Regex { Utf8.tolerant(/\bdata\b/) }
-        class_getter random_name : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=(?!=)[^;={}]{0,80}?\bMath\.random\(/) }
+        def self.taken(handler : Handler, html : Bool) : Taken
+          return Taken::Message if (param = handler.param).nil? || sends_out?(handler.body, html) || passed_on.matches?(handler.body)
+          return any_event.matches?(handler.body) ? Taken::Message : Taken::Signal if param.empty?
+          event = handler.event
+          return Taken::Message if out_of_sight?(handler, param)
+          rest = without_signals(event.body, event.param)
+          return Taken::Message if names?(rest, event.param)
+          rest != event.body && does_nothing.matches?(rest) ? Taken::Nothing : Taken::Signal
+        end
+
+        # A name of the message that could not be followed, or the rest of a long handler.
+        private def self.out_of_sight?(handler : Handler, param : String) : Bool
+          (param.starts_with?('{') && !handler.event.known) || handler.cut?
+        end
+
+        # `body` without what asks for a signal, only sets the size of a frame or writes to the log.
+        private def self.without_signals(body : String, param : String) : String
+          body = body.gsub(logged) { |text| told.matches?(text) ? "" : text }.gsub(caught, "catch").gsub(sized) { |text, m| m[1] == param ? "0()" : text }
+          2.times { body = body.gsub(signal_read) { |text, m| m[1] == param ? " " : text } }
+          body
+        end
+
+        # `console.log("got",JSON.stringify(e.data))`, and not `console.log(run(e.data))`.
+        class_getter told : Regex { Utf8.tolerant(/\A[^(]*+\((?:[^()]|(?:(?<![\w$)\]])|(?<=stringify|String|Number|\.parse|\.keys|\.slice|\.join|\.now|Date|ISOString|\.toString|\.substring))\((?:[^()]|\([^()]*+\))*+\))*+\)\z/) }
+        class_getter caught : Regex { /\bcatch\s*\(\s*[\w$]+\s*\)/ }
+        class_getter does_nothing : Regex { /\A(?:[\s\d{};,!&|?:]|\((?=[^()]*\))|\)|\b(?:if|else|return|var|let|const|void|debug)\b)*+\z/ }
+
+        private def self.names?(text : String, name : String) : Bool
+          bytes = text.to_slice
+          i = 0
+          while i = AsciiBytes.index(bytes, name.to_slice, i)
+            return true if whole_word?(bytes, i, i + name.bytesize)
+            i += name.bytesize
+          end
+          false
+        end
+
+        # `frame.style.height=e.data.height+"px"`, `f.setAttribute("height",e.data.height)`.
+        class_getter sized : Regex do
+          read = /(?<![\w$.])([\w$]++)\s*+\??\.\s*+data\b(?:\s*+\??\.\s*+[\w$]++){0,3}+(?!\s*+[.\[(])/
+          unit = /["'`](?:px|em|rem|vh|%)?["'`]/
+          number = /(?:(?:Number|String|parseInt|parseFloat|Math\.\w++)\(\s*+)?#{read}(?:\s*+(?:,|\|\|)\s*+\d++)?\s*+\)?/
+          value = /(?:\d++\s*+\+\s*+)?(?:`\$\{)?+#{number}(?:\}(?:px|%)?`)?+(?:\s*+[+*]\s*+(?:\d++|#{unit}))*+/
+          side = /(?:(?:min|max)(?:Height|Width)|(?:min-|max-)?(?:height|width)|zoom)/
+          Utf8.tolerant(/(?|\.\s*+#{side}\s*+=(?!=)\s*+#{value}(?=\s*+(?:[;,)}\n]|\z))|\b(?:setAttribute|setProperty|css|attr)\(\s*+["']#{side}["']\s*+,\s*+#{value}\s*+\)|\.(?:height|width)\(\s*+#{value}\s*+\))/)
+        end
+
+        # A message that the script made up for itself, or the answer to one that it gave an id:
+        # `var n="run-"+Math.random();…e.data===n&&t()`, `const n=crypto.randomUUID();…e.data.id===n&&resolve(e.data)`.
+        class_getter compared_name : Regex do
+          own = /((?:this\.)?[\w$]++)/
+          data = /(?<![\w$.])[\w$]++\s*+\??\.\s*+data(?:\s*+\??\.\s*+[\w$]++)?/
+          Utf8.tolerant(/(?|#{data}\s*+[!=]==?\s*+#{own}(?!\s*+[.\[(])|(?<![\w$.])#{own}\s*+[!=]==?\s*+#{data}(?!\s*+[.\[(]))/)
+        end
+        class_getter random_name : Regex { Utf8.tolerant(/(?<![\w$.])((?:this\.)?[\w$]++)\s*+=(?!=)[^;={}]{0,80}?(?:\bMath\.random|\brandomUUID|\buuid(?:v4)?|\bnanoid|\.v4\)?)\(/) }
         RANDOM_WINDOW = 2_000
 
         def self.own_message?(code : String, handler : Handler) : Bool
-          return false unless name = compared_name.match(handler.body).try { |m| m[1]? || m[2]? }
-          # What else is read of it is another message.
-          return false if handler.body.scan(data_read).size > 1 || !only_for_own?(handler.body, handler.param)
+          return false if handler.param.nil? || handler.cut?
+          event = handler.event
+          return false unless (m = own_comparison(event)) && only_for_own?(event, m)
           bytes = code.to_slice
           from = {handler.at - RANDOM_WINDOW, 0}.max
-          Utf8.text(bytes[from, handler.at - from]).scan(random_name).any? do |m|
-            given = from + m.byte_begin(0)
-            m[1] == name && JsScan.in_scope?(bytes, given, handler.at) && JsScan.declared_at(bytes, given, handler.at, name) == given
+          Utf8.text(bytes[from, handler.at - from]).scan(random_name).any? do |given|
+            next unless given[1] == m[1]
+            next true if m[1].starts_with?("this.")
+            start = from + given.byte_begin(0)
+            JsScan.in_scope?(bytes, start, handler.at) && JsScan.declared_at(bytes, start, handler.at, m[1]) == start
           end
+        end
+
+        private def self.own_comparison(event : MessageEvent) : Regex::MatchData?
+          event.body.scan(compared_name).find { |m| !m[1].in?("null", "undefined", "true", "false", "void") }
         end
 
         # Does whatever takes the event stand behind the comparison, `e.data===n&&t(e)`, `if(e.data!==n)return;…`?
-        private def self.only_for_own?(body : String, param : String?) : Bool
-          return true if param.nil? || param.empty? || !(m = compared_name.match(body))
-          bytes = body.to_slice
+        private def self.only_for_own?(event : MessageEvent, m : Regex::MatchData) : Bool
+          return false if another_way_in?(m, event.param)
+          bytes = event.body.to_slice
           i = at = m.byte_end(0)
           last = nil
-          while i = AsciiBytes.index(bytes, param.to_slice, i)
-            last = i if whole_word?(bytes, i, i + param.bytesize)
-            i += param.bytesize
+          while i = AsciiBytes.index(bytes, event.param.to_slice, i)
+            last = i if whole_word?(bytes, i, i + event.param.bytesize)
+            i += event.param.bytesize
           end
           return true unless last
           behind = Utf8.text(bytes[at...last])
-          m[0].includes?("!=") ? turned_away.matches?(behind) : own_branch.matches?(behind)
+          return own_branch.matches?(behind) unless m[0].includes?("!=")
+          turned_away.matches?(behind) && !ends_block?(behind)
         end
 
+        # `if(a){if(e.data.id!==n)return;…}else …` turns nothing away behind its block.
+        private def self.ends_block?(text : String) : Bool
+          depth = 0
+          text.each_byte do |byte|
+            case byte
+            when '{'.ord then depth += 1
+            when '}'.ord then depth -= 1
+            end
+            return true if depth < 0
+          end
+          false
+        end
+
+        # Is something done in front of the comparison for a signal of the sender's, or behind it for one that
+        # is not the script's own: `e.data.to==="*"||e.data.to===n`?
+        private def self.another_way_in?(m : Regex::MatchData, param : String) : Bool
+          front = m.pre_match
+          return true if m[0].includes?("!=") ? and_first?(front, param) : or_first?(front)
+          rest = without_signals(front, param)
+          names?(rest, param) || (rest != front && !waits.matches?(rest))
+        end
+
+        # `if(a&&e.data.id!==n)return` lets go what is no `a`. `if(e.data&&…)` only looks whether there is a message.
+        private def self.and_first?(front : String, param : String) : Bool
+          m = and_front.match(front)
+          !m.nil? && m[1]? != param
+        end
+
+        class_getter and_front : Regex { Utf8.tolerant(/(?:\bif\s*+\(\s*+([\w$]++)(?:\s*+\??\.\s*+data)?\s*+)?&&[\s(]*+\z/) }
+
+        # `a||b&&e.data.id===n`
+        private def self.or_first?(front : String) : Bool
+          bytes = front.to_slice
+          from = {bytes.rindex(';'.ord.to_u8) || 0, bytes.rindex('{'.ord.to_u8) || 0, bytes.rindex('}'.ord.to_u8) || 0}.max
+          Utf8.text(bytes[from..]).gsub(in_brackets, "").includes?("||")
+        end
+
+        class_getter in_brackets : Regex { Utf8.tolerant(/\((?:[^()]|\((?:[^()]|\([^()]*+\))*+\))*+\)/) }
+
+        # `if(!e.data)return;if(`, without what it asks.
+        class_getter waits : Regex { /\A(?:[\s\d{};,!&|?:()]|\b(?:if|else|return|var|let|const|void)\b)*+\z/ }
         class_getter turned_away : Regex { Utf8.tolerant(/\A\s*+(?:\)\s*+\{?\s*+return\s*+(?:!1|!0|void 0|false|true)?\s*+[;}]|\|\|#{ONE_CALL}\z)/) }
-        class_getter own_branch : Regex { Utf8.tolerant(/\A\s*+(?:\)\s*+\{[^{}]*+\z|\)#{ONE_CALL}\z|&&#{ONE_CALL}\z)/) }
+        class_getter own_branch : Regex { Utf8.tolerant(/\A\s*+(?:(?:&&[^;{}()]*+)?\)\s*+\{[^{}]*+\z|\)#{ONE_CALL}\z|&&#{ONE_CALL}\z)/) }
         # Up to the event, in the same call: a comma outside of one begins the next expression.
         ONE_CALL = %q<[^;|:{},()]*+(?:\((?:[^;{}()]|\([^;{}()]*+\))*+)*+>
 
@@ -732,12 +905,19 @@ module Gori
         def self.hands_event_on?(body : String, param : String?) : Bool
           return false if param.nil? || body.includes?("#{param}.data")
           return true if answer_alone.match(body).try(&.[3].==(param))
-          return false if body.lstrip.starts_with?('{') && !one_call.match(body).try { |m| !logger.matches?(m[1]) }
+          call = one_call.match(body)
+          # What Babel makes of an `async` handler: `function(e){return t.apply(this,arguments)}`.
+          return true if call && call[1].ends_with?(".apply") && passed_on.matches?(call[2])
+          if body.lstrip.starts_with?('{')
+            return false if call.nil? || logger.matches?(call[1])
+            # A callback in there may do anything with it.
+            return !called_with(body, param).nil? if call[2].includes?('(')
+          end
           body.scan(plain_argument).any? { |m| m[1] == param }
         end
 
         # A handler's body that is one call, with or without its braces (the closing one is not in it).
-        class_getter one_call : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:return\b\s*+)?(?|\(\s*+0\s*+,\s*+([\w$.]++)\s*+\)|([\w$.?]++))\s*+\(((?:[^(){};]|\{[^(){};]*+\})*+)\)\s*+;?\s*+\z/) }
+        class_getter one_call : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:return\b\s*+)?(?|\(\s*+0\s*+,\s*+([\w$.]++)\s*+\)|([\w$.?]++))\s*+\(((?:[^(){};]|\{(?:[^{}]|\{[^{}]*+\})*+\}|\((?:[^()]|\([^()]*+\))*+\))*+)\)\s*+;?\s*+\z/) }
         # One that opens on what a function makes of the event: `var r=read(e,origin);`.
         class_getter answer_first : Regex { Utf8.tolerant(/\A\s*+\{\s*+(?:(?:var|let|const)\s++)?([\w$]++)\s*+=\s*+([\w$]++)\s*+\(\s*+([\w$]++)\s*+(?:,[^(){};]*+)?\)\s*+[;,]/) }
         # One that neither turns to the event again nor takes the message or its sender from the answer
@@ -750,7 +930,7 @@ module Gori
         # The function that a body which is one call gives the event to, first of its arguments, or the one
         # that reads the message for it: where its body starts, and its parameter. Nil when it is not found.
         # `methods` are those found before.
-        private def self.handed_to(live : Bytes, body : String, param : String?, at : Int32,
+        private def self.handed_to(bytes : Bytes, live : Bytes, body : String, param : String?, at : Int32,
                                    methods : Hash(String, {Int32, String}?)) : {Int32, String}?
           return if param.nil? || param.empty?
           callee, place = called_with(body, param) || return
@@ -761,7 +941,7 @@ module Gori
           # What `(0,q.read)(e)` calls is another module's.
           return if imported_call.matches?(body) || !own_object?(live, at, object.chomp('?'))
           return methods[name] if methods.has_key?(name)
-          methods.size < MAX_NAMED ? (methods[name] = method(live, name)) : nil
+          methods.size < MAX_NAMED ? (methods[name] = method(live, bytes, name)) : nil
         end
 
         # What the body calls with the event, and at which place it gives it.
@@ -815,27 +995,65 @@ module Gori
 
         # Where the body of the one method called `name` starts, and its parameter. Of two by that name
         # nobody can tell here which it is.
-        private def self.method(live : Bytes, name : String) : {Int32, String}?
-          found = nil
-          i = mentions = 0
-          while i = AsciiBytes.index(live, name.to_slice, i)
-            stop = i + name.bytesize
-            if whole_word?(live, i, stop)
-              return if (mentions += 1) > MAX_MENTIONS
-              rest = Utf8.text(live[stop, {METHOD_WINDOW, live.size - stop}.min])
-              if m = method_head.match(rest)
-                # One that cannot be read here, `handle([t]){` or `handle=e=>go(e)`, is one more by that
-                # name.
-                return if found || m[3]? || (param = m[1]? || m[2]?).nil?
-                found = {stop + m.byte_end(0), param}
-              elsif given = method_given.match(rest)
-                return unless itself?(given[1].split('.'), name)
-              end
+        private def self.method(live : Bytes, bytes : Bytes, name : String) : {Int32, String}?
+          written = [] of {Int32, String}?
+          quoted = [] of {Int32, String}?
+          mentions = 0
+          each_word(bytes, name) do |i, stop|
+            return if (mentions += 1) > MAX_MENTIONS || written.size > 1
+            if live[i] != bytes[i]
+              quoted_member(bytes, i, stop).try { |from| add_quoted(live, from, quoted) }
+              next
             end
+            rest = method_rest(live, stop)
+            if m = method_head.match(rest)
+              written << method_parameter(m, stop)
+            elsif given = method_given.match(rest)
+              return unless itself?(given[1].split('.'), name)
+            end
+          end
+          # A name in quotes may be an event's on some bus.
+          found = written.empty? ? quoted : written
+          found.first if found.size == 1
+        end
+
+        # Webpack names what a module exports, `n.d(t,"onMessage",(function(){return r}))`, and that takes nothing.
+        private def self.add_quoted(live : Bytes, from : Int32, quoted : Array({Int32, String}?)) : Nil
+          return unless m = method_head.match(method_rest(live, from))
+          head = method_parameter(m, from)
+          quoted << head if head || m[3]?
+        end
+
+        private def self.method_rest(live : Bytes, from : Int32) : String
+          Utf8.text(live[from, {METHOD_WINDOW, live.size - from}.min])
+        end
+
+        # Where the body begins and the parameter. Nil for one that cannot be read here, `handle([t]){` or
+        # `handle=e=>go(e)`, which is one more by its name.
+        private def self.method_parameter(m : Regex::MatchData, from : Int32) : {Int32, String}?
+          (m[1]? || m[2]?).try { |param| {from + m.byte_end(0), param} } unless m[3]?
+        end
+
+        # Yields where each `name` that is a word of its own starts and stops.
+        private def self.each_word(bytes : Bytes, name : String, &) : Nil
+          i = 0
+          while i = AsciiBytes.index(bytes, name.to_slice, i)
+            stop = i + name.bytesize
+            yield i, stop if whole_word?(bytes, i, stop)
             i = stop
           end
-          found
         end
+
+        # What a compiler makes of a method or a field: `{key:"onMessage",value:function(e){…}}`,
+        # `(0,o.default)(this,"onMessage",e=>{…})`. Where the function starts, for the name at [i, stop).
+        private def self.quoted_member(bytes : Bytes, i : Int32, stop : Int32) : Int32?
+          return unless keyed_before.matches?(Utf8.text(bytes[{i - 60, 0}.max...i]))
+          m = keyed_behind.match(Utf8.text(bytes[stop, {60, bytes.size - stop}.min]))
+          stop + m.byte_end(0) if m
+        end
+
+        class_getter keyed_before : Regex { Utf8.tolerant(/(?:\bkey\s*:\s*|\(\s*(?:this|[\w$]+|\([^()]{1,40}\)\s*\([\w$]+\))\s*,\s*)["']\z/) }
+        class_getter keyed_behind : Regex { Utf8.tolerant(/\A["']\s*,\s*(?:value\s*:\s*)?\(?(?=\s*(?:async\b\s*)?(?:function\b|\(|[\w$]++\s*=>))/) }
 
         private def wildcard_post?(code : String, stripped : String, html : Bool) : Bool
           bytes = code.to_slice

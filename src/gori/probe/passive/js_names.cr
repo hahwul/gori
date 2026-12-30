@@ -90,6 +90,80 @@ module Gori
           sources + found.map { |label, spans| {spans.uniq!.sort!, label} }
         end
 
+        # `location` where a script keeps it, whole or taken apart: `var l=location`, `const{search:q}=window.location`.
+        # The one before is asked for first: every script says `location`, and few keep it.
+        class_getter location_kept : Regex { Utf8.tolerant(/(?<==|= |window\.|document\.|self\.|globalThis\.)location(?=\s*+(?:[;,\n}]|\z))/) }
+        # What stands in front of it. The groups are the names, or the name.
+        class_getter location_keeper : Regex { Utf8.tolerant(/(?:(\{[^{}=]{1,120}\})|(?<![\w$.])([\w$]{1,40}))\s*=\s*(?:(?<![\w$.])(?:window|self|document|globalThis)\s*\.\s*)?\z/) }
+        class_getter location_member : Regex { Utf8.tolerant(/(?<![\w$])(search|hash|href)\s*(?::\s*([\w$]+)\s*)?(?=[,}])/) }
+        MAX_LOCATIONS = 8
+
+        # `sources` with what a script reads of the location through a name of its own.
+        def self.with_location(code : String, kept : String, sources : SourceIndex, budget : Budget) : SourceIndex
+          found = nil
+          bytes = code.to_slice
+          seen = 0
+          code.scan(location_kept) do |m|
+            break if (seen += 1) > MAX_LOCATIONS || budget.spent?
+            at = m.byte_begin(0)
+            from = {at - 200, 0}.max
+            keeper = location_keeper.match(Utf8.text(bytes[from, at - from])) || next
+            found ||= {} of String => Array({Int32, Int32})
+            twin = Twin.new(bytes, kept.to_slice)
+            if names = keeper[1]?
+              names.scan(location_member) do |part|
+                name = (part[2]? || part[1]).to_slice
+                read_kept(bytes, twin, Keeper.new(name, m.byte_end(0), Value.new(Held::Whole, "location.#{part[1]}"), false), budget, found)
+              end
+            else
+              location_reads(bytes, twin, keeper[2], from + keeper.byte_begin(2), m.byte_end(0), budget, found)
+            end
+          end
+          found.nil? || found.empty? ? sources : sources + found.map { |label, spans| {spans.uniq!.sort!, label} }
+        end
+
+        # Adds what reads the value of `keeper`, and what is made of it.
+        private def self.read_kept(bytes : Bytes, twin : Twin, keeper : Keeper, budget : Budget, found : Hash(String, Array({Int32, Int32}))) : Nil
+          uses = [] of Trace
+          each_reader(bytes, twin, keeper, budget) do |use|
+            (found[use.value.tag] ||= [] of {Int32, Int32}) << {use.b, use.e} if use.value.text?
+            uses << use
+          end
+          follow(bytes, twin, uses, budget, found)
+        end
+
+        # Adds each `l.search` behind the `l=location` at `start`, which ends at `from`.
+        private def self.location_reads(bytes : Bytes, twin : Twin, name : String, start : Int32, from : Int32, budget : Budget,
+                                        found : Hash(String, Array({Int32, Int32}))) : Nil
+          budget.steps -= NAME_SPAN
+          uses = 0
+          each_word(bytes[0, {from + NAME_SPAN, bytes.size}.min], name.to_slice, from) do |b, stop|
+            next unless m = location_read.match(Utf8.text(bytes[stop, {READ_SPAN, bytes.size - stop}.min]))
+            next if m[1]?.nil? && DECLARES.any? { |word| word_before?(bytes, from, b, word) }
+            break if (uses += 1) > MAX_USES || budget.spent?
+            next unless in_scope?(bytes, start, b) && declared_at(bytes, start, b, name) == start
+            break unless m[1]? # another value
+            e = stop + m.byte_end(0)
+            label = "location.#{m[1]}"
+            (found[label] ||= [] of {Int32, Int32}) << {b, e}
+            follow(bytes, twin, Trace.new(b, e, Value.new(Held::Whole, label)), budget, found)
+          end
+        end
+
+        # What reads a part of the location behind its name, or gives the name something else.
+        class_getter location_read : Regex { Utf8.tolerant(/\A\s*+(?:\.\s*+(search|hash|href)\b(?!\s*+=(?!=))|=(?![=>]))/) }
+        READ_SPAN = 40
+        DECLARES  = {"var", "let", "const"}.map(&.to_slice)
+
+        # Yields where the name `word` stands from `i` on, no member of anything, and where it ends.
+        private def self.each_word(bytes : Bytes, word : Bytes, i : Int32, & : Int32, Int32 ->) : Nil
+          while b = AsciiBytes.index(bytes, word, i)
+            i = b + word.size
+            next if (b > 0 && (bytes[b - 1] == '.'.ord || ident_char?(bytes[b - 1].unsafe_chr))) || word_end(bytes, i, {i + 1, bytes.size}.min) > i
+            yield b, i
+          end
+        end
+
         # What is left of what the scripts of one page may cost. Real ones keep a handful of values and have tens
         # of functions that give one back. `steps` are bytes looked at, more or less.
         class Budget
@@ -108,7 +182,10 @@ module Gori
 
         # Adds to `found` what reads the value `trace`, one name after the other.
         private def self.follow(bytes : Bytes, twin : Twin, trace : Trace, budget : Budget, found : Hash(String, Array({Int32, Int32}))) : Nil
-          left = [trace]
+          follow(bytes, twin, [trace], budget, found)
+        end
+
+        private def self.follow(bytes : Bytes, twin : Twin, left : Array(Trace), budget : Budget, found : Hash(String, Array({Int32, Int32}))) : Nil
           while (trace = left.shift?) && !budget.spent?
             keeper = kept_under(bytes, twin, trace, budget) || next
             budget.kept -= 1

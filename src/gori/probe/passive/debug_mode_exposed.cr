@@ -73,7 +73,7 @@ module Gori
             # `Django Version:` is also in every traceback pasted into a forum post or a bug report.
             # The debug 404 has no such row; its footer names the setting, in markup of its own.
             {[] of Regex,
-             /<th[^>]*>\s*Django Version:|<code>DEBUG = True<\/code> in\s+your Django settings/,
+             /<th[^>]*>\s*Django Version:|<code>DEBUG = True<\/code> in\s+your Django settings\s+file\.\s+Change\s+that\s+to/,
              "Django debug page (DEBUG=True)", Store::Severity::Medium},
             # Starlette and FastAPI with `debug=True`, by the page's own title.
             {[] of Regex,

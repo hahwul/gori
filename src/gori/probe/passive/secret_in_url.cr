@@ -28,7 +28,7 @@ module Gori
         LINK_TOKENS = Set{"resetpasswordtoken", "passwordresettoken", "resettoken", "confirmationtoken",
                           "invitationtoken", "unlocktoken", "emailtoken", "magictoken", "verificationtoken",
                           "emailverificationtoken", "activationtoken", "logintoken", "invitetoken", "verifytoken",
-                          "confirmtoken", "passwordtoken"}
+                          "confirmtoken", "passwordtoken", "tokenhash", "oobcode"}
         # Session identifiers, and the key of an Azure API Management or Azure Maps subscription.
         MED_PARAMS = Set{"session", "sessionid", "sid", "subscriptionkey", "ocpapimsubscriptionkey"} | LINK_TOKENS
         LOW_PARAMS = Set{"sig", "signature"} # signed-URL params (frequently intentional)
@@ -76,6 +76,7 @@ module Gori
           getter files : Set(String) { @path.split('/').map(&.partition('.')[0]).to_set }
           getter? login : Bool { values.each_key.any? { |name| LOGIN_NAMES.includes?(name) } }
           getter? login_id : Bool { login? || values.each_key.any? { |name| LOGIN_IDS.includes?(name) } }
+          getter? address_search : Bool { SecretInUrl.address_search.matches?("#{@host}#{@path}") }
 
           def initialize(@pairs : Array({String, String}), @host : String, @path : String)
           end
@@ -139,23 +140,52 @@ module Gori
         # that opens nothing.
         private def severity(query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
           name, value = query.norms[idx], query.pairs[idx][1]
-          return if placeholder?(value) || SecretInUrl.public_value?(value) || maps_checksum?(query, name, value)
-          return if other_word?(query, name, value) || names_another_thing?(query, idx) || site_key?(query, name, value)
-          return if short_word?(name, value)
-          return Store::Severity::Low if one_file?(query, name, value)
+          return if no_credential?(query, idx, name, value)
+          return Store::Severity::Low if one_file?(query, name, value) || (name == "token" && named_word?(value))
           name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
         end
 
-        # Too short for what a longer one of this name would be.
-        private def short_word?(name : String, value : String) : Bool
-          (LONG_PARAMS.includes?(name) && value.size < LONG_VALUE) || (name == "token" && SecretInUrl.ticker.matches?(value))
+        private def no_credential?(query : Query, idx : Int32, name : String, value : String) : Bool
+          return true if placeholder?(value) || SecretInUrl.public_value?(value) || maps_checksum?(query, name, value)
+          return true if other_word?(query, name, value) || names_another_thing?(query, idx) || site_key?(query, name, value)
+          return true if short_word?(name, value) || typed_search?(query, name, value) || (name == "tokenhash" && value.starts_with?("0x"))
+          # Of a login it is what somebody tried.
+          !query.login? && SecretInUrl.status_word.matches?(decode(value))
         end
+
+        # Too short for what a longer one of this name would be, or the name of another kind of token.
+        private def short_word?(name : String, value : String) : Bool
+          (LONG_PARAMS.includes?(name) && value.size < LONG_VALUE) ||
+            (name == "token" && (SecretInUrl.ticker.matches?(value) || SecretInUrl.token_name.matches?(value)))
+        end
+
+        # `token=ethereum`, `token=lapt`, and not the `token=secret` of somebody who made one up.
+        class_getter made_up_token : Regex { /secret|pass|admin|root|token|key|test|demo/ }
+
+        private def named_word?(value : String) : Bool
+          SecretInUrl.plain_word.matches?(value) && !SecretInUrl.made_up_token.matches?(value.downcase)
+        end
+
+        # The visit that a search of addresses is billed as, a UUID the page makes up: Google's
+        # `?input=1600%20Amph&sessiontoken=<uuid>`, Mapbox's `?q=1600&session_token=<uuid>`.
+        private def typed_search?(query : Query, name : String, value : String) : Bool
+          return false unless name == "sessiontoken" && SecretInUrl.uuid.matches?(value)
+          return true if query.named?("input") || query.named?("placeid")
+          (query.named?("q") || query.named?("query")) && query.address_search?
+        end
+
+        class_getter address_search : Regex { /\bmapbox\.com|\bgoogleapis\.com|(?:(?<![A-Za-z])(?i:places?|address(?:es)?|geo(?:cod(?:e|er|ing))?)|(?<=[a-z])(?:Places?|Address(?:es)?|Geo(?:cod(?:e|er|ing))?))(?![a-z])|(?i:autocomplete|suggest|searchbox)/ }
+
+        # What a page says of a credential, in the place of one: `/login?token=expired`, `?session=timed_out`.
+        class_getter status_word : Regex { /\A(?:(?:session|token|link|code|password|login|auth)[_\- ]?(?:has[_\- ]?|is[_\- ]?)?)?(?:expired?|invalid|missing|required|revoked|sent|failed|failure|errors?|success(?:ful)?|ok|updated|changed|reset|time[_\- ]?(?:d[_\- ]?)?out|denied|not[_\- ]?found|empty|valid(?:ated)?|verified|unverified|confirmed|used|already[_\- ]?used|incorrect|mismatch)\z/i }
 
         # Stripe's secret of one payment or setup, which Stripe.js sends to finish it.
         class_getter payment_secret : Regex { /\A(?:pi|seti)_[A-Za-z0-9]+_secret_[A-Za-z0-9]+\z/ }
 
         # `token=USDT` names a coin.
         class_getter ticker : Regex { /\A(?:[A-Z]{2,5}|(?i:btc|eth|bnb|sol|xrp|ada|trx|dai|usd[tce]|w?(?:st)?eth|wbtc|matic|busd|doge|shib|link|avax|uni|near|dot|ltc|pepe|arb|op))\z/ }
+        # A pair of them, `ETHUSDT`, the number of one, and a design token's name, `color.primary`.
+        class_getter token_name : Regex { /\A(?:[A-Z]{2,6}(?:USD[TC]?|BUSD|BTC|ETH|KRW|EUR|JPY|PERP)|\d{1,3}|[a-z]{2,20}(?:\.[a-z]{2,20}){1,4})\z/ }
 
         # Whether it opens one file, page or payment and nothing else.
         private def one_file?(query : Query, name : String, value : String) : Bool
@@ -178,6 +208,7 @@ module Gori
 
         # The anti-CSRF token of a shop's cart (PrestaShop) or of Drupal's way out, worth the click it is for.
         class_getter hex_token : Regex { /\A[0-9a-f]{32}\z/ }
+        class_getter long_hex_token : Regex { /\A(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})\z/ }
         class_getter drupal_token : Regex { /\A[A-Za-z0-9_\-]{43}\z/ }
 
         private def form_token?(query : Query, value : String) : Bool
@@ -225,7 +256,7 @@ module Gori
         class_getter analytics_client : Regex { /\AGA\d\.\d\.\d+\.\d{10}\z/ }
 
         private def session_severity(query : Query, name : String, value : String, tier : Store::Severity) : Store::Severity?
-          return if SecretInUrl.plain_word.matches?(value) || SecretInUrl.analytics_client.matches?(value) || visit?(query)
+          return if SecretInUrl.plain_word.matches?(value) || SecretInUrl.term.matches?(value) || SecretInUrl.analytics_client.matches?(value) || visit?(query)
           return Store::Severity::Info if SecretInUrl.record_number.matches?(value)
           return tier unless name == "sid"
           return if analytics_sid?(query, value) || names_a_service?(query, value)
@@ -235,9 +266,14 @@ module Gori
           query.named?("eio", "transport") || query.named?("ver", "rid") ? Store::Severity::Info : tier
         end
 
-        # A password's name that is also another word: `pass=2` is a step, `pw=1280` a page's width.
+        class_getter directory : Regex { /\A(?:\/|%2[Ff])(?:[\w.\-]+(?:\/|%2[Ff])|[a-z]{1,16}\z)/ }
+
+        # A password's name that is also another word: `pass=2` is a step, `pw=1280` a page's width, and
+        # `pwd=/home/ann` the directory a file manager is in.
         private def other_word?(query : Query, name : String, value : String) : Bool
+          return !query.login? && SecretInUrl.directory.matches?(value) if name == "pwd"
           return !query.login? if SecretInUrl.bare_pass.matches?(name)
+          return !query.login_id? && SecretInUrl.pixels.matches?(value) if name == "psw"
           name == "pw" && (!query.login_id? || SecretInUrl.pixels.matches?(value))
         end
 
@@ -273,6 +309,8 @@ module Gori
         # generator of session ids makes the first, and only a poor one makes the second. Nor the time a
         # visit started at, in milliseconds.
         class_getter plain_word : Regex { /\A(?:[a-z]{1,12}|[A-Z][a-z]{1,11})\z/ }
+        # The year or the term of a school (`2025-2026`, `FA26`, `spring_2026`) and the title of a talk (`opening-keynote`).
+        class_getter term : Regex { /\A(?:(?:19|20)\d\d(?:(?:[-_\/.]|%2[Ff])\d{1,4}){0,2}|[A-Z]{2,4}[-_]?\d\d|[A-Za-z]{2,8}(?:[-_ ]|%20|\+)?(?:19|20)\d\d|[a-z]{2,14}(?:[-_][a-z]{2,14}){1,8})\z/ }
         class_getter record_number : Regex { /\A(?:\d{1,8}|1[5-9]\d{11})\z/ }
 
         # A key that ships in a page and is limited by what it may do there.
@@ -314,8 +352,8 @@ module Gori
         def self.claims(value : String) : String?
           return unless value.starts_with?("eyJ") && (segment = value.split('.', 3)[1]?)
           # Not for Base64 to refuse: it raises, which cost a URL of ten thousand short tokens half a
-          # second. `"iss":"supabase"` alone is 22 characters of it.
-          return if segment.bytesize < 22 || segment.bytesize % 4 == 1 || !segment.each_byte.all? { |b| base64url?(b) }
+          # second. `{"t":81432}` is 15 characters of it.
+          return if segment.bytesize < 12 || segment.bytesize % 4 == 1 || !segment.each_byte.all? { |b| base64url?(b) }
           Utf8.text(Base64.decode(segment))
         rescue Base64::Error
           nil
@@ -360,12 +398,38 @@ module Gori
           return session_sent_by(ctx, value, severity) if name.in?("sid", "session", "sessionid")
           return severity unless severity.high?
           if name.in?("token", "authorization")
-            return other_sites_script?(ctx) || query.public_file?(ctx) || (name == "token" && resized_image?(ctx, query, value)) ? Store::Severity::Low : severity
+            return other_sites_script?(ctx) || query.public_file?(ctx) || (name == "token" && for_the_page?(ctx, query, value)) ? Store::Severity::Low : severity
           end
           return severity unless name.in?("apikey", "xapikey", "accesskey")
           return severity if ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && CacheableApi.session_sent?(ctx)
           for_destination(ctx, name, severity)
         end
+
+        private def for_the_page?(ctx : Context, query : Query, value : String) : Bool
+          resized_image?(ctx, query, value) || click_token?(ctx, query, value) ||
+            (ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase) == "image" && beacon?(ctx))
+        end
+
+        # The anti-CSRF token of an application that puts one behind each link of its own (TYPO3, PrestaShop's
+        # back office, Dolibarr, phpMyAdmin): worth nothing without the session's cookie, which was sent too.
+        private def click_token?(ctx : Context, query : Query, value : String) : Bool
+          return false unless SecretInUrl.long_hex_token.matches?(value) && LINK_PARTS.any? { |name| query.named?(name) }
+          return false if SecretInUrl.mailed_link.matches?(query.path) || SecretInUrl.feed.matches?(query.path) || {"email", "user", "uid", "userid"}.any? { |name| query.named?(name) }
+          headers = ctx.req.headers
+          headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && headers.get?("Sec-Fetch-Mode").try(&.strip) == "navigate" &&
+            (ctx.session_sent? || headers.get_all("Cookie").any? { |line| SecretInUrl.admin_cookie.matches?(Utf8.subject(line)) }) &&
+            !ctx.cookie_holds?(value)
+        end
+
+        # The sessions of those applications whose name does not say that it is one.
+        class_getter admin_cookie : Regex { /(?:\A|;\s*)(?:PrestaShop-|DOLSESSID_|phpMyAdmin|be_typo_user)/ }
+
+        # What the address of a page in such an application is made of.
+        LINK_PARTS = {"controller", "action", "route", "id", "db", "table", "module", "op", "do", "task", "socid"}
+        class_getter mailed_link : Regex { /reset|passw|invit|verif|confirm|activat|magic|login|sign|auth|sso|unsubscribe|share|download|api\b/i }
+
+        # What another program fetches by such an address has no cookie to go with it.
+        class_getter feed : Regex { /export|calendar|\.ics\z|feed|\brss\b|webhook|invoice|report|pdf/i }
 
         # A picture that a service fetched and made smaller, for which the page signed the address:
         # `/image?src=https%3A%2F%2F…%2Fa.png&width=640&token=<hex>`. One that is for its reader alone says so.
@@ -535,8 +599,9 @@ module Gori
         end
 
         INNER_MAX = 8
-        # An absolute URL or a path, with a query or a fragment behind it.
-        class_getter inner_url : Regex { /\A(?:https?(?::|%3[Aa])|\/|%2[Ff])[^?#%]*+(?:%(?!3[Ff]|23)[^?#%]*+)*+(?:[?#]|%3[Ff]|%23)/ }
+        # An absolute URL or a path, with a query or a fragment behind it. Also what a QR code for an authenticator
+        # says, `otpauth://totp/Acme?secret=…`, whoever draws it.
+        class_getter inner_url : Regex { /\A(?:(?:https?|otpauth)(?::|%3[Aa])|\/|%2[Ff])[^?#%]*+(?:%(?!3[Ff]|23)[^?#%]*+)*+(?:[?#]|%3[Ff]|%23)/ }
 
         private def jwt_param(ctx : Context, query : Query) : {String, Store::Severity}?
           best = nil.as({String, Store::Severity}?)
@@ -586,7 +651,15 @@ module Gori
         private def severity_sent(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
           name = query.norms[idx]
           return if adobe_target?(ctx, query, name) || bot_check?(ctx, name) || (LOW_PARAMS.includes?(name) && !grants?(ctx, query) && beacon?(ctx))
-          severity(query, idx, tier).try { |sev| sent_by_page(ctx, query, name, query.pairs[idx][1], sev) }
+          value = query.pairs[idx][1]
+          sev = severity(query, idx, tier) || (tier if logged_in_by?(ctx, name, value))
+          sev.try { |found| sent_by_page(ctx, query, name, value, found) }
+        end
+
+        # `opening-keynote` or the visit of a search all the same, where the cookie of a session holds it.
+        private def logged_in_by?(ctx : Context, name : String, value : String) : Bool
+          return false unless name == "sessiontoken" || (name.in?("sid", "session", "sessionid") && SecretInUrl.term.matches?(value))
+          value.size >= 8 && !SecretInUrl.plain_word.matches?(value) && ctx.cookie_holds?(value) && login_holds?(ctx, value)
         end
 
         # Azure signs what its bearer may do, by a version (`sv=…&sp=cw&se=…&sig=…`); a file that is put or deleted
@@ -603,7 +676,7 @@ module Gori
         class_getter password_action : Regex { /forgot|lost|reset|show|hide|remember|recover|change|update|require|expire|\A(?:is(?!su)|has(?!h)|must|needs?|force|allow|enable)/ }
 
         # Every name `password_word` takes holds one of these.
-        class_getter password_gate : Regex { /pas|pw|pswd|senha|contrase|mdp|kennw|wacht/ }
+        class_getter password_gate : Regex { /pas|pw|psw|senha|contrase|mdp|kennw|wacht/ }
 
         class_getter bare_pass : Regex { /\Apass\d?\z/ }
 
@@ -617,7 +690,7 @@ module Gori
         # (`user_pass`, `txtPass`; `bypass` and `boarding_pass` are not), as is `pw` (`userPw`,
         # `mb_pw`; not `pwa` or `pw_width`). `password_hint` and `password_strength` stay out. Also what
         # a login form calls it in Portuguese, Spanish, French, German and Dutch.
-        class_getter password_word : Regex { /(?:(?:password|passwd|pwd|pswd|senha|contrasen?a|motdepasse|mdp|passwort|kennwort|wachtwoord)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase|(?:\A|user|usr|login|admin|auth|member|mem|mb|new|old|cur|current|conf(?:irm)?|repeat|my)pw)\d?\z/ }
+        class_getter password_word : Regex { /(?:(?:password|passwd|passwrd|pwd|pswd|senha|contrasen?a|motdepasse|mdp|passwort|kennwort|wachtwoord)(?:new|old|current|confirm(?:ation)?|conf|again|repeat)?|(?:\A|user|usr|login|admin|root|auth|acc(?:oun)?t|member|db|sql|smtp|mail|ftp|http|proxy|wifi|wlan|pppo?e?|txt|new|old|cur|current|conf(?:irm)?|repeat|my|pass)pass|passphrase|(?:\A|user|usr|login|admin|auth|member|mem|mb|new|old|cur|current|conf(?:irm)?|repeat|my)ps?w|(?:txt|db|smtp|ftp|wifi|j)psw|(?:\A|user|login|my|txt)psw(?:new|old|current|confirm(?:ation)?|again|repeat))\d?\z/ }
 
         def self.password_name?(name : String) : Bool
           SecretInUrl.password_word.matches?(name.downcase.delete("^a-z0-9"))

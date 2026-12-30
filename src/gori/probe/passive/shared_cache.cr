@@ -3,6 +3,7 @@ require "./rule"
 require "./cache_control"
 require "./cacheable_api"
 require "./cors"
+require "./site"
 
 module Gori
   module Probe
@@ -77,15 +78,22 @@ module Gori
         end
 
         # What the kept cookies are worth: a session High, and any other Medium. An answer that a cache
-        # just served has passed whoever set them up, so a country or an experiment there is Low, but not
-        # what names a person, holds a basket or is a token (`access=eyJ…`).
+        # just served has passed whoever set them up, so an experiment there is Low, but not what names a
+        # person, holds a basket or is a token (`access=eyJ…`). Nobody gets anything from the country or
+        # the flag of another visitor (`geo=KR`).
         private def kept_severity(names : Array(String), cookies : Array(String), resp : Proxy::Codec::RawResponse) : Store::Severity
           return Store::Severity::High if names.any? { |n| SharedCache.session_ish.matches?(n) }
+          return Store::Severity::Low if cookies.all? { |c| nobodys?(c.partition(';')[0]) }
           return Store::Severity::Medium if names.any? { |n| SharedCache.personal.matches?(n) } || cookies.any? { |c| Cookies.token?(c) }
           CacheStatus.classify(resp.headers).hit? ? Store::Severity::Low : Store::Severity::Medium
         end
 
-        class_getter personal : Regex { /user|(?:\A|[_\-.])u?id\z|account|member|customer|cart|basket|order|profile|email/i }
+        # `cart=17` is a setting by its value alone.
+        private def nobodys?(pair : String) : Bool
+          Cookies.setting_value?(pair) && !SharedCache.personal.matches?(Utf8.subject(pair.partition('=')[0]))
+        end
+
+        class_getter personal : Regex { /(?:\A|[_\-.])(?:is_?)?(?:admin|staff|role|vip|premium)s?\z|\A(?:is_?)?(?:tier|plan|level|perm(?:ission)?)s?\z|user|(?:\A|[_\-.])u?id\z|account|member|customer|cart|basket|order|profile|email/i }
 
         # The cookies a CDN or a load balancer adds (`__cf_bm`, `AWSALB`) are put on the answer
         # after its own cache, on every static file of the site.
@@ -154,12 +162,21 @@ module Gori
         class_getter cache_hit : Regex { /hit|stale|revalidated|updating/i }
         class_getter cache_miss : Regex { /(?:\b|_)(?:miss|pass|bypass)\b/i }
 
-        # Is `acao` the Origin of this request, and another site's? A host's own, sent to itself, is as
-        # likely the one value it ever answers with.
+        # Is `acao` the Origin of this request, and another site's? A host's own, and that of the site it
+        # belongs to (`https://acme.test` at `static.acme.test`), is as likely the one value it ever answers
+        # with.
         private def echoed?(ctx : Context, acao : String) : Bool
           origin = ctx.request_origin.try(&.strip)
-          !origin.nil? && !origin.empty? && acao == origin && Cors.cross_origin?(origin, ctx)
+          return false unless origin && !origin.empty? && acao == origin
+          Site.host(origin).try { |host| whose(host) } != whose(ctx.host)
         end
+
+        # Each bucket and each API of Amazon's is somebody's own.
+        private def whose(host : String) : String
+          SharedCache.amazon.matches?(host) ? host.downcase : Site.of(host)
+        end
+
+        class_getter amazon : Regex { /\.amazonaws\.com(?:\.cn)?\z/i }
 
         private def check_cors_vary(ctx : Context, resp : Proxy::Codec::RawResponse,
                                     parts : Array(String), acc : Array(Detection)) : Nil

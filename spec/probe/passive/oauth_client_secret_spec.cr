@@ -152,4 +152,26 @@ describe Gori::Probe::Passive::OAuthClientSecret do
       end
     end
   end
+
+  it "leaves the sample of a guide, and reads what stands behind one" do
+    with_store do |store|
+      sample = "clientSecret: 'df14af28c1875fbaf1d84fa7c3df300e3fe1570c'"
+      {
+        {"text/html", %(<pre><code class="language-js">const c = new OAuth2Client({ #{sample} });</code></pre>)},
+        {"application/javascript", %((0,r.jsx)(n.code,{className:"language-js",children:"const c = new OAuth2Client({ #{sample} });"}))},
+        {"text/html", %(<script id="__NEXT_DATA__" type="application/json">{"md":"```json\\n{\\"client_secret\\": \\"df14af28c1875fbaf1d84fa7c3df300e3fe1570c\\"}\\n```"}</script>)},
+      }.each { |(type, body)| served(store, body, ct: type).should be_empty, body }
+      [%(<code>npm i</code><script>var o={#{sample}}</script>), %(<pre><code>npm i<script>var o={#{sample}}</script>)]
+        .each { |body| served(store, body, ct: "text/html").size.should eq(1), body }
+      served(store, "e.exports=JSON.parse('{\"clientSecret\":\"df14af28c1875fbaf1d84fa7c3df300e3fe1570c\"}')").size.should eq(1)
+    end
+  end
+
+  it "takes the menu of a site's languages for no code" do
+    with_store do |store|
+      secret = %(clientSecret:"df14af28c1875fbaf1d84fa7c3df300e3fe1570c")
+      [%(e.className="language-select";var c={#{secret}};), %(t("language-switcher"),r.o={#{secret}};), %(e="language-fr";c={#{secret}};)].each { |code| served(store, code).size.should eq(1), code }
+      served(store, %(e(n.code,{className:"language-bash",children:"#{secret.gsub('"', "'")}"}))).should be_empty
+    end
+  end
 end

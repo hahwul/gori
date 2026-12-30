@@ -282,4 +282,15 @@ describe Gori::Probe::Passive::PasswordHashExposed do
       found.call(%([]<!DOCTYPE html><html><body>{#{row}}</body></html>), "text/html").should be_false
     end
   end
+
+  it "reads a digest under more names, and the hash of the older ASP.NET Identity" do
+    with_store do |store|
+      found = ->(row : String) { pw_json(store, %({"id":1,"username":"jdoe",#{row}})).select(&.code.==("password_hash_exposed")).map(&.evidence) }
+      md5 = "3ab9f762361ec495a639be4d9f84dfb0"
+      {"passWord", "pass", "pw"}.each { |key| found.call(%("#{key}":"#{md5}")).should eq([%(MD5-length digest in "#{key}")]), key }
+      old = "A" + "FB7VTsQaxuZY7ev+zTl7RS8EWC73qJMCUQFswa9yyUggjoMfbfaS1HPRcvbrVGe7" + "A=="
+      found.call(%("passwordHash":"#{old}")).should eq([%(ASP.NET Identity in "passwordHash")])
+      [%("avatar":"#{old}"), %("compass":"#{md5}"), %("boarding_pass_id":"#{md5}")].each { |row| found.call(row).should be_empty, row }
+    end
+  end
 end

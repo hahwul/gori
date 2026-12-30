@@ -171,7 +171,7 @@ module Gori
             name = decode(pair[0...eq])
             next unless password_name?(name) || pw_suffix?(name)
             value = decode(pair[(eq + 1)..])
-            next if value.empty? || no_secret?(value) || button?(name, value)
+            next if value.empty? || no_password?(name, value)
             if bare_pw?(name) || !password_name?(name)
               login = form_login?(body) if login.nil?
               next unless login
@@ -179,6 +179,15 @@ module Gori
             return safe_name(name)
           end
           nil
+        end
+
+        private def no_password?(name : String, value : String) : Bool
+          no_secret?(value) || button?(name, value) || private_post?(name, value)
+        end
+
+        # A board's `secret=secret` or `secret=Y`: only the writer may read the post.
+        private def private_post?(name : String, value : String) : Bool
+          name.compare("secret", case_insensitive: true) == 0 && (value.size < 4 || value.compare("secret", case_insensitive: true) == 0)
         end
 
         private def json_password(body : String) : String?

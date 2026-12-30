@@ -23,21 +23,28 @@ module Gori
         # A step that is there to be passed: `skipOtp` says all, `skipEmail` is a setting.
         GATES = "otp|2fa|mfa|totp|twofactor|captcha|recaptcha|kyc"
         # Bare names: `otp_verified`, `isEmailVerified`, `kycApproved`, `skipOtp`, `payment_status`, `isPaid`.
-        class_getter verified : Regex { /\A(?:is|has)?(?:#{CHECKS})(?:is)?(?:verified|validated|approved|confirmed|passed|verification(?:status|result|success))\z|\A(?:is|has)?ageverified\z|\A(?:kyc|verification)(?:status|state|result)\z|\Ais(?:verified|validated)\z|\A(?:skip|bypass)(?:#{GATES})\z|\A(?:skip|bypass|disable)(?:(?:#{GATES})(?:verification|check|validation)|(?:#{CHECKS})(?:verification|check|validation))\z/ }
+        class_getter verified : Regex { /\A(?:is|has)?(?:#{CHECKS})(?:is)?(?:verified|validated|approved|confirmed|passed|verification(?:status|result|success))\z|\A(?:is|has)?ageverified\z|\A(?:kyc|verification)(?:status|state|result)\z|\A(?:otp|2fa|mfa|totp|sms|phone|mobile|e?mail|kyc|identity|captcha)status\z|\Ais(?:verified|validated)\z|\A(?:skip|bypass)(?:#{GATES})\z|\A(?:skip|bypass|disable)(?:(?:#{GATES})(?:verification|check|validation)|(?:#{CHECKS})(?:verification|check|validation))\z/ }
         class_getter paid : Regex { /\A(?:is)?(?:payment|transaction|txn|order|invoice)(?:is)?(?:status|state|result|success(?:ful)?|paid|completed|approved)\z|\A(?:is|has)paid\z/ }
         # Beside a bare `status`: whose result it is.
         class_getter transaction : Regex { /\A(?:impuid|merchantuid|reference|trxref|txref|paymentkey|paymentintent(?:id)?|(?:transaction|payment|txn|trx|tx|capture)(?:id|ref|reference))\z/ }
         class_getter paying : Regex { /\/(?:pay|paid|capture)\/?\z/i }
-        class_getter price : Regex { /\A(?:(?:unit|item|product|total|final|sale|net|gross|sub|order|cart|plan|discounted|original)price|price|(?:order|cart|grand|sub|item)?total(?:amount|price)?|discount(?:amount|percent(?:age)?|rate|value)?|(?:shipping|delivery)(?:fee|cost|price)|taxamount|(?:order|pay|paid|payment|payable|final)?amount|cost|goodsprice)\z/ }
+        class_getter price : Regex { /\A(?:(?:(?:unit|item|product|total|final|sale|net|gross|sub|order|cart|plan|discounted|original|paid)?price|(?:unit)?amount|total)(?:incents|cents)|(?:unit|item|product|total|final|sale|net|gross|sub|order|cart|plan|discounted|original|paid)price|price|unitamount|totalcost|(?:order|pay|goods|tot(?:al)?|sale|prod(?:uct)?|settle)amt|(?:order|cart|grand|sub|item)?total(?:amount|price)?|discount(?:amount|percent(?:age)?|rate|value)?|(?:shipping|delivery)(?:fee|cost|price)|taxamount|(?:order|pay|paid|payment|payable|final)?amount|cost|goodsprice)\z/ }
         # Something is bought: an amount alone is what the client decides in a transfer or a donation.
-        class_getter goods : Regex { /\A(?:(?:product|item|sku|variant|plan|package|course|ticket|room|listing|offer|goods)s?(?:id|code|no)?|(?:line|cart|order)?items|quantity|qty|cart(?:id)?)\z/ }
+        class_getter goods : Regex { /\A(?:(?:product|item|sku|variant|plan|package|course|ticket|room|listing|offer|goods)s?(?:id|code|no)?|(?:line|cart|order|basket)?items|seats|quantity|qty|cart(?:id)?)\z/ }
         class_getter checkout : Regex { /(?:checkout|(?<!re|b|c|work|work[-_]|purchase|purchase[-_])order|payment|purchase(?![-_]?order)|cart(?!oon|ogr)|basket(?!ball)|billing|subscri(?:be|ption)|booking|reservation|buy)/i }
 
         class_getter yes : Regex { /\A(?:true|1|y|yes|ok|done|pass(?:ed)?|success(?:ful)?|verified|approved|confirmed|valid(?:ated)?)\z/i }
         class_getter settled : Regex { /\A(?:true|1|y|yes|paid|success(?:ful)?|succeeded|completed?|approved|captured?|settled|settlement)\z/i }
-        class_getter amount : Regex { /\A(?!0+(?:\.0+)?\z)\d{1,12}(?:[.,]\d{1,4})?\z/ }
+        class_getter amount : Regex { /\A(?:[$€£¥₩]\s?|[A-Z]{3}\s)?(?!0+(?:[.,]0+)?(?:\s?[€₩]|\s[A-Z]{3})?\z)\d{1,12}(?:[.,]\d{1,4})?(?:\s?[€₩]|\s[A-Z]{3})?\z/ }
+        # `"amount":{"value":1999,"currency":"EUR"}`
+        class_getter money : Regex { /(?:amount|price|total)\.(?:value|amount)\z/i }
+        # What somebody else in the page is: the badge of who is answered, of a seller.
+        class_getter others_badge : Regex { /(?:\A|[.\[\]])(?:reply_?to|parent|author|sender|seller|creator|owner|host|poster|mentions?|follow\w{0,4}|recipient|comments?|posts?|artist|channel)(?:\[\d*\])?[.\[]/i }
+        # What a service that decides on features is told of a visitor.
+        class_getter traits : Regex { /(?:\A|\.)(?:traits|custom|customattributes|user_?properties|context\.properties)\./i }
+        class_getter flags : Regex { Utf8.tolerant(/"(?:forced(?:Variations|Features)|statsigMetadata)"\s{0,4}:/) }
 
-        class_getter gate : Regex { Utf8.tolerant(/verif|validated|approved|confirmed|passed|kyc|(?:\b|%5b|%22)status(?:\]|%5d)?\\?(?:"|%22)?(?:\s{0,8}(?:[:=]|%3a)(?:\s|\+|%20){0,4}|\s{2,8})\\?(?:"|%22)?(?:true|1|y|paid|succe|complete|approved|captur|settle)|amount|cost|skip|bypass|disable|paid|(?:payment|transaction|txn|order|invoice)[_\-]?(?:is[_\-]?)?(?:status|state|result|success|completed)|price|total|discount|shipping|delivery|tax_?amount/i) }
+        class_getter gate : Regex { Utf8.tolerant(/verif|validated|approved|confirmed|passed|kyc|(?:\b|%5b|%22)status(?:\]|%5d)?\\?(?:"|%22)?(?:\s{0,8}(?:[:=]|%3a)(?:\s|\+|%20){0,4}|\s{2,8})\\?(?:"|%22)?(?:true|1|y|paid|succe|complete|approved|captur|settle)|amount|amt|cost|skip|bypass|disable|paid|(?:payment|transaction|txn|order|invoice)[_\-]?(?:is[_\-]?)?(?:status|state|result|success|completed)|price|total|discount|shipping|delivery|tax_?amount/i) }
         class_getter signature : Regex { /\A(?:[a-z]*(?:signature|hmac|checksum|securehash)|sign|sig|hash|mac)\z/ }
         class_getter filter : Regex { /(?:\A|[.\[])(?:\$?where|filters?|query|search|conditions?|criteria)(?:[.\[\]]|\z)/i }
         class_getter paid_plan : Regex { /[\/._-](?:checkout|billing|subscri(?:be|ptions?))(?:[\/._-]|\z)/i }
@@ -62,7 +69,7 @@ module Gori
           return unless (text = app.input_text) && ClientDecides.gate.matches?(text)
           operation = Sent.operation(app.inputs)
           bought = {Sent.path(app), operation.try(&.names)}.any? { |name| name && ClientDecides.checkout.matches?(name) }
-          return if operation.try(&.query?) || decided?(app) || listed?(app) || Sent.report?(app, named: !bought)
+          return if operation.try(&.query?) || decided?(app) || listed?(app) || Sent.report?(app, named: !bought) || ClientDecides.flags.matches?(text)
           judge(ctx, acc, app, bought)
         end
 
@@ -92,15 +99,30 @@ module Gori
 
         private def outcomes(ctx : Context, acc : Array(Detection), inputs : Array(Context::Input), path : String, bought : Bool) : Nil
           status = bought && transaction?(path, inputs)
+          bill = bought || ClientDecides.bill.matches?(path) || inputs.any? { |input| ClientDecides.bill.matches?(input.name) && !input.name.matches?(/paid/i) }
+          priced = bill || inputs.any? { |input| ClientDecides.price.matches?(Sent.bare(input.name)) }
           return if ClientDecides.settings.matches?(path)
           found = inputs.select do |input|
-            next if ClientDecides.settings.matches?(input.path)
-            name = Sent.bare(input.name)
-            (ClientDecides.verified.matches?(name) && ClientDecides.yes.matches?(input.value)) ||
-              ((ClientDecides.paid.matches?(name) || (status && name == "status")) && ClientDecides.settled.matches?(input.value))
+            next if ClientDecides.settings.matches?(input.path) || ClientDecides.traits.matches?(input.path)
+            verified?(input) || settled?(input, status, bill, priced)
           end
           report(ctx, acc, "Client sends the result of a check or a payment", Store::Severity::Low, found, value: true)
         end
+
+        private def verified?(input : Context::Input) : Bool
+          name = Sent.bare(input.name)
+          return false unless ClientDecides.verified.matches?(name) && ClientDecides.yes.matches?(input.value)
+          !(name.in?("isverified", "isvalidated") && ClientDecides.others_badge.matches?(input.path))
+        end
+
+        # `isPaid` alone is a kind of leave, or of a job, where nothing is paid for.
+        private def settled?(input : Context::Input, status : Bool, bill : Bool, priced : Bool) : Bool
+          name = Sent.bare(input.name)
+          return false unless ClientDecides.paid.matches?(name) || (status && name == "status") || (bill && name == "paid")
+          (priced || !name.in?("ispaid", "haspaid")) && ClientDecides.settled.matches?(input.value)
+        end
+
+        class_getter bill : Regex { /pay(?!roll|load|_?period)|order|invoice|bill|purchase|checkout|transaction|subscri/i }
 
         private def transaction?(path : String, inputs : Array(Context::Input)) : Bool
           paying = ClientDecides.paying.matches?(path)
@@ -108,10 +130,14 @@ module Gori
         end
 
         private def prices(ctx : Context, acc : Array(Detection), inputs : Array(Context::Input)) : Nil
-          found = inputs.select { |input| ClientDecides.price.matches?(Sent.bare(input.name)) && ClientDecides.amount.matches?(input.value) }
+          found = inputs.select { |input| price?(input) && ClientDecides.amount.matches?(input.value) }
           return if found.empty? || inputs.none? { |input| goods?(input) }
           return if inputs.any? { |input| ClientDecides.trade.matches?(input.value) && ClientDecides.trade_name.matches?(Sent.bare(input.name)) }
           report(ctx, acc, "Client sends the price of an order", Store::Severity::Info, found)
+        end
+
+        private def price?(input : Context::Input) : Bool
+          ClientDecides.price.matches?(Sent.bare(input.name)) || ClientDecides.money.matches?(input.path)
         end
 
         private def goods?(input : Context::Input) : Bool

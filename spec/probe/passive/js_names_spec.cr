@@ -230,4 +230,20 @@ describe "Gori::Probe::Passive::JsScan.with_names" do
       Time.measure { probe_check(DOM, flow) }.should be < 600.milliseconds
     end
   end
+
+  it "follows the location and its parts under names of the script's own" do
+    with_store do |store|
+      {
+        "const{search:e}=window.location,t=new URLSearchParams(e).get(\"next\");t&&(window.location.href=t);"        => "location.search → location assignment",
+        "const { search } = window.location;\nconst n = new URLSearchParams(search).get(\"n\");\nlocation.href = n;" => "location.search → location assignment",
+        "const{hash:e}=window.location;el.innerHTML=decodeURIComponent(e.slice(1));"                                 => "location.hash → innerHTML",
+        "const l=window.location;el.innerHTML=decodeURIComponent(l.hash.slice(1));"                                  => "location.hash → innerHTML",
+      }.each { |code, evidence| {code, found(store, DOM, code)}.should eq({code, [evidence]}) }
+      {
+        # A router's location, another part of it, and a name that is given something else in between.
+        "const{hash:e}=useThing();el.innerHTML=decodeURIComponent(e.slice(1));", "const{host:e}=window.location;el.innerHTML=e;",
+        "let l=window.location;l=other;el.innerHTML=decodeURIComponent(l.hash.slice(1));",
+      }.each { |code| {code, found(store, DOM, code)}.should eq({code, [] of String}) }
+    end
+  end
 end

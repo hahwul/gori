@@ -192,4 +192,39 @@ describe Gori::Probe::Passive::OAuthAuthorization do
         .select(&.starts_with?("oauth_")).should eq(["oauth_password_grant"])
     end
   end
+
+  it "reads a request that names no response_type, as GitHub's and Facebook's links do" do
+    with_store do |store|
+      {"/login/oauth/authorize?client_id=app&scope=user", "/v19.0/dialog/oauth?client_id=1&redirect_uri=https%3A%2F%2Fapp.test%2Fcb"}
+        .each { |target| {target, oauth_codes(store, target)}.should eq({target, ["oauth_no_csrf_protection"]}) }
+      oauth_codes(store, "/login/oauth/authorize?client_id=app&scope=user&state=k3j9x7q2").should eq(["oauth_no_pkce"])
+      {
+        "/login/oauth/authorize?client_id=app", "/oauth/apps?client_id=app&scope=user", "/login/oauth/authorize?client_id=app&scope=user&response_type=",
+      }.each { |target| {target, oauth_codes(store, target)}.should eq({target, [] of String}) }
+      refused = probe_analyze(store, resp_head: "HTTP/1.1 400 Bad Request\r\n\r\n", status: 400, target: "/login/oauth/authorize?client_id=app&scope=user")
+      probe_codes_of(refused).should_not contain("oauth_no_csrf_protection")
+      {"https://app.test/cb?error=invalid_request" => 0, "/login" => 1, "/login?msg=\xC0\xDF\xB8" => 1}.each do |back, count|
+        sent = probe_analyze(store, resp_head: "HTTP/1.1 302 Found\r\nLocation: #{back}\r\n\r\n", status: 302, target: "/login/oauth/authorize?client_id=app&scope=user")
+        found = sent.select(&.code.==("oauth_no_csrf_protection"))
+        {back, found.map(&.evidence)}.should eq({back, ["no response_type"] * count})
+      end
+    end
+  end
+
+  it "rates an answer that goes to the window that asked Info" do
+    with_store do |store|
+      back = "&redirect_uri=storagerelay%3A%2F%2Fhttps%2Fapp.test%3Fid%3Dauth1"
+      {"code" => "oauth_no_csrf_protection", "token" => "oauth_implicit_flow"}.each do |type, code|
+        target = "/o/oauth2/v2/auth?client_id=app&response_type=#{type}#{back}"
+        oauth_dets(store, target).find(&.code.==(code)).try(&.severity).should eq(Gori::Store::Severity::Info)
+      end
+    end
+  end
+
+  it "knows Auth0's name of the password grant" do
+    with_store do |store|
+      form = "grant_type=http%3A%2F%2Fauth0.com%2Foauth%2Fgrant-type%2Fpassword-realm&realm=db&username=ann&password=x"
+      probe_codes_of(oauth_exchange(store, form)).should contain("oauth_password_grant")
+    end
+  end
 end

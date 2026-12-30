@@ -6,6 +6,16 @@ private def js(store, code : String, target = "/app.js") : Array(String)
     content_type: "application/javascript", body: code, target: target))
 end
 
+# How a handler of `e` with this body is rated.
+private def rated(store, body : String, front = "") : Array(Gori::Store::Severity)
+  probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n", content_type: "application/javascript", target: "/app.js",
+    body: "#{front}window.addEventListener(\"message\",e=>{#{body}});").select(&.code.==("postmessage_no_origin")).map(&.severity)
+end
+
+private def messages(store, code : String) : Array(String)
+  js(store, code).select(&.starts_with?("postmessage"))
+end
+
 describe Gori::Probe::Passive::PostMessage do
   it "reads the handler forms a minifier writes" do
     with_store do |store|
@@ -51,8 +61,9 @@ describe Gori::Probe::Passive::PostMessage do
         # One that never reads the message.
         %q(class A{init(){window.addEventListener("message",e=>this.on(e))}on(e){this.last=Date.now()}}),
       }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
-      # The log decides nothing.
-      js(store, %q(window.addEventListener("message",e=>{console.log(e)});)).should contain("postmessage_no_origin")
+      # The log decides nothing, and takes nothing on.
+      js(store, %q(window.addEventListener("message",e=>{console.log(e);run(e)});function run(e){el.innerHTML=e.data})).should contain("postmessage_no_origin")
+      js(store, %q(window.addEventListener("message",e=>{console.log(e)});)).should_not contain("postmessage_no_origin")
     end
   end
 
@@ -600,7 +611,7 @@ describe Gori::Probe::Passive::PostMessage do
       }.each { |handler| {handler, rate.call(listen % handler)}.should eq({handler, ["low"]}) }
       {
         %q(function(e){if(e.data.type==="go")location.href=e.data.url}), %q(e=>{e.data.type==="set"&&store.apply(e)}),
-        %q(function(e){var d=e.data;if(d.type==="close")hide()}), %q(e=>{e.data[k]===1&&run()}),
+        %q(e=>{e.data[k]===1&&run()}),
       }.each { |handler| {handler, rate.call(listen % handler)}.should eq({handler, ["medium"]}) }
       # One finding for a script that has both, the stronger.
       rate.call(listen % %q(e=>{e.data==="a"&&b()}) + listen % %q(e=>{run(e.data)})).should eq(["medium"])
@@ -736,6 +747,196 @@ describe Gori::Probe::Passive::PostMessage do
       end
       page.call(%({token:"k3j9x7q2m5v8b1n4c6z0"})).should eq(Gori::Store::Severity::Medium)
       page.call(%("pong")).should eq(Gori::Store::Severity::Low)
+    end
+  end
+
+  it "knows a signal and a size however the message is taken apart" do
+    with_store do |store|
+      severity = ->(code : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n", content_type: "application/javascript",
+          body: code).select(&.code.==("postmessage_no_origin")).map(&.severity.label)
+      end
+      listen = %q(window.addEventListener("message",%s);)
+      {
+        # Under a name, out of the event or its data, and through JSON.
+        %q(function(e){var t=e.data;"close"===t.type&&n()}), %q(({data:e})=>{"close"===e&&n()}),
+        %q(e=>{let{type:t}=e.data;switch(t){case"open":o();break;case"close":c()}}),
+        %q(function(t){try{var o=t&&""!=t.data&&JSON.parse(t.data);if(o&&"saved"==o.message){r(a())}}catch(t){}}),
+        # What compilers make of `?.`, a constant of another module, and a look at the event first.
+        %q(function(e){"success"===(null==e?void 0:e.data)?t(!0):"failure"===(null==e?void 0:e.data)&&t(!1)}),
+        %q(e=>{var t;(null==(t=e.data)?void 0:t.key)==="Escape"&&l()}), %q(e=>{e.data?.message===c.NX&&t(!0)}),
+        %q(e=>{e&&e.data&&"ready"==e.data&&hide()}), %q(e=>{e.preventDefault(),"theme"===e.data&&a(c())}),
+        # The height of a frame, which a page can be made ugly with.
+        %q(e=>{e.data.type==="resize"&&(document.getElementById("w").style.height=e.data.height+"px")}),
+        %q(e=>{e.data?.type==="size"&&(C.current.style.height=`${e.data.height}px`)}),
+      }.each { |handler| {handler, severity.call(listen % handler)}.should eq({handler, ["low"]}) }
+      {
+        %q(function(e){var t=e.data;"go"===t.type&&n(t.url)}), %q(({data:e})=>{"set"===e.type&&n(e)}),
+        %q(e=>{let{type:t,html:h}=e.data;"set"===t&&(b.innerHTML=h)}),
+        %q(e=>{e.data.type==="resize"&&(b.style.cssText=e.data.css)}),
+      }.each { |handler| {handler, severity.call(listen % handler)}.should eq({handler, ["medium"]}) }
+      # Nothing but the log.
+      {
+        %q(e=>{console.debug("Incoming: ",e)}), %q(e=>{console.log("message",e.data)}),
+        %q(e=>{if(e.data.type!=="bag")return;console.log(`received: ${JSON.stringify(e.data)}`)}),
+      }.each { |handler| {handler, severity.call(listen % handler)}.should eq({handler, [] of String}) }
+    end
+  end
+
+  it "takes an origin for a check only where it is asked about" do
+    with_store do |store|
+      {
+        %q(function(e){var o=e.origin||e.originalEvent.origin;localStorage.setItem("t",e.data.token)}),
+        %q(function(e){var o=e.origin;localStorage.setItem("t",e.data.token);e.source.postMessage("ok",o)}),
+        %q(({data:t,origin:n,source:r})=>{localStorage.setItem("t",t.token);r.postMessage("ok",n)}),
+        %q(e=>{const{data:t,origin:n}=e;localStorage.setItem("t",t.token);console.log(n)}),
+      }.each { |handler| js(store, %q(window.addEventListener("message",%s);) % handler).should contain("postmessage_no_origin"), handler }
+      {
+        %q(function(e){var o=e.origin;if(o!==HOST)return;localStorage.setItem("t",e.data.token)}),
+        %q(({data:t,origin:n})=>{n===HOST&&localStorage.setItem("t",t.token)}),
+        %q(e=>{const{data:t,origin:n}=e;if(!HOSTS.includes(n))return;localStorage.setItem("t",t.token)}),
+        %q(function(e){var o=e.origin;allowed(o)&&localStorage.setItem("t",e.data.token)}),
+        # The sender is looked up, and only one that was found is given the message.
+        %q(e=>{const t=frameOf(e);if(t===null)return;t.show(e.data)}), %q(e=>{const t=frameOf(e);t?.show(e.data)}),
+      }.each { |handler| js(store, %q(window.addEventListener("message",%s);) % handler).should_not contain("postmessage_no_origin"), handler }
+    end
+  end
+
+  it "passes over the answer to a question of the script's own" do
+    with_store do |store|
+      {
+        %q(const f=""+(1e9*Math.random()|0);window.addEventListener("message",function l(k){var m=JSON.parse(k.data);m.requestID===f&&t(m.reply.uuid)});),
+        %q(let n=crypto.randomUUID(),i=e=>{let{data:r}=e;r.$id===n&&t(r.$data)};window.addEventListener("message",i);),
+        %q(this.id=Math.random().toString(36).slice(2,8);window.addEventListener("message",({data:e})=>{e?.action==="OK"&&e.id===this.id&&run(e.payload)});),
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+      {
+        # An id that is no secret, and one that guards something else.
+        %q(const f="w1";window.addEventListener("message",function l(k){var m=JSON.parse(k.data);m.requestID===f&&t(m.reply.uuid)});),
+        %q(let n=crypto.randomUUID();window.addEventListener("message",e=>{e.data.id===n&&a();run(e.data)});),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+    end
+  end
+
+  it "finds the method of a compiled class" do
+    with_store do |store|
+      {
+        %q((0,i.default)(this,"onMessage",e=>{localStorage.setItem("t",e.data.token)}),window.addEventListener("message",this.onMessage);),
+        %q(return(0,a.A)(t,[{key:"on",value:function(){window.addEventListener("message",this.onMessage)}},{key:"onMessage",value:function(e){localStorage.setItem("t",e.data.token)}}])),
+        %q((0,c.Z)(F,[{key:"init",value:function(){window.addEventListener("message",this.go.bind(this))}},{key:"go",value:function(e){localStorage.setItem("t",e.data.token)}}]);),
+        %q(n.go=function(e){localStorage.setItem("t",e.data.token)};n.init=function(){window.addEventListener("message",n.go)};),
+      }.each do |code|
+        js(store, code).should contain("postmessage_no_origin"), code
+        checked = code.sub("{localStorage", "{if(e.origin!==HOST)return;localStorage")
+        js(store, checked).should_not contain("postmessage_no_origin"), checked
+      end
+    end
+  end
+
+  it "passes over a post of the page's size, whatever carries it" do
+    with_store do |store|
+      {
+        %q(window.parent.postMessage(`resize:${document.body.scrollHeight}`,"*");),
+        %q(window.parent.postMessage({type:"resize",height:e[0].contentRect.height},"*");),
+        %q(window.parent.postMessage({type:"resize",payload:{height:h,width:w}},"*");), %q(window.parent.postMessage({type:c.READY},"*");),
+      }.each { |code| js(store, code).should_not contain("postmessage_wildcard"), code }
+      [%q(window.parent.postMessage(`token:${session.token}`,"*");), %q(window.parent.postMessage({type:c.READY,user:u},"*");)]
+        .each { |code| js(store, code).should contain("postmessage_wildcard"), code }
+    end
+  end
+
+  it "reports a message that a handler keeps for the rest of the script" do
+    with_store do |store|
+      seen = ->(code : String) { messages(store, code) }
+      listen = ->(handler : String) { "window.addEventListener(\"message\",#{handler});" }
+      taken = "message listener, no .origin or .source check"
+      signal = "message listener that takes a fixed signal, no .origin or .source check"
+      found = ->(code : String) { probe_check(Gori::Probe::Passive::PostMessage.new, probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", content_type: "application/javascript", body: code)).map(&.evidence) }
+      [
+        %q(e=>{if(e.data&&e.data.type==="AUTH"){t=e.data.token,i=e.data.user}}), %q(function(e){options=e.data||{};init()}),
+        %q(function(e){try{state=JSON.parse(e.data)}catch(e){}}), %q(e=>i=e.data.token),
+        # A part of the pattern that cannot be followed.
+        %q(({data})=>{if(typeof data==="string")data=JSON.parse(data);if(data.type==="go")router.push(data.path)}),
+        %q(({data:{type:e,...t}})=>{"SET"===e&&store.set(t)}), %q(({data:[type,payload]})=>{if(type==="render")draw(payload)}),
+        # One that goes on out of sight.
+        %q(function(e){var t=e.data;if("a"===t.type){) + "f(\"aaaaaaaaaaaaaaaaaa\");" * 100 + %q(}run(t.html)}),
+        # What a constant says is a secret.
+        %q(e=>{"get-token"===e.data&&e.source.postMessage({token:config.AUTH_TOKEN},e.origin)}),
+      ].each { |handler| {handler, found.call(listen.call(handler))}.should eq({handler, [taken]}) }
+      found.call(listen.call(%q(function(e){var a=1,t=e.data;"close"===t&&m.hide()}))).should eq([signal])
+      [
+        # Checked, in a pattern that cannot be followed.
+        %q(({origin:t,data:{type:n,payload:{id:r}}})=>{t===A&&"x"===n&&o(r)}), %q(({data:e,origin:t}={})=>{t===A&&n(e)}),
+        %q(e=>{lastOrigin=e.origin;if(!okOrigin())return;go(e.data)}),
+        # A fixed answer.
+        %q(e=>{const{data:t,origin:n,source:r}=e;"ping"===t&&r.postMessage("pong",n)}),
+        %q(({data,origin,source})=>{if(data!=="ping")return;source.postMessage("pong",origin)}),
+      ].each { |handler| {handler, seen.call(listen.call(handler))}.should eq({handler, [] of String}) }
+    end
+  end
+
+  it "takes a comparison with an id of the script's own for one only where it decides alone" do
+    with_store do |store|
+      own = ->(body : String) { messages(store, "const n=crypto.randomUUID();window.addEventListener(\"message\",e=>{#{body}});") }
+      [%q(if(e.data.to==="*"||e.data.to===n)draw(e.data.html)), %q(if(e.data.type!=="cfg"&&e.data.id!==n)return;run(e.data.code)),
+       %q(if(e.data==="close")modal.hide();if(e.data.id===n)t(e.data))].each { |body| {body, own.call(body)}.should eq({body, ["postmessage_no_origin"]}) }
+      [%q(if(e.data.type!=="cfg"||e.data.id!==n)return;run(e.data.code)), %q(if(!e.data)return;if(e.data.id===n)t(e.data)), %q(e.data&&e.data.id===n&&t(e.data))]
+        .each { |body| {body, own.call(body)}.should eq({body, [] of String}) }
+    end
+  end
+
+  it "reads a method by its name where a bundle has that in quotes as well" do
+    with_store do |store|
+      own = "class B{c(){window.addEventListener(\"message\",this.onMessage)}onMessage(e){this.store.set(e.data)}}"
+      ["", "n.d(t,\"onMessage\",(function(){return r}));", "bus.on(a,\"onMessage\",e=>{q(e)});"].each { |front| messages(store, front + own).should eq(["postmessage_no_origin"]), front }
+      field = "constructor(){(0,o.default)(this,\"onMessage\",e=>{this.store.set(e.data)});window.addEventListener(\"message\",this.onMessage)}"
+      messages(store, "n.d(t,\"onMessage\",(function(){return r}));class B{#{field}}").should eq(["postmessage_no_origin"])
+    end
+  end
+
+  it "tells a constant's name that is a secret's from a message's kind" do
+    with_store do |store|
+      [%q({type:"auth",token:window.APP.CSRF_TOKEN}), %q(window.__ENV.ACCESS_TOKEN), %q({key:CONFIG.API_KEY}), %q({jwt:n.default.JWT})]
+        .each { |payload| {payload, messages(store, "parent.postMessage(#{payload},\"*\");")}.should eq({payload, ["postmessage_wildcard"]}) }
+      [%q({type:E.TOKEN_READY}), %q(c.READY), %q({type:c.READY,height:h})]
+        .each { |payload| {payload, messages(store, "parent.postMessage(#{payload},\"*\");")}.should eq({payload, [] of String}) }
+    end
+  end
+
+  it "takes nothing for granted of a handler that is longer than what is read" do
+    with_store do |store|
+      long = "m.step(\"abcdefghijklmnop\");" * 120
+      ["if(e.data.type===E.A){#{long}}else if(e.data.type===E.B)store.set(e.data.v)", "if(!e||!e.data)return;#{long}store.set(e.data)", "console.log(e.data);#{long}store.set(e.data)"]
+        .each { |body| rated(store, body).should eq([Gori::Store::Severity::Medium]), body[0, 60] }
+      rated(store, "if(e.data.id===n)ok(e.data);#{long}store.set(e.data)", "const n=crypto.randomUUID();").should eq([Gori::Store::Severity::Medium])
+    end
+  end
+
+  it "asks for an id of the script's own on every way to the message" do
+    with_store do |store|
+      own = ->(body : String) { rated(store, body, "const n=crypto.randomUUID();") }
+      medium = [Gori::Store::Severity::Medium]
+      ["if(\"a\"===e.data.type){if(e.data.id!==n)return;ok(e.data)}else token=e.data.token", "if(e.data.r){if(e.data.id!==n)return;ok(e.data)}if(e.data.html)add(e.data.html)",
+       "if(\"a\"===e.data.type||\"b\"===e.data.type&&e.data.id===n)go(e.data)", "if(a&&e.data.id!==n)return;go(e.data)"].each { |body| own.call(body).should eq(medium), body }
+      ["try{if(e.data.id!==n)return;ok(e.data)}catch(r){}", "if((a||b)&&e.data.id===n)go(e.data)", "const t=e.data;if(t&&t.id!==n)return;go(t)",
+       "if(e.data&&e.data.id!==n)return;go(e.data)"].each { |body| own.call(body).should be_empty, body }
+    end
+  end
+
+  it "sees what a handler does on its way to an answer, and in its log" do
+    with_store do |store|
+      medium = [Gori::Store::Severity::Medium]
+      ["if(!save(e.data))return;e.source.postMessage(\"ok\",e.origin)", "if((token=e.data.token)===\"\")return;e.source.postMessage(\"ok\",e.origin)", "console.log(\"r\",handle(e.data))"]
+        .each { |body| rated(store, body).should eq(medium), body }
+      ["if(e.data!==\"ping\")return;e.source.postMessage(\"pong\",e.origin)", "if(!KNOWN.includes(e.data.type))return;e.source.postMessage(\"pong\",e.origin)",
+       "if(!e.data||(e.data.type!==\"ping\"))return;e.source.postMessage(\"pong\",e.origin)", "console.log(\"got\",JSON.stringify(e.data))"].each { |body| rated(store, body).should be_empty, body }
+    end
+  end
+
+  it "takes a constant for a secret by its name, and no global of the page for one" do
+    with_store do |store|
+      sent = ->(value : String) { messages(store, "parent.postMessage({type:\"init\",v:#{value}},\"*\");") }
+      ["window.APP.XSRF", "window.APP.BUILD", "c.OTP", "c.LOGIN_PIN", "c.PHPSESSID_SID", "c.CUSTOMER_ID", "c.NONCE"].each { |value| sent.call(value).should eq(["postmessage_wildcard"]), value }
+      ["c.READY", "c.SHIPPING", "c.SIDEBAR", "c.MICROPHONE"].each { |value| sent.call(value).should be_empty, value }
     end
   end
 end

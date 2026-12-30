@@ -25,6 +25,7 @@ module Gori
 
         PROTO_ASSIGNMENT = "__proto__ assignment"
         KEY_ASSIGNMENT   = "__proto__ key assignment"
+        DEEP_MERGE       = "$.extend(true) deep merge"
 
         # The class-inheritance helper Babel and TypeScript put in every bundle: a function that
         # links its two parameters (`function (d, b) { d.__proto__ = b; }`, or `check(d, b).__proto__ = b`
@@ -261,8 +262,11 @@ module Gori
             {/\[\s*["'`]__proto__["'`]\s*\]\s*\[(?!\s*["'`])(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){1,80}\]\s*=(?!=)(?!\s*(?:async\b\s*)?(?:function\b|\([^()]{0,200}\)\s*=>|[\w$]+\s*=>))/, "write through __proto__", key_end},
             {/\bconstructor\s*\.\s*prototype\s*\[[^=;{}]{0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, CONSTRUCTOR_WRITE, /prototype\s*\[/},
             {/\bObject\s*\.\s*prototype\s*\[(?:[^\[\]=;{}]|\[[^\[\]=;{}]{0,40}\]){0,80}\]\s*(?:\|\||&&|\?\?|\+)?=(?!=)/, "Object.prototype[] write", nil},
-            # Not the copy jQuery UI's date picker makes of its own texts.
-            {/\$\s*\.\s*extend\s*\(\s*true\b(?!\s*,\s*\{\s*\}\s*,\s*this\.regional(?:\.[\w$]{1,40}|\[[^\[\]]{0,40}\])?\s*\))/, "$.extend(true) deep merge", nil},
+            # Not the copy jQuery UI's date picker makes of its own texts, nor that of every plugin,
+            # `$.extend(true,{},defaults,options)`.
+            {/\$\s*\.\s*extend\s*\(\s*true\b(?!\s*,\s*\{\s*\}\s*,\s*this\.regional(?:\.[\w$]{1,40}|\[[^\[\]]{0,40}\])?\s*\))(?!\s*,\s*\{\s*\}\s*(?:,\s*(?:[\w$]{1,40}\.){0,4}[\w$]{0,40}(?:[dD]efaults?|[oO]pt(?:ion)?s|[sS]ettings|[cC]onfig)\s*){2,4}\))/, DEEP_MERGE, nil},
+            # A minifier's `e.extend(!0,…)`, and `jQuery.extend(true,…)`, where they merge what the page is given.
+            {/\.extend\s*\(\s*(?:true|!0)\s*,(?:[^;{}()]|\{\s*\}|\([^()]*+\)){0,200}?(?:[\w$.,]\s*\(\s*){0,3}(?:\bJSON\.parse\((?!\s*JSON\.stringify\()|\bdecodeURIComponent\(|\blocation\.(?:hash|search)\b)/, DEEP_MERGE, nil},
             # `set` with its path spelled out (`_.set(o, "a.b", v)`) takes no key from outside, and one
             # of two arguments is a Map's or a header list's.
             # A path is never an object (`_.set(e,{secure:!0})` of a store). A single argument is another

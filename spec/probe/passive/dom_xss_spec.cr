@@ -820,6 +820,12 @@ describe Gori::Probe::Passive::DomXss do
         %q(window.addEventListener("message",e=>{if(e.origin!==T)return;el.innerHTML=e.data});),
         %q(window.addEventListener("message",function(t){if(t.source===frame.contentWindow){el.innerHTML=t.data}});),
         %q(function onMsg(e){if(!A.includes(e.origin))return;el.innerHTML=e.data}window.addEventListener("message",onMsg);),
+        # A function of the script's own that is named for the check, or another module's.
+        %q(window.addEventListener("message",e=>{isTrusted(e)&&(location.href=e.data.url)});),
+        %q(window.addEventListener("message",e=>{if(!isAllowedOrigin(e))return;el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(!(0,r.isFromParent)(e))return void 0;location.href=e.data.url});),
+        # The sender under the name a pattern gives it.
+        %q(window.addEventListener("message",({data:t,origin:n})=>{if(n!==T)return;el.innerHTML=t});),
       }.each { |code| js.call(code).should be_empty, code }
       {
         %q(window.addEventListener("message",e=>{el.innerHTML=e.data});),
@@ -829,6 +835,17 @@ describe Gori::Probe::Passive::DomXss do
         # Any frame may send a consent call.
         %q(window.addEventListener("message",e=>{if(e.data.__tcfapiReturn&&e.origin!==T){}el.innerHTML=e.data});),
         %q($(window).on("message",function(e){$("#x").html(e.originalEvent.data)});),
+        # What kind of message it is, and no judge of the sender.
+        %q(window.addEventListener("message",e=>{if(dataSource.kind(e)==="nav")el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(validate(e)==="nav")el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(invalidate(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(isResourceEvent(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(isAllowedType(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(isUntrusted(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(isMessageValid(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(isValidCommand(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{if(isOriginalEvent(e))el.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{logSource(e)&&(el.innerHTML=e.data)});),
         %q(eventer(messageEvent,function(t){el.innerHTML=t.data},false);),
       }.each { |code| js.call(code).map(&.[1]).should eq([medium]), code }
     end

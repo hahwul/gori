@@ -79,11 +79,11 @@ module Gori
         # `passwordHash`, `user_pwd_md5`. Group 1 is the digest. The key is matched from its last
         # word on, which gives PCRE a literal; `key_before` reads the whole of it.
         class_getter keyed_digest : Regex do
-          Utf8.tolerant(/(?:assword|ASSWORD|asswd|[Pp]wd|_pass|_pw|serPw)(?:[_\-]?(?:[Hh]ash|HASH|[Dd]igest|[Mm]d5|MD5|[Ss]ha(?:1|256|512)?|SHA(?:1|256|512)?))?\\?"\s*:\s*\\?"([0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{128}|[0-9A-F]{32}|[0-9A-F]{40}|[0-9A-F]{64}|[0-9A-F]{128}|[0-9a-f]{32,128}[.:$][0-9a-f]{16,128})\\?"/)
+          Utf8.tolerant(/(?:ass[wW]ord|ASSWORD|asswd|[Pp]wd|["_]pass|["_]pw|serPw)(?:[_\-]?(?:[Hh]ash|HASH|[Dd]igest|[Mm]d5|MD5|[Ss]ha(?:1|256|512)?|SHA(?:1|256|512)?))?\\?"\s*:\s*\\?"([0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{128}|[0-9A-F]{32}|[0-9A-F]{40}|[0-9A-F]{64}|[0-9A-F]{128}|[0-9a-f]{32,128}[.:$][0-9a-f]{16,128}|A[A-P][A-Za-z0-9+\/]{64}==)\\?"/)
         end
         # One of these is in every key above. The alternation leaves PCRE no byte to skip on, and
         # each of these has one: 7µs over a 54 KB page against 44µs.
-        class_getter digest_gates : Array(Regex) { [/assword/, /ASSWORD/, /asswd/, /[Pp]wd/, /_pass/, /_pw"/, /serPw"/].map { |rx| Utf8.tolerant(rx) } }
+        class_getter digest_gates : Array(Regex) { [/ass[wW]ord/, /ASSWORD/, /asswd/, /[Pp]wd/, /_pass/, /"pass"/, /_pw"/, /"pw"/, /serPw"/].map { |rx| Utf8.tolerant(rx) } }
 
         # The whole key: a field, not a page or a chunk whose name ends so (`ResetPassword`,
         # `boarding_pass`, `token_for_password`).
@@ -92,7 +92,7 @@ module Gori
         class_getter digest_after : Regex { Utf8.tolerant(/\A"\s*,\s*"([^"\\]{1,64})"\s*:\s*"([0-9a-fA-F]{32,128})"/) }
         class_getter digest_before : Regex { Utf8.tolerant(/"([^"\\]{1,64})"\s*:\s*"([0-9a-fA-F]{32,128})"\s*,\s*"[^"\\]{1,64}"\s*:\s*"\z/) }
         class_getter secret_key : Regex { /salt|token|key|hash|secret|session|pass|pwd|md5|sha|nonce|sum/i }
-        DIGESTS = {32 => "MD5-length digest", 40 => "SHA-1-length digest", 64 => "SHA-256-length digest", 128 => "SHA-512-length digest"}
+        DIGESTS = {32 => "MD5-length digest", 40 => "SHA-1-length digest", 64 => "SHA-256-length digest", 68 => "ASP.NET Identity", 128 => "SHA-512-length digest"}
 
         class_getter json_key : Regex { Utf8.tolerant(/"((?:[^"\\]|\\.){1,64})"\s*:\s*\z/) }
 

@@ -515,4 +515,33 @@ describe Gori::Probe::Passive::JsonObjects do
       ["k3j9x7q2m5v8b1n4c6z0", "RST_938271", "PWD_20394", "AB_CDEF_1234"].each { |token| {token, found.call(token)}.should eq({token, true}) }
     end
   end
+
+  it "reads the passwords of a list that PHP serves as a page" do
+    with_store do |store|
+      found = ->(type : String, body : String) do
+        probe_check(Gori::Probe::Passive::AuthSecretInResponse.new, probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", content_type: type, body: body, target: "/get_users.php")).map(&.evidence)
+      end
+      users = %([{"id":1,"username":"jdoe","password":"Summer2024!"}])
+      {"text/html", "text/plain"}.each { |type| found.call(type, users).should eq([%(plaintext password in "password")]), type }
+      found.call("text/html", "<pre>#{users}</pre>").should be_empty
+    end
+  end
+
+  it "knows more names of a password, and the labels and selectors of its field" do
+    with_store do |store|
+      read = ->(body : String) { secrets_in(store, body, method: "GET", target: "/api/users", req_body: nil) }
+      {"passWord", "memberPw", "memberPwd", "user_pw"}.each { |key| read.call(%({"id":1,"userName":"jdoe","#{key}":"summer2024!"})).should eq([%(plaintext password in "#{key}")]), key }
+      [%({"username":"txtUserName","password":"txtPassword1"}), %({"username":"input[name=user]","password":"input[name=pass1]"}),
+       %({"login":"auth.login","username":"auth.username_1","password":"auth.password_1"})].each { |body| read.call(body).should be_empty, body }
+      read.call(%({"username":"testuser","password":"testpass1"})).size.should eq(1)
+    end
+  end
+
+  it "takes a password made of the user's name for one" do
+    with_store do |store|
+      read = ->(user : String, password : String) { secrets_in(store, %({"username":"#{user}","password":"#{password}"}), method: "GET", target: "/api/x", req_body: nil).size }
+      { {"james.passmore", "james.passmore1"}, {"user.kim", "user.kim2024"}, {"john.login", "john.2024"}, {"a.name", "a.name2024"} }.each { |(user, password)| {user, read.call(user, password)}.should eq({user, 1}) }
+      { {"form.user1", "form.password1"}, {"#user-1", "#pass-1"} }.each { |(user, password)| {user, read.call(user, password)}.should eq({user, 0}) }
+    end
+  end
 end

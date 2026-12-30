@@ -30,7 +30,7 @@ module Gori
         NETWORKED = Set{"http", "https", "ws", "wss", "grpc", "grpcs", "tcp", "redis", "rediss", "mongodb", "postgres", "postgresql",
                         "mysql", "mariadb", "sqlserver", "oracle", "amqp", "amqps", "kafka", "nats", "ldap", "ldaps", "smb", "nfs", "ftp", "sftp", "rtsp", "rtmp"}
         class_getter bare_host : Regex { /\A(?!(?:localhost|undefined|null|none|example|host|hostname|domain|test|www|server|yourdomain)\z)[a-z][a-z0-9]{0,30}(?:[_\-][a-z0-9]{1,30}){0,5}\z/i }
-        class_getter zone : Regex { /\.(?:svc|consul|cluster|private|intra|docker)\z/i }
+        class_getter zone : Regex { /\.(?:svc|consul|cluster|private|intra|docker)\z|\.(?:internal|corp|intranet)(?:\.[a-z0-9\-]{1,63}){2,4}\z/i }
         class_getter bucket : Regex { /\A(?:s3[an]?|gs|wasbs?|abfss?|hdfs|oss|cos|r2):\/\/[\w.\-@]{3,}(?:\/|\z)/i }
 
         # `/app/…` is a route of the site as often: a file of its pages there is no file on the server.

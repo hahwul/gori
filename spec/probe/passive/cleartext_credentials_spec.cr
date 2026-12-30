@@ -390,4 +390,13 @@ describe Gori::Probe::Passive::CleartextCredentials do
       sent.call(%({"comment":"Use connect(user: \\"app\\", password: \\"Str0ng!pw\\") as told"})).should be_false
     end
   end
+
+  it "knows more names of a password, and a post that only its writer reads" do
+    with_store do |store|
+      {"uname=ann&psw=Xy12345", "username=ann&passwrd=Xy12345"}
+        .each { |body| dets(store, req_body: body).map(&.code).should eq(["cleartext_credentials"]), body }
+      {"subject=x&secret=secret&content=hi", "subject=x&secret=Y&content=hi"}.each { |body| dets(store, target: "/board/write", req_body: body).should be_empty, body }
+      dets(store, req_body: "client_id=a&secret=Xy12345abcd").map(&.code).should eq(["cleartext_credentials"])
+    end
+  end
 end

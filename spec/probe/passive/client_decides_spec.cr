@@ -179,4 +179,40 @@ describe Gori::Probe::Passive::ClientDecides do
       end
     end
   end
+
+  it "leaves somebody else's badge, a kind of leave and what a feature service is told alone" do
+    with_store do |store|
+      {
+        %({"postId":1,"text":"hi","replyTo":{"id":2,"user":{"id":3,"isVerified":true}}}), %({"productId":3,"seller":{"id":4,"isVerified":true}}),
+        %({"name":"Annual","isPaid":true,"days":15}), %({"user_id":"48213","user_properties":{"emailVerified":true}}),
+        %({"attributes":{"id":"48213","emailVerified":true},"forcedVariations":{}}), %({"user":{"custom":{"isVerified":true}},"statsigMetadata":{"sdkType":"js"}}),
+      }.each { |body| decided(store, "/api/things", body).should be_empty, body }
+      decided(store, "/api/things", %({"user":{"id":3,"isVerified":true}})).should eq([{LOW, "isVerified=true (JSON)"}])
+      decided(store, "/api/things", %({"data":{"attributes":{"emailVerified":true}}})).should eq([{LOW, "emailVerified=true (JSON)"}])
+    end
+  end
+
+  it "reads the state of a step, an order that says it is paid, and an amount however it is written" do
+    with_store do |store|
+      decided(store, "/api/auth/register", %({"phone":"010","otpStatus":"verified"})).should eq([{LOW, "otpStatus=verified (JSON)"}])
+      decided(store, "/api/orders/12", %({"orderId":12,"paid":true})).should eq([{LOW, "paid=true (JSON)"}])
+      {
+        %({"amount":{"value":1999,"currency":"EUR"},"items":[{"id":"a","quantity":1}]}) => "value (JSON)",
+        %({"items":[{"id":"a","quantity":1,"price":"$19.99"}]})                         => "price (JSON)",
+        %({"items":[{"id":"a","quantity":1,"price":"19.99 USD"}]})                      => "price (JSON)",
+        %({"items":[{"id":"a","quantity":1}],"amountInCents":1999})                     => "amountInCents (JSON)",
+        %({"itemId":1,"qty":1,"orderAmt":15000})                                        => "orderAmt (JSON)",
+      }.each { |body, evidence| decided(store, "/api/checkout", body).should eq([{INFO, evidence}]), body }
+      decided(store, "/api/checkout", %({"items":[{"id":"a","quantity":1,"price":"$0.00"}]})).should be_empty
+    end
+  end
+
+  it "knows what is paid for by its price, and payroll for none" do
+    with_store do |store|
+      decided(store, "/api/fines/7", %({"isPaid":true,"amount":50})).should eq([{LOW, "isPaid=true (JSON)"}])
+      decided(store, "/api/tickets", %({"isPaid":true,"price":20})).should eq([{LOW, "isPaid=true (JSON)"}])
+      {"/api/payroll/leave" => %({"paid":true,"days":2}), "/api/time-off" => %({"paid":true,"payPeriod":"2026-12"}), "/api/leave" => %({"isPaid":true,"days":2}), "/api/absence" => %({"paid":true,"total":3}), "/api/shifts" => %({"break":{"paid":true},"cost":3}),
+       "/api/checkout" => %({"productId":"7","total":"0,00 €"})}.each { |path, body| {path, decided(store, path, body)}.should eq({path, [] of {Gori::Store::Severity, String}}) }
+    end
+  end
 end

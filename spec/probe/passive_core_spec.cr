@@ -928,7 +928,7 @@ describe "Gori::Probe::Passive (new patterns)" do
       with_store do |store|
         severity = ->(cache_control : String, auth : String) do
           probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: #{cache_control}\r\n\r\n",
-            content_type: "application/json", body: %({"id":1}), req_headers: auth).find!(&.code.==("cacheable_json")).severity
+            content_type: "application/json", body: %({"email":"ann@example.com"}), req_headers: auth).find!(&.code.==("cacheable_json")).severity
         end
         medium, low = Gori::Store::Severity::Medium, Gori::Store::Severity::Low
         bearer = "Authorization: Bearer abc\r\n"
@@ -948,7 +948,7 @@ describe "Gori::Probe::Passive (new patterns)" do
         # `Expires` is a lifetime too, once it is later than the answer.
         {"" => medium, "Date: Tue, 31 Feb 2099 00:00:00 GMT\r\n" => medium, "Date: Fri, 25 Dec 2099 00:00:00 GMT\r\n" => low}.each do |date, wanted|
           probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n#{date}Expires: Fri, 25 Dec 2099 00:00:00 GMT\r\n\r\n",
-            content_type: "application/json", body: %({"id":1}), req_headers: authed).find!(&.code.==("cacheable_json")).severity.should eq(wanted)
+            content_type: "application/json", body: %({"email":"ann@example.com"}), req_headers: authed).find!(&.code.==("cacheable_json")).severity.should eq(wanted)
         end
         severity.call("private, max-age=60", authed).should eq(low)
         severity.call("private", authed).should eq(low)
@@ -967,6 +967,27 @@ describe "Gori::Probe::Passive (new patterns)" do
         # What is left is the browser's copy.
         found.call("Cache-Control: max-age=600\r\nCDN-Cache-Control: no-store\r\n").should eq(Gori::Store::Severity::Low)
         found.call("Cache-Control: private\r\nCDN-Cache-Control: public, max-age=31536000, immutable\r\n").should eq(Gori::Store::Severity::Medium)
+      end
+    end
+
+    # A site's features and news are asked for with a session too.
+    it "rates it Medium only when the address or the answer speaks of a person" do
+      with_store do |store|
+        head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: public, max-age=300\r\n\r\n"
+        severity = ->(target : String, body : String) do
+          probe_analyze(store, target: target, resp_head: head, content_type: "application/json", body: body, req_headers: authed)
+            .find!(&.code.==("cacheable_json")).severity
+        end
+        medium, low = Gori::Store::Severity::Medium, Gori::Store::Severity::Low
+        [{"/api/features", %({"flags":{"new_nav":true},"user":null})}, {"/api/news?user=1", %([{"title":"Storm","region":"north"}])},
+         {"/api/teams", %({"teams":[{"name":"Lions","city":"Metz"}]})}, {"/api/status", %({"signedIn":false,"email":""})},
+         {"/api/layout", %({"mobile":true})}, {"/api/contact", %({"text":"Write to us"})},
+        ].each { |(target, body)| {target, severity.call(target, body)}.should eq({target, low}) }
+        [{"/api/me", %({"id":17})}, {"/api/v2/orders/17", %({"items":[]})}, {"/api/user-info", %({"id":17})}, {"/api/bootstrap", %({"currentUser":{"id":17}})},
+         {"/api/page", %({"page":{"contact":{"email": "ann@example.com"}}})}, {"/api/init", %({"csrf_token":"9f8e7d6c5b4a3928"})},
+         {"/api/getMyInfo", %({"point":17})}, {"/api/accountSummary", %({"total":17})}, {"/api/payslips", %({"list":[]})}, {"/api/x", %({"customerName":"Ann"})},
+         {"/api/x", %({"name":"Ann","mobile":"010-1234-5678"})}, {"/api/x", %({"hpNo":"01012345678"})}, {"/api/x", %({"accountNumber":"110-234-567890"})}, {"/export/report-fece0d784f570c85.json.gz", %({"email":"ann@example.com"})},
+        ].each { |(target, body)| {target, severity.call(target, body)}.should eq({target, medium}) }
       end
     end
 
@@ -1072,7 +1093,7 @@ describe "Gori::Probe::Passive (new patterns)" do
       with_store do |store|
         head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: public, max-age=300\r\n\r\n"
         severity = ->(line : String) {
-          probe_analyze(store, resp_head: head, content_type: "application/json", body: %({"id":17}), req_headers: "#{line}\r\n")
+          probe_analyze(store, resp_head: head, content_type: "application/json", body: %({"email":"ann@example.com"}), req_headers: "#{line}\r\n")
             .find(&.code.==("cacheable_json")).try(&.severity)
         }
         anon = ["eyJhbGciOiJIUzI1NiJ9", Base64.urlsafe_encode(%({"iss":"supabase","ref":"abcdefgh","role":"anon"}), padding: false), "c2lnbmF0dXJl"].join('.')
@@ -1115,6 +1136,9 @@ describe "Gori::Probe::Passive (new patterns)" do
         ["/api/users/1a2b3c4d-1a2b-4c3d-8e9f-1a2b3c4d5e6f.json", "/api/export-507f1f77bcf86cd799439011.json", "/data/report_20261230.json"]
           .each { |path| code.call(path, "Cache-Control: public, max-age=31536000\r\n", authed).should be_true, path }
         code.call("/a/horizon.specrules-5654ba2e.json", "Cache-Control: public, max-age=3600\r\n", authed).should be_true
+        # Compressed ahead of any request.
+        code.call("/a/auth-fece0d784f570c85.min.en.json.br", "Cache-Control: max-age=31536000\r\n", authed).should be_false
+        code.call("/a/auth-fece0d784f570c85.json", "Cache-Control: max-age=31536000\r\n", authed).should be_true
         ["report-20261230", "user_10000042", "550e8400-e29b-41d4-a716-446655440000", "550e8400-e29b-41d4-a716-4466554400ab"].each do |name|
           code.call("/a/#{name}.json", "Cache-Control: public, max-age=31536000\r\n", authed).should be_true, name
         end

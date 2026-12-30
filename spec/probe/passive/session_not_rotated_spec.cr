@@ -189,4 +189,35 @@ describe Gori::Probe::Passive::SessionNotRotated do
       login(store, cookies: "_ga=#{ID}; ai_session=#{ID}").should be_empty
     end
   end
+
+  it "reads JSON that is served as a page, and a yes of other words" do
+    with_store do |store|
+      detail = ->(answer : String) do
+        probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", content_type: "text/html", body: answer, target: "/ajax/login.php",
+          method: "POST", req_body: "email=a%40b.test&password=hunter22", req_headers: "Content-Type: application/x-www-form-urlencoded\r\nCookie: PHPSESSID=#{ID}\r\n")
+      end
+      found = ->(answer : String) { probe_check(Gori::Probe::Passive::SessionNotRotated.new, detail.call(answer)).size }
+      [%({"success":true}), %({"error":false,"user":{"id":7}}), %({"status":true}), %({"user":{"id":7,"email":"a@b.test"}}),
+       %({"message":"Logged in successfully"}), %({"statusCode":200,"message":"Login success"}), %({"result":"Y"})].each { |answer| {answer, found.call(answer)}.should eq({answer, 1}) }
+      [%({"success":false}), %({"error":true}), %({"error":false,"otp_required":true}), "<p>success</p>", %({"status":1}), %({"user":null}), %({"message":"Login"}), %({"result":"N"})]
+        .each { |answer| {answer, found.call(answer)}.should eq({answer, 0}) }
+    end
+  end
+
+  it "hears a no that stands beside a yes" do
+    with_store do |store|
+      found = ->(answer : String) do
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", body: answer, target: "/api/login",
+          method: "POST", req_body: "email=a%40b.test&password=hunter22", req_headers: "Content-Type: application/x-www-form-urlencoded\r\nCookie: PHPSESSID=#{ID}\r\n")
+        probe_check(Gori::Probe::Passive::SessionNotRotated.new, detail).size
+      end
+      [%({"error":false,"msg":"비밀번호가 맞지 않습니다"}), %({"status":true,"msg":"아이디 또는 비밀번호를 다시 확인해 주세요"}), %({"result":"Y","loginYn":"N"}),
+       %({"status":true,"data":{"login":false}}), %({"user":{"id":1,"locked":true}}), %({"user":{"exists":true}}), %({"message":"Signed in users only"}), %({"error":false,"authCode":"4f1c9a7be2d05836"})]
+        .each { |answer| {answer, found.call(answer)}.should eq({answer, 0}) }
+      # A right that is called a code, a list with a locked entry and a notice beside the welcome.
+      [%({"result":"success","user":{"userId":"ann","authCode":"ROLE_USER"}}), %({"success":true,"boards":[{"id":1,"locked":true}]}),
+       %({"success":true,"message":"로그인되었습니다. 새 공지를 확인해 주세요."})].each { |answer| {answer, found.call(answer)}.should eq({answer, 1}) }
+      [%({"error":false,"msg":"로그인되었습니다"}), %({"result":"Y","loginYn":"Y"}), %({"message":"Signed in as ann"})].each { |answer| {answer, found.call(answer)}.should eq({answer, 1}) }
+    end
+  end
 end
