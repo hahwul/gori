@@ -196,6 +196,7 @@ describe Gori::Probe::Passive::Tech do
       named = ->(body : String) { probe_analyze_html(store, body).any?(&.code.==("tech_wordpress")) }
       named.call(%(<img src="https://cms.other.test/wp-content/uploads/a.jpg">)).should be_false
       [%(<link href="/wp-content/themes/x/a.css">), %(<img src="https://i0.wp.com/acme.test/wp-content/uploads/a.jpg">),
+       %(<link rel="https://api.w.org/" href="https://live.test/wp-json/"><img src="https://live.test/wp-content/a.jpg">),
        %({"src":"https:\\/\\/www.acme.test\\/wp-content/uploads"}), %(<img src="https://o.test/wp-content/a.jpg"><script src=/wp-includes/a.js>)]
         .each { |body| named.call(body).should be_true, body }
     end

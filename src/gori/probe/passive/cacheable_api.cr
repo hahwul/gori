@@ -162,7 +162,7 @@ module Gori
                             "ai_session", "ai_user", "didomi_token", "ttcsid", "tasessionid", "tltsid", "analytics_session_id",
                             "quantummetricsessionid", "quantummetricuserid", "rl_session", "rl_anonymous_id", "rl_user_id",
                             "_gd_session", "_gd_visitor", "_gd_svisitor", "_parsely_session", "_parsely_visitor", "s_sess",
-                            "s_pers", "s_ecid", "mbox", "utag_main", "__kla_id", "rt", "_cb", "fccdcf", "_pubcid", "_sp_su",
+                            "s_pers", "s_ecid", "mbox", "utag_main", "__kla_id", "_cb", "fccdcf", "_pubcid", "_sp_su",
                             "lotame_domain_check", "wcs_bt", "_fwb", "_shopify_analytics", "_shopify_marketing",
                             "dtcookie", "dtsa", "dtpc", "dtlatc", "rxvisitor", "rxvt", ".aspnet.consent", ".aspnetcore.culture"}.map(&.to_slice)
         TRACKING_PREFIXES = {"_ga_", "_gat_", "_gac_", "_gcl_", "_dc_gtm_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm",
@@ -192,7 +192,8 @@ module Gori
         # A cookie that is the same thing for a visitor nobody signed in: the edge's, an analytics or
         # consent script's, or a display setting.
         def self.tracking?(name : Bytes) : Bool
-          return true if Cookies.edge?(name)
+          # Akamai's mPulse, in capitals: `rt` is a refresh token.
+          return true if Cookies.edge?(name) || name == "RT".to_slice
           return true if TRACKING_COOKIES.any? { |t| t.size == name.size && AsciiBytes.starts_with_ci?(name, t) }
           return true if TRACKING_PREFIXES.any? { |pre| AsciiBytes.starts_with_ci?(name, pre) }
           AsciiBytes.starts_with_ci?(name, MIXPANEL_PREFIX) && name.size >= MIXPANEL_SUFFIX.size &&
@@ -213,7 +214,8 @@ module Gori
           path = ctx.req.target.partition('?')[0]
           return true if public_path?(path) || CacheableApi.key_set?(ctx.body_text)
           parts = ctx.cache_control
-          return true if parts.includes?("immutable") && !CacheControl.directive?(parts, "private")
+          return true if parts.includes?("immutable") && !CacheControl.directive?(parts, "private") &&
+                         (parts.includes?("public") || path.rpartition('/')[2].includes?('.'))
           return false unless STATIC_JSON.any? { |ext| path.ends_with?(ext) }
           return true if path.starts_with?("/_next/data/") && CacheControl.int(parts, "s-maxage").try(&.>(0))
           return false unless modified = resp.headers.get?("Last-Modified")

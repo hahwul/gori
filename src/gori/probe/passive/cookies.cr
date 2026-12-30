@@ -104,7 +104,7 @@ module Gori
             prefixed = check_prefix(ctx, name, flags, has_secure, acc)
 
             samesite = flags["samesite"]?.try(&.downcase)
-            visit = embedded && !SharedCache.session_ish.matches?(name)
+            visit = embedded && !SharedCache.session_ish.matches?(name) && !Cookies.token?(nv)
             check_secure(ctx, name, visit, acc) if ctx.scheme == "https" && !has_secure && !prefixed && !needs_secure?(flags, samesite)
             unless flags.has_key?("httponly") || visit || script_read_csrf?(name) || tracking
               acc << cookie(ctx, "cookie_no_httponly", "Cookie without HttpOnly flag", Store::Severity::Low, name)
@@ -129,11 +129,20 @@ module Gori
 
         # An answer to what a page loaded from another site: the pixel, script or frame of an ad exchange
         # or a measuring service. The cookie it sets there numbers a browser (`TDID`, `uid`, `khaos`),
-        # unless its name says it is a login.
+        # unless its name says it is a login, or the value is a token. A front end that signs somebody in at
+        # an API of another site sends a password there.
         private def embedded?(ctx : Context) : Bool
           headers = ctx.req.headers
           headers.get?("Sec-Fetch-Site").try(&.strip) == "cross-site" &&
-            !headers.get?("Sec-Fetch-Dest").try(&.strip).in?(nil, "document")
+            !headers.get?("Sec-Fetch-Dest").try(&.strip).in?(nil, "document") &&
+            !(ctx.req.method == "POST" && ctx.request_body_text.try { |body| Cookies.password_sent.matches?(body) })
+        end
+
+        class_getter password_sent : Regex { Utf8.tolerant(/passw(?:or)?d|passwd|["&]pwd?["=]|\Apwd?=/i) }
+
+        # Does the `name=value` of this cookie hold a JWT?
+        def self.token?(pair : String) : Bool
+          pair.includes?("=eyJ") && SecretInUrl.jwt_value.matches?(pair)
         end
 
         # A cookie that browsers refuse without Secure has a finding of its own that says so, and is

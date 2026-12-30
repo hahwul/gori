@@ -187,6 +187,11 @@ describe Gori::Probe::Passive::Cookies do
       sent.call("#{visit}; Secure; SameSite=None", "cross-site", "document").should eq([{"cookie_no_httponly", "Low"}])
       sent.call("connect.sid=9f8e7d6c; Secure; SameSite=None", "cross-site", "iframe").should eq([{"cookie_no_httponly", "Low"}])
       sent.call("PHPSESSID=9f8e7d6c; HttpOnly; SameSite=Lax", "cross-site", "iframe").should eq([{"cookie_no_secure", "Medium"}])
+      # A token, and the refresh token beside it (Akamai's `RT` is in capitals).
+      jwt = "eyJhbGciOiJIUzI1NiJ9.eyJ1aWQiOjQyfQ.c2lnbmF0dXJl"
+      sent.call("access=#{jwt}; Secure; SameSite=None", "cross-site", "empty").should eq([{"cookie_no_httponly", "Low"}])
+      sent.call("rt=#{jwt}; Secure; SameSite=Lax", "same-origin", "empty").should eq([{"cookie_no_httponly", "Low"}])
+      sent.call(%(RT="z=1&dm=acme.test"; Secure; SameSite=Lax), "same-origin", "empty").should be_empty
     end
   end
 end

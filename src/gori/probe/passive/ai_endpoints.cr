@@ -142,6 +142,8 @@ module Gori
                       "query", "status", "history", "details", "info"}
         # In front of a name these are as often its noun: `order_status`, `post_search`.
         NOUNS = Set{"order", "post", "command", "sql"}
+        # What such a word stands in front of as a noun: `start_time`, `close_price`, `change_log`.
+        READOUTS = Set{"time", "times", "date", "dates", "price", "prices", "log", "logs", "availability", "hours", "rate", "rates"}
         # Verbs no word beside them softens.
         STRONG = Set{"exec", "execute", "run", "shell", "bash", "cmd", "eval", "write", "delete", "remove", "drop", "deploy", "kill",
                      "terminate", "transfer", "pay", "refund", "purchase"}
@@ -163,7 +165,7 @@ module Gori
           end
           # `update_user_info` updates.
           return true if ACTING.includes?(words[0]?) && !NOUNS.includes?(words[0]?)
-          return true if words.size > 1 && OPENING.includes?(words[0]) && words.none? { |w| READING.includes?(w) }
+          return true if words.size > 1 && OPENING.includes?(words[0]) && words.none? { |w| READING.includes?(w) || READOUTS.includes?(w) }
           words.any? { |w| STRONG.includes?(w) } || (words.any? { |w| ACTING.includes?(w) } && words.none? { |w| READING.includes?(w) })
         end
       end

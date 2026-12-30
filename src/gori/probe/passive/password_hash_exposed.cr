@@ -121,9 +121,10 @@ module Gori
         end
 
         # The rows any page hands its own scripts: in a script, or in an attribute that holds JSON
-        # (Inertia's `data-page`, a Vue component's `:user`). Its text is where a tutorial prints one.
+        # (Inertia's `data-page`, a Vue component's `:user`). Its text is where a tutorial prints one, and
+        # what it tells search engines repeats that.
         class_getter page_gate : Regex { Utf8.tolerant(/\$(?:2[aby]|argon2(?:id|i|d)|[56])\$/) }
-        class_getter script_text : Regex { Utf8.tolerant(/<script\b[^<>]{0,1000}+>((?:[^<]++|<(?!\/script\b))*+)/i) }
+        class_getter script_text : Regex { Utf8.tolerant(/<script\b(?![^<>]{0,1000}ld\+json)[^<>]{0,1000}+>((?:[^<]++|<(?!\/script\b))*+)/i) }
         class_getter json_attribute : Regex { Utf8.tolerant(/="([{\[][^"<>]{0,65000}+)"/) }
 
         private def page_state(text : String) : String

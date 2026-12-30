@@ -48,6 +48,11 @@ describe Gori::Probe::Passive::ExposedConfig do
       found.call("/.env.example", "DB_HOST=db\nDB_PASSWORD=secret\n").should eq(0)
       found.call("/.env", "DB_HOST=db\nDB_PASSWORD=secret\n").should eq(1)
       found.call("/.env.example", env).should eq(1)
+      found.call("/.env", "DB_HOST=db\nDB_USERNAME=root\nDB_PASSWORD=\n").should eq(1)
+      found.call("/.env", "DB_HOST=db\nSITE_PASS=hunter\n").should eq(1)
+      found.call("/.env", "DB_HOST=db\nDB_PORT=5432\n").should eq(0)
+      found.call("/.env.example", "DB_HOST=db\nDB_USERNAME=root\n").should eq(0)
+      found.call("/conf", "DB_USERNAME=root\nDB_PASS=\"my own pw\"\n").should eq(1)
     end
   end
 

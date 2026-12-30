@@ -138,7 +138,7 @@ module Gori
         # empty `APP_KEY=` matched on the next line. Empty, `null`, an empty quoted string and a
         # trailing comment are what a stock `.env.example` ships (Laravel's has all but the last).
         # `^` under `/m` for the reason `.htpasswd` has it (27.1µs to 4.3µs over 18 KB).
-        class_getter dotenv : Regex { Utf8.tolerant(/^(?:export[ \t]+)?(?:DB_PASSWORD|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD|POSTGRES_PASSWORD|MYSQL_PASSWORD|MYSQL_ROOT_PASSWORD|MONGO_URI|MONGODB_URI|NEXTAUTH_SECRET|AUTH_SECRET|SESSION_SECRET|DJANGO_SECRET_KEY|EMAIL_HOST_PASSWORD|SMTP_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY)[ \t]*=[ \t]*(?!(?:null|""|'')[ \t]*(?:[\r\n#]|\z))(?!["']?(?:#{SLOT}))[^\s#]/m) }
+        class_getter dotenv : Regex { Utf8.tolerant(/^(?:export[ \t]+)?(?:DB_PASS(?:WORD)?|DATABASE_URL|APP_KEY|APP_SECRET|SECRET_KEY|SECRET_KEY_BASE|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY|JWT_SECRET|MAIL_PASSWORD|REDIS_PASSWORD|POSTGRES_PASSWORD|MYSQL_PASSWORD|MYSQL_ROOT_PASSWORD|MONGO_URI|MONGODB_URI|NEXTAUTH_SECRET|AUTH_SECRET|SESSION_SECRET|DJANGO_SECRET_KEY|EMAIL_HOST_PASSWORD|SMTP_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY)[ \t]*=[ \t]*(?!(?:null|""|'')[ \t]*(?:[\r\n#]|\z))(?!["']?(?:#{SLOT}))[^\s#]/m) }
 
         # A value that is a slot for one: a shell or template expression, or a placeholder.
         # `my-secret-pw` and `<b0gus` are passwords people do set.
@@ -262,10 +262,18 @@ module Gori
           return if ctx.html? && !ExposedConfig.dotenv_lines?(text)
           # The example that a repository ships has `secret` and `root` for values.
           known = !ExposedConfig.example_path.matches?(Utf8.subject(ctx.req.target)) && ExposedConfig.dotenv.matches?(text)
-          return unless known || ExposedConfig.dotenv_shape?(text)
+          return unless known || ExposedConfig.dotenv_shape?(text) || named_dotenv?(ctx, text)
           acc << det(ctx, ".env file", Store::Severity::High)
         end
 
+        # Asked for by its name, it needs no more than an account in it, or a secret of any shape.
+        private def named_dotenv?(ctx : Context, text : String) : Bool
+          return false unless ExposedConfig.dotenv_path.matches?(path = Utf8.subject(ctx.req.target)) && !ExposedConfig.example_path.matches?(path)
+          ExposedConfig.account.matches?(text) || ExposedConfig.dotenv_lines?(text)
+        end
+
+        class_getter dotenv_path : Regex { /\/\.env(?:\.[\w\-]+)*(?:\?|\z)/ }
+        class_getter account : Regex { Utf8.tolerant(/^(?:export[ \t]+)?(?:DB_USERNAME|DB_USER|AWS_ACCESS_KEY_ID)[ \t]*=[ \t]*["']?[^\s"'#]/m) }
         class_getter example_path : Regex { /[.\-_](?:example|sample|dist|template|tpl|default)(?:\.\w{1,4})?(?:\?|\z)/i }
         class_getter raw_php : Regex { Utf8.tolerant(/<\?php\b/) }
         # In a JSON file API too, whose writer may escape the bracket (Go's and .NET's do), and in short.

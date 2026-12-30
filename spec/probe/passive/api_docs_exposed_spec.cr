@@ -84,12 +84,15 @@ describe Gori::Probe::Passive::ApiDocsExposed do
   it "flags the newer reference pages and GraphQL IDEs, not their names" do
     with_store do |store|
       {
-        %(<script src="https://cdn.test/npm/@scalar/api-reference"></script>)                       => "Scalar API reference",
-        %(<rapi-doc spec-url="/openapi.json"></rapi-doc>)                                           => "RapiDoc API reference",
-        %(<elements-api apiDescriptionUrl="/openapi.yaml">)                                         => "Stoplight Elements API reference",
-        %(<script src="https://cdn.test/_latest/embeddable-sandbox.umd.production.min.js">)         => "Apollo Sandbox (interactive)",
-        %(<script type="module">import{renderYogaGraphiQL}from'https://cdn.test/graphiql'</script>) => "GraphiQL (interactive)",
-        %(<script>AltairGraphQL.init({endpointURL:"/graphql"})</script>)                            => "Altair GraphQL (interactive)",
+        %(<script src="https://cdn.test/npm/@scalar/api-reference"></script>)                         => "Scalar API reference",
+        %(<rapi-doc spec-url="/openapi.json"></rapi-doc>)                                             => "RapiDoc API reference",
+        %(<elements-api apiDescriptionUrl="/openapi.yaml">)                                           => "Stoplight Elements API reference",
+        %(<script src="https://cdn.test/_latest/embeddable-sandbox.umd.production.min.js">)           => "Apollo Sandbox (interactive)",
+        %(<script type="module">import{renderYogaGraphiQL}from'https://cdn.test/graphiql'</script>)   => "GraphiQL (interactive)",
+        %(<script>AltairGraphQL.init({endpointURL:"/graphql"})</script>)                              => "Altair GraphQL (interactive)",
+        %(<script>ReactDOM.render(React.createElement(GraphiQL, {fetcher}), root)</script>)           => "GraphiQL (interactive)",
+        %(<script>/*! For license information please see redoc.standalone.js.LICENSE.txt */</script>) => "ReDoc API reference",
+        %(<script>Redoc.hydrate(__redoc_state, el)</script>)                                          => "ReDoc API reference",
       }.each do |body, label|
         probe_analyze_html(store, body).select(&.code.==("api_docs_exposed")).map(&.evidence).should eq([label])
       end

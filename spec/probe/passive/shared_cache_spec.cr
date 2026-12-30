@@ -46,6 +46,10 @@ describe Gori::Probe::Passive::SharedCache do
         found = dets(store, "cacheable_set_cookie", resp_headers: "Set-Cookie: sessionid=abc; Path=/\r\n" + hit)
         found.map { |d| {d.severity, d.evidence} }.should eq([{Gori::Store::Severity::High, "sessionid (served from cache, Age: 812)"}])
         found[0].title.should contain("served from a shared cache")
+        # The miss is an inner cache's, which the one that answered stored along.
+        {"X-Cache-Status: MISS\r\nX-Varnish: 32770 5\r\nAge: 541\r\n", "X-Cache: TCP_HIT\r\nX-Cache-Status: MISS\r\nAge: 5\r\n"}.each do |cached|
+          dets(store, "cacheable_set_cookie", resp_headers: "Set-Cookie: sessionid=abc; Path=/\r\n#{cached}").size.should eq(1), cached
+        end
         {"Set-Cookie: cart=17; Path=/\r\n" + hit,
          "Set-Cookie: sessionid=abc; Path=/\r\nX-Cache: HIT\r\nAge: 0\r\n",
          "Set-Cookie: sessionid=abc; Path=/\r\nX-Cache: HIT\r\n",

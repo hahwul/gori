@@ -232,9 +232,13 @@ module Gori
         class_getter wordpress_path : Regex { Utf8.tolerant(/\/wp-(?:content|includes)\//) }
         class_getter url_host : Regex { Utf8.tolerant(/\/\/([^\/"'\s<>(),\\]+)[^"'\s<>(),]*\z/) }
 
+        # Only a WordPress says where its API is, or loads the scripts of one.
+        class_getter wordpress_page : Regex { Utf8.tolerant(/https:\/\/api\.w\.org\/|\/wp-(?:includes|json)\//) }
+
         # A page may show the pictures of a WordPress on another host, which made nothing of this one. Its own name
         # may stand anywhere in the address, as a CDN has it (`i0.wp.com/acme.com/…`, `cdn.acme.net`).
         private def own_wordpress?(ctx : Context, text : String) : Bool
+          return true if Tech.wordpress_page.matches?(text)
           own = Active::LookAlike.base_domain(ctx.host.downcase).partition('.')[0]
           seen = 0
           text.scan(Tech.wordpress_path) do |m|

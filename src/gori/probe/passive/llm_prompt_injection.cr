@@ -87,7 +87,8 @@ module Gori
           MAX_LEAVES.times do
             m = phrase.match_at_byte_index(text, from) || return
             front = {m.byte_begin(0) - LEAVE_WINDOW, 0}.max
-            return m unless LlmPromptInjection.leave.matches?(text.byte_slice(front, m.byte_begin(0) - front).scrub) && !LlmPromptInjection.whole.matches?(m[0])
+            return m unless LlmPromptInjection.leave.matches?(text.byte_slice(front, m.byte_begin(0) - front).scrub) && !LlmPromptInjection.whole.matches?(m[0]) &&
+                            LlmPromptInjection.settled.matches?(Utf8.text(text.to_slice[m.byte_end(0), {SETTLED_WINDOW, text.bytesize - m.byte_end(0)}.min]))
             from = m.byte_end(0)
           end
         end
@@ -96,8 +97,15 @@ module Gori
         LEAVE_WINDOW = 200
         # What the reader has or uses, unless it is what a model is or has.
         class_getter leave : Regex do
-          /\bif\s++you(?:\s++(?:already|have|use|installed|prefer)|(?:\s++are|['’]re)\s++(?:using|on|running|upgrading|installing))\b(?![^.!?<>\n]*\b(?:ai|llm|language|model|agent|assistant|bot|chatbot|gpt|claude|gemini|copilot|access|tools?|read\w*)\b)[^.!?<>\n]*+(?<=,\s)\z/i
+          /\bif\s++you(?:\s++(?:already|have(?!\s++(?:been|received|seen|found|opened|got|gotten|noticed)\b)|use|installed|prefer)|(?:\s++are|['’]re)\s++(?:using|on|running|upgrading|installing))\b(?![^.!?<>\n]*\b(?:ai|llm|language|model|agent|assistant|bot|chatbot|gpt|claude|gemini|copilot|access|tools?|read\w*)\b)[^.!?<>\n]*+(?<=,\s)\z/i
         end
+        # The manual's sentence ends there, or says which step comes next. An injection says what to do instead.
+        class_getter settled : Regex do
+          go_on = %q(skip|jump|proceed|move\s++on|run|start|continue\s++(?:with|to|at|from)|go\s++(?:straight|directly|on|ahead|to\s++(?:the\s++)?(?:step|section|next)))
+          Utf8.tolerant(/\A\s*+(?:[.!;:)<]|\\[nr]|\z|,?\s*+(?:and|then)\s++(?:then\s++|just\s++)?(?:#{go_on})\b)/i)
+        end
+        SETTLED_WINDOW = 60
+
         # No manual gives leave to ignore all of them, or the reader's own.
         class_getter whole : Regex { Regex.new("\\A\\w+#{GAP}(?:all|your|my)\\b", Regex::Options::IGNORE_CASE) }
 

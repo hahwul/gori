@@ -186,7 +186,8 @@ describe Gori::Probe::Passive::PasswordHashExposed do
       row = %({"user":{"id":1,"password":"#{PWHASH_BCRYPT}"}})
       found.call(%(<div id="app" data-page="#{row.gsub("\"", "&quot;")}"></div>)).should eq([%(bcrypt in "password")])
       found.call("<script>window.__STATE__ = #{row}</script>").should eq([%(bcrypt in "password")])
-      {"<pre>#{row.gsub("\"", "&quot;")}</pre>", "<pre>#{row}</pre><script>a()</script>", "<script>const example = '#{PWHASH_BCRYPT}'</script>",
+      quoted = %(<script type="application/ld+json">{"articleBody":"it answers #{row.gsub("\"", "\\\"")}"}</script>)
+      {quoted, "<pre>#{row.gsub("\"", "&quot;")}</pre>", "<pre>#{row}</pre><script>a()</script>", "<script>const example = '#{PWHASH_BCRYPT}'</script>",
        "<script>var a = #{row.sub("password", "example")}</script>"}.each { |body| found.call(body).should be_empty, body }
     end
   end

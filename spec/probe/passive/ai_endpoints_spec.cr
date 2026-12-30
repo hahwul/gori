@@ -51,6 +51,8 @@ describe Gori::Probe::Passive::AiEndpoints do
         .should eq([{Gori::Store::Severity::Low, "2 tools: search_docs get_page"}])
       tools(store, listed(%({"name":"get_page"},{"name":"runQuery"},{"name":"delete-user"})), req_headers: "Mcp-Session-Id: abc123\r\n")
         .should eq([{Gori::Store::Severity::Medium, "3 tools: runQuery delete-user"}])
+      tools(store, listed(%({"name":"start_time"},{"name":"close_price"}))).map(&.[0]).should eq([Gori::Store::Severity::Low])
+      tools(store, listed(%({"name":"book_flight"}))).map(&.[0]).should eq([Gori::Store::Severity::Medium])
       tools(store, "event: message\ndata: #{listed(%({"name":"get_page"}))}\n\n", ct: "text/event-stream")
         .should eq([{Gori::Store::Severity::Low, "1 tool: get_page"}])
     end
