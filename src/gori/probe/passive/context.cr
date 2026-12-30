@@ -184,10 +184,11 @@ module Gori
         # several rules plus the body getters (~12 calls per flow between them), and every call
         # used to allocate its own throwaway downcased copy of the same header value. Rules that
         # need to run their own substring tests should read this rather than downcase again.
+        # Safe for a pattern: a download's `name="한글.pdf"` stands there in EUC-KR as often as not.
         def ct_low : String?
           return @ct_low if @ct_low_done
           @ct_low_done = true
-          @ct_low = content_type.try(&.downcase)
+          @ct_low = content_type.try { |type| Utf8.subject(type).downcase }
         end
 
         # Cache-Control directives combined across every physical response field, parsed lazily
