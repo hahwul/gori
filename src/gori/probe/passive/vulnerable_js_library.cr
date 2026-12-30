@@ -228,6 +228,7 @@ module Gori
             {"PDF.js", /\bdocId(?:\s*:\s*[\w$.]{1,30}+)?\s*,\s*apiVersion\s*:\s*["'`](?=\d+\.\d+\.)#{VER}["'`]/},
           ].map { |(name, re)| {name, Utf8.tolerant(re)} }
         end
+        class_getter ui_widget : Regex { Utf8.tolerant(/\.widget\s*\(\s*["'`]ui\.|\.ui\.(?:position|mouse|plugin|keyCode)\b/) }
         class_getter version_variable : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]{1,20})\s*=\s*["`]#{VER}[^"`]{0,400}["`]/) }
         VARIABLE_WINDOW = 8_000
 
@@ -235,6 +236,7 @@ module Gori
           return unless text = ctx.long_script_text || ctx.client_body_text
           VulnerableJsLibrary.embedded.each do |(name, re)|
             next unless ctx.sieve.may?(re) && (m = re.match(text))
+            next if name == "jQuery UI" && !m[0].includes?("keyCode") && !VulnerableJsLibrary.ui_widget.matches?(text) # another kit's `ui`
             version = (variable = m["variable"]?) ? variable_version(text, m.byte_begin(0), variable) : m[1]
             next unless version
             library = VulnerableJsLibrary.libraries.find!(&.name.== name)

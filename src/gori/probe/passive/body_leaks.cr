@@ -339,7 +339,7 @@ module Gori
         class_getter insecure_form : Regex { Utf8.tolerant(/<form\b[^>]*(?<![-\w])action\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
 
         # A button may send the form elsewhere than the form says.
-        class_getter insecure_formaction : Regex { Utf8.tolerant(/formaction(?<![-\w]formaction)\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
+        class_getter insecure_formaction : Regex { Utf8.tolerant(/<(?:button|input)\b[^<>]{0,1000}?(?<![-\w])formaction\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
 
         # A javascript: URL in an executable attribute — a client-side script sink. The negative
         # lookahead drops the ubiquitous no-op forms (javascript:void(0), javascript:;), a bare

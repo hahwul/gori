@@ -1206,12 +1206,18 @@ describe Gori::Probe::Passive::DomXss do
     with_store do |store|
       {
         # A socket and a worker have one peer, and the options of a request are given their data.
-        %q(ws.addEventListener("message",e=>{x.innerHTML=e.data});), %q(w.onmessage=function(e){x.innerHTML=e.data};),
+        %q(ws.addEventListener("message",e=>{x.innerHTML=e.data});), %q(var w=new Worker("a.js");w.onmessage=function(e){x.innerHTML=e.data};),
+        %q(this.c=new BroadcastChannel("a");this.go();this.c.onmessage=(e)=>{x.innerHTML=e.data};),
         %q(function send(e){e.data=e.data||{};x.innerHTML=e.data}), %q(fn=function(){var e=this;x.innerHTML=e.data}),
       }.each { |code| {code, dom(store, body: html_script(code)).size}.should eq({code, 0}) }
       {
         %q(window.onmessage=function(e){x.innerHTML=e.data};), %q(frame.contentWindow.addEventListener("message",e=>{x.innerHTML=e.data});),
         %q(ws.onmessage=function(e){log(e)};window.addEventListener("message",function(e){x.innerHTML=e.data});),
+        # Any other name may be the window's.
+        %q(var n="undefined"!=typeof window?window:this;n.addEventListener("message",e=>{x.innerHTML=e.data});),
+        %q(window.addEventListener("message",e=>{p=e.ports[0];p.onmessage=e=>{x.innerHTML=e.data}});),
+        %q($(window).on("message",function(e){e.data=e.originalEvent.data;x.innerHTML=e.data});),
+        %q(window.onmessage=e=>{e.data=JSON.parse(e.data);x.innerHTML=e.data};),
       }.each { |code| {code, dom(store, body: html_script(code)).size}.should eq({code, 1}) }
     end
   end

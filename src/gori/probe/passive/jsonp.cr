@@ -42,10 +42,19 @@ module Gori
         class_getter comment_tail : Regex { Utf8.tolerant(/;?\s*\/\*[^*]{0,200}\*\/\s*\z/) }
         private MAX_COMMENT = 240
 
-        # What an answer says of itself, `{"httpStatus":200,"ret":["FAIL_SYS::expired"],"v":"1.0"}`.
-        ENVELOPE = Set{"status", "httpstatus", "statuscode", "code", "ret", "v", "version", "api", "message", "msg", "success", "ok",
-                       "created", "result", "resultcode", "errno", "errcode", "errorcode", "errmsg", "errormessage", "traceid", "requestid",
-                       "timestamp", "servertime"}
+        # What an answer says of itself, `{"httpStatus":200,"ret":["FAIL_SYS::expired"],"v":"1.0"}`: whatever it
+        # holds, and what only a word or a sentence in it says.
+        ENVELOPE = Set{"httpstatus", "statuscode", "v", "version", "api", "success", "ok", "resultcode", "errno", "errcode",
+                       "errorcode", "traceid", "requestid", "timestamp", "servertime"}
+        SAYS_HOW = Set{"status", "code", "ret", "message", "msg", "created", "result", "errmsg", "errormessage"}
+        # A code or an address in a sentence is someone's.
+        class_getter own_text : Regex { Utf8.tolerant(/@|\d{5}|\A(?=\D*\d)(?=[^a-z]*[a-z])\S{10,}\z/) }
+        class_getter result_code : Regex { Utf8.tolerant(/\A[A-Z][A-Z0-9_]{2,60}(?:::.{0,120})?\z/) }
+        MAX_SENTENCE = 200
+        # A parameter that names a function, and a function that was made up for one call. `define({…})` with
+        # `?module=define` is a file as any other.
+        class_getter callback_name : Regex { /callback|jsonp?|func|handler|wrf|(?:\A|[_\-.])(?:cb|fn|j)\z/i }
+        class_getter made_up_name : Regex { /callback|jsonp|jquery|\Acb|\A_|\d{3}/i }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless (resp = ctx.response) && runs_as_script?(ctx, resp) && credentialed?(ctx)
@@ -85,7 +94,7 @@ module Gori
         private def parameter_of(target : String, called : String) : String?
           return unless qi = target.byte_index('?')
           URI::Params.parse(target.byte_slice(qi + 1).gsub(';', "%3B")) do |name, value|
-            return name if value.lchop("window.") == called
+            return name if value.lchop("window.") == called && (Jsonp.callback_name.matches?(Utf8.subject(name)) || Jsonp.made_up_name.matches?(Utf8.subject(called)))
           end
         end
 
@@ -104,13 +113,14 @@ module Gori
           inner = unquoted(tail.rchop(')').strip)
           return false unless inner.starts_with?('{') || inner.starts_with?('[')
           json = RawJson.parse(inner)
-          if h = json.as_h?
-            !reports?(h["error"]?) && !reports?(h["errors"]?) && tells?(json)
-          else
-            tells?(json)
-          end
+          json.as_h?.try { |h| record?(h) } || (json.as_h?.nil? && tells?(json))
         rescue JSON::ParseException
           false
+        end
+
+        # An answer that did not fail, and says more than that.
+        private def record?(h : Hash(String, JSON::Any)) : Bool
+          !reports?(h["error"]?) && !reports?(h["errors"]?) && h.any? { |name, member| !about_itself?(name, member) && tells?(member) }
         end
 
         # `cb('{"id":7}')`: the JSON in the string.
@@ -122,18 +132,29 @@ module Gori
           end
         end
 
-        # Does `json` hold a value that is not only about the answer?
+        # Does `json` hold a value?
         private def tells?(json : JSON::Any) : Bool
           case value = json.raw
-          when Hash   then value.any? { |name, member| (!ENVELOPE.includes?(name.downcase.delete("_-")) || holds_record?(member)) && tells?(member) }
+          when Hash   then value.any? { |_, member| tells?(member) }
           when Array  then value.any? { |member| tells?(member) }
           when String then !value.empty?
           else             !value.nil?
           end
         end
 
-        private def holds_record?(json : JSON::Any) : Bool
-          !json.as_h?.nil? || json.as_a?.try(&.any?(&.as_h?)) || false
+        # Is the member `name` of the whole answer only about it?
+        private def about_itself?(name : String, member : JSON::Any) : Bool
+          name = name.downcase.delete("_-")
+          value = member.raw
+          return member.as_h?.nil? && member.as_a?.nil? if ENVELOPE.includes?(name)
+          return false unless SAYS_HOW.includes?(name)
+          case value
+          when String then value.size <= MAX_SENTENCE && !Jsonp.own_text.matches?(value)
+          when Array  then value.all? { |part| part.as_s?.try { |text| Jsonp.result_code.matches?(text) } }
+          when Hash   then false
+          when Number then name != "result" || value.in?(0, 1)
+          else             true
+          end
         end
 
         # An `error` member that says something went wrong. Many an API sends `"error":null`,

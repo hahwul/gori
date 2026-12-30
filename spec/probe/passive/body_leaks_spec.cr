@@ -727,6 +727,7 @@ describe Gori::Probe::Passive::BodyLeaks do
       found.call(%(<form action="/a"><button formaction="http://acme.test/pay">x</button></form>)).should eq(["insecure_form_action"])
       found.call(%(<button formaction="https://acme.test/pay">x</button>)).should be_empty
       found.call(%(<button data-formaction="http://acme.test/pay">x</button>)).should be_empty
+      found.call(%(<a href="/docs?x&formaction=http://acme.test/pay">x</a><p>formaction="http://acme.test/pay"</p>)).should be_empty
       found.call(%(<a href=" javascript:run(q)">x</a>)).should eq(["inline_js_uri"])
     end
   end
