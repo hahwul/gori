@@ -33,24 +33,33 @@ module Gori
         # quotes the key.
         class_getter proto_assignment : Regex { Utf8.tolerant(/\.__proto__\s*=(?!=)\s*([\w$]*)/) }
         class_getter key_assignment : Regex { Utf8.tolerant(/\[\s*["'`]__proto__["'`]\s*\]\s*=(?!=)\s*([\w$]*)/) }
-        class_getter inherits_helper : Regex { Utf8.tolerant(/\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\)\s*(?:=>|\{)[\s\S]*(?<![\w$.])(?:\1|[\w$]++\(\s*\1\s*,\s*\2\s*\))\s*(?:\.__proto__|\[\s*["'`]__proto__["'`]\s*\])\s*=\s*\2\z/) }
+        # Told in two steps, the link at its end first: read as one, every head in the window is tried
+        # against all that follows it.
+        class_getter helper_link : Regex { Utf8.tolerant(/(?<![\w$.])(?:([\w$]++)|[\w$]++\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\))\s*(?:\.__proto__|\[\s*["'`]__proto__["'`]\s*\])\s*=\s*([\w$]++)\z/) }
+        class_getter helper_head : Regex { Utf8.tolerant(/\(\s*([\w$]++)\s*,\s*([\w$]++)\s*\)\s*(?:=>|\{)/) }
         HELPER_WINDOW = 800
         # Assignments read before the script is reported as it stands.
         MAX_ASSIGNMENTS = 64
 
         # What else only links one object to a prototype the code names: a class's own (`e.__proto__ =
-        # Buffer.prototype`), a built-in (`c.__proto__=Uint8Array`), a literal (`t.__proto__ = null`,
-        # `t.__proto__={__proto__:u}`), the fallback of `Object.setPrototypeOf`
+        # Buffer.prototype`, Zepto's `t.__proto__=$.fn`), a built-in (`c.__proto__=Uint8Array`), a literal (`t.__proto__ = null`,
+        # `t.__proto__={__proto__:u}`), an object made on the spot, the bound function that a JavaScript
+        # obfuscator gives a console method (`c["__proto__"]=f["bind"](f)`), the fallback of `Object.setPrototypeOf`
         # or of `new.target`, and Babel's `_inheritsLoose` written in place
         # (`(s=c).prototype=…,s.prototype.constructor=s,s.__proto__=u`) or shortened by Terser
         # (`(t.prototype.constructor=t).__proto__=e`), or asks whether the browser can
         # (Closure's `try{return b.__proto__=a,b.a}`).
-        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.prototype\b(?!\s*[.\[(])|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*(?:__proto__\s*:|["']?[\w$]+["']?\s*:\s*\d+\s*\}))/) }
-        class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*(?:[,;]\s*[\w$]+|\))\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
+        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:(?:[\w$]+(?:\.[\w$]+)*\.prototype|(?:(?:window\.)?(?:[\w$]|jQuery|Zepto)|angular\.element)\.fn)\b(?!\s*[.\[(])|new\s+[\w$]|[\w$]+\s*(?:\.bind|\[\s*["'`]bind["'`]\s*\])\(|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*(?:__proto__\s*:|["']?[\w$]+["']?\s*:\s*\d+\s*\}))/) }
+        class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*(?:[,;]\s*[\w$]+|\))\z|\.prototype\s*=\s*[\w$]+\.prototype\s*[,;]\s*[\w$]+\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
         FALLBACK_WINDOW = 200
         # A link made when there is one to make (`e&&(t.__proto__=e)`, `if(e)t.__proto__=e`), or when a
         # flag says the browser can (Vue's `if(hasProto)value.__proto__=arrayMethods`).
         class_getter guarded_link : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]+)\s*&&\s*\(?\s*[\w$]+\s*\.__proto__\s*=\s*\1\z|\bif\s*\(\s*[\w$]+\s*\)\s*\{?\s*[\w$]+\s*\.__proto__\s*=\s*[\w$]+\z/) }
+
+        # Vue 2's again as its minified build has it, `x?(t=arrayMethods,e.__proto__=t):function(e,t,n){…}(…)`: the
+        # function links by hand where the browser cannot.
+        class_getter flagged_link : Regex { Utf8.tolerant(/[\w$]\s*\?\s*\(\s*([\w$]++)\s*=\s*[\w$]++\s*,\s*[\w$]++\.__proto__\s*=\s*\1\z/) }
+        class_getter by_hand : Regex { Utf8.tolerant(/\A\s*\)\s*:\s*function\b/) }
 
         # What a link stands beside that is made for one object and one prototype: the `prototype` of the
         # same class (`F.__proto__=C;F.prototype=C.prototype`), the function that does it where
@@ -91,14 +100,27 @@ module Gori
           near = {at - FALLBACK_WINDOW, 0}.max
           return true if link_fallback.matches?(Utf8.text(bytes[near, at - near]))
           return false if (bytes[stop]?.try(&.unsafe_chr) || ';').in?('.', '[', '(')
-          return true if guarded_link.matches?(Utf8.text(bytes[near, stop - near])) || shim?(bytes, near, at, stop)
-          name = at
-          while name > near && (bytes[name - 1].unsafe_chr.ascii_alphanumeric? || bytes[name - 1].in?('_'.ord, '$'.ord))
-            name -= 1
-          end
+          front = Utf8.text(bytes[near, stop - near])
+          return true if guarded_link.matches?(front) || shim?(bytes, near, at, stop)
+          return true if flagged_link.matches?(front) && by_hand.matches?(Utf8.text(bytes[stop, {FALLBACK_WINDOW, bytes.size - stop}.min]))
+          name = name_start(bytes, at, near)
           return true if paired_link.matches?(Utf8.text(bytes[name, {PAIR_WINDOW, bytes.size - name}.min]))
           from = {at - HELPER_WINDOW, 0}.max
-          inherits_helper.matches?(Utf8.text(bytes[from, stop - from]))
+          inherits?(Utf8.text(bytes[from, stop - from]))
+        end
+
+        private def self.name_start(bytes : Bytes, at : Int32, floor : Int32) : Int32
+          while at > floor && (bytes[at - 1].unsafe_chr.ascii_alphanumeric? || bytes[at - 1].in?('_'.ord, '$'.ord))
+            at -= 1
+          end
+          at
+        end
+
+        private def self.inherits?(window : String) : Bool
+          return false unless link = helper_link.match(window)
+          child, parent = link[1]? || link[2], link[4]
+          return false if link[3]?.try(&.!=(parent))
+          link.pre_match.scan(helper_head).any? { |m| m[1] == child && m[2] == parent }
         end
 
         LODASH = "lodash deep merge/set"
@@ -244,7 +266,8 @@ module Gori
           seen = Set(String).new
           ctx.client_scripts_nocomment.each_with_index do |code, i| # keep string keys, drop comments (no commented-out-code FPs)
             PrototypePollution.sink_patterns.each do |(re, label, gate)|
-              next if seen.includes?(label) || gate.try(&.matches?(code)) == false || !re.matches?(code)
+              next if seen.includes?(label) || !ctx.sieve.may?(re)
+              next if gate.try(&.matches?(code)) == false || !re.matches?(code)
               next unless JsScan.live_match?(re, code, ctx.client_code[i])
               next if label == PROTO_ASSIGNMENT && PrototypePollution.only_links?(code)
               next if label == KEY_ASSIGNMENT && PrototypePollution.only_links?(code, PrototypePollution.key_assignment)

@@ -85,7 +85,7 @@ describe Gori::Probe::Passive::Cors do
   it "reports a file that everyone is given as Info" do
     with_store do |store|
       severity = ->(type : String, cache : String) {
-        probe_analyze(store, target: "/f", req_headers: "Origin: https://other.test\r\nCookie: sid=1\r\n", content_type: type, body: "x",
+        probe_analyze(store, target: "/f", req_headers: "Origin: https://other.test\r\nCookie: sid=1\r\n", content_type: type, body: "x" * 200,
           resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n#{cache}Access-Control-Allow-Origin: https://other.test\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
           .find(&.code.==("cors_reflected_origin")).try(&.severity)
       }
@@ -101,10 +101,27 @@ describe Gori::Probe::Passive::Cors do
     end
   end
 
+  it "takes a font for a file though S3 names no type for it, and a beacon's dot for nothing" do
+    with_store do |store|
+      severity = ->(type : String, body : String) do
+        probe_analyze(store, content_type: type, body: body, req_headers: "Origin: https://other.test\r\n",
+          resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\nAccess-Control-Allow-Origin: https://other.test\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
+          .select(&.code.==("cors_reflected_origin")).map(&.severity)
+      end
+      info, high = [Gori::Store::Severity::Info], [Gori::Store::Severity::High]
+      severity.call("binary/octet-stream", "wOF2\0\1\0\0").should eq(info)
+      severity.call("application/octet-stream", "backup of the shop").should eq(high)
+      severity.call("image/gif", "GIF89a" + "\0" * 37).should be_empty
+      severity.call("image/png", "\x89PNG" + "\0" * 400).should eq(high)
+      severity.call("image/svg+xml", "<svg><text>kim</text></svg>").should eq(high)
+      severity.call("application/json", "{}").should eq(high)
+    end
+  end
+
   it "takes a file by its name for one, when nobody is signed in and nothing holds it back" do
     with_store do |store|
       severity = ->(target : String, cache : String, cookie : String) {
-        probe_analyze(store, target: target, req_headers: "Origin: https://other.test\r\n#{cookie}", content_type: "image/png", body: "x",
+        probe_analyze(store, target: target, req_headers: "Origin: https://other.test\r\n#{cookie}", content_type: "image/png", body: "x" * 200,
           resp_head: "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nCache-Control: #{cache}\r\nAccess-Control-Allow-Origin: https://other.test\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
           .find!(&.code.==("cors_reflected_origin")).severity
       }

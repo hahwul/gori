@@ -16,7 +16,7 @@ describe Gori::Probe::Passive::ApiDocsExposed do
     with_store do |store|
       probe_codes_of(probe_analyze_html(store, %(<title>GraphiQL</title><script src="graphiql.min.js">)))
         .should contain("api_docs_exposed")
-      probe_codes_of(probe_analyze_html(store, %(window.GraphQLPlayground = {}; // GraphQL Playground)))
+      probe_codes_of(probe_analyze_html(store, %(<script>GraphQLPlayground.init(document.getElementById("root"), {endpoint: "/graphql"})</script>)))
         .should contain("api_docs_exposed")
     end
   end
@@ -84,17 +84,48 @@ describe Gori::Probe::Passive::ApiDocsExposed do
   it "flags the newer reference pages and GraphQL IDEs, not their names" do
     with_store do |store|
       {
-        %(<script src="https://cdn.test/npm/@scalar/api-reference"></script>)                       => "Scalar API reference",
-        %(<rapi-doc spec-url="/openapi.json"></rapi-doc>)                                           => "RapiDoc API reference",
-        %(<elements-api apiDescriptionUrl="/openapi.yaml">)                                         => "Stoplight Elements API reference",
-        %(<script src="https://cdn.test/_latest/embeddable-sandbox.umd.production.min.js">)         => "Apollo Sandbox (interactive)",
-        %(<script type="module">import{renderYogaGraphiQL}from'https://cdn.test/graphiql'</script>) => "GraphiQL (interactive)",
-        %(<script>AltairGraphQL.init({endpointURL:"/graphql"})</script>)                            => "Altair GraphQL (interactive)",
+        %(<script src="https://cdn.test/npm/@scalar/api-reference"></script>)                         => "Scalar API reference",
+        %(<script src="/js?v=3&f=/swagger-ui-bundle.js"></script>)                                    => "Swagger UI",
+        %(<rapi-doc spec-url="/openapi.json"></rapi-doc>)                                             => "RapiDoc API reference",
+        %(<elements-api apiDescriptionUrl="/openapi.yaml">)                                           => "Stoplight Elements API reference",
+        %(<script src="https://cdn.test/_latest/embeddable-sandbox.umd.production.min.js">)           => "Apollo Sandbox (interactive)",
+        %(<script type="module">import{renderYogaGraphiQL}from'https://cdn.test/graphiql'</script>)   => "GraphiQL (interactive)",
+        %(<script>AltairGraphQL.init({endpointURL:"/graphql"})</script>)                              => "Altair GraphQL (interactive)",
+        %(<script>ReactDOM.render(React.createElement(GraphiQL, {fetcher}), root)</script>)           => "GraphiQL (interactive)",
+        %(<script>/*! For license information please see redoc.standalone.js.LICENSE.txt */</script>) => "ReDoc API reference",
+        %(<script>Redoc.hydrate(__redoc_state, el)</script>)                                          => "ReDoc API reference",
       }.each do |body, label|
         probe_analyze_html(store, body).select(&.code.==("api_docs_exposed")).map(&.evidence).should eq([label])
       end
       probe_codes_of(probe_analyze_html(store, "<p>We compared Scalar, RapiDoc, Altair and the Apollo Sandbox.</p>"))
         .should_not contain("api_docs_exposed")
+    end
+  end
+
+  it "leaves an article that names the files or shows the calls" do
+    with_store do |store|
+      [
+        "<p>Copy <code>swagger-ui-bundle.js</code> and <code>swagger-ui.css</code> into the static folder.</p>",
+        "<pre><code>const fetcher = createGraphiQLFetcher({ url })</code></pre>",
+        "<pre>&lt;script src=&quot;/graphql-playground-react/middleware.js&quot;&gt;\nGraphQLPlayground.init(root)</pre>",
+        %(<a href="/blob/main/redoc.standalone.js.LICENSE.txt">redoc.standalone.js.LICENSE.txt</a>), %(<link rel="canonical" href="/search?q=swagger-ui.js">),
+        "<p>Scalar.createApiReference() draws what redoc.standalone.js does.</p>",
+      ].each do |body|
+        probe_codes_of(probe_analyze_html(store, body)).should_not contain("api_docs_exposed"), body
+      end
+      probe_codes_of(probe_analyze_html(store, %(<link rel="stylesheet" href="./swagger-ui.css"><script>window.ui = SwaggerUIBundle({url: "/v2"})</script>)))
+        .should contain("api_docs_exposed")
+    end
+  end
+
+  it "reads a YAML specification whose keys are sorted" do
+    with_store do |store|
+      flagged = ->(body : String) do
+        probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/yaml\r\n\r\n",
+          content_type: "application/yaml", body: body)).includes?("api_docs_exposed")
+      end
+      flagged.call("components:\n  schemas: {}\ninfo:\n  title: Shop\nopenapi: 3.1.0\npaths:\n  /users: {}\n").should be_true
+      flagged.call("services:\n  web: {}\nopenapi: 3.1.0\npaths:\n  /users: {}\n").should be_false
     end
   end
 

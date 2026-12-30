@@ -209,6 +209,93 @@ describe Gori::Probe::Passive::PostMessage do
     end
   end
 
+  it "judges a method that is given by name, and a helper's and RxJS's listener" do
+    with_store do |store|
+      {
+        %q(class A{mount(){window.addEventListener("message",this.onMessage.bind(this),!1)}onMessage(e){this.setState({html:e.data.html})}}),
+        %q(var a={init(){window.addEventListener("message",$.proxy(this.onMsg,this))},onMsg:function(e){run(e.data)}};),
+        %q((0,r.fromEvent)(window,"message").subscribe(e=>{run(e.data)});),
+        %q(U.on(window,"message",function(e){run(e.data)});),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+      {
+        %q(class A{mount(){window.addEventListener("message",this.onMessage)}onMessage(e){if(e.origin!==o)return;run(e.data)}}),
+        %q(class A{mount(){window.addEventListener("message",this.onMessage)}onMessage(e){if(!this.fromParent(e))return;run(e.data)}}),
+        # Which of the two?
+        %q(class A{mount(){window.addEventListener("message",this.onMessage)}onMessage(e){run(e.data)}}class B{onMessage(e){}}),
+        %q((0,r.fromEvent)(window,"message").pipe(f(e=>e.origin===o)).subscribe(e=>{run(e.data)});),
+        %q(U.on(socket,"message",function(e){run(e.data)});),
+        # The browser's event out of Closure's, and a consent answer under names kept elsewhere.
+        %q(_.L(window,"message",function(b){xw(a,b.h)},!1);),
+        # Prebid's, whose other half is a default of the function around it.
+        %q(function c({apiName:n,callbackArgs:i=["returnValue","success"]}){window.addEventListener("message",function(e){const r=t(e.data);r?.callId&&o[r.callId](...i.map(k=>r[k]))},!1)}),
+        %q(var K="__tcfapi"+"Return";U.on(window,"message",function(e){var t=JSON.parse(e.data)[K],n=calls[t.callId];n(t.returnValue,t.success)});),
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+    end
+  end
+
+  it "knows the window under the name a script gives it" do
+    with_store do |store|
+      {
+        %q(!function(w,d){w.addEventListener("message",function(e){run(e.data)},!1)}(window,document);),
+        %q((function(d,w){w.addEventListener("message",function(e){run(e.data)})})(document,window);),
+        %q(((w)=>{w.onmessage=e=>{run(e.data)}})(window);),
+        %q(var w=window,d=document;w.addEventListener("message",function(e){run(e.data)});),
+        %q($window.addEventListener("message",function(e){run(e.data)});),
+        %q(class A{constructor(){this.win=window}start(){this.win.addEventListener("message",e=>{run(e.data)})}}),
+        "var w = window\nw.addEventListener('message',function(e){run(e.data)})",
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+      {
+        %q(!function(d,w){w.addEventListener("message",function(e){run(e.data)},!1)}(window,socket);),
+        %q(!function(w){w.addEventListener("message",function(e){run(e.data)})}(new Worker(u));),
+        %q(function listen(w){w.addEventListener("message",function(e){run(e.data)})}listen(port);),
+        %q(var w=window.port;w.addEventListener("message",function(e){run(e.data)});),
+        %q(function a(){var w=window;w.focus()}),
+        %q(var e=window,c={e:s};c.e.addEventListener("message",function(e){run(e.data)});),
+        # The name is a window in another function, or was one before.
+        %q(function a(){var e=window;e.focus()}function b(){let e=new WebSocket(u);e.addEventListener("message",function(t){run(t.data)})}),
+        %q(var w=window;w.focus();w=new Worker(u);w.addEventListener("message",function(e){run(e.data)});),
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+    end
+  end
+
+  it "does not take the origin an answer is sent to for a check" do
+    with_store do |store|
+      {
+        %q(window.addEventListener("message",e=>{"getToken"===e.data.type&&e.source.postMessage({token:localStorage.getItem("token")},e.origin)});),
+        %q(window.addEventListener("message",e=>{if(e.data.q)e.source.postMessage({r:run(e.data.q)},{targetOrigin:e.origin})});),
+        %q(window.addEventListener("message",e=>{run(e.data);e.source.postMessage("ok",e.origin)});),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+      {
+        %q(window.addEventListener("message",e=>{"ping"===e.data&&e.source.postMessage("pong",e.origin)});),
+        %q(window.addEventListener("message",function(e){if("ping"===e.data){e.source.postMessage({type:"pong"},e.origin)}});),
+        %q(window.addEventListener("message",e=>{if(e.origin!==o)return;e.source.postMessage(run(e.data),e.origin)});),
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+      # A comment is blank here: a long one kept the rule from the listener behind it.
+      asked = "window.addEventListener('message',function(e){//#{"x" * 600}\nif('ping'===e.data){#{" " * 600}e.source.postMessage('pong',e.origin)}});"
+      js(store, asked).should_not contain("postmessage_no_origin")
+      js(store, asked + "window.addEventListener('message',function(e){run(e.data)});").should contain("postmessage_no_origin")
+    end
+  end
+
+  it "flags a check for the page's own name anywhere in the origin" do
+    with_store do |store|
+      # Behind the check, of an address the message names.
+      js(store, %q(window.addEventListener("message",e=>{if(e.origin!==o)return;var u=new URL(e.data.href);u.origin.includes(h)&&run(u)});)).should_not contain("postmessage_weak_origin")
+      {"u=new URL(e.origin)", "o=e.origin,u=new URL(o)", %q(u=document.createElement("a");u.href=e.origin)}.each do |set|
+        js(store, %(window.addEventListener("message",e=>{var #{set};u.origin.includes(h)&&run(e.data)});)).should contain("postmessage_weak_origin"), set
+      end
+      {"u=new URL(e.data.href)", "{href:t}=e.data,u=new URL(t)"}.each do |set|
+        js(store, %(window.addEventListener("message",e=>{var #{set};u.origin.includes(h)&&run(e.data)});)).should contain("postmessage_no_origin"), set
+      end
+      {"e.origin.indexOf(location.hostname)<0", "!e.origin.includes(window.location.host)", "!e.origin.endsWith(document.domain)", "e.origin.indexOf(cfg.domain)<0"}.each do |check|
+        js(store, %(window.addEventListener("message",e=>{if(#{check})return;run(e.data)});)).should contain("postmessage_weak_origin"), check
+      end
+      {"!ALLOWED.includes(e.origin)", "!e.origin.endsWith(SUFFIX)", "!e.origin.startsWith(BASE)", "!cfg.origin.includes(e.origin)", "e.origin!==location.origin"}.each do |check|
+        js(store, %(window.addEventListener("message",e=>{if(#{check})return;run(e.data)});)).should_not contain("postmessage_weak_origin"), check
+      end
+    end
+  end
+
   it "knows a service worker by its code, its name or how the browser asked for it" do
     with_store do |store|
       code = %q(self.addEventListener("message",e=>{cache(e.data)});)
@@ -305,6 +392,10 @@ describe Gori::Probe::Passive::PostMessage do
         handler.call("a" * 130_000 + ",e.origin" * 16),
         handler.call("e.origin#{" " * 60_000}x"),
         "p.postMessage(a,'*'#{" " * 100_000}x)",
+        "onmessage=e=>{x.innerHTML=e.data;" * 8 + "e.origin==" * 16 + "\n" * 60_000 + "a}",
+        "onmessage=e=>{x.innerHTML=e.data;" * 8 + "e.origin==" * 16 + "=/[" * 20_000 + "}",
+        ("x=function #{"1" * 2600};" + "addEventListener('message',e=>onMsg(e));" * 32 + "x=function #{"1" * 3900};") * 10,
+        "onmessage=e=>{" * 4_000 + "x.innerHTML=e.data",
       }.each do |code|
         Time.measure { js(store, code) }.should be < 1.second, code[0, 60]
       end

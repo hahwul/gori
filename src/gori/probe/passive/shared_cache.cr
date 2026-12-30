@@ -43,8 +43,8 @@ module Gori
         # `XSRF-TOKEN` and `remember_me` all land here.
         # Also Drupal's `SESS` and a hash, GitHub's `_gh_sess`, WordPress's `wordpress_logged_in_…` and
         # ASP.NET's own; not the `sId` of `anonymousId`. Koa's is `koa.sess`, and those of CAS, OpenAM,
-        # Mellon and TYPO3 say nothing of the kind.
-        class_getter session_ish : Regex { /session|sess_|(?:_|\b)sess\b|(?:_|\b)sso\b|(?:\A|keycloak)_identity\b|\b(?:castgc|tgc|iplanetdirectorypro|mellon-cookie|fe_typo_user|li_at|mysapsso2|obssocookie|xf_user)\b|sess[0-9a-f]{16}|sessid|auth(?!or)|token|jwt|login|logged_?in|remember|csrf|xsrf|\.aspnet|(?-i:sid|SID|Sid)\b/i }
+        # Mellon, TYPO3 and PrestaShop say nothing of the kind. `Authorization` is one, and `author_id` is not.
+        class_getter session_ish : Regex { /session|sess_|(?:_|\b)sess\b|(?:_|\b)sso\b|(?:\A|keycloak)_identity\b|\b(?:castgc|tgc|iplanetdirectorypro|mellon-cookie|[fb]e_typo_user|li_at|mysapsso2|obssocookie|xf_user)\b|sess[0-9a-f]{16}|sessid|\Aprestashop-[0-9a-f]{32}\z|auth(?!or(?!i[sz]ation))|token|jwt|login|logged_?in|remember|csrf|xsrf|\.aspnet(?!(?:core)?\.(?:consent|culture|mvc\.cookietempdata))|(?-i:sid|SID|Sid)\b/i }
 
         MAX_COOKIE_NAMES = 3
 
@@ -64,23 +64,31 @@ module Gori
           storeable = CacheControl.shared_storeable?(parts) && !always_revalidated?(parts)
           why = storeable ? directive_evidence(parts) : served_from_cache(resp)
           return unless why
-          names = kept_cookies(cookies, ctx)
-          return if names.empty?
-          severity = names.any? { |n| SharedCache.session_ish.matches?(n) } ? Store::Severity::High : Store::Severity::Medium
+          cookies = kept_cookies(cookies, ctx)
+          return if cookies.empty?
+          names = cookies.compact_map { |cookie| cookie_name(cookie) }
+          severity = kept_severity(names, cookies, resp)
           title = "Set-Cookie on a response #{storeable ? "a shared cache may store" : "served from a shared cache"}"
           return unless storeable || severity.high?
           acc << Detection.new("cacheable_set_cookie", Category::HEADERS, ctx.host, ctx.url, title, severity, "#{named(names)} (#{why})", ctx.fid)
         end
 
+        # What the kept cookies are worth: a session High, and any other Medium. An answer that a cache
+        # just served has passed whoever set them up, so a country or an experiment there is Low, but not
+        # what names a person, holds a basket or is a token (`access=eyJ…`).
+        private def kept_severity(names : Array(String), cookies : Array(String), resp : Proxy::Codec::RawResponse) : Store::Severity
+          return Store::Severity::High if names.any? { |n| SharedCache.session_ish.matches?(n) }
+          return Store::Severity::Medium if names.any? { |n| SharedCache.personal.matches?(n) } || cookies.any? { |c| Cookies.token?(c) }
+          CacheStatus.classify(resp.headers).hit? ? Store::Severity::Low : Store::Severity::Medium
+        end
+
+        class_getter personal : Regex { /user|(?:\A|[_\-.])u?id\z|account|member|customer|cart|basket|order|profile|email/i }
+
         # The cookies a CDN or a load balancer adds (`__cf_bm`, `AWSALB`) are put on the answer
         # after its own cache, on every static file of the site.
         # Nor is a cookie that is being taken away anyone's session.
         private def kept_cookies(cookies : Array(String), ctx : Context) : Array(String)
-          cookies.compact_map do |c|
-            next unless CacheableApi.app_cookie?(c.to_slice, first_only: true)
-            segs = c.split(';')
-            cookie_name(c) unless Cookies.deletion?(segs, ctx)
-          end
+          cookies.select { |c| CacheableApi.app_cookie?(c.to_slice, first_only: true) && !Cookies.deletion?(c.split(';'), ctx) }
         end
 
         private def named(names : Array(String)) : String
@@ -96,11 +104,24 @@ module Gori
         # A cache that kept the answer against what its headers ask says so itself.
         private def served_from_cache(resp : Proxy::Codec::RawResponse) : String?
           age = resp.headers.get?("Age").try(&.strip.to_i?) || return nil
-          return nil unless age > 0 && CacheStatus.classify(resp.headers).hit?
+          return nil unless age > 0 && CacheStatus.classify(resp.headers).hit? && !(age <= FETCH_TIME && passed_on?(resp))
           return nil if EDGE_HEADERS.any? { |name| resp.headers.get?(name) }
           return nil if resp.headers.get?("X-Served-By").try(&.starts_with?("cache-"))
           "served from cache, Age: #{age}"
         end
+
+        # A cache that went to the origin says so (`X-Cache: cp5027 miss, cp5027 pass`), and then a small
+        # `Age` is how long that took. With a greater one the `MISS` is an inner cache's, stored along.
+        FETCH_TIME = 10
+
+        private def passed_on?(resp : Proxy::Codec::RawResponse) : Bool
+          said = {"X-Cache", "X-Cache-Status", "X-Proxy-Cache"}.flat_map { |name| resp.headers.get_all(name) }
+          !said.empty? && said.none? { |v| SharedCache.cache_hit.matches?(Utf8.subject(v)) } &&
+            said.any? { |v| SharedCache.cache_miss.matches?(Utf8.subject(v)) }
+        end
+
+        class_getter cache_hit : Regex { /hit|stale|revalidated|updating/i }
+        class_getter cache_miss : Regex { /(?:\b|_)(?:miss|pass|bypass)\b/i }
 
         # Is `acao` the Origin of this request, and another site's? A host's own, sent to itself, is as
         # likely the one value it ever answers with.
@@ -126,7 +147,7 @@ module Gori
           # `private` bars shared caches even when `max-age` is set; a per-user browser copy of
           # one origin's ACAO cannot be served to another origin.
           return unless CacheControl.storeable?(parts)
-          return if CacheControl.directive?(parts, "private")
+          return if CacheControl.directive?(parts, "private") || always_revalidated?(parts)
           return if varies_on_origin?(resp)
           acc << Detection.new("cors_no_vary_origin", Category::CORS, ctx.host, ctx.url,
             "Reflected CORS origin on a cacheable response without Vary: Origin",

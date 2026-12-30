@@ -79,15 +79,15 @@ module Gori
         # `passwordHash`, `user_pwd_md5`. Group 1 is the digest. The key is matched from its last
         # word on, which gives PCRE a literal; `key_before` reads the whole of it.
         class_getter keyed_digest : Regex do
-          Utf8.tolerant(/(?:assword|ASSWORD|asswd|[Pp]wd|_pass)(?:[_\-]?(?:[Hh]ash|HASH|[Dd]igest|[Mm]d5|MD5|[Ss]ha(?:1|256|512)?|SHA(?:1|256|512)?))?"\s*:\s*"([0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{128}|[0-9A-F]{32}|[0-9A-F]{40}|[0-9A-F]{64}|[0-9A-F]{128})"/)
+          Utf8.tolerant(/(?:assword|ASSWORD|asswd|[Pp]wd|_pass|_pw|serPw)(?:[_\-]?(?:[Hh]ash|HASH|[Dd]igest|[Mm]d5|MD5|[Ss]ha(?:1|256|512)?|SHA(?:1|256|512)?))?"\s*:\s*"([0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{128}|[0-9A-F]{32}|[0-9A-F]{40}|[0-9A-F]{64}|[0-9A-F]{128}|[0-9a-f]{32,128}[.:$][0-9a-f]{16,128})"/)
         end
         # One of these is in every key above. The alternation leaves PCRE no byte to skip on, and
         # each of these has one: 7µs over a 54 KB page against 44µs.
-        class_getter digest_gates : Array(Regex) { [/assword/, /ASSWORD/, /asswd/, /[Pp]wd/, /_pass/].map { |rx| Utf8.tolerant(rx) } }
+        class_getter digest_gates : Array(Regex) { [/assword/, /ASSWORD/, /asswd/, /[Pp]wd/, /_pass/, /_pw"/, /serPw"/].map { |rx| Utf8.tolerant(rx) } }
 
         # The whole key: a field, not a page or a chunk whose name ends so (`ResetPassword`,
         # `boarding_pass`, `token_for_password`).
-        class_getter password_key : Regex { /\A"(?:[a-z]{1,4}_)?(?:(?:user|admin|db|hashed|encrypted|old|new|current|account|login|member|customer|client|master)[_\-.]?){0,3}(?:password|passwd|pwd|pass)(?:[_\-]?(?:hash|digest|md5|sha\d*))?"\z/i }
+        class_getter password_key : Regex { /\A"(?:[a-z]{1,4}_)?(?:(?:user|admin|db|hashed|encrypted|old|new|current|account|login|member|customer|client|master)[_\-.]?){0,3}(?:password|passwd|pwd|pass|pw)(?:[_\-]?(?:hash|digest|md5|sha\d*))?"\z/i }
         # A manifest gives every name a digest. The groups are the key and the value next to one.
         class_getter digest_after : Regex { Utf8.tolerant(/\A"\s*,\s*"([^"\\]{1,64})"\s*:\s*"([0-9a-fA-F]{32,128})"/) }
         class_getter digest_before : Regex { Utf8.tolerant(/"([^"\\]{1,64})"\s*:\s*"([0-9a-fA-F]{32,128})"\s*,\s*"[^"\\]{1,64}"\s*:\s*"\z/) }
@@ -116,7 +116,24 @@ module Gori
         private def next_data(ctx : Context) : String?
           return ctx.body_text if Gori::MediaType.essence(ctx.content_type) == "text/x-component"
           return unless ctx.html? && (text = ctx.client_body_text)
-          text if PasswordHashExposed.next_marker.matches?(text)
+          return text if PasswordHashExposed.next_marker.matches?(text)
+          page_state(text) if PasswordHashExposed.page_gate.matches?(text)
+        end
+
+        # The rows any page hands its own scripts: in a script, or in an attribute that holds JSON
+        # (Inertia's `data-page`, a Vue component's `:user`). Its text is where a tutorial prints one, and
+        # what it tells search engines repeats that.
+        class_getter page_gate : Regex { Utf8.tolerant(/\$(?:2[aby]|argon2(?:id|i|d)|[56])\$/) }
+        class_getter script_text : Regex { Utf8.tolerant(/<script\b(?![^<>]{0,1000}ld\+json)[^<>]{0,1000}+>((?:[^<]++|<(?!\/script\b))*+)/i) }
+        class_getter json_attribute : Regex { Utf8.tolerant(/="([{\[][^"<>]{0,65000}+)"/) }
+
+        private def page_state(text : String) : String
+          String.build do |io|
+            text.scan(PasswordHashExposed.script_text) { |m| io << m[1] << '\n' if PasswordHashExposed.page_gate.matches?(m[1]) }
+            text.scan(PasswordHashExposed.json_attribute) do |m|
+              io << m[1].gsub("&quot;", "\"").gsub("&amp;", "&") << '\n' if PasswordHashExposed.page_gate.matches?(m[1])
+            end
+          end
         end
 
         class_getter next_marker : Regex { Utf8.tolerant(/__next_(?:f|data__)\b/i) }
@@ -146,13 +163,27 @@ module Gori
         end
 
         private def check_digests(ctx : Context, acc : Array(Detection), text : String) : Nil
+          check_salted_pair(ctx, acc, text)
           return unless PasswordHashExposed.digest_gates.any?(&.matches?(text))
           text.scan(PasswordHashExposed.keyed_digest) do |m|
             next if Secrets.masked.matches?(m[1]) || sent_by_request?(ctx, m[1], m[1])
             key = key_before(text, m.byte_begin(1))
             next if !PasswordHashExposed.password_key.matches?(key) || manifest?(text, m)
-            return emit(ctx, acc, DIGESTS[m[1].size], key)
+            return emit(ctx, acc, DIGESTS[m[1].size]? || "digest with its salt", key)
           end
+        end
+
+        # What `crypto.scrypt` and `crypto.pbkdf2` made, in the record of a user (passport-local-mongoose).
+        class_getter salted_pair : Regex do
+          salt, hash = %q("salt"\s*:\s*"[0-9a-f]{16,128}"), %q("hash"\s*:\s*"([0-9a-f]{64,1024})")
+          Utf8.tolerant(/#{salt}\s*,\s*#{hash}|#{hash}\s*,\s*#{salt}/)
+        end
+        class_getter user_record : Regex { Utf8.tolerant(/"(?:email|user_?[Nn]ame|login)"\s*:\s*"/) }
+
+        private def check_salted_pair(ctx : Context, acc : Array(Detection), text : String) : Nil
+          return unless m = PasswordHashExposed.salted_pair.match(text)
+          return if !PasswordHashExposed.user_record.matches?(text) || sent_by_request?(ctx, m[1]? || m[2], m[1]? || m[2])
+          emit(ctx, acc, "digest with its salt", %("hash"))
         end
 
         private def manifest?(text : String, m : Regex::MatchData) : Bool

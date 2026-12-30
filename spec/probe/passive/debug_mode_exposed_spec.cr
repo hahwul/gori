@@ -22,6 +22,37 @@ describe Gori::Probe::Passive::DebugModeExposed do
     end
   end
 
+  it "flags the toolbars of CodeIgniter, CakePHP and Flask, and Next.js's App Router in development" do
+    with_store do |store|
+      {
+        %(<script id="debugbar_loader" data-time="1.2" src="https://app.test/index.php?debugbar"></script>)                    => "CodeIgniter debug toolbar",
+        %(<script id="__debug_kit_script" data-id="1" src="/debug_kit/js/inject-iframe.js"></script>)                          => "CakePHP DebugKit",
+        %(<div id="flDebug" style="display:none;">)                                                                            => "Flask debug toolbar",
+        %q(<script>self.__next_f.push([1,"0:{\"P\":null,\"b\":\"development\",\"p\":\"\"}"])</script>)                         => "Next.js development server",
+        %q(<script>self.__next_f.push([1,"1:\"$S\"\n0:{\"P\":null,\"c\":[\"\"],\"S\":false,\"b\":\"development\"}"])</script>) => "Next.js development server",
+        %(<script src="/_next/static/development/_buildManifest.js"></script>)                                                 => "Next.js development server",
+      }.each { |body, label| debug_pages(store, body).should eq([label]) }
+      [%q(<script>self.__next_f.push([1,"0:{\"b\":\"k2Jx9\",\"stage\":\"development\"}"])</script>),
+       %q(<script>self.__next_f.push([1,"0:{\"P\":null,\"c\":[\"\"],\"S\":false,\"b\":\"k2Jx9\"}"])</script>),
+       %q(<script>self.__next_f.push([1,"3:{\"a\":\"stage\",\"b\":\"development\"}"])</script>),
+       %q(<script>self.__next_f.push([1,"5:{\"c\":\"planning\",\"b\":\"development\"}"])</script>),
+       %q(<script>self.__next_f.push([1,"3:{\"user\":{\"b\":\"development\"}}"])</script>),
+       "<code>GET /_next/static/development/_buildManifest.js 404</code>", %(<p>Our "development" plan</p>), %(<div id="debugbar_loader">)]
+        .each { |body| debug_pages(store, body).should be_empty, body }
+    end
+  end
+
+  it "flags the record that Clockwork and Yii name in a header" do
+    with_store do |store|
+      found = ->(headers : String) do
+        probe_check(Gori::Probe::Passive::DebugModeExposed.new, probe_capture_flow(store, "HTTP/1.1 200 OK\r\n#{headers}\r\n")).map(&.evidence)
+      end
+      found.call("X-Clockwork-Id: 1735529700-1234-567\r\n").should eq(["Clockwork (X-Clockwork-Id header)"])
+      found.call("X-Debug-Tag: 6771\r\nX-Debug-Link: /debug/default/view?tag=6771\r\n").should eq(["Yii debugger (X-Debug-Tag header)"])
+      found.call("X-Debug-Tag: 6771\r\n").should be_empty
+    end
+  end
+
   it "does not flag a page that names or quotes them" do
     with_store do |store|
       ["<p>An unhandled exception occurred while processing the request. What now?</p>",

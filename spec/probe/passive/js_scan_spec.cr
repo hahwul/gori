@@ -327,6 +327,16 @@ describe Gori::Probe::Passive::JsScan do
   end
 
   # Found from their end, which must give the spans the plain patterns do.
+  it "reads the scripts in front of a run of unclosed ones, in linear time" do
+    JsScan.scripts("<script>a()</script ><SCRIPT>b()</SCRIPT><p>x</p>", true, false).should eq(["a()", "b()"])
+    JsScan.scripts("<script>a()</script><script>b()", true, false).should eq(["a()"])
+    JsScan.scripts("<script>a()</script", true, false).should be_empty
+    {"<script>", "<script>x</script ", "<!--<script>"}.each do |run|
+      page = "<script>a()</script>" + run * (250_000 // run.size)
+      Time.measure { JsScan.scripts(page, true, false).size.should eq(1) }.should be < 1.second, run
+    end
+  end
+
   it "spans the storage and history sources from where their names start" do
     code = "a=localStorage.getItem(k);b=window.sessionStorage.getItem (k);c=history.state;d=myhistory.state;e=xlocalStorage.getItem(k);f=history.stated"
     JsScan.source_spans(code).map { |(spans, label)| {label, spans.map { |(b, e)| code[b...e] }} }.to_h.should eq({

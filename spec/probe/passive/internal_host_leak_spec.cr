@@ -53,6 +53,18 @@ describe Gori::Probe::Passive::InternalHostLeak do
     end
   end
 
+  it "flags a redirect to a host by a name without a dot, and an Exchange server's name" do
+    with_store do |store|
+      leaks(store, "Location: http://backend:8080/app/login\r\n").map(&.evidence).should eq(["Location: backend"])
+      leaks(store, "Refresh: 0; url=http://app01/x\r\n").map(&.evidence).should eq(["Refresh: app01"])
+      Time.measure { leaks(store, "Refresh:#{" " * 60_000}x\r\n").should be_empty }.should be < 200.milliseconds
+      leaks(store, "X-FEServer: EX01\r\n").map(&.evidence).should eq(["X-FEServer: EX01"])
+      {"Location: http://localhost:3000/\r\n", "Location: /backend/login\r\n", "Location: https://acme.test/x\r\n", "Location: https://acme.test/?next=http://backend/\r\n",
+       "X-Note: http://backend/\r\n"}.each { |head| {head, leaks(store, head).size}.should eq({head, 0}) }
+      leaks(store, "Location: https://intranet/x\r\n", host: "intranet").should be_empty
+    end
+  end
+
   it "does not read a public name that merely starts with an internal label" do
     with_store do |store|
       # `\\b` would be satisfied by the hyphen here; the rule uses (?![\\w.-]) instead.

@@ -46,6 +46,10 @@ describe Gori::Probe::Passive::SharedCache do
         found = dets(store, "cacheable_set_cookie", resp_headers: "Set-Cookie: sessionid=abc; Path=/\r\n" + hit)
         found.map { |d| {d.severity, d.evidence} }.should eq([{Gori::Store::Severity::High, "sessionid (served from cache, Age: 812)"}])
         found[0].title.should contain("served from a shared cache")
+        # The miss is an inner cache's, which the one that answered stored along.
+        {"X-Cache-Status: MISS\r\nX-Varnish: 32770 5\r\nAge: 541\r\n", "X-Cache: TCP_HIT\r\nX-Cache-Status: MISS\r\nAge: 5\r\n"}.each do |cached|
+          dets(store, "cacheable_set_cookie", resp_headers: "Set-Cookie: sessionid=abc; Path=/\r\n#{cached}").size.should eq(1), cached
+        end
         {"Set-Cookie: cart=17; Path=/\r\n" + hit,
          "Set-Cookie: sessionid=abc; Path=/\r\nX-Cache: HIT\r\nAge: 0\r\n",
          "Set-Cookie: sessionid=abc; Path=/\r\nX-Cache: HIT\r\n",
@@ -55,6 +59,9 @@ describe Gori::Probe::Passive::SharedCache do
          "Set-Cookie: sessionid=abc; Path=/\r\nX-NF-Request-ID: 01J\r\nCache-Status: \"Netlify Edge\"; hit\r\nAge: 812\r\n",
          "Set-Cookie: sessionid=abc; Path=/\r\nX-Served-By: cache-icn1450023-ICN\r\nX-Cache: HIT\r\nAge: 812\r\n",
          "Set-Cookie: sessionid=; Path=/; Max-Age=0\r\n" + hit,
+         # The cache asked the origin, which took two seconds.
+         "Set-Cookie: authSession=abc; Path=/\r\nX-Cache: cp5027 miss, cp5027 pass\r\nX-Cache-Status: pass\r\nAge: 2\r\n",
+         "Set-Cookie: sessionid=abc; Path=/\r\nX-Cache: TCP_MISS\r\nAge: 4\r\n",
         }.each { |headers| {headers, dets(store, "cacheable_set_cookie", resp_headers: headers)}.should eq({headers, [] of Gori::Probe::Detection}) }
       end
     end
@@ -66,6 +73,19 @@ describe Gori::Probe::Passive::SharedCache do
         found.size.should eq(1)
         found[0].severity.should eq(Gori::Store::Severity::Medium)
         found[0].evidence.should eq("cart (s-maxage=60)")
+      end
+    end
+
+    it "is Low for a country or an experiment on what a cache just served" do
+      with_store do |store|
+        served = "Cache-Control: public, max-age=60\r\nX-Cache: HIT\r\nAge: 30\r\n"
+        {"countryCode=KR" => Gori::Store::Severity::Low, "ab-experiment=7" => Gori::Store::Severity::Low,
+         "cart=17" => Gori::Store::Severity::Medium, "visitor_id=17" => Gori::Store::Severity::Medium,
+         "SPGR-User=17" => Gori::Store::Severity::Medium, "sessionid=abc" => Gori::Store::Severity::High,
+        }.each do |cookie, severity|
+          found = dets(store, "cacheable_set_cookie", resp_headers: "#{served}Set-Cookie: #{cookie}; Path=/\r\n")
+          {cookie, found.map(&.severity)}.should eq({cookie, [severity]})
+        end
       end
     end
 
@@ -201,6 +221,15 @@ describe Gori::Probe::Passive::SharedCache do
       end
     end
 
+    it "stays silent when a cache asks the origin before each reuse" do
+      with_store do |store|
+        {"public, max-age=0, must-revalidate", "no-cache, max-age=600"}.each do |cc|
+          dets(store, "cors_no_vary_origin", origin: "https://evil.test",
+            resp_headers: "Access-Control-Allow-Origin: https://evil.test\r\nCache-Control: #{cc}\r\n").should be_empty, cc
+        end
+      end
+    end
+
     it "still fires on max-age without public (a shared cache may honour it)" do
       with_store do |store|
         dets(store, "cors_no_vary_origin", origin: "https://app.acme.test",
@@ -233,10 +262,14 @@ describe Gori::Probe::Passive::SharedCache do
       severity = ->(name : String) {
         dets(store, "cacheable_set_cookie", resp_headers: "Cache-Control: public, max-age=600\r\nSet-Cookie: #{name}=abc; Path=/\r\n").first?.try(&.severity)
       }
-      {"_gh_sess", "SESS49960de5880e8c687434170f6476605b", "wordpress_logged_in_ab", ".AspNetCore.Identity", "connect.sid", "SID", "koa.sess", "CASTGC", "_identity"}.each do |name|
+      {"_gh_sess", "SESS49960de5880e8c687434170f6476605b", "wordpress_logged_in_ab", ".AspNetCore.Identity", "connect.sid", "SID", "koa.sess", "CASTGC", "_identity",
+       "Authorization", "CF_Authorization", "PrestaShop-0f1e2d3c4b5a69788796a5b4c3d2e1f0", "be_typo_user", "AWSELBAuthSessionCookie-0"}.each do |name|
         severity.call(name).should eq(Gori::Store::Severity::High), name
       end
-      {"anonymousId", "kndctr_1_AdobeOrg_identity"}.each { |name| severity.call(name).should eq(Gori::Store::Severity::Medium), name }
+      {"anonymousId", "author_id", ".AspNetCore.Mvc.CookieTempDataProvider"}.each { |name| severity.call(name).should eq(Gori::Store::Severity::Medium), name }
+      # A firewall's, a pixel's and a setting, whatever they are called.
+      {"cookiesession1", "aws-waf-token", "ai_session", "didomi_token", "ttcsid", "_gd_session", ".AspNet.Consent",
+       "kndctr_1_AdobeOrg_identity"}.each { |name| severity.call(name).should be_nil, name }
     end
   end
 

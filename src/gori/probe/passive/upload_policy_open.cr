@@ -31,7 +31,11 @@ module Gori
         end
 
         # A base64 text that opens as `{"`, `{ ` or `{` and a line break do, behind the name of a policy:
-        # a JSON member, a script's variable, or an input's `name` ahead of its `value`.
+        # a JSON member, a script's variable, or an input's `name` ahead of its `value`. An input may have
+        # them the other way round.
+        class_getter value_first : Regex do
+          Utf8.tolerant(/\bvalue\s?=\s?["'](e(?:yJ|yA|wo|w0)[A-Za-z0-9+\/=]{80,8192}+)["'][^<>]{0,80}?\bname\s?=\s?["']?[Pp]olicy\b/)
+        end
         class_getter policy : Regex do
           Utf8.tolerant(/olic[yY][\w\-]{0,20}+\\?["'&]?[^<>{}]{0,80}?["'=;](e(?:yJ|yA|wo|w0)[A-Za-z0-9+\/=\\]{80,8192})/)
         end
@@ -44,11 +48,14 @@ module Gori
         class_getter oss : Regex { Utf8.tolerant(/OSSAccessKeyId|(?<![a-z])accessid|x-oss-|aliyuncs\.com/i) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless ctx.response && (text = ctx.client_body_text || ctx.body_text)
-          seen = 0
-          text.scan(UploadPolicyOpen.policy) do |m|
-            judge(ctx, acc, m[1], text)
-            break if (seen += 1) >= MAX_POLICIES
+          return unless ctx.response && (text = ctx.client_body_text || ctx.body_text) && ctx.sieve.may?(UploadPolicyOpen.policy)
+          {UploadPolicyOpen.policy, UploadPolicyOpen.value_first}.each do |pattern|
+            next if pattern.same?(UploadPolicyOpen.value_first) && !ctx.html?
+            seen = 0
+            text.scan(pattern) do |m|
+              judge(ctx, acc, m[1], text)
+              break if (seen += 1) >= MAX_POLICIES
+            end
           end
         end
 

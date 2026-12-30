@@ -296,10 +296,13 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
         %q(a.fn=a.prototype={jquery:"1.12.4",constructor:a,length:0})                                                                  => JQ,
         %q(function t(){}return t.version="2.0.12",t.removed=[],t)                                                                     => DP,
         %q(send("GetDocRequest",{docId:n._docId,apiVersion:"2.16.105",data:r}))                                                        => PDF,
-        %q(var f="3.7.1";E.fn=E.prototype={jquery:f,constructor:E,})                                                                   => nil,
-        %q(save({docId,apiVersion:"2.0"}))                                                                                             => nil,
-        %q(getDocument({docId:n,apiVersion:"4.2.67",data:r}))                                                                          => nil,
-        %q(var app={version:"1.12.4",jquery:!0,removed:[]})                                                                            => nil,
+        %q(define(["x"],function(f){var f="3.4.1",E=1;E.fn=E.prototype={jquery:f,constructor:E,length:0}}))                            => JQ341,
+        # Another `t` than the one the version comes in.
+        %q(var t="1.8.0";n(t);!function(e,t){E.fn=E.prototype={jquery:t,constructor:E,length:0}}(w,v)) => nil,
+        %q(var f="3.7.1";E.fn=E.prototype={jquery:f,constructor:E,})                                   => nil,
+        %q(save({docId,apiVersion:"2.0"}))                                                             => nil,
+        %q(getDocument({docId:n,apiVersion:"4.2.67",data:r}))                                          => nil,
+        %q(var app={version:"1.12.4",jquery:!0,removed:[]})                                            => nil,
       }.each { |body, hit| {body, script_hits(store, "/static/app.3f2a.js", body)}.should eq({body, hit ? [hit] : [] of String?}) }
       far = "x();" * 60_000 + %q(a.fn=a.prototype={jquery:"1.12.4",constructor:a,length:0})
       script_hits(store, "/static/app.3f2a.js", far).should eq([JQ])
@@ -319,6 +322,36 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
       end
       script_hits(store, "/js/app.js", %q(Zn.VERSION="4.17.21",lt(["bind","bindKey","curry"],f))).should be_empty
       script_hits(store, "/js/app.js", %q(c.VERSION="3.3.7",c.DURATION=150;)).should be_empty
+    end
+  end
+
+  it "reads a library's own source, and the backtick strings of a newer minifier" do
+    with_store do |store|
+      {
+        "var a = 1;\nvar\n\tversion = \"3.4.1\",\n\n\tjQuery = function( s, c ) {};\n\njQuery.fn = jQuery.prototype = {\n\n" \
+        "\t// The current version of jQuery being used\n\tjquery: version,\n\n\tconstructor: jQuery," => "jQuery 3.4.1",
+        "jQuery.fn = jQuery.prototype = {\n\t// The version\n\tjquery: \"1.8.3\",\n\n\t// The default length is 0\n\tlength: 0,"                        => "jQuery 1.8.3",
+        "  /** The semantic version number. */\n  var VERSION = '4.17.15';\n\n  /** The size to enable large arrays. */\n  var LARGE_ARRAY_SIZE = 200;" => "lodash 4.17.15",
+        "ce.fn=ce.prototype={jquery:`3.4.1`,constructor:ce,length:0,"                                                                                   => "jQuery 3.4.1",
+        "var f=`3.4.1`;E.fn=E.prototype={jquery:f,constructor:E,length:0}"                                                                              => "jQuery 3.4.1",
+        "var Fc={full:`1.5.8`,major:1,minor:5,dot:8,codeName:`arbitrary`};"                                                                             => "AngularJS 1.5.8",
+      }.each do |code, name|
+        found = script_hits(store, "/js/app.3f2a.js", code)
+        found.size.should eq(1), code
+        found[0].not_nil!.should start_with(name)
+      end
+      ["var VERSION = '4.17.15';\nvar MAX = 200;", "jquery: version,\nconstructor: jQuery,"].each do |code|
+        script_hits(store, "/js/app.js", code).should be_empty, code
+      end
+    end
+  end
+
+  it "reads the version of a jQuery UI widget that WordPress serves" do
+    with_store do |store|
+      page_hits(store, tag("/wp-includes/js/jquery/ui/datepicker.min.js?ver=1.12.1") + tag("/wp-includes/js/jquery/ui/core.min.js?ver=1.12.1"))
+        .map(&.not_nil!.partition(':')[0]).should eq(["jQuery UI 1.12.1"])
+      page_hits(store, tag("/wp-includes/js/jquery/ui/core.min.js?ver=1.13.3")).should be_empty
+      page_hits(store, tag("/wp-content/plugins/x/jquery/ui/core.min.js?ver=1.12.1")).should be_empty
     end
   end
 

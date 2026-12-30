@@ -189,7 +189,7 @@ module Gori
             end
           end
 
-          if (body = ctx.body_text) && SerializedObject.viewstate_marker.matches?(body)
+          if (body = ctx.body_text) && ctx.sieve.may?(SerializedObject.viewstate_marker) && SerializedObject.viewstate_marker.matches?(body)
             body.scan(SerializedObject.viewstate_input) do |m|
               if fmt = classify(m[2])
                 label = field_label(m[1])

@@ -26,6 +26,9 @@ describe Gori::Probe::Passive::NamedSecret do
         %(const c={RESET_TOKEN_SECRET:"#{PROBE_KEY_TAIL}"}) => "RESET_TOKEN_SECRET",
         # No OAuth rule reads this one.
         %(const c={clientSecretKey:"#{PROBE_KEY_TAIL}"}) => "clientSecretKey",
+        # The option of the AWS SDK, for a store whose key ids have no format of their own.
+        %(new S3Client({credentials:{accessKeyId:"DO00F7UUMRX4",secretAccessKey:"#{PROBE_KEY_TAIL}"}})) => "secretAccessKey",
+        %(AWS_SECRET_ACCESS_KEY:"#{PROBE_KEY_TAIL}")                                                    => "AWS_SECRET_ACCESS_KEY",
         # JSON inside of a string.
         %(JSON.parse("{\\"appSecret\\":\\"#{PROBE_KEY_TAIL}\\"}")) => "appSecret",
       }.each { |code, name| {code, named(store, code)}.should eq({code, [{medium, name}]}) }
@@ -45,6 +48,23 @@ describe Gori::Probe::Passive::NamedSecret do
       named(store, config, ct: "application/json", method: "POST").should be_empty
       named(store, config, ct: "application/json", status: 404).should be_empty
       named(store, %({"openapi":"3.0.0","x":#{config}}), ct: "application/json").should be_empty
+    end
+  end
+
+  it "passes over the temporary keys of an upload" do
+    with_store do |store|
+      named(store, %({accessKeyId:"DO00F7UUMRX4",secretAccessKey:"#{PROBE_KEY_TAIL}",sessionToken:"FwoGZXIv"})).should be_empty
+      named(store, %({"aws-secret-access-key":"#{PROBE_KEY_TAIL}","aws-session-token":"FwoGZXIv"})).should be_empty
+      named(store, %({jwt:{accessTokenSecret:"#{PROBE_KEY_TAIL}"},sessionTokenTtl:3600})).should_not be_empty
+      # The inch mark is a part of its string.
+      named(store, %q({title:"55\u0022 TV"},cfg={signingSecret:") + PROBE_KEY_TAIL + %("})).should_not be_empty
+      named(store, %q({title:"55\u0022 TV",code:"new Client({ apiSecret: ') + PROBE_KEY_TAIL + %(' })"})).should be_empty
+      # The sample of a guide, and JSON, with quotes that are escaped so.
+      quoted = ->(text : String) { text.gsub('"', "\\u0022") }
+      [%(const apiSecret = "#{PROBE_KEY_TAIL}";), %(Add WEBHOOK_SECRET="#{PROBE_KEY_TAIL}" to it), %(s = process.env.JWT_SECRET || "#{PROBE_KEY_TAIL}")]
+        .each { |sample| named(store, %({html:"#{quoted.call(sample)}"})).should be_empty, sample }
+      [%({"apiSecret":"#{PROBE_KEY_TAIL}"}), %({"apiSecret": "#{PROBE_KEY_TAIL}", "a": 1})]
+        .each { |json| named(store, %(c=JSON.parse("#{quoted.call(json)}"))).should_not be_empty, json }
     end
   end
 

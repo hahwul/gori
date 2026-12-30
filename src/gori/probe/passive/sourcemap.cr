@@ -66,14 +66,21 @@ module Gori
         # A library that everyone can read already: its map tells nothing about the site, and one that
         # is met first would stand in the issue for the application's own. A hash with no version in front
         # is a bundler's, which names a chunk of the application so (`vue.8ab412cd.js`).
-        class_getter public_library : Regex { /\A(?:jquery|bootstrap|popper|swiper|slick|select2|moment|d3|leaflet|lodash|underscore|angular|vue|react(?:-dom)?|axios|purify|chart(?=[.\-](?:v?\d|min|umd))|htmx|alpine|sweetalert2?|fullcalendar)(?:[.\-](?:(v?\d{1,3}(?:\.\d+(?=[.\-]))*+(?=[.\-]))|core|min|slim|bundle|umd|esm|module|global|prod|production|runtime|ui|migrate|with-locales|all))*(?(1)(?:[.\-][0-9a-f]{8,64})?(?:[.\-]min)?)\.m?js\z/i }
+        class_getter public_library : Regex { /\A(?:jquery|bootstrap|popper|swiper|slick|select2|moment|d3|leaflet|lodash|underscore|angular|vue|react(?:-dom)?|axios|purify|chart(?=[.\-](?:v?\d|min|umd))|htmx|alpine|sweetalert2?|fullcalendar|gsap|scrolltrigger|socket\.io|dayjs|flatpickr|owl\.carousel|aos|splide|hls|clipboard)(?:[.\-](?:(v?\d{1,3}(?:\.\d+(?=[.\-]))*+(?=[.\-]))|core|min|slim|bundle|umd|esm|module|global|prod|production|runtime|ui|migrate|with-locales|all))*(?(1)(?:[.\-][0-9a-f]{8,64})?(?:[.\-]min)?)\.m?js\z/i }
 
         def self.public_library?(path : String) : Bool
           SourceMap.public_library.matches?(path.partition('?')[0].rpartition('/')[2].scrub)
         end
 
+        # The hosts that hand out published packages, sources and all.
+        PACKAGE_HOSTS = Set{"cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "esm.sh", "ajax.googleapis.com", "code.jquery.com"}
+
+        def self.package_host?(host : String, path : String) : Bool
+          PACKAGE_HOSTS.includes?(host.downcase) || (host.compare("www.gstatic.com", case_insensitive: true) == 0 && path.starts_with?("/firebasejs/"))
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return if SourceMap.public_library?(ctx.req.target)
+          return if SourceMap.public_library?(ctx.req.target) || SourceMap.package_host?(ctx.host, ctx.req.target)
           if (ref = SourceMap.reference(ctx)) && !empty_map?(ref)
             emit(ctx, acc, ref)
           end

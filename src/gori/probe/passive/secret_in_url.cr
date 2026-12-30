@@ -72,6 +72,8 @@ module Gori
           getter values : Hash(String, String) do
             norms.each_with_index.with_object({} of String => String) { |(name, i), acc| acc[name] ||= @pairs[i][1] }
           end
+          # What each segment of the path names, without an extension.
+          getter files : Set(String) { @path.split('/').map(&.partition('.')[0]).to_set }
           getter? login : Bool { values.each_key.any? { |name| LOGIN_NAMES.includes?(name) } }
           getter? login_id : Bool { login? || values.each_key.any? { |name| LOGIN_IDS.includes?(name) } }
 
@@ -89,7 +91,8 @@ module Gori
                           "uid", "userid"}
         # What stands beside a `pw`, which is otherwise a page's width: `id=…&pw=…` is how a Korean
         # login form spells itself.
-        LOGIN_IDS = Set{"id", "loginid", "memid", "memberid", "mbid"}
+        LOGIN_IDS = Set{"id", "loginid", "memid", "memberid", "mbid", "usrid", "empno", "empid", "custid", "custno", "mngrid", "mgrid",
+                        "adminid", "admid", "staffid", "stdid", "stdno", "sabun", "mbrid", "acctid"}
 
         private def analytics_sid?(query : Query, value : String) : Bool
           return true if value.size == 10 && value.each_char.all?(&.ascii_number?) &&
@@ -120,33 +123,76 @@ module Gori
           name, value = query.norms[idx], query.pairs[idx][1]
           return if placeholder?(value) || SecretInUrl.public_value?(value) || maps_checksum?(query, name, value)
           return if other_word?(query, name, value) || names_another_thing?(query, idx) || site_key?(query, name, value)
-          return if LONG_PARAMS.includes?(name) && value.size < LONG_VALUE
+          return if short_word?(name, value)
           return Store::Severity::Low if one_file?(query, name, value)
           name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
+        end
+
+        # Too short for what a longer one of this name would be.
+        private def short_word?(name : String, value : String) : Bool
+          (LONG_PARAMS.includes?(name) && value.size < LONG_VALUE) || (name == "token" && SecretInUrl.ticker.matches?(value))
         end
 
         # Stripe's secret of one payment or setup, which Stripe.js sends to finish it.
         class_getter payment_secret : Regex { /\A(?:pi|seti)_[A-Za-z0-9]+_secret_[A-Za-z0-9]+\z/ }
 
+        # `token=USDT` names a coin.
+        class_getter ticker : Regex { /\A(?:[A-Z]{2,5}|(?i:btc|eth|bnb|sol|xrp|ada|trx|dai|usd[tce]|w?(?:st)?eth|wbtc|matic|busd|doge|shib|link|avax|uni|near|dot|ltc|pepe|arb|op))\z/ }
+
         # Whether it opens one file, page or payment and nothing else.
         private def one_file?(query : Query, name : String, value : String) : Bool
+          return true if name == "token" && (media_link?(query, value) || form_token?(query, value))
           meant_for_a_page?(value) || SecretInUrl.payment_secret.matches?(value) || firebase_download?(query) ||
             (name == "authkey" && SecretInUrl.cdn_signature.matches?(value)) || signs_path?(query, value)
         end
 
-        # A JWT that names the file it was asked with, as Wix signs an image (`"obj":[[{"path":"/f/a.png"}]]`).
-        class_getter signed_path : Regex { Utf8.tolerant(/"path"\s*:\s*"((?:\\?\/[^"\\\/]{1,200}){2,20})"/) }
+        # A link that Akamai (`token=exp=1735533300~acl=…~hmac=…`) or Bunny (`token=…&expires=1735533300`) signs
+        # for a recording or a picture. A mailed link has an `expires` too, and no such name.
+        class_getter media_file : Regex { /\.(?:m3u8|mpd|ts|m4s|mp[34]|m4a|webm|aac|vtt|jpe?g|png|webp|avif|gif|pdf|zip)\z/i }
+        class_getter epoch : Regex { /\A1\d{9}\z/ }
+
+        private def media_link?(query : Query, value : String) : Bool
+          return true if value.includes?("exp=") && value.includes?("hmac=")
+          SecretInUrl.media_file.matches?(query.path) && !!query.values["expires"]?.try { |at| SecretInUrl.epoch.matches?(at) }
+        end
+
+        # The anti-CSRF token of a shop's cart (PrestaShop) or of Drupal's way out, worth the click it is for.
+        class_getter hex_token : Regex { /\A[0-9a-f]{32}\z/ }
+        class_getter drupal_token : Regex { /\A[A-Za-z0-9_\-]{43}\z/ }
+
+        private def form_token?(query : Query, value : String) : Bool
+          return true if SecretInUrl.drupal_token.matches?(value) && query.path.ends_with?("/user/logout")
+          return false unless SecretInUrl.hex_token.matches?(value)
+          query.named?("idproduct") && {"add", "delete", "update", "op", "action"}.any? { |name| query.named?(name) }
+        end
+
+        # A JWT that names the file it was asked with, as Wix signs an image (`"obj":[[{"path":"/f/a.png"}]]`),
+        # GitHub one of a private repository, Supabase one of its storage (`"url":"avatars/a.png"`), and Mux a
+        # recording, by its id and a letter for what it is.
+        class_getter signed_path : Regex { Utf8.tolerant(/"path"\s*:\s*"((?:\\?\/[^"\\\/?]{1,200}){2,20})["?]/) }
+        class_getter signed_url : Regex { Utf8.tolerant(/"url"\s*:\s*"([^"\\\/?]{1,200}(?:\\?\/[^"\\\/?]{1,200}){1,20})"/) }
+        class_getter signed_id : Regex { Utf8.tolerant(/\A(?=.*"aud"\s*:\s*"[a-z]").*"sub"\s*:\s*"([A-Za-z0-9]{20,100})"/) }
 
         private def signs_path?(query : Query, value : String) : Bool
           return false unless query.path.size > 1 && (claims = SecretInUrl.claims(value))
-          claims.scan(SecretInUrl.signed_path).any? do |m|
-            named = m[1].delete('\\')
-            query.path == named || query.path.starts_with?("#{named}/")
+          return true if claims.scan(SecretInUrl.signed_path).any? do |m|
+                           named = m[1].delete('\\')
+                           query.path == named || query.path.starts_with?("#{named}/")
+                         end
+          if m = SecretInUrl.signed_url.match(claims)
+            return true if query.path.ends_with?("/#{m[1].delete('\\')}")
           end
+          return false unless id = SecretInUrl.signed_id.match(claims).try(&.[1])
+          query.files.includes?(id)
+        end
+
+        # FullStory's recording and an embedded post of X, which number the visit they are part of.
+        private def visit?(query : Query) : Bool
+          query.named?("orgid", "pageid", "seq") || query.host.compare("syndication.twitter.com", case_insensitive: true) == 0
         end
 
         private def session_severity(query : Query, name : String, value : String, tier : Store::Severity) : Store::Severity?
-          return if SecretInUrl.plain_word.matches?(value)
+          return if SecretInUrl.plain_word.matches?(value) || visit?(query)
           return Store::Severity::Info if SecretInUrl.record_number.matches?(value)
           return tier unless name == "sid"
           return if analytics_sid?(query, value)
@@ -172,6 +218,8 @@ module Gori
           case query.norms[idx]
           when "token"
             return !value.starts_with?("eyJ") if decode(raw) == "_token"
+            # The fingerprint Alibaba's sites send to their bot check.
+            return true if query.named?("cna", "ext")
             query.named?("svisitor") || query.host.downcase.ends_with?(".doubleverify.com") || paypal_order?(query, value)
           when "sid"     then query.named?("pos", "ss")
           when "session" then query.named?("svisitor")
@@ -189,9 +237,10 @@ module Gori
         class_getter paypal_order : Regex { /\A(?:EC-)?[0-9A-Z]{17}\z/ }
 
         # `?session=morning` and `?session=42` are a conference's session or a row's number. No
-        # generator of session ids makes the first, and only a poor one makes the second.
+        # generator of session ids makes the first, and only a poor one makes the second. Nor the time a
+        # visit started at, in milliseconds.
         class_getter plain_word : Regex { /\A(?:[a-z]{1,12}|[A-Z][a-z]{1,11})\z/ }
-        class_getter record_number : Regex { /\A\d{1,8}\z/ }
+        class_getter record_number : Regex { /\A(?:\d{1,8}|1[5-9]\d{11})\z/ }
 
         # A key that ships in a page and is limited by what it may do there.
         private def meant_for_a_page?(value : String) : Bool
@@ -201,8 +250,12 @@ module Gori
         # A value made to be read by every visitor: a Mapbox `pk.`, a Supabase, Stripe or PostHog
         # publishable key, the Checkout session Stripe adds to the shop's own success page
         # (`session_id=cs_live_…`, worth nothing without the secret key), and the address of a crypto
-        # TOKEN, which is what `token=0x…` names.
-        class_getter public_key : Regex { /\A(?:pk\.eyJ|sb_publishable_|(?:pk|cs)_(?:live|test)_|phc_|0x[0-9A-Fa-f]{40}\z)/ }
+        # TOKEN, which is what `token=0x…` names. Also a `pk_` that names no mode (Clearbit), and the key of
+        # an application that reports to Microsoft's telemetry.
+        class_getter public_key : Regex do
+          /\A(?:pk\.eyJ|sb_publishable_|(?:pk|cs)_(?:live|test)_|phc_|0x[0-9A-Fa-f]{40}\z|pk_[0-9a-f]{32}\z
+            |[0-9a-f]{32}-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-\d{4}\z)/x
+        end
         class_getter pixels : Regex { /\A\d{1,4}\z/ }
 
         def self.public_value?(value : String) : Bool
@@ -217,8 +270,12 @@ module Gori
 
         def self.supabase_role?(value : String, role : String) : Bool
           return false unless claims = claims(value)
-          claims.includes?(%("iss":"supabase")) && claims.includes?(%("role":"#{role}"))
+          return false unless issuer = supabase_issuer.match(claims)
+          claims.includes?(%("role":"#{role}")) || (!issuer[1]?.nil? && claims.includes?(%("role": "#{role}")))
         end
+
+        # `supabase-demo` signs the keys that a self-hosted one is shipped with, spaces and all.
+        class_getter supabase_issuer : Regex { Utf8.tolerant(/"iss":(?:\s*"supabase(-demo)"|"supabase")/) }
 
         # What the JWT `value` says, as text; nil for one too short to say anything asked here.
         def self.claims(value : String) : String?
@@ -241,10 +298,20 @@ module Gori
             query.host.compare("maps.googleapis.com", case_insensitive: true) == 0
         end
 
+        # Where a service is asked with the key its snippet puts in the customer's page: {parameter, host}.
+        SITE_KEYS = [{"token", "mixpanel.com"}, {"token", "posthog.com"}, {"token", "fontawesome.com"}, {"token", "requestmetrics.com"}, {"token", "qualified.com"},
+                     {"apikey", "amplitude.com"}, {"apikey", "cdn-api-weglot.com"}, {"accesstoken", "cdn.contentful.com"}]
+
+        private def snippet_key?(query : Query, name : String) : Bool
+          SITE_KEYS.any? do |(param, site)|
+            name == param && (host = query.host.downcase).ends_with?(site) && (host.size == site.size || host[-site.size - 1] == '.')
+          end
+        end
+
         # Two more a page prints for everyone: the site key of SAP Customer Data Cloud (Gigya), which
         # its script tag carries, and the checksum an embedded tweet computes from the tweet's id.
         private def site_key?(query : Query, name : String, value : String) : Bool
-          (name == "apikey" && (SecretInUrl.gigya_key.matches?(value) || SecretInUrl.domain_name.matches?(value))) ||
+          snippet_key?(query, name) || (name == "apikey" && (SecretInUrl.gigya_key.matches?(value) || SecretInUrl.domain_name.matches?(value))) ||
             (name == "token" && query.host.compare("cdn.syndication.twimg.com", case_insensitive: true) == 0)
         end
 
@@ -255,14 +322,68 @@ module Gori
         # still have been meant for the server alone, so it stays Medium, and Low for the address of a
         # script, which stands in the page itself. An app that sends its own users' keys to its own host
         # (Jellyfin, Redash) does so in a session.
-        private def sent_by_page(ctx : Context, name : String, severity : Store::Severity) : Store::Severity
-          return severity unless name.in?("apikey", "xapikey") && severity.high?
+        # The key of a tracking pixel (`/WTS/event.jpeg?accesskey=…`) stands in the page like a script's.
+        private def sent_by_page(ctx : Context, name : String, value : String, severity : Store::Severity) : Store::Severity
+          return session_sent_by(ctx, value, severity) if name.in?("sid", "session", "sessionid")
+          return severity unless severity.high?
+          return other_sites_script?(ctx) ? Store::Severity::Low : severity if name.in?("token", "authorization")
+          return severity unless name.in?("apikey", "xapikey", "accesskey")
           return severity if ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "same-origin" && CacheableApi.session_sent?(ctx)
+          for_destination(ctx, name, severity)
+        end
+
+        # The severity of a key by what the page asked the browser for with it.
+        private def for_destination(ctx : Context, name : String, severity : Store::Severity) : Store::Severity
           case ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase)
-          when "script" then Store::Severity::Low
-          when "empty"  then ctx.req.headers.get?("Sec-Fetch-Mode").try(&.strip.downcase) == "navigate" ? severity : Store::Severity::Medium
-          else               severity
+          when "script"                                    then Store::Severity::Low
+          when "image"                                     then beacon?(ctx) ? Store::Severity::Low : embedded(ctx, name, severity)
+          when "style", "font", "iframe", "audio", "video" then embedded(ctx, name, severity)
+          when "empty"                                     then ctx.req.headers.get?("Sec-Fetch-Mode").try(&.strip.downcase) == "navigate" ? severity : Store::Severity::Medium
+          else                                                  severity
           end
+        end
+
+        # A map tile or a frame of another site stands in the page with its `apiKey`.
+        private def embedded(ctx : Context, name : String, severity : Store::Severity) : Store::Severity
+          name != "accesskey" && cross_site?(ctx) ? Store::Severity::Medium : severity
+        end
+
+        # The severity of a session's id by who was told it. One that the browser holds as a cookie too is a
+        # login. One in the address of another site's script stands in the page, and one that comes with a
+        # login of its own (a chat's `session_id`) is no login.
+        private def session_sent_by(ctx : Context, value : String, severity : Store::Severity) : Store::Severity
+          return severity if value.size >= 8 && ctx.cookie_holds?(value)
+          return {severity, Store::Severity::Info}.min if beacon?(ctx) || other_sites_script?(ctx)
+          return severity unless SecretInUrl.uuid.matches?(value) &&
+                                 (CacheableApi.caller_header?(ctx, "Authorization") || CacheableApi.session_sent?(ctx))
+          {severity, Store::Severity::Low}.min
+        end
+
+        class_getter uuid : Regex { /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i }
+
+        private def cross_site?(ctx : Context) : Bool
+          ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip.downcase) == "cross-site"
+        end
+
+        private def other_sites_script?(ctx : Context) : Bool
+          cross_site?(ctx) && ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase) == "script" && !CacheableApi.session_sent?(ctx)
+        end
+
+        # The bytes a tracking pixel is made of, at most.
+        PIXEL_MAX = 1024
+
+        # A report a page sent to another site, which answered it with nothing or with a pixel. The
+        # `sid` in one numbers a visit: an id that opened something would have got it back.
+        private def beacon?(ctx : Context) : Bool
+          return false unless cross_site?(ctx) || (ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip.downcase) == "same-site" && !CacheableApi.session_sent?(ctx))
+          return false unless ctx.response && ctx.row.status.try { |status| 200 <= status < 300 }
+          size = ctx.detail.response_body.try(&.size) || 0
+          size <= 2 || (size <= PIXEL_MAX && !!ctx.ct_low.try(&.starts_with?("image/")))
+        end
+
+        # The proof of work Fastly's bot check asks a browser for, which it sends to the site's own host.
+        private def bot_check?(ctx : Context, name : String) : Bool
+          name == "token" && ctx.req.target.starts_with?("/_fs-ch-")
         end
 
         class_getter gigya_key : Regex { /\A[34]_[A-Za-z0-9_\-]{40,}\z/ }
@@ -369,14 +490,19 @@ module Gori
           TIERS.each do |(tier, names)|
             query.norms.each_with_index do |nm, idx|
               next unless names.includes?(nm) || (tier.high? && password_param?(nm))
-              next if ctx && adobe_target?(ctx, query, nm)
-              next unless sev = severity(query, idx, tier)
-              sev = sent_by_page(ctx, nm, sev) if ctx
+              next unless sev = ctx ? severity_sent(ctx, query, idx, tier) : severity(query, idx, tier)
               best = {query.pairs[idx][0], sev} if best.nil? || sev > best[1]
             end
             break if best && best[1] >= tier
           end
           best
+        end
+
+        # `severity` for a parameter of the request's own query.
+        private def severity_sent(ctx : Context, query : Query, idx : Int32, tier : Store::Severity) : Store::Severity?
+          name = query.norms[idx]
+          return if adobe_target?(ctx, query, name) || bot_check?(ctx, name)
+          severity(query, idx, tier).try { |sev| sent_by_page(ctx, name, query.pairs[idx][1], sev) }
         end
 
         # A field that names what a page DOES about a password holds no password.
@@ -412,8 +538,19 @@ module Gori
         # `delete` takes a char SET and is exactly equivalent to the old `gsub(/[-_]/, "")`,
         # without spinning up a PCRE match per parameter name.
         private def placeholder?(value : String) : Bool
-          v = decode(value).strip
-          v.empty? || Secrets::PLACEHOLDER_VALUES.includes?(v.downcase) || SecretInUrl.masked.matches?(v)
+          SecretInUrl.no_value?(decode(value).strip)
+        end
+
+        # A decoded value that holds none: nothing, a word a script writes for nothing, a mask, or the place in
+        # a template that nobody filled in (`{{token}}`, `%TOKEN%`, `YOUR_API_KEY`).
+        def self.no_value?(value : String) : Bool
+          value.empty? || Secrets::PLACEHOLDER_VALUES.includes?(value.downcase) || masked.matches?(value) || slot.matches?(value)
+        end
+
+        class_getter slot : Regex do
+          Utf8.tolerant(/\A(?:\$?\{[^{}]*\}|\{\{[^{}]*\}\}|\{%[^{}]*%\}|<[^<>]*>|\[[A-Za-z][\w \-]*\]|%[A-Za-z_]+%|none|nan|nil|n\/a|unknown|\[object Object\]
+            |demo_key|(?:your|insert)[_\-]?(?:api|access|auth|secret)?[_\-]?(?:key|token|secret|password)(?:[_\-]?here)?
+            |(?-i:MY_(?:[A-Z]{1,12}_)?(?:KEY|TOKEN|SECRET|PASSWORD)))\z/ix)
         end
 
         # What a page shows in place of a password it will not print.

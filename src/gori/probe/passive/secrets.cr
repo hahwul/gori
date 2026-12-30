@@ -64,6 +64,8 @@ module Gori
         # script is full of (`li`, `np`, `gl`) opens on the rarer end of that prefix instead and looks
         # back for the rest: 20µs a megabyte against 60 to 120.
         class_getter patterns : Array({Regex, String, Regex?, TextSieve::Needs}) do
+          password = /ssword(?<=;[Pp]assword|;\s[Pp]assword)\s?=/
+          pwd = /(?i:wd)(?<=;PWD|;[Pp]wd|;\sPWD|;\s[Pp]wd)\s?=/
           ([
             # The key ids AWS publishes as documentation placeholders all end in `EXAMPLE`
             # (`AKIAIOSFODNN7EXAMPLE` in the SigV4 signing example, `AKIAI44QH8DHBEXAMPLE` in the IAM
@@ -79,10 +81,12 @@ module Gori
             # line is the downloaded `rootkey.csv`, so only the one inside a query is screened. A
             # SigV2 upload form names it in a field instead, next to the `policy` it signed, in the
             # page or in the JSON the page builds the form from; one with the secret beside it is no form.
-            # A session token between the two may be longer than what is looked through.
+            # A session token between the two may be longer than what is looked through. S3 repeats the id of
+            # a signature it does not take in an element of its error, in front of what it made of the request.
             {/\b(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE\b)[0-9A-Z]{16}\b
               (?!(?:\\?\/|%(?:25)?2[Ff]|\\u002[Ff]|&[#]x2[Ff];|&[#]47;)\d{8}(?!\d))
               (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})
+              (?!(?<=<AWSAccessKeyId>.{20})<\/AWSAccessKeyId>\s*+<(?:\/Error|StringToSign|CanonicalRequest|SignatureProvided|RequestId|HostId|Resource)\b)
               (?!(?<=AWSAccessKeyId":".{20}|AWSAccessKeyId":[ ]".{20}|AWSAccessKeyId"[ ]value=".{20})["'](?![^{}]{0,1024}?[Ss]ecret)(?:[^{}]{0,1024}?["'][Pp]olicy["']|,?[^{}"']{0,40}["'][Xx]-[Aa]mz-[Ss]ecurity-[Tt]oken["']))/x, AWS_KEY_ID},
             # GitHub's documentation prints one token under every prefix.
             {/\bgh(?!._16C7e42F292c6912E7)(?:[pousr]_[0-9A-Za-z]{36}|r_[0-9A-Za-z]{76})\b/, "GitHub token"},
@@ -226,10 +230,15 @@ module Gori
             # user and a password that is a value: a script assigns `password=o.password;`, `getPass(a)` or
             # `null`. The words of a README are none either, when they are all there is, nor is the user's
             # name again on a host with no dot, as above.
-            {/\b(?:[Dd]ata [Ss]ource|[Ss]erver|[Aa]ddress|[Hh]ost)\s?=\s?(?!localhost|127\.|\(|\.[;\\]|\[|<|\{)(?>([^;"'<>\r\n=.]{1,200});|[^;"'<>\r\n=]{1,200};)(?:[^;"'<>\r\n=]{1,60}=[^;"'<>\r\n]{0,200};){0,6}?\s?(?:[Uu]ser(?:\s?I[Dd]|\s?id|[Nn]ame)?|UID|[Uu]id)\s?=\s?([^;"'<>\r\n]{1,128})(?:;[^;"'<>\r\n=]{1,60}=[^;"'<>\r\n]{0,200}){0,6}?;\s?(?:[Pp]assword|PWD|Pwd|pwd)\s?=\s?(?![\w$]{1,20}\.[A-Za-z_$][\w$.]{0,60}+[;,)|]|[A-Za-z_$][\w$.]{0,60}+(?:[(\[](?:["'\])]|[\w$.]{1,60}+[(\[\]),+])|\+["'])|(?(1)\2(?![^;"'<>\s\\&])|(?!))|(?:null|undefined|void|this|new|await)\b|[*<{$%#\[(]|1234\d{0,6}+(?![^;"'<>\s\\&])|(?i:my|your|pass|pwd|secret|change|xxx)|(?i:p[a@4]ssw[0o]rd|passwd|pass|pwd|secret|new|enter|str[0o]ng|username|user|database|db|root|admin|super|the|app|some|random|test|example|string|here|redacted|postgres|mysql|mongo|tiger|sa|[_\-]){1,12}+[\d!]{0,4}+(?![^;"'<>\s\\&]))[^;"'<>\s\\&]{4,128}/,
-             "database connection string with a password", /;\s?(?:[Pp]assword|PWD|Pwd|pwd)\s?=/},
+            {connection_string(password), "database connection string with a password", password},
+            {connection_string(pwd), "database connection string with a password", pwd},
             {/<machineKey [^>]{0,400}?(?:validation|decryption)Key="[0-9A-Fa-f]{32,}"/, "ASP.NET machineKey", /<machineKey /},
           ] of {Regex, String} | {Regex, String, Regex}).map { |entry| {Utf8.tolerant(entry[0]), entry[1], Utf8.tolerant(entry[2]?), TextSieve.needs(entry[0])} }
+        end
+
+        # By the name of its password without what it opens on, `key`: a pair of letters that PCRE skips ahead on.
+        private def self.connection_string(key : Regex) : Regex
+          /\b(?:[Dd]ata [Ss]ource|[Ss]erver|[Aa]ddress|[Hh]ost)\s?=\s?(?!localhost|127\.|\(|\.[;\\]|\[|<|\{)(?>([^;"'<>\r\n=.]{1,200});|[^;"'<>\r\n=]{1,200};)(?:[^;"'<>\r\n=]{1,60}=[^;"'<>\r\n]{0,200};){0,6}?\s?(?:[Uu]ser(?:\s?I[Dd]|\s?id|[Nn]ame)?|UID|[Uu]id)\s?=\s?([^;"'<>\r\n]{1,128})(?:;[^;"'<>\r\n=]{1,60}=[^;"'<>\r\n]{0,200}){0,6}?;\s?[Pp]a?#{key}\s?(?![\w$]{1,20}\.[A-Za-z_$][\w$.]{0,60}+[;,)|]|[A-Za-z_$][\w$.]{0,60}+(?:[(\[](?:["'\])]|[\w$.]{1,60}+[(\[\]),+])|\+["'])|(?(1)\2(?![^;"'<>\s\\&])|(?!))|(?:null|undefined|void|this|new|await)\b|[*<{$%#\[(]|1234\d{0,6}+(?![^;"'<>\s\\&])|(?i:my|your|pass|pwd|secret|change|xxx)|(?i:p[a@4]ssw[0o]rd|passwd|pass|pwd|secret|new|enter|str[0o]ng|username|user|database|db|root|admin|super|the|app|some|random|test|example|string|here|redacted|postgres|mysql|mongo|tiger|sa|[_\-]){1,12}+[\d!]{0,4}+(?![^;"'<>\s\\&]))[^;"'<>\s\\&]{4,128}/
         end
 
         # A Google API key, held OUT of PATTERNS for the reason a JWT is (below): Google issues

@@ -31,23 +31,29 @@ module Gori
         # that a great many embeds copied, and jQuery's on its window. One pattern each, so that PCRE keeps
         # a literal to skip ahead on: all in one cost 5x the first.
         class_getter listeners : Array({Regex, Regex?}) do
-          [{/(?:addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,|\bonmessage\s*=(?!=))/, nil},
+          [{/addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,/, nil}, {/\bonmessage\s*=(?!=)/, JsScan.on_message},
            {/\battachEvent\s*\(\s*["'`]onmessage["'`]\s*,/, JsScan.old_event}, {/\bmessageEvent\s*,/, JsScan.old_event},
-           {/\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`](?:onmessage\s+)?message(?:\.[\w.\-]+)?(?:\s+onmessage)?["'`]\s*,/, nil}].map { |(re, gate)| {listener_for(re), gate} }
+           {/\bwindow\s*\)\s*\.\s*(?:on|bind)\s*\(\s*["'`](?:onmessage\s+)?message(?:\.[\w.\-]+)?(?:\s+onmessage)?["'`]\s*,/, nil},
+           # A helper's `on(window,"message",function(e){`, and RxJS's `fromEvent(window,"message").subscribe(e=>{`.
+           {/\bwindow(?<=\(window|\(\swindow)\s*,\s*["'`]message["'`]\s*(?:,|\)\s*\.\s*subscribe\s*\()/, nil}].map { |(re, gate)| {listener_for(re), gate} }
         end
 
         private def self.listener_for(registration : Regex) : Regex
-          Utf8.tolerant(/#{registration}\s*(?:\(\s*)?(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]*)[^)]{0,500}\)\s*\{|(?:\(\s*([\w$]+)\s*\)|\([^)]{0,500}\)|([\w$]+))\s*=>)/)
+          Utf8.tolerant(/#{registration}\s*(?:\(\s*)?(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*+([\w$]*+)[^)]{0,500}\)\s*+\{|(?:\(\s*+([\w$]++)\s*+\)|\([^)]{0,500}\)|([\w$]++))\s*+=>)/)
         end
 
         # A handler passed by name, `addEventListener("message", onMsg)`: judged when its definition
         # stands just before, as it does in a component. Any other name stays unjudged, since nothing
-        # around the call can tell whether that function checks the origin.
-        class_getter named_listener : Regex { Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,\s*([\w$]+)\s*[,)]/) }
+        # around the call can tell whether that function checks the origin. Nor can a method (group 1), when
+        # the script has two of that name.
+        class_getter named_listener : Regex do
+          bound = /\s*(?:\.\s*bind\s*\([^()]{0,80}\)\s*)?/
+          Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`]message["'`]\s*,\s*(?:(?:\$|jQuery)\s*\.\s*proxy\s*\(\s*)?(this\s*\.\s*)?([\w$]+)#{bound}[,)]/)
+        end
         # `function onMsg(e){`, `onMsg=function(e){`, `onMsg=e=>{`, `onMsg=useCallback(e=>{`. The groups
         # are the name (declared, then assigned) and the parameter (of a function, which may take the event
         # apart, `{data:t}`, then of an arrow).
-        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s++([\w$]++)\s*+|(?<![\w$.])([\w$]++)\s*+=(?!=)\s*+(?:(?:\(\s*+0\s*+,\s*+)?[\w$.]*useCallback\s*+\)?\s*+\(\s*+)?(?:async\b\s*+)?(?:function\b\s*+[\w$]*\s*+)?)(?:\(\s*+([\w$]++|\{[^{}()]{0,160}+\})\s*+(?:,[^(){}]{0,80}+)?\)\s*+(?:=>\s*+)?(?=\{)|([\w$]++)\s*+=>\s*+(?=\{))/) }
+        class_getter named_function : Regex { Utf8.tolerant(/(?:\bfunction\s++([\w$]++)\s*+|(?<![\w$.])([\w$]++)\s*+=(?!=)\s*+(?:(?:\(\s*+0\s*+,\s*+)?[\w$.]*useCallback\s*+\)?\s*+\(\s*+)?(?:async\b\s*+)?(?:function\b\s*+[\w$]*+\s*+)?)(?:\(\s*+([\w$]++|\{[^{}()]{0,160}+\})\s*+(?:,[^(){}]{0,80}+)?\)\s*+(?:=>\s*+)?(?=\{)|([\w$]++)\s*+=>\s*+(?=\{))/) }
         DEFINITION_WINDOW = 4000
         # Any sender check: `.origin`, `.source` compared or passed to a check (`e.source.postMessage`
         # only replies, `e.data.source` is the sender's own claim and `location.origin` the page's), or
@@ -70,17 +76,23 @@ module Gori
         # dot (`.endsWith("acme.com")`, `https://evilacme.com`).
         class_getter weak_origin : Regex do
           literal = /["'`](?!["'`])(?!\^[^"'`]*\$["'`])/
+          # `location.hostname` and what a script keeps such a name in; `ALLOWED.origin.includes(e.origin)` asks a list.
+          own_host = /(?:(?:window|self|document)\s*\.\s*)?location\s*\.\s*hostname\b|document\s*\.\s*domain\b/
+          own_name = /(?:#{own_host}|(?:(?:window|self|document)\s*\.\s*)?location\s*\.\s*host\b|(?![\w$.]*\borigin\b)[A-Za-z_$][\w$.]*)\s*\)/
           # `/acme\.com$/`: the end of a host with nothing in front, which `https://evilacme.com` has too.
           # And only where the answer itself is tested: `.match(/…/)[1]`, `(….match(/…/)||[])[1]` and
           # `m=….match(/…/)` take the host out of the origin, to be compared next.
           # Not from an escaped slash, which `/^https:\/\/acme\.com$/` has in it.
           # `(?:$|:)` ends a host as `$` does.
           tail = /(?<!\\)\/(?!\\\.)(?:[\w\-]|\\[.\-])++\$\/i?/
-          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin(?:\s*\)\s*\.\s*host(?:name)?|\s*\.\s*toLowerCase\s*\(\s*\))?\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.|localhost["'`])[^"'`:\/]+["'`]|(?:match|search)\s*\(\s*\/(?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\s*\)(?=\s*(?:\)|&&|\|\|(?!\s*\[)|\?(?!\.)|[<>=!]))|(?:match|search)\s*\(\s*#{tail}\s*\))|#{tail}\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)|(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
+          Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin(?:\s*\)\s*\.\s*host(?:name)?|\s*\.\s*toLowerCase\s*\(\s*\))?\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|(?:indexOf|includes)\s*\(\s*#{own_name}|endsWith\s*\(\s*#{own_host}\s*\)|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.|localhost["'`])[^"'`:\/]+["'`]|(?:match|search)\s*\(\s*\/(?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\s*\)(?=\s*(?:\)|&&|\|\|(?!\s*\[)|\?(?!\.)|[<>=!]))|(?:match|search)\s*\(\s*#{tail}\s*\))|#{tail}\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)|(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
         end
         # The consent frameworks' messages (IAB TCF, GPP, US Privacy), which any frame may send by
         # design: the caller finds its own by a call id.
         class_getter consent_protocol : Regex { Utf8.tolerant(/__(?:tcfapi|cmp|gpp|uspapi)(?:Return|Call)\b/) }
+        # What such an answer holds, for a script that keeps the names elsewhere.
+        class_getter consent_answer : Regex { Utf8.tolerant(/\breturnValue\b[\s\S]{0,600}?\bcallId\b|\bcallId\b[\s\S]{0,600}?\breturnValue\b/) }
+        class_getter consent_name : Regex { Utf8.tolerant(/__(?:tcfapi|cmp|gpp|uspapi)/) }
         # …or in the handler's own parameter list: `({origin, data}) => {`.
         class_getter destructured : Regex { Utf8.tolerant(/\(\s*\{(?:\bdata\s*:\s*\{[^{}]*+\}|(?!\b(?:origin|source)\b)[^)]){0,500}+\b(?:origin|source)\b/) }
         # `self`, `globalThis` and a bare call are the window in a page and the worker's own scope in a worker
@@ -98,7 +110,8 @@ module Gori
         # bundle has a fraction of this many.
         MAX_HANDLERS = 64
         # An argument that is one plain name, `(e)` / `(t, e)`: the handler hands the event on.
-        class_getter plain_argument : Regex { Utf8.tolerant(/[(,]\s*([\w$]+)(?=\s*[,)])/) }
+        # Closure gives its own event, whose `h` is the browser's.
+        class_getter plain_argument : Regex { Utf8.tolerant(/[(,]\s*([\w$]+)(?:\.[\w$]{1,2})?(?=\s*[,)])/) }
         # The event itself given to a function that decides whether to go on: `if(!trusted(e))return`,
         # `ours(e)&&run(e.data)`, `if(!J(hosts,e))`. That function is elsewhere, so the handler cannot
         # be judged here. Looked for where such a check sits, at the start. A type check
@@ -144,23 +157,24 @@ module Gori
           scripts = ctx.client_scripts_nocomment # keep string literals, drop comments (no commented-out-code FPs)
           return if scripts.empty?
           emitted = Set(String).new
+          budget = Budget.new
           scripts.each_with_index do |code, i|
-            check_handlers(ctx, code, ctx.client_code[i], emitted, acc)
-            if !emitted.includes?("wildcard") && wildcard_post?(code, ctx.client_code[i], ctx.html?) && emitted.add?("wildcard")
+            check_handlers(ctx, code, ctx.client_code[i], budget, emitted, acc)
+            if !emitted.includes?("wildcard") && ctx.sieve.may?(PostMessage.post_call) && wildcard_post?(code, ctx.client_code[i], ctx.html?) && emitted.add?("wildcard")
               acc << pm(ctx, "postmessage_wildcard", "postMessage to a wildcard target origin",
                 Store::Severity::Low, %(postMessage(..., "*")))
             end
-            if PostMessage.domain_set.matches?(ctx.client_code[i]) && emitted.add?("domain")
+            if ctx.sieve.may?(PostMessage.domain_set) && PostMessage.domain_set.matches?(ctx.client_code[i]) && emitted.add?("domain")
               acc << pm(ctx, "document_domain_set", "document.domain assignment relaxes same-origin",
                 Store::Severity::Low, "document.domain =")
             end
           end
         end
 
-        private def check_handlers(ctx : Context, code : String, stripped : String, emitted : Set(String),
+        private def check_handlers(ctx : Context, code : String, stripped : String, budget : Budget, emitted : Set(String),
                                    acc : Array(Detection)) : Nil
           return if emitted.includes?("no_origin") && emitted.includes?("weak_origin")
-          unchecked, weak = judge_handlers(code, ctx, stripped)
+          unchecked, weak = judge_handlers(code, ctx, stripped, budget)
           if unchecked && emitted.add?("no_origin")
             acc << pm(ctx, "postmessage_no_origin", "postMessage handler without origin check",
               Store::Severity::Medium, "message listener, no .origin or .source check")
@@ -180,21 +194,47 @@ module Gori
         # or its body, and one whose check is weak? Scans every handler in
         # the fragment: a bundle can register several, and one that checks its sender must not
         # vouch for one that does not.
-        private def judge_handlers(code : String, ctx : Context, stripped : String) : {Bool, Bool}
+        private def judge_handlers(code : String, ctx : Context, stripped : String, budget : Budget) : {Bool, Bool}
           unchecked = weak = false
           worker = nil # read once per script, and only for a handler it can decide
-          PostMessage.each_handler(code, stripped) do |handler|
+          names = ConsentNames.new(code)
+          PostMessage.each_handler(code, stripped, budget, ctx.sieve) do |handler|
             if PostMessage.own_scope?(handler.receiver)
               worker = PostMessage.worker?(stripped, ctx) if worker.nil?
               next if worker
             end
             weak ||= handler.weak?
             unchecked ||= handler.unchecked? &&
-                          !(PostMessage.consent_call.matches?(handler.body) && PostMessage.consent?(code.to_slice, handler.at))
+                          !(PostMessage.consent_call.matches?(handler.body) && PostMessage.consent?(names, handler.at)) &&
+                          !PostMessage.answers_consent?(names, handler)
             break if weak && unchecked
           end
           {unchecked, weak}
         end
+
+        # Whether a script names a consent framework anywhere, read once and only when a post or a handler
+        # comes to depend on it.
+        class ConsentNames
+          getter code : String
+          getter? found : Bool { PostMessage.consent_name.matches?(@code) }
+
+          def initialize(@code : String)
+          end
+        end
+
+        # An answer of a consent framework. Prebid names the one half in a default of the function around it
+        # (`callbackArgs:i=["returnValue","success"]`), and takes the API's name for a parameter.
+        def self.answers_consent?(names : ConsentNames, handler : Handler) : Bool
+          return true if answer?(handler.body) && names.found?
+          return false unless consent_call_id.matches?(handler.body)
+          from = {handler.at - ANSWER_WINDOW, 0}.max
+          near = Utf8.text(names.code.to_slice[from, {handler.to + ANSWER_WINDOW, names.code.bytesize}.min - from])
+          answer?(near) && (prebid_answer.matches?(near) || consent_name.matches?(near))
+        end
+
+        class_getter prebid_answer : Regex { Utf8.tolerant(/\bcallbackArgs\b[^;()]{0,60}["'`]returnValue["'`]/) }
+        class_getter consent_call_id : Regex { Utf8.tolerant(/\bcallId\b/) }
+        ANSWER_WINDOW = 1_000
 
         # A window message handler: its body at [from, to), its parameter (nil when it is taken apart) and
         # what it was registered on, at `at`. `named` is one given by name, which counts only when it reads
@@ -202,7 +242,7 @@ module Gori
         record Handler, body : String, at : Int32, from : Int32, to : Int32, param : String?, receiver : String?,
           named : Bool, destructured : Bool, relayed : Bool do
           def weak? : Bool
-            PostMessage.weak_origin.matches?(body)
+            PostMessage.weak_origin.matches?(PostMessage.without_addresses(body))
           end
 
           def unchecked? : Bool
@@ -220,6 +260,23 @@ module Gori
           end
         end
 
+        # What one rule reads of a response at most. The limits per script do not hold a page of several
+        # hundred scripts.
+        class Budget
+          property checks = 512
+          @handlers = 256
+          @lookups = 64
+
+          def handler? : Bool
+            (@handlers -= 1) >= 0
+          end
+
+          # May the listener call of another script ask whose name it is made on?
+          def lookup? : Bool
+            (@lookups -= 1) >= 0
+          end
+        end
+
         # Yields the handlers `code` registers on a window, those written in place first.
         #
         # BYTE offsets: `m.end(0)` and a char slice each re-walk a non-ASCII script from its
@@ -228,30 +285,55 @@ module Gori
         #
         # `stripped` is the same script with string contents blanked: a handler that is blank there
         # is text, such as the source of a worker the page starts from a `Blob`.
-        def self.each_handler(code : String, stripped : String, & : Handler ->) : Nil
+        def self.each_handler(code : String, stripped : String, budget : Budget, sieve : TextSieve::Sieve? = nil, & : Handler ->) : Nil
           bytes = code.to_slice
           live = live_bytes(code, stripped)
-          judged = 0
+          windows = Windows.new(bytes, live, budget)
           methods = {} of String => {Int32, String}?
+          judged = 0
           listeners.each do |(re, gate)|
-            next if gate.try(&.matches?(code)) == false
+            next if JsScan.absent?(sieve, re) || gate.try(&.matches?(code)) == false
             code.scan(re) do |m|
-              next if live[m.byte_begin(0)] == ' '.ord
-              receiver = JsScan.receiver_before(bytes, m.byte_begin(0))
-              next unless JsScan.window?(receiver)
-              return if (judged += 1) > MAX_HANDLERS
-              yield in_place(bytes, live, m, receiver, methods)
+              next unless windows.listens?(m.byte_begin(0))
+              return if (judged += 1) > MAX_HANDLERS || !budget.handler?
+              yield in_place(bytes, live, m, windows.receiver, methods)
             end
           end
+          return if JsScan.absent?(sieve, named_listener)
           judged = 0
           code.scan(named_listener) do |m|
             at = m.byte_begin(0)
-            next if live[at] == ' '.ord
-            receiver = JsScan.receiver_before(bytes, at)
-            next unless JsScan.window?(receiver)
-            return if (judged += 1) > MAX_NAMED
-            next unless found = definition(live, at, m[1])
-            yield by_name(bytes, live, at, found, receiver, true, false)
+            next unless windows.listens?(at)
+            return if (judged += 1) > MAX_NAMED || !budget.handler?
+            next unless found = named_at(live, at, m, methods)
+            # A method may leave the check to another of its object.
+            yield by_name(bytes, live, at, found, windows.receiver, true, !m[1]?.nil?)
+          end
+        end
+
+        # The method or the function that the call `m` at `at` names, each method looked up once.
+        private def self.named_at(live : Bytes, at : Int32, m : Regex::MatchData, methods : Hash(String, {Int32, String}?)) : {Int32, String}?
+          return definition(live, at, m[2]) unless m[1]?
+          methods[m[2]] = method(live, m[2]) unless methods.has_key?(m[2])
+          methods[m[2]]
+        end
+
+        # Tells the listener calls of one script that stand on a window from the others.
+        private class Windows
+          # What the call asked about last is made on.
+          getter receiver : String?
+          @lookups = 0
+
+          def initialize(@bytes : Bytes, @live : Bytes, @budget : Budget)
+          end
+
+          # Is the call at `at` code, and made on a window?
+          def listens?(at : Int32) : Bool
+            return false if @live[at] == ' '.ord
+            name = @receiver = JsScan.receiver_before(@bytes, at)
+            return true if JsScan.window?(name)
+            return false if name.nil? || name.empty? || (@lookups += 1) > MAX_LOOKUPS || !@budget.lookup?
+            JsScan.window_named?(@live, at, JsScan.receiver_path(@bytes, at) || name)
           end
         end
 
@@ -283,20 +365,24 @@ module Gori
         end
 
         # Where the handlers of `code` act only on a sender they know, in the order they are read.
-        def self.trusted_spans(code : String, stripped : String) : Array({Int32, Int32})
+        def self.trusted_spans(code : String, stripped : String, budget : Budget, sieve : TextSieve::Sieve? = nil) : Array({Int32, Int32})
           live = live_bytes(code, stripped)
           spans = [] of {Int32, Int32}
           left = MAX_SCRIPT_CHECKS
-          each_handler(code, stripped) do |handler|
-            break if left <= 0
-            found, checks = handler.guarded(live, code.to_slice, left)
+          each_handler(code, stripped, budget, sieve) do |handler|
+            limit = {left, budget.checks}.min
+            break if limit <= 0
+            found, checks = handler.guarded(live, code.to_slice, limit)
             spans.concat(found)
             left -= checks
+            budget.checks -= checks
           end
           spans
         end
 
         MAX_NAMED = 16
+        # Receivers looked up per script, for one that is the window under another name.
+        MAX_LOOKUPS = 32
         # Sender checks read per script, over all of its handlers.
         MAX_SCRIPT_CHECKS = 128
 
@@ -346,9 +432,44 @@ module Gori
         # An origin that is only written to the log is not checked.
         class_getter logged : Regex { Utf8.tolerant(/\bconsole\s*\.\s*\w+\s*\([^()]*\)/) }
 
+        # `body` without the origins of addresses that the message names, which say nothing of its sender:
+        # `var {href:h}=e.data,u=new URL(h);u.origin.includes(HOST)`.
+        def self.without_addresses(body : String) : String
+          return body unless address.matches?(body)
+          given = nil
+          names = [] of String
+          body.scan(address) do |m|
+            break if names.size >= MAX_ADDRESSES
+            given ||= body.scan(from_data).flat_map(&.[1].scan(/[\w$]+/).map(&.[0]))
+            names << m[1] if m[2].matches?(/\bdata\b/) || given.includes?(m[2])
+          end
+          return body if names.empty?
+          body.gsub(/(?<![\w$.])(?:#{names.uniq!.join('|') { |name| Regex.escape(name) }})\s*\??\.\s*origin\b/, "0")
+        end
+
+        class_getter address : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]{1,40}+)\s*+=\s*+new\s++URL\(\s*+([\w$.?]{1,80}+)/) }
+        class_getter from_data : Regex { Utf8.tolerant(/((?<![\w$.])[\w$]{1,40}+|\{[^{}]{0,200}+\})\s*+=\s*+[\w$.?]{1,60}(?<=\.)data\b/) }
+        MAX_ADDRESSES = 8
+
+        # The origin that an answer is sent to, `e.source.postMessage(x,e.origin)`: whoever asked gets it.
+        # Group 1 is what it says.
+        class_getter answered : Regex { Utf8.tolerant(/\.\s*postMessage\s*(?:\?\.\s*)?\(((?:[^()]|\([^()]*+\))*?),\s*(?:[\w$]+\s*\??\.\s*origin|\{\s*targetOrigin\s*:\s*[\w$]+\s*\??\.\s*origin\s*\})\s*(?:,[^()]{0,100})?\)/) }
+        # A handler that is one statement, `{if("ping"===e.data)` or `"ping"===e.data&&` in front of it.
+        class_getter only_answers : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:if\s*+\((?:[^(){};]|\([^(){};]*+\))*+\)\s*+\{?|(?:[^(){};=&]*+(?:===?[^(){};=&]*+)?&&)++)?\s*+(?:return\b\s*+)?\(?\s*+[\w$.?]*+\s*+\)?\s*+;?[\s}]*+\z/) }
+
         def self.checks_origin?(body : String) : Bool
+          body = without_addresses(body)
           body = body.gsub(logged, "") if logged.matches?(body)
-          sender_check.matches?(body) || source_named.matches?(body)
+          return true if source_named.matches?(body)
+          return false unless sender_check.matches?(body)
+          return true unless answered.matches?(body)
+          plain = true
+          rest = body.gsub(answered) do |_, m|
+            plain &&= literal_payload.matches?("#{m[1]},")
+            ""
+          end
+          # `pong` for a `ping` tells nobody anything.
+          sender_check.matches?(rest) || (plain && only_answers.matches?(rest))
         end
 
         def self.event_judged?(body : String, param : String?) : Bool
@@ -500,6 +621,7 @@ module Gori
           bytes = code.to_slice
           live = PostMessage.live_bytes(code, stripped)
           posts = read = 0
+          names = ConsentNames.new(code)
           star = -1
           code.scan(PostMessage.post_call) do |m|
             next if live[m.byte_begin(0)] == ' '.ord # an example in a string
@@ -509,7 +631,7 @@ module Gori
             return false if (read += 1) > MAX_CALLS
             text = call_text(bytes, m.byte_end(0)) || next
             next if !PostMessage.wildcard_target.matches?(text) || tells_nothing?(text, html)
-            next if PostMessage.consent?(bytes, m.byte_begin(0))
+            next if PostMessage.consent?(names, m.byte_begin(0))
             return true if (posts += 1) > MAX_POSTS || !own_window?(bytes, live, m.byte_begin(0))
           end
           false
@@ -523,10 +645,18 @@ module Gori
         # A consent request, on its way up to whichever frame holds the framework, or the handler that
         # waits for its answer. A stub is given the names (`}("__tcfapi","__tcfapiCall")`), so they stand
         # near it and not in it.
-        def self.consent?(bytes : Bytes, pos : Int32) : Bool
+        def self.consent?(names : ConsentNames, pos : Int32) : Bool
+          code = names.code
           from = {pos - CONSENT_WINDOW, 0}.max
-          PostMessage.consent_protocol.matches?(Utf8.text(bytes[from, {pos + CONSENT_WINDOW, bytes.size}.min - from]))
+          near = Utf8.text(code.to_slice[from, {pos + CONSENT_WINDOW, code.bytesize}.min - from])
+          consent_protocol.matches?(near) || (answer?(near) && names.found?)
         end
+
+        private def self.answer?(text : String) : Bool
+          consent_value.matches?(text) && consent_answer.matches?(text)
+        end
+
+        class_getter consent_value : Regex { Utf8.tolerant(/\breturnValue\b/) }
 
         # Does the `.postMessage` at `pos` post to the window the script runs in?
         private def own_window?(bytes : Bytes, live : Bytes, pos : Int32) : Bool

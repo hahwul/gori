@@ -36,14 +36,41 @@ module Gori
 
       # An HTML page without its scripts, one that never closes running to the end.
       def self.without_scripts(text : String) : String
+        without(text, SCRIPT_OPEN, SCRIPT_CLOSE) { text.bytesize }
+      end
+
+      # A page without the markup that a `<textarea>` or an `<xmp>` shows as text: the code to embed something.
+      # One that never closes is left as it is.
+      def self.without_shown(text : String) : String
+        text = without(text, "<textarea".to_slice, "</textarea".to_slice) { nil }
+        without(text, "<xmp".to_slice, "</xmp".to_slice) { nil }
+      end
+
+      # What of a page a browser reads as markup.
+      def self.markup(text : String) : String
+        without_shown(without_scripts(without_comments(text)))
+      end
+
+      # `text` without what is between each `open` and the next `close`. The block says where one that has no
+      # `close` ends. A script is stepped over whole: jQuery makes a `$("<textarea>")` to copy from.
+      private def self.without(text : String, open : Bytes, close : Bytes, & : -> Int32?) : String
         bytes = text.to_slice
-        script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN) || return text
+        at = AsciiBytes.index_ci(bytes, open) || return text
+        script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN) unless open == SCRIPT_OPEN
         io = String::Builder.new(bytes.size)
         pos = 0
-        while script
-          io.write(bytes[pos, script - pos])
-          pos = AsciiBytes.index_ci(bytes, SCRIPT_CLOSE, script) || bytes.size
-          script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN, pos)
+        while at
+          if script && script < at
+            stop = AsciiBytes.index_ci(bytes, SCRIPT_CLOSE, script) || bytes.size
+            at = AsciiBytes.index_ci(bytes, open, stop) if at < stop
+            script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN, stop)
+            next
+          end
+          stop = AsciiBytes.index_ci(bytes, close, at) || yield || break
+          io.write(bytes[pos, at - pos])
+          pos = stop
+          at = AsciiBytes.index_ci(bytes, open, pos)
+          script = AsciiBytes.index_ci(bytes, SCRIPT_OPEN, pos) if script && script < pos
         end
         io.write(bytes[pos, bytes.size - pos])
         io.to_s

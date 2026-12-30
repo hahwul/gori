@@ -128,11 +128,70 @@ describe Gori::Probe::Passive::BodyLeaks do
     end
   end
 
+  it "reads a private address behind an escape and at the end of a sentence" do
+    with_store do |store|
+      ip = ->(body : String) { probe_analyze_html(store, body).select(&.code.==("private_ip_leak")).map(&.evidence) }
+      ip.call(%(<script>s={"api":"http:\\u002F\\u002F10.0.3.21:8080\\u002Fapi"}</script>)).should eq(["10.0.3.21"])
+      ip.call(%(<script>s="{\\u0022db\\u0022:\\u002210.0.3.21\\u0022}"</script>)).should eq(["10.0.3.21"])
+      ip.call(%(<a href="/go?to=http%3A%2F%2F10.0.3.21%2F">)).should eq(["10.0.3.21"])
+      ip.call("<p>The upstream is 10.0.3.21.</p>").should eq(["10.0.3.21"])
+      ip.call("<p>10.0.3.21.4 and x10.0.3.21 and 10.0.3.21a</p>").should be_empty
+    end
+  end
+
+  it "does not read a version in a table or a path as a private address" do
+    with_store do |store|
+      ip = ->(body : String) { probe_analyze_html(store, body).select(&.code.==("private_ip_leak")).map(&.evidence) }
+      ["<dt>Version</dt><dd>10.2.4.1</dd>", "<b>Build number:</b>&nbsp;<span class=\"v\">10.2.4.1</span>", "버전: 10.2.4.1",
+       "Router firmware ver 10.2.4.1", "<th>Ver</th><td>10.2.4.1</td>", "/apps/remote/10.2.4.1/remoteEntry.js", "https://cdn.test/10.2.4.1/img/a.png",
+       "player-10.2.4.1.min.js", "agent-10.0.1.2.zip", %({"ver":"10.2.4.1"}), "ver. 10.2.4.1",
+       %(<script src="/libs/player/10.2.4.1/player.min.js">), %(<a href="https:\\/\\/cdn.test\\/app\\/10.2.4.1\\/setup.exe">)]
+        .each { |body| {body, ip.call(body)}.should eq({body, [] of String?}) }
+      ["<dt>Version 2 runs on</dt><dd>10.2.4.1</dd>", "<tr><th>Host</th><th>Version</th></tr><tr><td>10.2.4.1</td></tr>",
+       "Echec de la connexion vers 10.2.4.1", "/unsafe/300x200/10.2.4.1/uploads/cat.jpg", "/proxy/10.2.4.1/static/app.js", "/fit/w_300,h_200/10.2.4.1/a/cat.jpg",
+       "/resize/300/10.2.4.1/uploads/cat.jpg", "https://i0.acme.test/10.2.4.1/a/cat.jpg", "http://10.2.4.1.nip.io/admin", "It runs on 10.2.4.1.",
+       %(<img src="http://10.2.4.1/logo.png">), "/api/nodes/10.2.4.1/metrics",
+       %(<a href="http:\\/\\/10.2.4.1\\/setup.exe">)].each { |body| {body, ip.call(body)}.should eq({body, ["10.2.4.1"]}) }
+    end
+  end
+
+  # The code to embed a player, and a script's own frame.
+  it "reads the markup of a page, not what it shows as text or has in a script" do
+    with_store do |store|
+      codes = ->(body : String) do
+        probe_codes_of(probe_analyze_html(store, body)).select(&.in?("mixed_content", "mixed_passive", "insecure_form_action", "inline_js_uri", "reverse_tabnabbing"))
+      end
+      embed = %(<iframe src="http://cdn.test/embed"></iframe><a href="javascript:go()" target="_blank">x</a>)
+      codes.call(embed).sort!.should eq(["inline_js_uri", "mixed_content"])
+      codes.call("<textarea readonly>#{embed}</textarea><xmp>#{embed}</xmp>").should be_empty
+      codes.call("<textarea readonly>#{embed}").should_not be_empty
+      copy = %(<script>$("<textarea>").val(t).appendTo("body")</script>)
+      codes.call("#{copy}#{embed}<textarea></textarea>").should_not be_empty
+      codes.call("#{copy}<p>x</p><textarea>#{embed}</textarea>").should be_empty
+      codes.call(%(<script>f.src="javascript:var d=document.open();"</script><!-- <a href="javascript:go()"> -->)).should be_empty
+      codes.call(%(<form action="javascript:throw new Error(&#x27;React form unexpectedly submitted.&#x27;)">)).should be_empty
+    end
+  end
+
+  it "asks a new tab's link for noopener only where it leads to another site" do
+    with_store do |store|
+      found = ->(tag : String) { probe_codes_of(probe_analyze_html(store, tag)).includes?("reverse_tabnabbing") }
+      {"https://other.test/", "//other.test", "http://acme.test.evil.test/", "{{ item.url }}", "<%= url %>"}.each do |href|
+        found.call(%(<a target="_blank" href="#{href}">x</a>)).should be_true, href
+      end
+      {"/terms", "terms.html", "#top", "mailto:a@b.test", "https://acme.test/terms", "//ACME.test:443/x", ""}.each do |href|
+        found.call(%(<a target="_blank" href="#{href}">x</a>)).should be_false, href
+      end
+      found.call(%(<a target="_blank" data-href="https://other.test/">x</a>)).should be_false
+    end
+  end
+
   it "does not read the numbers of an SVG path as a private address" do
     with_store do |store|
       code = ->(body : String) { probe_codes_of(probe_analyze_html(store, body)).includes?("private_ip_leak") }
       code.call(%(<path d="M7.09,3.58,10.63.18.84-1.11,1.02,2.2"/>)).should be_false
       code.call(%(<path d="M7.09 3.58 10.71.75.47 .5 1.1z"/>)).should be_false
+      code.call(%(<path d="M31 5.31 38.48 10.78.46.22 1.24.59 1.24.59"/>)).should be_false
       code.call("up 10.0.0.1-10.0.0.9").should be_true
       code.call("load 0.58, 10.0.0.1, 10.0.0.2").should be_true
       code.call("version 1.5 10.0.0.1 is up").should be_true
@@ -301,6 +360,11 @@ describe Gori::Probe::Passive::BodyLeaks do
       end
       slow = "<p>#{"href=javascript://" * 13_900}>" # each of them read up to the one `>`
       Time.measure { probe_analyze_html(store, slow) }.should be < 250.milliseconds
+      # Runs of blanks: read again from each of them (0.4 s), or given up on with the rest of the rule.
+      blanks = " " * 20_000
+      Time.measure { flagged.call("history.back(#{blanks}x").should be_true }.should be < 200.milliseconds
+      link = %(<a target="_blank" href=#{blanks}//other.test/a>x</a>)
+      probe_codes_of(probe_analyze_html(store, link)).should contain("reverse_tabnabbing")
     end
   end
 
@@ -321,6 +385,36 @@ describe Gori::Probe::Passive::BodyLeaks do
       }.each { |body, label| {body, leaks(store, body)}.should eq({body, [label]}) }
       [%q({"message":"Unknown column in the table"}), %q({"severity":"ERROR","code":"E_FOO"}), %q({"doc":"the Prisma Client"}),
        %q({"doc":"Invalid column name"})].each { |body| {body, leaks(store, body)}.should eq({body, [] of String?}) }
+    end
+  end
+
+  # Laravel's `@js` and Django's `escapejs` write a quote so, and .NET one inside of a string.
+  it "reads a credential behind an escaped quote" do
+    with_store do |store|
+      found = ->(body : String, type : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: body)
+          .select(&.code.in?("secret_in_body", "named_secret_in_body", "google_api_key_in_body")).map(&.evidence)
+      end
+      page = ->(json : String) { "<script>const c = JSON.parse('#{json.gsub('"', "\\u0022").gsub('-', "\\u002D")}')</script>" }
+      found.call(page.call(%({"id":"#{PROBE_AWS_KEY_ID}"})), "text/html").should eq(["AWS access key id"])
+      found.call(page.call(%({"key":"sk-ant-api03-#{PROBE_KEY_TAIL}Zt4Rm9Qw"})), "text/html").should eq(["Anthropic API key"])
+      found.call(page.call(%({"appSecret":"#{PROBE_KEY_TAIL}"})), "text/html").should eq(["appSecret"])
+      found.call(page.call(%({"maps":"AIza#{"a1" * 17}b"})), "text/html").should eq([nil])
+      found.call(%({"log":"{\\u0022id\\u0022:\\u0022#{PROBE_AWS_KEY_ID}\\u0022}"}), "application/json").should eq(["AWS access key id"])
+      found.call(page.call(%({"id":"x#{PROBE_AWS_KEY_ID}"})), "text/html").should be_empty
+      # What rules after this one ask of the body still holds.
+      Gori::Probe::Passive::BodyLeaks.unescaped("a\\u0022b\\\\u002Fc\\u0041\\u00\\u002").should eq("a\"b\\/c\\u0041\\u00\\u002")
+    end
+  end
+
+  it "does not report the key id that S3 repeats from a signature it refuses" do
+    with_store do |store|
+      settings = "<cfg><AWSAccessKeyId>#{PROBE_AWS_KEY_ID}</AWSAccessKeyId>\n<AWSSecretKey>x</AWSSecretKey></cfg>"
+      probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\n\r\n",
+        content_type: "application/xml", body: settings)).should contain("secret_in_body")
+      error = "<Error><Code>SignatureDoesNotMatch</Code><AWSAccessKeyId>#{PROBE_AWS_KEY_ID}</AWSAccessKeyId></Error>"
+      probe_codes_of(probe_analyze(store, resp_head: "HTTP/1.1 403 X\r\nContent-Type: application/xml\r\n\r\n",
+        content_type: "application/xml", body: error, status: 403)).should_not contain("secret_in_body")
     end
   end
 
@@ -396,6 +490,65 @@ describe Gori::Probe::Passive::BodyLeaks do
     end
   end
 
+  it "reads what a database says to an ordinary statement that does not fit" do
+    with_store do |store|
+      {
+        %q({"error":"operator does not exist: integer = text"})                                  => "PostgreSQL error",
+        "column u.pasword does not exist"                                                        => "PostgreSQL error",
+        "function lower(integer) does not exist"                                                 => "PostgreSQL error",
+        "syntax error at end of input"                                                           => "PostgreSQL error",
+        "value too long for type character varying(20)"                                          => "PostgreSQL error",
+        %q({"error":"value \"99999999999\" is out of range for type integer"})                   => "PostgreSQL error",
+        %q(column "u.id" must appear in the GROUP BY clause or be used in an aggregate function) => "PostgreSQL error",
+        "permission denied for table users"                                                      => "PostgreSQL error",
+        "Incorrect syntax near the keyword 'WHERE'."                                             => "SQL Server error",
+        "Procedure or function 'GetUser' expects parameter '@id', which was not supplied."       => "SQL Server error",
+        "Could not find stored procedure 'dbo.GetUser'."                                         => "SQL Server error",
+        "Error converting data type varchar to int."                                             => "SQL Server error",
+        "Cannot insert the value NULL into column 'name'"                                        => "SQL Server error",
+        "String or binary data would be truncated."                                              => "SQL Server error",
+        "[Microsoft][ODBC Driver 17 for SQL Server][SQL Server]Login failed"                     => "SQL Server error",
+        "Data too long for column 'name' at row 1"                                               => "MySQL error",
+        "Incorrect integer value: 'abc' for column 'id' at row 1"                                => "MySQL error",
+        "Field 'email' doesn't have a default value"                                             => "MySQL error",
+        "Column 'id' in where clause is ambiguous"                                               => "MySQL error",
+        "XPATH syntax error: '~8.0.36'"                                                          => "MySQL error",
+      }.each { |body, label| {body, leaks(store, body)}.should eq({body, [label]}) }
+      ["value too long for type character varying(20)", "permission denied for table users"].each { |body| leaks(store, body, 200).should be_empty }
+      ["The column does not exist", "the operator does not exist in this region", "This field is ambiguous",
+       "Permission denied for tables", "Value is out of range"].each { |body| {body, leaks(store, body)}.should eq({body, [] of String?}) }
+    end
+  end
+
+  it "reads a .NET trace that has no source positions, and a frame as Jackson writes it" do
+    with_store do |store|
+      {
+        %q({"Message":"An error has occurred.","StackTrace":"   at Acme.Web.CartController.Get(Int32 id)\r\n   at lambda_method(Closure , Object)"}) => ".NET stack frame",
+        "Oops\n   at Acme.Web.Cart.Get(Int32 id)\r\n   at Acme.Web.Global.Run()\r\n"                                                                 => ".NET stack frame",
+        "   at Acme.Web.Cart.Get(Int32 id) in c:\\src\\Cart.vb:line 12"                                                                              => ".NET stack frame",
+        %q({"stackTrace":[{"methodName":"get","fileName":"Cart.java","lineNumber":42,"className":"com.acme.Cart"}]})                                 => "Java stack frame",
+      }.each { |body, label| {body, leaks(store, body)}.should eq({body, [label]}) }
+      # Java's own lines without a position, and prose that is laid out alike.
+      leaks(store, "\tat com.acme.Cart.get(Native Method)\n\tat com.acme.Cart.run(Unknown Source)\n").should be_empty
+      leaks(store, %q({"stacktrace":"at the time of writing (see below)"})).should be_empty
+    end
+  end
+
+  # GraphQL and JSON-RPC say in the body what the status does not.
+  it "reads an error answer that GraphQL or JSON-RPC sent with a 200" do
+    with_store do |store|
+      message = "Cannot read properties of undefined (reading 'id')"
+      [%({"errors":[{"message":"#{message}","path":["user"]}],"data":null}), %({"data":{"user":null},"errors":[{"message":"#{message}"}]}),
+       %({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"#{message}"}})].each do |body|
+        {body, leaks(store, body, 200)}.should eq({body, ["JavaScript exception message"]})
+      end
+      [%({"data":{"post":{"title":"#{message}"}}}), %({"errors":[],"data":{"title":"#{message}"}}), %({"message":"#{message}"}),
+       %({"jsonrpc":"2.0","id":1,"result":{"text":"#{message}"}})].each do |body|
+        {body, leaks(store, body, 200)}.should eq({body, [] of String?})
+      end
+    end
+  end
+
   it "names an error once, however many of its spellings are there" do
     with_store do |store|
       leaks(store, %(MongoServerError: bad\n{"code":2,"codeName":"BadValue"})).should eq(["MongoDB error"])
@@ -448,6 +601,15 @@ describe Gori::Probe::Passive::BodyLeaks do
         %q({"error":"Key: 'Login.Email' Error:Field validation for 'Email' failed on the 'required' tag"}) => "Go exception message",
         %q({"message":"Object reference not set to an instance of an object."})                            => ".NET exception message",
         %q({"message":"JSON parse error: Cannot deserialize value of type `int` from String \"x\""})       => "Java exception message",
+        %q({"message":"Failed to convert value of type 'java.lang.String' to required type 'long'"})       => "Java exception message",
+        %q({"message":"No enum constant com.acme.Status.FOO"})                                             => "Java exception message",
+        %q({"message":"Cannot destructure property 'id' of 'req.body' as it is undefined."})               => "JavaScript exception message",
+        %q({"message":"connect ECONNREFUSED 10.1.2.3:5432"})                                               => "JavaScript exception message",
+        %q({"message":"ENOENT: no such file or directory, open '/srv/app/x.json'"})                        => "JavaScript exception message",
+        %q({"detail":"invalid literal for int() with base 10: 'abc'"})                                     => "Python exception message",
+        %q({"detail":"'User' object has no attribute 'naem'"})                                             => "Python exception message",
+        %q({"message":"Undefined array key \"id\""})                                                       => "PHP exception message",
+        %q({"error":"dial tcp: lookup db.internal: no such host"})                                         => "Go exception message",
       }.each do |body, label|
         {body, leaks(store, body)}.should eq({body, [label]})
         {body, leaks(store, body, 200)}.should eq({body, [] of String?})

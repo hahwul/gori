@@ -33,6 +33,44 @@ describe Gori::Probe::Passive::ExposedConfig do
     end
   end
 
+  it "reads a .env that a script sends as a page, and not the example a repository ships" do
+    with_store do |store|
+      env = "APP_NAME=Acme\nAPP_ENV=production\nDB_USERNAME=acme\nDB_PASSWORD=MKFl8zE8Ajlb0c\n"
+      config_files(store, env, "text/html").should eq([".env file"])
+      config_files(store, "<html>#{env}</html>", "text/html").should be_empty
+      config_files(store, "APP_NAME=Acme\nDB_PASSWORD=MKFl8zE8Ajlb0c\nis what we set.\n", "text/html").should be_empty
+      # The name of a user is none of its secrets.
+      config_files(store, "APP_KEY=\nDB_USERNAME=root\nDB_PASSWORD=\n").should be_empty
+      found = ->(target : String, body : String) do
+        probe_check(Gori::Probe::Passive::ExposedConfig.new,
+          probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: "text/plain", body: body)).size
+      end
+      found.call("/.env.example", "DB_HOST=db\nDB_PASSWORD=secret\n").should eq(0)
+      found.call("/.env", "DB_HOST=db\nDB_PASSWORD=secret\n").should eq(1)
+      found.call("/.env.example", env).should eq(1)
+      found.call("/.env", "DB_HOST=db\nDB_USERNAME=root\nDB_PASSWORD=\n").should eq(1)
+      found.call("/.env", "DB_HOST=db\nSITE_PASS=hunter\n").should eq(1)
+      found.call("/.env", "DB_HOST=db\nDB_PORT=5432\n").should eq(0)
+      found.call("/.env.example", "DB_HOST=db\nDB_USERNAME=root\n").should eq(0)
+      found.call("/conf", "DB_USERNAME=root\nDB_PASS=\"my own pw\"\n").should eq(1)
+      # An installer's language file, and a guide.
+      found.call("/lang/en.txt", "DB_USER=Database user\nDB_PASS=Database password\n").should eq(0)
+      found.call("/setup.txt", "DB_USER=wordpress\nDB_PASS=yourpassword\n").should eq(0)
+      found.call("/setup.txt", "DB_USER=wordpress\nDB_PASS=YourKeyboard77\n").should eq(1)
+      {"/download?file=.env", "/download?file=..%2F..%2F.env&dl=1", "/.env~", "/.env_backup", "/config/prod.env"}
+        .each { |path| found.call(path, "DB_HOST=db\nDB_USERNAME=root\n").should eq(1), path }
+      found.call("/docs/environment", "DB_HOST=db\nDB_USERNAME=root\n").should eq(0)
+    end
+  end
+
+  it "reads the other formats a password file has" do
+    with_store do |store|
+      {"root:$y$j9T$F5Jx5fExrKuPp53xLKQ..1$X3DX6M94c7o.9agCG9G317fhZg9SqC.5i5rd.RhAtQ7", "bob:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=", "bob:$1$saltsalt$qjXMvbEw8oaL.CzflDtaK/"}
+        .each { |line| config_files(store, "#{line}\n").should eq([".htpasswd credentials"]), line }
+      config_files(store, "dn: uid=bob\nuserPassword: {SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=\n").should be_empty
+    end
+  end
+
   it "reads a git config or a password file that is the body, not one quoted in it" do
     with_store do |store|
       git = "[core]\n\trepositoryformatversion = 0\n"
@@ -76,6 +114,15 @@ describe Gori::Probe::Passive::ExposedConfig do
       {"Note: a record looks so\n", "services:\n  web:\n", "- one:two\n"}.each do |lead|
         config_files(store, lead + record).should be_empty, lead
       end
+    end
+  end
+
+  # A line that was a comment and a record at once doubled the ways to read the file.
+  it "reads a password file behind many comments that look like records" do
+    with_store do |store|
+      comments = "# owner:ops width:12px\n" * 60
+      config_files(store, "#{comments}admin:$apr1$abcd1234$0123456789abcdefghijkl\n").should eq([".htpasswd credentials"])
+      Time.measure { config_files(store, "#{comments * 5}a{b:c}\n").should be_empty }.should be < 1.second
     end
   end
 

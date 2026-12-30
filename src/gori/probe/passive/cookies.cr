@@ -1,6 +1,7 @@
 require "socket"
 require "./rule"
 require "./cookie_date"
+require "./shared_cache"
 require "../../ascii_bytes"
 
 module Gori
@@ -34,12 +35,15 @@ module Gori
 
         # Cookies a CDN, a bot manager or a load balancer adds on its own: no session of the
         # application's, and nothing its code can set a flag on. Exact names, except where the vendor
-        # issues a family under one prefix.
-        EDGE_NAMES = {"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss",
+        # issues a family under one prefix. `AWSELBAuthSessionCookie-0` is none of them: a load balancer
+        # that signs its visitors in keeps the login there.
+        EDGE_NAMES = {"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss", "bm_lso",
                       "ak_bmsc", "_abck", "sbsd", "sbsd_o", "aka_a2", "gclb", "gaesa", "pxcts", "tipmix",
-                      "x-ms-routing-name"}.map(&.to_slice)
-        EDGE_PREFIXES = {"__cf", "awsalb", "awselb", "arraffinity", "applicationgatewayaffinity", "bigipserver",
-                         "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px", "akacd_", "akaalb_", "akavpau_"}.map(&.to_slice)
+                      "x-ms-routing-name", "awselb", "awselbcors", "aws-waf-token", "cookiesession1",
+                      "barra_counter_session"}.map(&.to_slice)
+        EDGE_PREFIXES = {"__cf", "awsalb", "arraffinity", "applicationgatewayaffinity", "bigipserver",
+                         "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px", "akacd_", "akaalb_", "akavpau_", "akaas_",
+                         "bni_", "f5avr"}.map(&.to_slice)
 
         def self.edge?(name : String) : Bool
           edge?(name.to_slice)
@@ -60,7 +64,10 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
-          resp.headers.get_all("Set-Cookie").each do |raw|
+          lines = resp.headers.get_all("Set-Cookie")
+          return if lines.empty?
+          embedded = embedded?(ctx)
+          lines.each do |raw|
             segs = raw.split(';')
             nv = segs[0]
             eq = nv.index('=')
@@ -85,7 +92,9 @@ module Gori
             # REJECTS the whole cookie — it is shared with nobody, so the "widened audience"
             # claim would be false here. `check_prefix` already reports that as
             # cookie_prefix_violation; a broad-domain finding on top of it is a pure FP.
-            if !name.starts_with?(HOST_PREFIX) && (dom = broad_domain(ctx, flags))
+            # Nor for an analytics or edge cookie, which holds nothing that a sibling could use.
+            tracking = CacheableApi.tracking?(name.to_slice)
+            if !tracking && !name.starts_with?(HOST_PREFIX) && (dom = broad_domain(ctx, flags))
               acc << Detection.new("cookie_broad_domain", Category::COOKIES, ctx.host, ctx.url,
                 "Cookie scoped to a parent domain", Store::Severity::Info,
                 "#{name} (Domain=#{dom})", ctx.fid)
@@ -95,12 +104,14 @@ module Gori
             prefixed = check_prefix(ctx, name, flags, has_secure, acc)
 
             samesite = flags["samesite"]?.try(&.downcase)
-            check_secure(ctx, name, acc) if ctx.scheme == "https" && !has_secure && !prefixed && !needs_secure?(flags, samesite)
-            unless flags.has_key?("httponly") || script_read_csrf?(name) || CacheableApi.tracking?(name.to_slice)
+            visit = embedded && !login?(name, nv)
+            check_secure(ctx, name, visit, acc) if ctx.scheme == "https" && !has_secure && !prefixed && !needs_secure?(flags, samesite)
+            unless flags.has_key?("httponly") || visit || script_read_csrf?(name) || tracking
               acc << cookie(ctx, "cookie_no_httponly", "Cookie without HttpOnly flag", Store::Severity::Low, name)
             end
             if samesite.nil?
-              acc << cookie(ctx, "cookie_no_samesite", "Cookie without SameSite attribute", Store::Severity::Low, name)
+              # The edge's are not the application's to set.
+              acc << cookie(ctx, "cookie_no_samesite", "Cookie without SameSite attribute", Store::Severity::Low, name) unless Cookies.edge?(name)
             elsif !{"none", "lax", "strict"}.includes?(samesite)
               acc << cookie(ctx, "cookie_invalid_samesite", "Cookie has an invalid SameSite attribute",
                 Store::Severity::Low, name)
@@ -116,6 +127,49 @@ module Gori
           end
         end
 
+        # An answer to what a page loaded from another site: the pixel, script or frame of an ad exchange
+        # or a measuring service. The cookie it sets there numbers a browser (`TDID`, `uid`, `khaos`),
+        # unless its name says it is a login, or the value is a token. A front end that signs somebody in at
+        # an API of another site sends a password there.
+        private def embedded?(ctx : Context) : Bool
+          headers = ctx.req.headers
+          headers.get?("Sec-Fetch-Site").try(&.strip) == "cross-site" &&
+            !headers.get?("Sec-Fetch-Dest").try(&.strip).in?(nil, "document") &&
+            !(ctx.req.method == "POST" && ctx.request_body_text.try { |body| signs_in?(body) })
+        end
+
+        # A field of a form, of JSON or of XML that has a value, and the names of what a sign-in sends.
+        class_getter field_sent : Regex { Utf8.tolerant(/(?:\A\s*+|[&{,]\s*+|<(?:\w{1,20}:)?)\\{0,3}"?([\w.\-\[\]%$]{2,120})\\{0,3}"?\s*+[:=>]\s*+(?!(?:\\{0,3}"\\{0,3}"|null|\{|\[|&|<|\z))(?:"([\w.\-\[\]$]{2,120})"\s*+,\s*+"value"\s*+:\s*+"(?!"))?|\bname="([\w.\-\[\]$]{2,120})"\r\n\r\n(?!\r\n)/) }
+        MAX_FIELDS = 200
+
+        private def signs_in?(body : String) : Bool
+          read = 0
+          body.scan(Cookies.field_sent) do |m|
+            return false if (read += 1) > MAX_FIELDS
+            name = m[2]? || m[1]? || m[3]
+            name = name.gsub(/%[0-9a-f]{2}/i, "").downcase.delete("^a-z0-9")
+            return true if SecretInUrl.password_name?(name) || Cookies.login_field.matches?(name)
+          end
+          false
+        end
+
+        # A code, and a password that the page made something else of first.
+        class_getter login_field : Regex { /\Aotp(?:code)?\z|passw(?:or)?d(?:hash|md5|sha|enc|digest|crypt)/ }
+
+        # The pair of tokens a sign-in gives, whatever they look like.
+        TOKEN_PAIR = {"access", "refresh"}
+
+        # Does the `name=value` of this cookie hold a JWT, as it is, quoted or behind a `Bearer%20`?
+        def self.token?(pair : String) : Bool
+          pair.includes?("eyJ") && Cookies.jwt.matches?(pair)
+        end
+
+        class_getter jwt : Regex { /eyJ[A-Za-z0-9_\-]{6,}+\.[A-Za-z0-9_\-]{6,}+\.[A-Za-z0-9_\-]{6,}/ }
+
+        private def login?(name : String, pair : String) : Bool
+          SharedCache.session_ish.matches?(name) || TOKEN_PAIR.includes?(name.downcase) || Cookies.token?(pair)
+        end
+
         # A cookie that browsers refuse without Secure has a finding of its own that says so, and is
         # never sent, so the generic one adds nothing. A prefixed cookie is the same case.
         private def needs_secure?(flags : Hash(String, String), samesite : String?) : Bool
@@ -125,12 +179,14 @@ module Gori
         # Losing a cookie of the edge's, a tracker's or a display setting over HTTP gives nobody a
         # session. Nor is HttpOnly asked of them (`check`): the page's script reads the last two, and
         # the first is not the application's to set.
-        private def check_secure(ctx : Context, name : String, acc : Array(Detection)) : Nil
+        private def check_secure(ctx : Context, name : String, visit : Bool, acc : Array(Detection)) : Nil
           title, sev =
             if Cookies.edge?(name)
               {"CDN or load balancer cookie without Secure flag", Store::Severity::Low}
             elsif CacheableApi.tracking?(name.to_slice)
               {"Analytics or display cookie without Secure flag", Store::Severity::Low}
+            elsif visit
+              {"Cookie of an embedded service without Secure flag", Store::Severity::Low}
             else
               {"Cookie without Secure flag", Store::Severity::Medium}
             end

@@ -9,6 +9,7 @@ require "../../proxy/codec/content_decode"
 require "./cache_control"
 require "./cookie_date"
 require "./js_scan"
+require "./text_sieve"
 
 module Gori
   module Probe
@@ -42,6 +43,7 @@ module Gori
         @resp_done = false
         @url : String?
         @decoded_body : Bytes?
+        @whole_body : Bytes?
         @decoded_body_done = false
         @body_text : String?
         @body_text_done = false
@@ -66,6 +68,7 @@ module Gori
         @cache_control : Array(String)?
         @oauth_token_grant : String?
         @oauth_token_grant_done = false
+        @sieve : TextSieve::Sieve?
         @html : Bool?
         @js : Bool?
         @binary_media : Bool?
@@ -293,12 +296,27 @@ module Gori
         class_getter credential_header : Regex { /\A(?!.*(?:csrf|xsrf|verificationtoken|captcha|turnstile)|x-goog-api-key\z)(?:.*(?:auth|token|(?:api|access|functions|subscription|client)-?key|secret|credential|signature|password)|(?:x-)?session)/i }
 
         # What a script sends when nobody is signed in: `Bearer null`, or the scheme alone.
-        class_getter no_credential : Regex { /\A\s*(?:(?:bearer|token|basic|jwt)(?:\s+|\z))?(?:null|undefined|none|false)?\s*\z/i }
+        class_getter no_credential : Regex { /\A\s*+(?:(?:bearer|token|basic|jwt)(?:\s++|\z))?(?:null|undefined|none|false|\[object object\])?\s*+\z/i }
 
         # A header of the request names its caller.
         getter? credentialed : Bool do
           req.headers.any? { |h| Context.credential_header.matches?(Utf8.subject(h.name)) && !Context.no_credential.matches?(Utf8.subject(h.value)) }
         end
+
+        # Did the browser send a cookie that is somebody's login? Asked for every credential in a URL.
+        getter? session_sent : Bool do
+          req.headers.get_all("Cookie").any?(&.split(';').any? { |pair| CacheableApi.session_cookie?(pair) })
+        end
+
+        # Does a cookie of the request hold `value` too? The first few are looked for: the cookies are read
+        # again for each.
+        def cookie_holds?(value : String) : Bool
+          return false if (@cookies_read += 1) > MAX_COOKIE_READS
+          req.headers.get_all("Cookie").any?(&.includes?(value))
+        end
+
+        @cookies_read = 0
+        MAX_COOKIE_READS = 64
 
         # Nothing in the request names a caller: no credential header, and no cookie but those every
         # visitor gets. The query is the rule's to read.
@@ -353,7 +371,17 @@ module Gori
           @decoded_body_done = true
           cap = js? ? SCRIPT_BODY_CAP : (html? ? CLIENT_BODY_CAP : BODY_CAP)
           decoded, _ = Proxy::Codec::ContentDecode.decode(@detail.response_head, @detail.response_body, cap)
-          @decoded_body = decoded || @detail.response_body
+          bytes = @whole_body = decoded || @detail.response_body
+          # Browsers and JSON clients drop the byte order mark PHP and .NET put in front of an answer, and
+          # a rule that reads the body from its first character would find no JSON behind it.
+          @decoded_body = bytes && bytes[0, {bytes.size, 3}.min] == BYTE_ORDER_MARK ? bytes[3..] : bytes
+        end
+
+        BYTE_ORDER_MARK = "\u{FEFF}".to_slice
+
+        # The first `size` bytes of the body, or fewer.
+        def body_start(size : Int32) : Bytes?
+          decoded_body.try { |bytes| bytes[0, {bytes.size, size}.min] }
         end
 
         # True when the shared decode filled its cap, i.e. `body_text` / `client_body_text` are a
@@ -363,8 +391,7 @@ module Gori
         # because a well-compressing bundle stores small and inflates past the cap. Reads the
         # already-memoized buffer, so asking costs nothing.
         def body_capped? : Bool
-          bytes = decoded_body
-          return false if bytes.nil?
+          return false if decoded_body.nil? || (bytes = @whole_body).nil?
           bytes.size >= ((html? || js?) ? CLIENT_BODY_CAP : BODY_CAP)
         end
 
@@ -412,21 +439,21 @@ module Gori
         # `body_text` WITHOUT the binary skip, for the operator's custom rules. The skip was
         # measured against the built-ins, which match nothing in pixel data; an operator's rule
         # can be looking for exactly what hides there (`<?php` in a GIF polyglot served as
-        # `image/gif`), and it used to see the scrubbed text.
+        # `image/gif`), and it used to see the scrubbed text. A byte order mark is there too.
         def operator_body_text : String?
           return @operator_body_text if @operator_body_text_done
           @operator_body_text_done = true
-          @operator_body_text = body_text || begin
-            bytes = decoded_body
-            Utf8.text(bytes[0, {bytes.size, BODY_CAP}.min]) if bytes && !bytes.empty?
-          end
+          text = body_text
+          bytes = @whole_body
+          return @operator_body_text = text if bytes.nil? || bytes.empty? || (text && bytes.size == decoded_body.try(&.size))
+          @operator_body_text = Utf8.text(bytes[0, {bytes.size, BODY_CAP}.min])
         end
 
         # `response_whole_text` over `operator_body_text`.
         def operator_whole_text : String?
           return @operator_whole_text if @operator_whole_text_done
           @operator_whole_text_done = true
-          @operator_whole_text = body_text ? response_whole_text : join_region(response_head_text, operator_body_text)
+          @operator_whole_text = operator_body_text.same?(body_text) ? response_whole_text : join_region(response_head_text, operator_body_text)
         end
 
         # `s` without a trailing sequence the slice cut short — at most three continuation
@@ -458,6 +485,15 @@ module Gori
           # flow`). Not when `body_text` may have skipped the body as binary.
           return @client_body_text = body_text if bytes.size <= BODY_CAP && !binary_media?
           @client_body_text = Utf8.text(bytes[0, {bytes.size, CLIENT_BODY_CAP}.min])
+        end
+
+        # `TextSieve` over the longest text of the body that a rule scans. Each shorter one is the front of
+        # it, and `client_code` and its like have only blanks in place of some of it, so a pattern that
+        # this turns down is in none of them.
+        def sieve : TextSieve::Sieve
+          kept = @sieve
+          return kept if kept && kept.fresh?
+          @sieve = TextSieve.read(long_script_text || client_body_text || body_text || "")
         end
 
         # Every byte, up to `SCRIPT_BODY_CAP`, of a script that goes on past `client_body_text`; nil for
@@ -527,7 +563,7 @@ module Gori
         # `JsScan.source_spans` of each `client_code` fragment, built once per flow and shared by
         # DomXss and Cspt: it is the costliest part of either pass (~0.5ms on a 256 KiB bundle).
         def client_source_index : Array(JsScan::SourceIndex)
-          @client_source_index ||= client_code.map { |c| JsScan.source_spans(c) }
+          @client_source_index ||= client_code.map { |c| JsScan.source_spans(c, sieve) }
         end
 
         # `client_source_index`, with `e.data` in it only for a script that listens for messages.

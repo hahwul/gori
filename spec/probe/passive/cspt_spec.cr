@@ -33,6 +33,19 @@ describe Gori::Probe::Passive::Cspt do
       cspt_dets(store, %(var m="café";fetch("/api/search?q=" + location.hash.slice(1));)).should be_empty
       cspt_dets(store, %(fetch(`/api/items?page=${location.hash.slice(1)}`); t("日本");)).should be_empty
       cspt_dets(store, %(var m="café";fetch("/api/" + location.hash.slice(1) + "?q=1");)).size.should eq(1)
+      # The query of the other side of a `?:` says nothing of this one.
+      cspt_dets(store, %(fetch(a?b+"&p=1":"/x/"+location.hash.slice(1));)).size.should eq(1)
+      cspt_dets(store, %(fetch(a?"/y?p=1":"/x/"+location.hash.slice(1));)).size.should eq(1)
+      cspt_dets(store, %(fetch(`/y?p=${a?b:c}&q=${location.hash.slice(1)}`);)).should be_empty
+      cspt_dets(store, %(fetch(a?"/x":"/y?p="+(b?c:d)+location.hash.slice(1));)).should be_empty
+      cspt_dets(store, %(fetch(a?"/y?p="+location.hash.slice(1):"/y");)).should be_empty
+      cspt_dets(store, %(fetch("/y"+(a?"?p="+location.hash.slice(1):""));)).should be_empty
+      # Nor does its `+`: the page asks for itself there.
+      [%($.ajax({url:page?"?page="+page:location.href});), %($.get(u?u+"?ajax=1":location.href,f);), "fetch(p?`/l?p=${p}`:`${location.pathname}/data.json`);",
+       %(fetch(p?location.pathname+"?p="+p:location.pathname);), %(fetch(p?"/l?p="+p:"".concat(location.pathname,"/x"));)]
+        .each { |code| cspt_dets(store, code).should be_empty, code }
+      [%(fetch("/api"+(p?"/l?p="+p:location.pathname));), %(fetch(p?"/l?p="+p:"/api"+location.pathname);), %(fetch(join("/api",p?"l?p="+p:location.pathname));)]
+        .each { |code| cspt_dets(store, code).size.should eq(1), code }
       # An app-chosen prefix before the whole URL still counts.
       cspt_dets(store, %(fetch("/proxy/" + location.href);)).map(&.evidence).should eq(["location.href → fetch"])
     end
@@ -110,6 +123,15 @@ describe Gori::Probe::Passive::Cspt do
         %q($("#box").load("/part/"+location.hash.slice(1));)           => "location.hash → jQuery.load",
         %q($("#list").load(location.href+" #list");)                   => nil,
         %q(player.load("/part/"+location.hash.slice(1));)              => nil,
+        %q(e.ajax({url:"/api/u/"+location.hash.slice(1)});)            => "location.hash → jQuery.ajax",
+        %q(i().getJSON("/api/u/"+location.hash.slice(1),f);)           => "location.hash → jQuery.ajax",
+        %q($.ajax({"type":"GET","url":"/u/"+location.hash.slice(1)});) => "location.hash → jQuery.ajax",
+        %q($.ajax({"src":"/u/"+location.hash.slice(1)});)              => nil,
+        %q(e.get("/api/u/"+location.hash.slice(1));)                   => nil,
+        %q(ajax("/api/u/"+location.hash.slice(1));)                    => nil,
+        %q(fetch(e+"&q="+location.hash.slice(1));)                     => nil,
+        %q(fetch(`${e}&filter[name]=${location.hash.slice(1)}`);)      => nil,
+        %q(fetch("/a&b/"+location.hash.slice(1));)                     => "location.hash → fetch",
       }.each { |code, evidence| {code, cspt_dets(store, code).first?.try(&.evidence)}.should eq({code, evidence}) }
     end
   end

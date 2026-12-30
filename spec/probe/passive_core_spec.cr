@@ -1045,10 +1045,28 @@ describe "Gori::Probe::Passive (new patterns)" do
         head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
         ["__gads=ID", "hubspotutk=a", "_dd_s=rum", "_gcl_aw=GCL", "CookieConsent=x", "__stripe_mid=a",
          "AMCV_0123%40AdobeOrg=1", "intercom-device-id-abc=1", "_shopify_y=a", "cto_bundle=x", "ph_phc_abc_posthog=1",
-         "theme=dark; lang=ko", "TS01a2b3c4=x; GCLB=y"].each do |cookie|
+         "theme=dark; lang=ko", "TS01a2b3c4=x; GCLB=y", "ai_user=x; ai_session=y", "ttcsid=1; ttcsid_ABC=2",
+         "dtCookie=v_4; rxVisitor=1; rxvt=2", "crisp-client%2Fsession%2Fab=x", "aws-waf-token=x"].each do |cookie|
           probe_codes_of(probe_analyze(store, resp_head: head, content_type: "application/json",
             body: %({"stores":[]}), req_headers: "Cookie: #{cookie}\r\n")).should_not contain("cacheable_json")
         end
+      end
+    end
+
+    it "asks whether a header names its caller" do
+      with_store do |store|
+        head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: public, max-age=300\r\n\r\n"
+        severity = ->(line : String) {
+          probe_analyze(store, resp_head: head, content_type: "application/json", body: %({"id":17}), req_headers: "#{line}\r\n")
+            .find(&.code.==("cacheable_json")).try(&.severity)
+        }
+        anon = ["eyJhbGciOiJIUzI1NiJ9", Base64.urlsafe_encode(%({"iss":"supabase","ref":"abcdefgh","role":"anon"}), padding: false), "c2lnbmF0dXJl"].join('.')
+        {"Authorization: Bearer undefined", "Authorization: Bearer null", "Authorization: Bearer ", "Authorization: Basic Og==",
+         "Authorization: Bearer [object Object]", "X-Access-Token: null", "Authorization: Bearer #{anon}"}.each { |line| severity.call(line).should be_nil, line }
+        {"Authorization: Bearer abc", "x-access-token: 9f8e7d6c5b4a3928", "X-Authorization: Bearer abc", "PRIVATE-TOKEN: abcdef",
+         "Authorization: Bearer null\r\nAuthorization: Bearer abc"}.each { |line| severity.call(line).should eq(Gori::Store::Severity::Medium), line }
+        # A key that may be every visitor's.
+        severity.call("X-API-Key: 9f8e7d6c5b4a3928").should be_nil
       end
     end
 
@@ -1072,6 +1090,11 @@ describe "Gori::Probe::Passive (new patterns)" do
         code.call("/api/me.json", "Last-Modified: Thu, 31 Feb 2026 00:00:00 GMT\r\nETag: \"5f-1f\"\r\n", authed).should be_true
         # A file whose name changes with its content, and a page Next.js rendered ahead of time.
         code.call("/chunks/a1b2.json", "Cache-Control: public, max-age=31536000, immutable\r\n", authed).should be_false
+        code.call("/chunks/a1b2.json", "Cache-Control: max-age=31536000, immutable\r\n", authed).should be_false
+        code.call("/api/me.json", "Cache-Control: private, max-age=31536000, immutable\r\n", authed).should be_true
+        code.call("/api/documents/8812", "Cache-Control: max-age=31536000, immutable\r\n", authed).should be_true
+        code.call("/api/users/john.doe", "Cache-Control: max-age=31536000, immutable\r\n", authed).should be_true
+        code.call("/locales/de.json", "#{dated}Server: AmazonS3\r\nCache-Control: max-age=60\r\n", authed).should be_false
         code.call("/_next/data/b1/en.json", "Cache-Control: s-maxage=600, stale-while-revalidate\r\n", authed).should be_false
         code.call("/_next/data/b1/me.json", "Cache-Control: public, max-age=60\r\n", authed).should be_true
         code.call("/api/me", file, authed).should be_true

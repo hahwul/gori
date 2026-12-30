@@ -84,6 +84,10 @@ describe Gori::Probe::Passive::OAuthAuthorization do
       oauth_codes(store, "/authorize?response_type=code", method: "POST",
         req_headers: "Content-Type: application/x-www-form-urlencoded\r\n",
         req_body: "response_type=code&client_id=app&state=s").should eq(["oauth_no_pkce"])
+      # A token request that repeats it (Azure AD B2C).
+      oauth_codes(store, "/token", method: "POST",
+        req_headers: "Content-Type: application/x-www-form-urlencoded\r\n",
+        req_body: "grant_type=authorization_code&response_type=token+id_token&client_id=app").should be_empty
     end
   end
 

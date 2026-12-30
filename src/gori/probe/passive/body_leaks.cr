@@ -25,7 +25,10 @@ module Gori
         # (127.0.0.1) is DELIBERATELY excluded: it is not an internal-network address, aids no
         # reconnaissance (everyone knows localhost), and is ubiquitous in JS bundles, source maps,
         # dev configs, and CSP report URIs — flagging it was almost pure false positive.
-        class_getter private_ip : Regex { Utf8.tolerant(/(?<![\w.])(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?![\w.])/) }
+        #
+        # A letter of an escape may stand in front of one (`http:\u002F\u002F10.0.0.1`), and the full stop of a
+        # sentence behind it, or the domain that gives an address a name (`10.0.0.5.nip.io`).
+        class_getter private_ip : Regex { Utf8.tolerant(/(?:(?<![\w.])|(?<=\\u002[Ff7]|\\u0022|%2[Ff]|\\[nrt]))(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?!\w|\.(?!(?:nip|sslip)\.io\b)\w)/) }
 
         # Server-side error / stack-trace signatures, each tightened to a specific frame or
         # exception shape so a mere SYMBOL MENTION in documentation / tutorials / package
@@ -97,6 +100,8 @@ module Gori
             # The same frame inside a JSON string, as Spring Boot's `trace` member prints it: the
             # escaped tab puts a `t` right before `at`, so the `\b` above never holds there.
             {/\\tat [\w.$\/@\-]+\([\w$]+\.(?:java|kt):\d+\)/, "Java stack frame", Shown::OnError},
+            # One of the objects Jackson writes a `Throwable` as.
+            {/"fileName"\s*:\s*"[\w$]+\.(?:java|kt|scala|groovy)"\s*,\s*"lineNumber"\s*:\s*-?\d/, "Java stack frame", Shown::OnError},
             {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError, /at [\w.$<>]+ \(/},
             # The same frame inside JSON: one string with escaped newlines (Express and Nest error
             # bodies) or one string per frame (Apollo's `extensions.stacktrace`).
@@ -118,7 +123,7 @@ module Gori
             # node's mysql2 adds to an error that was sent whole. .NET's JSON writers escape quotes.
             {/You have an error in your SQL syntax; check the manual/, "MySQL error", Shown::Inline},
             {/(?:syntax error|unterminated quoted (?:string|identifier)) at or near (?:\\?"|&(?:quot|#34);|\\u0022)/, "PostgreSQL error", Shown::Inline, %r{ at or near }},
-            {/Unclosed quotation mark after the character string|Incorrect syntax near (?:'|&#0?39;|\\u0027)/, "SQL Server error", Shown::Inline},
+            {/Unclosed quotation mark after the character string|Incorrect syntax near (?:the keyword )?(?:'|&#0?39;|\\u0027)/, "SQL Server error", Shown::Inline},
             {/\bSQLITE_ERROR: (?=[a-z0-9]+ (?:\\?["']|&(?:quot|#\d\d);|\\u0022|\w))|\bsqlite3\.OperationalError: /, "SQLite error", Shown::Inline},
             {/\bE11000 duplicate key error collection/, "MongoDB error", Shown::Inline},
             {/"sqlMessage"\s*:\s*"/, "MySQL error", Shown::Inline},
@@ -157,7 +162,11 @@ module Gori
             # tail above, and without a .pdb no frame has a position.
             {/"[Ee]xceptionType"\s*:\s*"[\w.`+]+"\s*,\s*"[Ss]tackTrace"\s*:\s*"[^"]/, ".NET exception", Shown::OnError},
             # A .NET frame with its source position, the shape a developer exception page prints.
-            {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.cs:line \d+/, ".NET stack frame", Shown::OnError, /\.cs:line \d+/},
+            {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.(?:cs|vb|fs|cshtml|razor):line \d+/, ".NET stack frame", Shown::OnError, /\.(?:cs|vb|fs|cshtml|razor):line \d+/},
+            # Without a .pdb no frame has a position: the trace in a member of its own, or two in a row, whose
+            # arguments have no `:` as those of Java and Node do.
+            {/"\w{0,20}[Ss]tack_?[Tt]race(?<=[Ss]tack[Tt]race|[Ss]tack_[Tt]race)\w{0,10}"\s*:\s*"(?:\\[rn]| )*+at [\w.`+<>\[\],]{3,200}\((?!\w{1,80}\.(?:java|kt|scala|groovy):|Native Method|Unknown Source)/, ".NET stack frame", Shown::OnError, /race(?<=[Ss]tack[Tt]race|[Ss]tack_[Tt]race)/},
+            {/^[ \t]+at [\w.`<>+]{3,200}\((?!Native Method|Unknown Source)[^():\r\n]*\)\r?\n[ \t]+at [\w.`<>+]{3,200}\([^():\r\n]*\)/m, ".NET stack frame", Shown::OnError, /\)\r?\n[ \t]+at /},
             # Rails: any ActiveRecord class, but only when error-shaped (`: message` / newline-
             # `at`), so a real error (RecordNotFound, Rollback, StatementInvalid, …) is caught
             # while the ubiquitous doc mention "ActiveRecord::Base guide" is not. The class may be
@@ -216,6 +225,30 @@ module Gori
             {/near (?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);).{1,80}?(?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);): syntax error/, "SQLite error", Shown::ErrorOnly, /: syntax error/},
             {/\bConversion failed when converting /, "SQL Server error", Shown::ErrorOnly},
             {/\bThe multi-part identifier /, "SQL Server error", Shown::ErrorOnly},
+            # Told by an ordinary statement with a value too much, too long or of another type.
+            {/\boperator does not exist: /, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bcolumn \w{1,63}\.\w{1,63} does not exist/, "PostgreSQL error", Shown::ErrorOnly, %r{ does not exist}},
+            {/\bfunction [\w.]{1,64}\([\w ,.\[\]"\\]{0,200}\) does not exist/, "PostgreSQL error", Shown::ErrorOnly, /\) does not exist/},
+            {/\bsyntax error at end of input\b/, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bvalue too long for type character/, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bis out of range for type (?:integer|bigint|smallint)/, "PostgreSQL error", Shown::ErrorOnly, %r{ out of range for type }},
+            {/\binvalid byte sequence for encoding /, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bmust appear in the GROUP BY clause/, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bpermission denied for (?:table|relation|schema|view) \w/, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bProcedure or function (?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);)?[\w.$\[\]]{1,128}(?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);)? expects parameter /, "SQL Server error", Shown::ErrorOnly, %r{ expects parameter }},
+            {/\bCould not find stored procedure /, "SQL Server error", Shown::ErrorOnly},
+            {/\bError converting data type \w+ to \w+/, "SQL Server error", Shown::ErrorOnly},
+            {/\bCannot insert the value NULL into column /, "SQL Server error", Shown::ErrorOnly},
+            {/\bCannot insert duplicate key row in object /, "SQL Server error", Shown::ErrorOnly},
+            {/\bString or binary data would be truncated/, "SQL Server error", Shown::ErrorOnly},
+            {/\bMust declare the scalar variable /, "SQL Server error", Shown::ErrorOnly},
+            {/\]\[SQL Server\]|\[Microsoft\]\[ODBC /, "SQL Server error", Shown::OnError},
+            {/\b(?:Data too long|Data truncated|Out of range value) for column /, "MySQL error", Shown::ErrorOnly},
+            {/\bIncorrect (?:integer|datetime|date|decimal|double|string) value: /, "MySQL error", Shown::ErrorOnly},
+            {/\bField #{QUOTE}[\w$\-]{1,64}#{QUOTE} doesn(?:\\?'|\\u0027|&#0?39;)t have a default value/, "MySQL error", Shown::ErrorOnly, /t have a default value/},
+            {/\bColumn #{QUOTE}[\w.$\-]{1,128}#{QUOTE} in (?:where|field|order|group|on) (?:clause|list|statement) is ambiguous/, "MySQL error", Shown::ErrorOnly, %r{ is ambiguous}},
+            {/\bXPATH syntax error: /, "MySQL error", Shown::ErrorOnly},
+            {/\bThe used SELECT statements have a different number of columns/, "MySQL error", Shown::ErrorOnly},
             {/\bDB::Exception: /, "ClickHouse error", Shown::OnError},
             # The same through a library: Spring's JDBC template and Hibernate, Rust's sqlx, WordPress.
             {/\bbad SQL grammar \[/, "SQL error", Shown::OnError},
@@ -244,6 +277,21 @@ module Gori
             {/\bcannot unmarshal \S{1,40}(?: \S{1,40})? into Go /, "Go exception message", Shown::Message},
             {/Error:Field validation for /, "Go exception message", Shown::Message},
             {/\bCannot deserialize value of type `/, "Java exception message", Shown::Message},
+            {/\bFailed to convert (?:property )?value of type #{QUOTE}[\w.$\[\];]+#{QUOTE} to required type /, "Java exception message", Shown::Message, %r{ to required type }},
+            {/\bValidation failed for argument \[\d+\] in /, "Java exception message", Shown::Message},
+            {/\(class [\w.$]+(?:\[[^\]]{0,200}\])?\), not marked as ignorable/, "Java exception message", Shown::Message},
+            {/\bNo enum constant [\w$]+\.[\w.$]/, "Java exception message", Shown::Message},
+            {/\bCannot (?:set propert(?:y|ies) (?:\S{1,80} )?of (?:undefined|null)|destructure property )/, "JavaScript exception message", Shown::Message},
+            {/\binvalid literal for int\(\) with base \d+: /, "Python exception message", Shown::Message},
+            {/#{QUOTE} object has no attribute #{QUOTE}/, "Python exception message", Shown::Message},
+            {/\b(?:Undefined (?:array key|variable|index|property)|Attempt to read property) (?:\\?"|\\u0022|&(?:quot|#34);|\$)/, "PHP exception message", Shown::Message},
+            # A call to another host that failed, which names the host, and a file that is not there.
+            {/\b(?:getaddrinfo (?:ENOTFOUND|EAI_AGAIN)|connect E(?:CONNREFUSED|HOSTUNREACH|TIMEDOUT)) [\w.:\-]+/, "JavaScript exception message", Shown::Message},
+            {/\bENOENT: no such file or directory, \w+ #{QUOTE}/, "JavaScript exception message", Shown::Message},
+            {/ConnectionPool\(host=#{QUOTE}/, "Python exception message", Shown::Message},
+            {/\[Errno \d+\] No such file or directory: /, "Python exception message", Shown::Message},
+            {/\bI\/O error on (?:GET|POST|PUT|DELETE|PATCH) request for /, "Java exception message", Shown::Message},
+            {/\bdial tcp(?:: lookup)? [\w.:\-\[\]]+/, "Go exception message", Shown::Message},
             # CGI::Carp's `fatalsToBrowser`.
             {/<h1>Software error:<\/h1>/, "Perl error", Shown::OnError},
           ] of {Regex, String, Shown} | {Regex, String, Shown, Regex}).map do |entry|
@@ -280,12 +328,13 @@ module Gori
         # lookahead drops the ubiquitous no-op forms (javascript:void(0), javascript:;), a bare
         # value or comment, the browser's own navigation calls and the ASP.NET postback every
         # WebForms link is, each of which must be the whole URL. A comment holding a `%` is not one:
-        # a decoded newline ends it.
+        # a decoded newline ends it. React writes a `throw` into a form that it submits itself.
         class_getter inline_js_uri : Regex do
           Utf8.tolerant(/(?<![-\w])(?:href|src|action|formaction)\s*=\s*["']?javascript:
             (?!(?:\s|%20)*+(?:\(?void|;|"|'
               |(?:(?:return\s+)?(?:true|false)|undefined|null|0|\{\}|\/\*\*\/|\#
-                |(?:window\.)?(?:history\.(?:back|forward|go)|print|close|(?:location|history)\.reload)\(\s*-?\d?\s*\))?\s*;?\s*["'>]
+                |(?:(?:window|self|top|parent|document)\.)?(?:history\.(?:back|forward|go)|print|close|(?:location|history)\.reload)\(\s*+-?+\d?+\s*+\))?\s*+;?+\s*+["'>]
+              |throw\s+new\s+Error\(
               |\/\/[^"'%<>\r\n]{0,1000}+["'>]
               |__doPostBack\((?:'|&\#39;)[^"'&<>]*(?:'|&\#39;)\s*,|WebForm_DoPostBackWithOptions\())/xi)
         end
@@ -334,15 +383,23 @@ module Gori
           client = ctx.client_body_text || text
           whole = ctx.long_script_text || client
           # `text` is the front of `whole`, so what is not in there is not in `text` either.
-          sieve = TextSieve.read(whole)
-          check_errors(ctx, acc, text, sieve, resp.status)
-          check_secrets(ctx, acc, whole, sieve)
-          check_named_secret(ctx, acc, whole) if sieve.admits?(BodyLeaks.named_needs)
-          check_public_tokens(ctx, acc, client, sieve)
+          sieve = ctx.sieve
+          check_errors(ctx, acc, text, sieve, error_status(ctx, resp.status, text))
+          check_values(ctx, acc, whole, whole.same?(client) ? nil : client, sieve)
           # The tag-shaped checks read the LARGER prefix (client_body_text, CLIENT_BODY_CAP) —
           # see check_html_sinks. It is nil only when the body is empty, which `text` above has
           # already ruled out for this branch, so the fallback is belt-and-braces.
           check_html_sinks(ctx, acc, ctx.client_body_text || text) if ctx.html?
+        end
+
+        # GraphQL and JSON-RPC answer an error with a 200, and say so in the body.
+        class_getter json_error : Regex do
+          Utf8.tolerant(/\A\s*+\{\s*+(?:"errors"\s*+:\s*+\[\s*+\{|"data"\s*+:[\s\S]*?,\s*+"errors"\s*+:\s*+\[\s*+\{\s*+"(?:message|path|locations|extensions)"|(?:"(?:jsonrpc|id)"\s*+:\s*+[^,{\[]{1,80},\s*+){1,2}"error"\s*+:\s*+\{)/)
+        end
+
+        private def error_status(ctx : Context, status : Int32, text : String) : Int32
+          return status unless status < 400 && Gori::MediaType.json_document?(ctx.content_type)
+          ctx.sieve.may?(BodyLeaks.json_error) && BodyLeaks.json_error.matches?(text) ? 500 : status
         end
 
         private def check_errors(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve, status : Int32) : Nil
@@ -410,7 +467,58 @@ module Gori
         private def check_served_file(ctx : Context, acc : Array(Detection), low : String?) : Nil
           return unless low && FILE_TYPES.includes?(Gori::MediaType.essence(low))
           text = ctx.text_file_body
-          check_secrets(ctx, acc, text, TextSieve.read(text)) if text
+          check_secrets(ctx, acc, text, ctx.sieve) if text
+        end
+
+        # `JSON.parse('{\u0022key\u0022:\u0022…')`: how Laravel's `@js` and Django's `escapejs` write JSON into a
+        # script, and .NET a string inside of JSON. A digit stands right in front of the value there, which is
+        # no start of a word.
+        class_getter escaped_quote : Regex { Utf8.tolerant(/\\u0022/) }
+
+        # `whole`, or a copy of it without such escapes, read for credentials; `client` is its front, when
+        # that is shorter.
+        private def check_values(ctx : Context, acc : Array(Detection), whole : String, client : String?, sieve : TextSieve::Sieve) : Nil
+          names = sieve.admits?(BodyLeaks.named_needs) ? NamedSecret.names(ctx, whole) : [] of String
+          if sieve.may?(BodyLeaks.escaped_quote) && BodyLeaks.escaped_quote.matches?(whole)
+            # A quote put back into a string (`"55\u0022 TV"`) turns code and strings around behind it, so the
+            # ones that were not escaped are left out for a name, and the code sample of a guide with them.
+            given = BodyLeaks.unescaped(whole, own_quotes: false)
+            whole = BodyLeaks.unescaped(whole)
+            sieve = TextSieve.read(whole)
+            names |= NamedSecret.names(ctx, given, members: true) if sieve.admits?(BodyLeaks.named_needs)
+          end
+          check_secrets(ctx, acc, whole, sieve)
+          flag_named_secrets(ctx, acc, names)
+          check_public_tokens(ctx, acc, client || whole, sieve)
+        end
+
+        # The marks around and inside of a value that these escape.
+        MARKS = {"22" => '"', "27" => '\'', "2b" => '+', "2d" => '-', "2f" => '/', "3a" => ':', "3d" => '='}
+          .to_h { |hex, mark| {hex.to_u8(16), mark.ord.to_u8} }
+
+        # `text` with each `\u00XX` of a mark undone.
+        def self.unescaped(text : String, *, own_quotes : Bool = true) : String
+          text = text.gsub(QUOTES) unless own_quotes
+          bytes = text.to_slice
+          String.build(bytes.size) do |io|
+            from = seek = 0
+            while (at = bytes.index('\\'.ord.to_u8, seek)) && at + 6 <= bytes.size
+              seek = at + 1
+              next unless bytes[at + 1, 3] == U00 && (mark = MARKS[hex_pair(bytes, at + 4)]?)
+              io.write(bytes[from, at - from])
+              io.write_byte(mark)
+              from = seek = at + 6
+            end
+            io.write(bytes[from..])
+          end
+        end
+
+        U00    = "u00".to_slice
+        QUOTES = {'"' => ' ', '\'' => ' ', '`' => ' '}
+
+        private def self.hex_pair(bytes : Bytes, at : Int32) : UInt8
+          high, low = {bytes[at], bytes[at + 1]}.map(&.unsafe_chr.to_i?(16))
+          high && low ? (high * 16 + low).to_u8 : 0_u8
         end
 
         private def check_secrets(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve) : Nil
@@ -425,8 +533,7 @@ module Gori
         end
 
         # Not `secret_in_body`: nobody but the name says what it opens, and it is dismissed on its own.
-        private def check_named_secret(ctx : Context, acc : Array(Detection), text : String) : Nil
-          names = NamedSecret.names(ctx, text)
+        private def flag_named_secrets(ctx : Context, acc : Array(Detection), names : Array(String)) : Nil
           return if names.empty?
           acc << leak(ctx, "named_secret_in_body", "Value named as a secret in a response body",
             ctx.html? && !ctx.anonymous? ? Store::Severity::Low : Store::Severity::Medium, names.join(", "))
@@ -479,9 +586,9 @@ module Gori
             # memory) or `m.begin` (a char index, which re-walks a non-ASCII body per candidate).
             # `Utf8.text` repairs a window cut mid-character.
             start = m.byte_begin(0)
-            from = {start - 24, 0}.max
+            from = {start - VERSION_WINDOW, 0}.max
             before = Utf8.text(text.to_slice[from, start - from])
-            next if version_context?(before)
+            next if version_context?(before) || file_version?(before, text.to_slice, m.byte_end(0))
             if path_data?(before, text.to_slice, m.byte_end(0))
               drawn = BodyLeaks.drawing.matches?(text) if drawn.nil?
               next if drawn
@@ -495,7 +602,25 @@ module Gori
         # either side, as it may in a table of measurements, so the text has to have a path at all.
         class_getter drawing : Regex { Utf8.tolerant(/<(?:path|svg)\b|u003[cC](?:path|svg)\b|\bd\\?["']?\s*[:=]\s*\\?["'`][Mm]|["'`]\s*[Mm]\s?-?\.?\d/) }
         class_getter fraction_before : Regex { Utf8.tolerant(/\.\d+[, \-]\z/) }
-        class_getter fraction_behind : Regex { Utf8.tolerant(/\A(?:[, ]-?|-)\d*\.\d++(?![.\d])/) }
+        # Two may be run together there as well (`10.78.46.22 1.24.59`), four numbers are an address.
+        class_getter fraction_behind : Regex { Utf8.tolerant(/\A(?:[, ]-?|-)\d*\.\d++(?:\.\d++)?(?![.\d])/) }
+
+        # `/libs/player/10.2.4.1/player.min.js`: the directory of a release.
+        class_getter dir_before : Regex { Utf8.tolerant(/(?<![\/:\\])\\?\/\z/) }
+        # An image server takes the host behind its size: `/unsafe/300x200/10.0.0.5/uploads/cat.jpg`.
+        class_getter proxied : Regex { Utf8.tolerant(/\/(?:proxy|unsafe|fetch|\d{0,5}x\d{0,5})\\?\/\z/i) }
+        # Of a picture any size will do, and an image host may stand in front: `/resize/300/10.0.0.5/uploads/cat.jpg`.
+        class_getter sized : Regex { Utf8.tolerant(/(?:\/(?:remote|\d{1,5}|[a-z]{1,2}_[\w.]{1,20}(?:,[a-z]{1,2}_[\w.]{1,20}){0,8})|\/\/(?:i\d|ima?ge?s?|thumb|resize)[\w.\-]{1,100})\\?\/\z/i) }
+        class_getter picture_behind : Regex { Utf8.tolerant(/\A\\?\/[\w.\-\/\\]{1,90}\.(?:png|jpe?g|gif|webp|avif)\b/i) }
+        class_getter dir_behind : Regex { Utf8.tolerant(/\A\\?\/[\w.\-\/\\]{1,90}\.(?:m?js|css|map|woff2?|png|svg|jpe?g|gif|webp|wasm|json|zip|exe|dmg|msi)\b/) }
+
+        private def file_version?(before : String, bytes : Bytes, stop : Int32) : Bool
+          return false if !BodyLeaks.dir_before.matches?(before) || BodyLeaks.proxied.matches?(before)
+          behind = Utf8.text(bytes[stop, {FILE_WINDOW, bytes.size - stop}.min])
+          BodyLeaks.dir_behind.matches?(behind) && !(BodyLeaks.sized.matches?(before) && BodyLeaks.picture_behind.matches?(behind))
+        end
+
+        FILE_WINDOW = 100
 
         private def path_data?(before : String, bytes : Bytes, stop : Int32) : Bool
           BodyLeaks.fraction_before.matches?(before) &&
@@ -522,11 +647,16 @@ module Gori
         # scan is a different, measurable trade from widening a tag scan.
         private def check_html_sinks(ctx : Context, acc : Array(Detection), text : String) : Nil
           check_mixed_content(ctx, acc, text) if ctx.scheme == "https" && BodyLeaks.http_gate.matches?(text)
+          # Read again without scripts and code that is only shown, once there is a hit: a loader's
+          # `frame.src="javascript:…"` is no attribute.
+          markup = nil.as(String?)
           if BodyLeaks.js_uri_gate.matches?(text) && BodyLeaks.inline_js_uri.matches?(text)
-            acc << Detection.new("inline_js_uri", Category::CLIENT, ctx.host, ctx.url,
-              "javascript: URL in an HTML attribute", Store::Severity::Low, nil, ctx.fid)
+            markup = Passive.markup(text)
+            flag_inline_js_uri(ctx, acc) if BodyLeaks.inline_js_uri.matches?(markup)
           end
-          flag_reverse_tabnabbing(ctx, acc, text) if BodyLeaks.blank_gate.matches?(text)
+          if BodyLeaks.blank_gate.matches?(text) && opens_other_site?(ctx, text) && opens_other_site?(ctx, markup || Passive.markup(text))
+            flag_reverse_tabnabbing(ctx, acc)
+          end
         end
 
         # `[^<>]`, not `[^>]`: a body of unclosed `<meta` tags made each of them read to the end.
@@ -547,7 +677,7 @@ module Gori
           return if cleartext_targets(text).none?
           # A conditional comment for old IE is where many themes still name an `http://` script.
           # Taken out only after a hit, so a clean page is not copied.
-          text = Passive.without_comments(text)
+          text = Passive.without_shown(Passive.without_comments(text))
           return if upgrades_requests?(ctx, text)
           active, passive, form = cleartext_targets(text)
           if active
@@ -582,14 +712,27 @@ module Gori
         # link is on nearly every page, so scoring it as a vulnerability buried the findings that
         # are one. Kept rather than deleted because the note is still true, and Info is the tier
         # this codebase already uses for it (mixed_passive, missing_referrer_policy).
-        private def flag_reverse_tabnabbing(ctx : Context, acc : Array(Detection), text : String) : Nil
+        private def flag_reverse_tabnabbing(ctx : Context, acc : Array(Detection)) : Nil
+          acc << Detection.new("reverse_tabnabbing", Category::HEADERS, ctx.host, ctx.url,
+            "target=\"_blank\" link without rel=noopener", Store::Severity::Info, nil, ctx.fid)
+        end
+
+        private def flag_inline_js_uri(ctx : Context, acc : Array(Detection)) : Nil
+          acc << Detection.new("inline_js_uri", Category::CLIENT, ctx.host, ctx.url,
+            "javascript: URL in an HTML attribute", Store::Severity::Low, nil, ctx.fid)
+        end
+
+        # The address of a link, without its scheme when it has a host of its own.
+        class_getter link_href : Regex { Utf8.tolerant(/(?<![-\w])href\s*+=\s*+["']?+\s*+(?:(?:https?:)?\/\/([^\/"'\s>?#]*)|[{<$%])/i) }
+
+        # A link that may go to a page of someone else: not one of the site's own, to an address or to nothing.
+        private def opens_other_site?(ctx : Context, text : String) : Bool
           text.scan(BodyLeaks.anchor_blank) do |m|
-            tag = m[0]
-            next if BodyLeaks.rel_noopener.matches?(tag)
-            acc << Detection.new("reverse_tabnabbing", Category::HEADERS, ctx.host, ctx.url,
-              "target=\"_blank\" link without rel=noopener", Store::Severity::Info, nil, ctx.fid)
-            break
+            next if BodyLeaks.rel_noopener.matches?(m[0]) || !(href = BodyLeaks.link_href.match(m[0]))
+            host = href[1]? || return true # a template's
+            return true unless host.partition(':')[0].compare(ctx.host, case_insensitive: true) == 0
           end
+          false
         end
 
         private def leak(ctx : Context, code : String, title : String, sev : Store::Severity, evidence : String?) : Detection
@@ -620,11 +763,16 @@ module Gori
         # separators, as in `version: 10.0.1.2` or `{"version":"10.0.0.0"}`) — an incidental
         # earlier mention ("Our firmware serves 10.0.0.5") must NOT suppress a genuine IP leak.
         # A cache buster is a version too, `/style.css?ver=10.4.2.1`.
-        class_getter version_context : Regex { /(?:version|build|assembly|revision|firmware|[?&;]v(?:er)?)["'\s:=]*\z/i }
+        # Tags may stand between the two (`<dt>Version</dt><dd>10.2.4.1</dd>`), other words and the end of a
+        # table's row may not.
+        class_getter version_context : Regex do
+          /(?:\bvers?(?=["'.:=_\-])\.?|(?:>|firmware|software)\s*+ver\b|versions?|build|release|assembly|revision|firmware|[?&;]v|버전|バージョン|版本)(?:[ _\-]?(?:name|number|no|string|id)\.?)?(?:["'\s:=#]|&nbsp;|<\/?(?!tr\b)\w{1,10}[^<>]{0,60}>)*+\z/i
+        end
+
+        VERSION_WINDOW = 80
 
         private def version_context?(pre : String) : Bool
-          tail = pre.size > 24 ? pre[(pre.size - 24)..] : pre
-          BodyLeaks.version_context.matches?(tail)
+          BodyLeaks.version_context.matches?(pre)
         end
       end
     end

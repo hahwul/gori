@@ -6,6 +6,7 @@ require "../../ascii_bytes"
 require "../../proxy/h2/grpc"
 require "../../sse"
 require "../../media_type"
+require "../active/look_alike"
 
 module Gori
   module Probe
@@ -170,7 +171,7 @@ module Gori
         # GraphQL is identified by the path, or by a request body that is one (`Gori::Graphql`
         # decides both, for this fingerprint and for the active GraphQL probes alike).
         private def graphql?(ctx : Context, req_ct : String?) : Bool
-          return true if Graphql.endpoint_path?(ctx.req.target)
+          return true if Graphql.endpoint_path?(ctx.req.target) && endpoint_there?(ctx)
           ct = req_ct || return false
           body = ctx.detail.request_body
           return false unless body
@@ -179,6 +180,16 @@ module Gori
           # which then fails JSON.parse and mis-classified them as non-GraphQL; allow up to 256 KB.
           Graphql.json_request?(body[0, {body.size, 256 * 1024}.min])
         end
+
+        # The answer is not that there is nothing there, nor the page an application gives for every path.
+        private def endpoint_there?(ctx : Context) : Bool
+          return true unless resp = ctx.response
+          return Gori::MediaType.json_document?(ctx.content_type) if resp.status.in?(404, 410)
+          return true unless resp.status == 200 && ctx.html? && ctx.req.method == "GET"
+          Tech.graphql_page.matches?(ctx.body_text || "")
+        end
+
+        class_getter graphql_page : Regex { Utf8.tolerant(/graphi?ql|altair|apollo|playground/i) }
 
         # The non-JSON GraphQL request families, decided by `Gori::Graphql` rather than by a
         # second hand-rolled shape check — it already knows every shape a real API exposes, and
@@ -218,19 +229,47 @@ module Gori
           end
         end
 
+        class_getter wordpress_path : Regex { Utf8.tolerant(/\/wp-(?:content|includes)\//) }
+        class_getter url_host : Regex { Utf8.tolerant(/\/\/([^\/"'\s<>(),\\]+)[^"'\s<>(),]*\z/) }
+
+        # Only a WordPress says where its API is, or loads the scripts of one.
+        class_getter wordpress_page : Regex { Utf8.tolerant(/https:\/\/api\.w\.org\/|\/wp-(?:includes\\?\/(?:js|css|blocks|fonts)|json)\\?\//) }
+
+        # A page may show the pictures of a WordPress on another host, which made nothing of this one. Its own name
+        # may stand anywhere in the address, as a CDN has it (`i0.wp.com/acme.com/…`, `cdn.acme.net`).
+        private def own_wordpress?(ctx : Context, text : String) : Bool
+          return true if Tech.wordpress_page.matches?(text)
+          own = Active::LookAlike.base_domain(ctx.host.downcase).partition('.')[0]
+          seen = 0
+          text.scan(Tech.wordpress_path) do |m|
+            return true if (seen += 1) > MAX_PATHS
+            from = {m.byte_begin(0) - 200, 0}.max
+            url = Tech.url_host.match(Utf8.text(text.to_slice[from, m.byte_begin(0) - from]).gsub("\\/", "/"))
+            return true if url.nil? || url[0].downcase.includes?(own)
+          end
+          false
+        end
+
+        MAX_PATHS = 200
+
         private def check_frameworks(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.html? || ctx.js?
           text = ctx.body_text
           return if text.nil? || text.empty?
           Tech.framework_markers.each do |(markers, code, label, has_version)|
-            next unless re = markers.find(&.matches?(text))
-            # The first hit may be a version-less alternative (WordPress prints its
-            # `/wp-content/` stylesheets before the generator meta), so look past it for one.
-            ver = nil
-            text.scan(re) { |m| (ver = m.captures.compact.first?) && break } if has_version
+            next unless re = markers.find { |marker| ctx.sieve.may?(marker) && marker.matches?(text) }
+            ver = has_version ? version_in(text, re) : nil
+            next if ver.nil? && code == "tech_wordpress" && !own_wordpress?(ctx, text)
             title = ver ? "#{label} #{ver}" : label
             acc << tech(ctx, code, title, ver)
           end
+        end
+
+        # The first hit may be a version-less alternative (WordPress prints its
+        # `/wp-content/` stylesheets before the generator meta), so look past it for one.
+        private def version_in(text : String, marker : Regex) : String?
+          text.scan(marker) { |m| m.captures.compact.first?.try { |version| return version } }
+          nil
         end
 
         # A Connect stream by either side's content type, or a unary call by the request's

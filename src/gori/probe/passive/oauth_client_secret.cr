@@ -66,14 +66,16 @@ module Gori
 
         private def check_served(ctx : Context, acc : Array(Detection)) : Nil
           return unless text = ctx.long_script_text || ctx.client_body_text || ctx.body_text
-          return unless OAuthClientSecret.named.matches?(text)
-          document = ctx.html? || ctx.js?
-          return if !document && JsonObjects.described.matches?(text)
-          forms = [OAuthClientSecret.literal, OAuthClientSecret.appended]
-          forms << OAuthClientSecret.paired if ctx.js?
-          return unless forms.any? { |rx| holds?(text, rx) }
+          return unless ctx.sieve.may?(OAuthClientSecret.named) && OAuthClientSecret.named.matches?(text)
+          return if !(ctx.html? || ctx.js?) && JsonObjects.described.matches?(text)
+          return unless held?(ctx, text)
           emit(ctx, acc, "OAuth client secret in client-side code",
             ctx.html? && !ctx.anonymous? ? Store::Severity::Low : Store::Severity::Medium, "client_secret in #{place(ctx)}")
+        end
+
+        private def held?(ctx : Context, text : String) : Bool
+          holds?(text, OAuthClientSecret.literal) || holds?(text, OAuthClientSecret.appended) ||
+            (ctx.js? && holds?(text, OAuthClientSecret.paired))
         end
 
         private def place(ctx : Context) : String

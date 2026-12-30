@@ -65,6 +65,17 @@ describe Gori::Probe::Passive::SourceMap do
     end
   end
 
+  it "leaves the map of a package on the host that publishes it" do
+    with_store do |store|
+      body = "x\n//# sourceMappingURL=a.map\n".to_slice
+      maps(store, host: "cdn.jsdelivr.net", target: "/npm/@acme/widget@4.1.4/dist/widget.js", body: body).should be_empty
+      maps(store, host: "www.gstatic.com", target: "/firebasejs/9.1.0/firebase-app.js", body: body).should be_empty
+      maps(store, host: "www.gstatic.com", target: "/acme/app.js", body: body).size.should eq(1)
+      maps(store, host: "cdn.acme.test", target: "/npm/widget.js", body: body).size.should eq(1)
+      maps(store, target: "/js/socket.io.min.js", body: body).should be_empty
+    end
+  end
+
   it "flags the legacy //@ and block-comment forms" do
     with_store do |store|
       maps(store, body: "x\n//@ sourceMappingURL=a.map\n".to_slice).size.should eq(1)

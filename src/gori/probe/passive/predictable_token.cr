@@ -100,12 +100,23 @@ module Gori
           end
         end
 
+        # A UUID v1 without its dashes, as `uuid.uuid1().hex` writes it.
+        class_getter bare_uuid : Regex { /\A([0-9a-f]{8})([0-9a-f]{4})(1[0-9a-f]{3})([89ab][0-9a-f]{3})([0-9a-f]{12})\z/i }
+        YEAR = 31_536_000
+
+        # One MD5 in thirteen thousand has the two fixed digits and a time since 2005, so the time has to be
+        # one of the last twelve months.
+        def self.bare_uuid?(value : String, now : Time) : Bool
+          return false unless m = bare_uuid.match(value)
+          recent?("#{m[1]}-#{m[2]}-#{m[3]}-#{m[4]}-#{m[5]}", now, now.to_unix - YEAR)
+        end
+
         # Whether the 60 bits of its time are a time this token can have been made at. A random value has
         # one of those once in two hundred.
-        def self.recent?(uuid : String, now : Time) : Bool
+        def self.recent?(uuid : String, now : Time, since : Int64 = 1_104_537_600_i64) : Bool
           ticks = (uuid[15, 3].to_i64(16) << 48) | (uuid[9, 4].to_i64(16) << 32) | uuid[0, 8].to_i64(16)
           seconds = (ticks - 0x01B21DD213814000_i64) // 10_000_000
-          1_104_537_600 <= seconds <= now.to_unix + 172_800
+          since <= seconds <= now.to_unix + 172_800
         rescue ArgumentError
           false
         end
@@ -152,10 +163,16 @@ module Gori
         # The tokens of the request that are one of its other values, digested or encoded.
         private def derived(request : Request) : Nil
           fields = fields_of(request.ctx)
-          return if fields.empty? || fields.size > 64
+          return if fields.size > 64
+          tokens = tokens_of(request, fields)
+          tokens.each do |(name, token, _)|
+            next unless PredictableToken.bare_uuid?(token, request.ctx.answered_at)
+            add(request, Store::Severity::Medium, "#{evidence_text(name)}: UUID v1 (time-based)")
+          end
+          return if tokens.empty?
           names = fields.select { |(name, value)| IDENTITY.includes?(AuthSecretInResponse.bare(AccountStep.base(name))) && value.bytesize.in?(1..256) }
           return if names.empty?
-          tokens_of(request, fields).each do |(name, token, kind)|
+          tokens.each do |(name, token, kind)|
             next if fields.any? { |(other, value)| other != name && value != token && secret?(other, value) }
             found = source_of(token, names) || next
             add(request, kind.takeover? ? Store::Severity::High : Store::Severity::Medium,

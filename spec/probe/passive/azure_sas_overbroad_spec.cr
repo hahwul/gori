@@ -47,6 +47,13 @@ describe Gori::Probe::Passive::AzureSasOverbroad do
     end
   end
 
+  it "reads the token of a connection string" do
+    with_store do |store|
+      text = %(const cs="BlobEndpoint=https://acme.blob.core.windows.net/;SharedAccessSignature=sv=2022-11-02&ss=bfqt&srt=sco&sp=rwdlacup&se=2049-12-31T00:00:00Z&#{SIG}";)
+      sas(store, text, ct: "application/javascript").map(&.[0]).should eq([Gori::Store::Severity::High])
+    end
+  end
+
   it "reports one token once, and never its signature" do
     with_store do |store|
       token = url("sv=2022-11-02&sr=c&sp=rl")

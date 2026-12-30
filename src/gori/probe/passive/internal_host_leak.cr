@@ -46,6 +46,10 @@ module Gori
         # (`/blog/ip-192-168-1-1/`).
         class_getter ec2_host : Regex { /(?:(?<=\/\/)|(?<![\w.\/-]))ip-(?:10-\d{1,3}|172-(?:1[6-9]|2\d|3[01])|192-168)-\d{1,3}-\d{1,3}(?![\w.-])/i }
 
+        # The host a redirect leads to, or a front-end server of Exchange, by a name without a dot, which
+        # only the network behind it knows (`Location: http://backend:8080/login`).
+        class_getter bare_host : Regex { /^(?:(?:Content-)?Location:|Refresh:[ \t]*+\d{0,5}+[ \t]*+;[ \t]*+url=)[ \t]*["']?https?:\/\/([a-z][a-z0-9_-]{0,62})(?::\d{1,5})?(?=[\/?#\r\n]|\z)|^X-(?:FE|BE)Server:[ \t]*([a-z][a-z0-9-]{0,62})(?=[ \t]*(?:[\r\n]|\z))/im }
+
         # Distinct (header, value) leaks reported per response. A proxy chain can stamp the same
         # address into half a dozen headers; the group accumulates evidence across flows anyway, so
         # a few per response is plenty and keeps one chatty route from filling the row.
@@ -80,7 +84,8 @@ module Gori
           # would run two PCRE calls per header (~30 on an ordinary response) where this runs two.
           return unless InternalHostLeak.private_ip.matches?(head) ||
                         (InternalHostLeak.internal_suffix.matches?(head) && InternalHostLeak.internal_host.matches?(head)) ||
-                        InternalHostLeak.ec2_host.matches?(head) || InternalHostLeak.bigip.matches?(head)
+                        InternalHostLeak.ec2_host.matches?(head) || InternalHostLeak.bigip.matches?(head) ||
+                        InternalHostLeak.bare_host.matches?(head)
           reported = 0
           seen = Set(String).new
           # Skip the status line: it is the only line that is not a header, and a reason phrase
@@ -95,7 +100,7 @@ module Gori
             next if CLIENT_IP_HEADERS.includes?(name.downcase) || name.compare("Content-Disposition", case_insensitive: true) == 0
             value = line[(colon + 1)..].strip
             next if value.empty?
-            token = foreign_token(name, value, ctx.host) || next
+            token = foreign_token(name, value, ctx.host) || bare_name(line, ctx.host) || next
             evidence = "#{safe(name)}: #{safe(token)}"
             next unless seen.add?(evidence)
             acc << Detection.new("internal_host_leak", Category::INFOLEAK, ctx.host, ctx.url,
@@ -120,6 +125,12 @@ module Gori
           value.scan(InternalHostLeak.internal_host) { |m| return m[0] unless own_name?(m[0], host) }
           value.scan(InternalHostLeak.ec2_host) { |m| return m[0] unless own_name?(m[0], host) }
           bigip_backend(name, value)
+        end
+
+        private def bare_name(line : String, host : String) : String?
+          return unless m = InternalHostLeak.bare_host.match(line)
+          token = m[1]? || m[2]
+          token unless token.compare("localhost", case_insensitive: true) == 0 || own_name?(token, host)
         end
 
         private def version?(name : String, value : String, m : Regex::MatchData) : Bool

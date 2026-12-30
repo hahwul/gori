@@ -63,6 +63,16 @@ describe Gori::Probe::Passive::PredictableToken do
     end
   end
 
+  it "flags a time-based UUID without its dashes, made in the last year" do
+    with_store do |store|
+      recent, old = "6fa459eaee8a11f1b9620242ac120002", "6fa459eaee8a11eeb9620242ac120002"
+      found(store, "/reset-password?token=#{recent}").should eq([{Gori::Store::Severity::Medium, "token: UUID v1 (time-based)"}])
+      found(store, "/reset-password/#{recent}").map(&.[1]).should eq(["/reset-password/: UUID v1 (time-based)"])
+      {"/reset-password?token=#{old}", "/reset-password?token=6fa459eaee8a41f1b9620242ac120002", "/reset-password?token=6fa459eaee8a11f1c9620242ac120002",
+       "/track?token=#{recent}", "/files/#{recent}"}.each { |target| {target, found(store, target)}.should eq({target, [] of {Gori::Store::Severity, String?}}) }
+    end
+  end
+
   it "leaves an id, a visitor's token and a token of something else" do
     with_store do |store|
       {"/users/#{V1}", "/invitations/#{V1}", "/reset-password?uid=#{V1}", "/collect?token=#{V1}",

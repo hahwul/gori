@@ -916,6 +916,31 @@ describe Gori::Probe::Passive::DomXss do
       ].each { |body| js.call(listen.call(body)).map(&.[1]).should eq([medium]), body }
     end
 
+    it "knows the check of a sender however a compiler or a list writes it" do
+      listen = ->(body : String) { js.call("window.addEventListener(\"message\",function(e){#{body}});") }
+      sink = "n.innerHTML=e.data.html"
+      ["if(-1!==t.indexOf(e.origin)){#{sink}}", "if(-1===t.indexOf(e.origin))return;#{sink}", "if(0>t.indexOf(e.origin))return;#{sink}", "-1<t.indexOf(e.origin)&&(#{sink})",
+       "var origin=e.origin||e.originalEvent.origin;if(origin!==\"https://widget.example.net\")return;#{sink}",
+       "const {origin:o,data:d}=e;if(o!==A)return;#{sink}", "const h=new URL(e.origin).hostname;if(!HOSTS.includes(h))return;#{sink}",
+       "var s=e.source;if(s!==frame.contentWindow)return;#{sink}",
+       "(0,r.isTrustedOrigin)(e.origin)&&(#{sink})",
+       "var t;e.source===(null===(t=r.current)||void 0===t?void 0:t.contentWindow)&&(#{sink})",
+       "var t;if(e.source!==((t=r.current)===null||t===void 0?void 0:t.contentWindow))return;#{sink}",
+       "e.origin!==t?console.warn(\"x\"):#{sink}", "return !A.includes(e.origin)?0:(#{sink})", "return A.includes(e.origin)?(#{sink}):0", "e.origin===t?#{sink}:console.warn(\"x\")", "if(e.origin!==t){log()}else{#{sink}}", "if(e.origin!==t)log();else #{sink}",
+       "e.origin===`https://search.example.net`&&(#{sink})"].each { |body| listen.call(body).should be_empty, body }
+    end
+
+    it "does not take what only looks like one for a check" do
+      listen = ->(body : String) { js.call("window.addEventListener(\"message\",function(e){#{body}});") }
+      sink = "n.innerHTML=e.data.html"
+      ["if(-1===t.indexOf(e.origin)){#{sink}}", "if(-1!==t.indexOf(e.origin))return;#{sink}",
+       "var o=e.origin;console.log(o);#{sink}", "var o=e.data.origin;if(o!==A)return;#{sink}", "var o=e.origin;o=e.data.o;if(o!==A)return;#{sink}",
+       "var o=e.origin;if(o.indexOf(\"acme.test\")<0)return;#{sink}", "var o=e.origin;list.forEach(function(o){if(o!==A)return});#{sink}",
+       "var s=e.source;if(s!==window.parent)return;#{sink}", "e.source===(null===(t=window.opener)||void 0===t?void 0:t)&&(#{sink})",
+       "if(e.source===null){#{sink}}", "return !A.includes(e.origin)?(#{sink}):0", "var t=!A.includes(e.origin)?(#{sink}):0", "e.origin===t?log():#{sink}", "e.origin!==t?#{sink}:log()", "if(e.origin!==t)log();#{sink}",
+       "e.origin===`https://${e.data.host}`&&(#{sink})", "x?log(e.origin):#{sink}"].each { |body| listen.call(body).should_not be_empty, body }
+    end
+
     it "takes messageEvent for a window's only in the snippet's own call" do
       js.call(%q(eventer(messageEvent,function(t){el.innerHTML=t.data},false);)).should_not be_empty
       js.call(%q(this.socket.on(messageEvent,function(t){el.innerHTML=t.data});)).should be_empty
@@ -1055,6 +1080,102 @@ describe Gori::Probe::Passive::DomXss do
           %q(box.innerHTML=tpl.replace(/[^[]+/,location.hash);),
         }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
         dom(store, body: html_script(%q(box.innerHTML=tpl.replace(location.hash,"");))).should be_empty
+      end
+    end
+
+    it "knows an escaper that a bundler calls indirectly, or that is written out by hand" do
+      with_store do |store|
+        {
+          "box.innerHTML=(0,r.sanitize)(location.hash.slice(1))", "box.innerHTML=(0, util_1.escapeHtml)(location.hash.slice(1))",
+          "box.innerHTML=Handlebars.Utils.escapeExpression(location.hash)", "box.append(document.createTextNode(location.hash))",
+          %q(box.innerHTML=new URLSearchParams(location.search).get("q").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")),
+          %q(box.innerHTML="<b>"+(p.get(location.hash)||"").replace(/[&<>"']/g,esc)+"</b>"), %q(box.innerHTML=location.hash.replace(/[^\w-]/g,"")),
+          %q(box.innerHTML="<a title='"+location.hash.replace(/[<>"']/g,"")+"'>"), %q(box.innerHTML=location.hash.replaceAll("<","&lt;")),
+          %q(box.innerHTML='<a href="/search?q='+location.hash.replace(/[<>"']/g,"")+'">'), %q(box.innerHTML='<p data-src="'+location.hash.replace(/[<>"']/g,"")+'">'),
+          %q(box.innerHTML=`<a href="/search?q=${location.hash.replace(/[<>"']/g,"")}">`), %q(box.innerHTML="<p>"+location.hash.replace(/</g,"&lt;")+"</p>"+atob(T)),
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {
+          "box.innerHTML=(0,i.default)(location.hash.slice(1))", "box.innerHTML=(1,r.sanitize)(location.hash.slice(1))",
+          %q(box.innerHTML=location.hash.replace(/</,"&lt;")), %q(box.innerHTML=location.hash.replace(/<script>/g,"")),
+          %q(box.innerHTML=location.hash.replace(/<[^>]+>/g,"")), %q(box.innerHTML=location.hash.replace(/[^<\w]/g,"")),
+          %q(box.innerHTML="<a title='"+location.hash.replace(/</g,"&lt;")+"'>"), %q(box.innerHTML=location.hash.replace(/&/g,"&amp;")),
+          %q(box.innerHTML=decodeURIComponent(location.hash.replace(/</g,"&lt;"))),
+          # Only the first of them goes, or the value needs none where it stands.
+          %q(box.innerHTML=location.hash.slice(1).replace("<","&lt;").replace(">","&gt;")),
+          %q(document.write('<iframe src="'+location.search.replace(/[<>"']/g,"")+'">')), %q(box.innerHTML="<input value="+location.hash.replace(/[<>"']/g,"")+">"),
+          %q(box.innerHTML='<a onclick="go('+location.hash.replace(/[<>"']/g,"")+')">'), %q(box.innerHTML="<input value=".concat(location.hash.replace(/[<>"']/g,""),">")),
+          %q(document.write('<script>var a='+location.search.replace(/[<>"']/g,"")+'<\/script>')), %q(box.innerHTML="<"+location.hash.replace(/[<>"']/g,"")+">"),
+          # A quote leaves the attribute that a name takes the value to, and the `>` in front is code.
+          %q(q=location.hash.slice(1).replace(/</g,"&lt;"),box.innerHTML='<a title="'+q+'">'),
+          %q(box.innerHTML='<a title="'+(a>b?location.hash.replace(/</g,"&lt;"):"")+'">'),
+          # Decoded behind it.
+          %q(box.innerHTML=location.search.replace(/</g,"").split("&").map(decodeURIComponent)[0]), %q(box.innerHTML=atob(location.hash.slice(1).replace(/</g,""))),
+          %q(box.innerHTML=location.hash.replace(/</g,"&lt;").replace(/&lt;/g,"<")),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
+
+    it "takes a value behind a unary plus for a number" do
+      with_store do |store|
+        {
+          "box.innerHTML=`Page ${+new URLSearchParams(location.search).get('page')}`", "box.innerHTML='a'+ +location.hash.slice(1)",
+          "var n=+(location.hash.slice(1));box.innerHTML=n", "box.innerHTML=f(+location.hash.slice(1))",
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {"box.innerHTML='a'+location.hash.slice(1)", "box.innerHTML=f()+location.hash", "box.innerHTML=x++ +location.hash"}.each do |code|
+          dom(store, body: html_script(code)).size.should eq(1), code
+        end
+      end
+    end
+
+    it "takes an awaited request for the page itself for a refresh" do
+      with_store do |store|
+        {
+          "box.innerHTML=await(await fetch(location.href)).text()", "$.get(location.href,t=>{box.innerHTML=t})",
+          "box.innerHTML=(await (0,r.get)(location.href,{headers:h})).data",
+          %q($.get(updateParam(location.href,"page",n),d=>$("#list").html(d))), %q($.post(location.href,"refresh",d=>$("#list").html(d))),
+          %q($.get(location.href,d=>($("#n").off("click","a",go),$("#list").html(d)))),
+        }.each do |code|
+          dom(store, body: html_script(code)).should be_empty, code
+        end
+        {
+          "box.innerHTML=await(await fetch(location.hash.slice(1))).text()",
+          "box.innerHTML=await(await fetch(new URL(location.href).searchParams.get('u'))).text()",
+          # The script's own `get`, which takes a value out of the URL.
+          %q($("#a").html(get(location.href,"msg"))), %q(location.href=get(location.href,"next")), %q(box.innerHTML=(0,r.get)(location.href,"msg")),
+          %q(box.innerHTML=get(location.href,k)), %q(box.innerHTML=_.get(url.parse(location.href,true),"query.name")),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
+
+    it "takes a path or a query behind a base the app keeps under a name for the app's own" do
+      with_store do |store|
+        {
+          %q(location.href=e+"?utm_source="+new URLSearchParams(location.search).get("utm_source")), %q(location.href=ctx+"/order/detail.do?no="+location.hash.slice(1)),
+          %q(location.href=`${n.apiUrl}/signup?ref=${location.hash.slice(1)}`), %q(location.href="".concat(n.apiUrl,"/oauth?state=").concat(location.hash.slice(1))),
+          %q(window.open(e+"?sid="+location.hash.slice(1))), %q(location.href=`${i}/users/${location.hash.slice(1)}`),
+          %q(window.location.href="".concat(window.location.pathname,"?tab=").concat(location.hash.slice(1))),
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {
+          "location.href=e+location.hash.slice(1)", %q(location.href=e+"/"+location.hash.slice(1)), %q(location.href=(a?b:c)+location.hash.slice(1)),
+          %q(t=location.hash.slice(1),location.href=t+"?a="+t), %q(location.href=location.hash.slice(1)+"?a="+e), %q(location.href=`${location.hash.slice(1)}?a=${e}`),
+          %q(location.href=e+"//"+location.hash.slice(1)), %q(location.href="".concat(location.pathname,location.hash.slice(1))),
+          %q(location.href=f(e+"?a=",location.hash.slice(1))), %q(location.href=e+"?a"==="b"?location.hash.slice(1):"/"),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
+
+    it "tells a helper that changes the page's URL from one that reads it" do
+      with_store do |store|
+        {
+          %q(location=$.param.querystring(location.href,"lang=en")), %q(location.href=URL_add_parameter(location.href,"sort","asc")),
+          %q(location.href=getUrlWithParam(location.href,"a","b")), %q(location.href=getUrlWithoutParam(location.href,"a")),
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {
+          %q(location.href=getParam(location.href,"next")), %q(location.href=$.url(location.href).param("next")), %q(location.href=getParamWithDefault(location.href,"next")),
+          %q(location.href=$.param.querystring(location.href)),
+          %q(location.href=getUrlSettingsParam(location.href,"next")), %q(location.href=getParamFromUrlAddress(location.href,"next")),
+          %q(location.href=querystring("returnUrl",location.href)),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
       end
     end
   end

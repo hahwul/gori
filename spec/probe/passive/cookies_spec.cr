@@ -159,4 +159,58 @@ describe Gori::Probe::Passive::Cookies do
       {"203.0.113.7", "localhost", "shop.localhost", "acme.internal"}.each { |host| cookie_codes(store, "a=1; Domain=acme.com", host: host).should contain("cookie_no_secure"), host }
     end
   end
+
+  it "asks a load balancer's cookie for no SameSite, and an analytics one for no narrower Domain" do
+    with_store do |store|
+      codes = ->(cookie : String, host : String) { cookie_codes(store, cookie, host: host).select(&.starts_with?("cookie_")) }
+      {"AWSALB", "cookiesession1", "f5avraaaaaaaaaaaaaaaa_session_", "BNI_persistence"}.each do |name|
+        codes.call("#{name}=x; Secure; HttpOnly; Path=/", "acme.test").should be_empty, name
+      end
+      codes.call("__cf_bm=x; Secure; HttpOnly; Domain=acme.test", "app.acme.test").should be_empty
+      codes.call("dtCookie=v_4; Path=/; SameSite=Lax; Domain=acme.test", "app.acme.test").should eq(["cookie_no_secure"])
+      # An application's own, and the login a load balancer keeps for one.
+      codes.call("basket=x; Secure; HttpOnly; Domain=acme.test", "app.acme.test").should eq(["cookie_broad_domain", "cookie_no_samesite"])
+      codes.call("AWSELBAuthSessionCookie-0=x; Secure; HttpOnly", "acme.test").should eq(["cookie_no_samesite"])
+    end
+  end
+
+  it "asks no HttpOnly of the number an embedded service gives a browser" do
+    with_store do |store|
+      sent = ->(cookie : String, site : String, dest : String) do
+        probe_analyze(store, req_headers: "Sec-Fetch-Site: #{site}\r\nSec-Fetch-Dest: #{dest}\r\n",
+          resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: #{cookie}\r\n\r\n").select(&.category.==(Gori::Probe::Category::COOKIES)).map { |d| {d.code, d.severity.to_s} }
+      end
+      visit = "TDID=9f8e7d6c-5b4a-3928; Path=/"
+      sent.call("#{visit}; Secure; SameSite=None", "cross-site", "image").should be_empty
+      sent.call("#{visit}; SameSite=Lax", "cross-site", "script").should eq([{"cookie_no_secure", "Low"}])
+      {"same-site", "same-origin"}.each { |site| sent.call("#{visit}; Secure; SameSite=None", site, "image").should eq([{"cookie_no_httponly", "Low"}]) }
+      sent.call("#{visit}; Secure; SameSite=None", "cross-site", "document").should eq([{"cookie_no_httponly", "Low"}])
+      sent.call("connect.sid=9f8e7d6c; Secure; SameSite=None", "cross-site", "iframe").should eq([{"cookie_no_httponly", "Low"}])
+      sent.call("PHPSESSID=9f8e7d6c; HttpOnly; SameSite=Lax", "cross-site", "iframe").should eq([{"cookie_no_secure", "Medium"}])
+      # A token, and the refresh token beside it (Akamai's `RT` is in capitals).
+      jwt = "eyJhbGciOiJIUzI1NiJ9.eyJ1aWQiOjQyfQ.c2lnbmF0dXJl"
+      sent.call("access=#{jwt}; Secure; SameSite=None", "cross-site", "empty").should eq([{"cookie_no_httponly", "Low"}])
+      sent.call("rt=#{jwt}; Secure; SameSite=Lax", "same-origin", "empty").should eq([{"cookie_no_httponly", "Low"}])
+      sent.call(%(RT="z=1&dm=acme.test"; Secure; SameSite=Lax), "same-origin", "empty").should be_empty
+      {"refresh=99aabbcc", %(at="#{jwt}"), "at=Bearer%20#{jwt}"}.each do |cookie|
+        sent.call("#{cookie}; Secure; SameSite=None", "cross-site", "empty").should eq([{"cookie_no_httponly", "Low"}]), cookie
+      end
+    end
+  end
+
+  it "knows a sign-in at another site by the fields it sends" do
+    with_store do |store|
+      severity = ->(body : String) do
+        probe_analyze(store, method: "POST", req_headers: "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Dest: empty\r\n", req_body: body,
+          resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: uid=0f9a; Path=/\r\n\r\n").find(&.code.==("cookie_no_secure")).try(&.severity.to_s)
+      end
+      ["user=kim&pass=hunter22", "user%5Bpassword%5D=hunter22", "ctl00%24Main%24LoginUser%24Password=hunter22",
+       %({"email":"a","passwordHash":"9f86d081"}), %([{"name":"user","value":"a"},{"name":"password","value":"hunter22"}]),
+       %q({"body":"{\"email\":\"a\",\"password\":\"hunter22\"}"}), "<u:user>a</u:user><u:password>hunter22</u:password>", %({"otpCode":"482913"}), %({"userId":"kim","userPw":"hunter22"}), %({"phone":"1","otp":"482913"}),
+       "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nhunter22\r\n--b--"].each { |body| {body, severity.call(body)}.should eq({body, "Medium"}) }
+      ["t=pageview&dl=https%3A%2F%2Facme.test%2Fforgot-password", %({"url":"https://acme.test/forgot-password"}),
+       %({"attributes":{"type":"password","name":"password"}}), "password=&t=view",
+       %q({"body":"{\"password\":\"\"}"}), "forgotPasswordUrl=/x"].each { |body| {body, severity.call(body)}.should eq({body, "Low"}) }
+    end
+  end
 end

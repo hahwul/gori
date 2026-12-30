@@ -1,3 +1,4 @@
+require "./auth"
 require "./rule"
 require "../../ascii_bytes"
 require "./cache_control"
@@ -67,7 +68,7 @@ module Gori
         def self.signed_in?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           # Kept under the header or the cookie it came with, the answer is nobody else's (a CDN may not
           # ask, so Low).
-          return true if AUTH_HEADERS.any? { |name| ctx.req.headers.get?(name) && !kept_under?(resp, name) }
+          return true if AUTH_HEADERS.any? { |name| caller_header?(ctx, name) && !kept_under?(resp, name) }
           return true if resp.headers.get_all("Set-Cookie").any? { |line| session_cookie?(line.partition(';')[0]) }
           !kept_under?(resp, "Cookie") && session_sent?(ctx)
         end
@@ -76,10 +77,22 @@ module Gori
           resp.headers.get_all("Vary").any? { |v| v.split(',').any?(&.strip.compare(name, case_insensitive: true).==(0)) }
         end
 
-        AUTH_HEADERS = {"Authorization", "X-Auth-Token", "X-Access-Token"}
+        # A user's token. An API key is as often the one key of all visitors.
+        AUTH_HEADERS = {"Authorization", "X-Auth-Token", "X-Access-Token", "X-Authorization", "X-Session-Token",
+                        "X-JWT-Token", "Private-Token", "Access-Token", "Auth-Token"}
+
+        # Does the header `name` of the request say who is asking? A script sends `Bearer undefined` before
+        # anyone signed in, and a Supabase page its project's public key.
+        def self.caller_header?(ctx : Context, name : String) : Bool
+          ctx.req.headers.get_all(name).any? do |value|
+            value = Utf8.subject(value)
+            credentials = value.strip.rpartition(' ')[2]
+            !Context.no_credential.matches?(value) && !credentials.in?(Auth::EMPTY_BASIC) && !SecretInUrl.supabase_anon?(credentials)
+          end
+        end
 
         def self.session_sent?(ctx : Context) : Bool
-          ctx.req.headers.get_all("Cookie").any?(&.split(';').any? { |pair| session_cookie?(pair) })
+          ctx.session_sent?
         end
 
         def self.session_cookie?(pair : String) : Bool
@@ -117,7 +130,7 @@ module Gori
         end
 
         # The response is tied to a particular caller: the request authenticated with a Cookie or
-        # an Authorization header, or the response hands back a Set-Cookie (so it is establishing
+        # a header of its own, or the response hands back a Set-Cookie (so it is establishing
         # or refreshing a session). Any of those means a shared cache serving this body to the
         # next visitor is a real disclosure; without them it is public data.
         #
@@ -128,7 +141,7 @@ module Gori
         # outside that set (any session, CSRF or app cookie) makes the response one user's.
         def self.authenticated?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
           req = ctx.req.headers
-          return true if req.get?("Authorization").try { |v| !v.strip.empty? }
+          return true if AUTH_HEADERS.any? { |name| caller_header?(ctx, name) }
           return true if resp.headers.get_all("Set-Cookie").any? { |line| app_cookie?(line.to_slice, first_only: true) }
           req.get_all("Cookie").any? { |line| app_cookie?(line.to_slice) }
         end
@@ -143,9 +156,19 @@ module Gori
                             "s_cc", "s_sq", "s_vi", "s_fid", "_scid", "_scid_r", "_sctr", "_pin_unauth",
                             "_rdt_uuid", "li_fat_id", "_mkto_trk", "_vwo_uuid", "_vwo_uuid_v2",
                             "_shopify_y", "_shopify_s", "__qca", "cto_bundle", "optimizelyenduserid", "tealeafakasid",
-                            "lang", "language", "locale", "next_locale", "i18next", "i18n_redirected", "theme", "tz", "timezone"}.map(&.to_slice)
+                            "lang", "language", "locale", "next_locale", "i18next", "i18n_redirected", "theme", "tz", "timezone",
+                            # Named after a session or a token, and there before anyone signs in: Application
+                            # Insights, consent dialogs, pixels, session replay and monitoring scripts.
+                            "ai_session", "ai_user", "didomi_token", "ttcsid", "tasessionid", "tltsid", "analytics_session_id",
+                            "quantummetricsessionid", "quantummetricuserid", "rl_session", "rl_anonymous_id", "rl_user_id",
+                            "_gd_session", "_gd_visitor", "_gd_svisitor", "_parsely_session", "_parsely_visitor", "s_sess",
+                            "s_pers", "s_ecid", "mbox", "utag_main", "__kla_id", "_cb", "fccdcf", "_pubcid", "_sp_su",
+                            "lotame_domain_check", "wcs_bt", "_fwb", "_shopify_analytics", "_shopify_marketing",
+                            "dtcookie", "dtsa", "dtpc", "dtlatc", "rxvisitor", "rxvt", ".aspnet.consent", ".aspnetcore.culture"}.map(&.to_slice)
         TRACKING_PREFIXES = {"_ga_", "_gat_", "_gac_", "_gcl_", "_dc_gtm_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm",
-                             "_pk_id", "_pk_ses", "_ym_", "amp_", "ph_phc_", "sbjs_"}.map(&.to_slice)
+                             "_pk_id", "_pk_ses", "_ym_", "amp_", "ph_phc_", "sbjs_", "ttcsid_",
+                             "analytics_session_id.", "crisp-client", "kndctr_", "_evga_", "_sfid_", "_sp_id.", "_sp_ses.",
+                             "_cs_", "hm_lvt_", "hm_lpvt_", "adrum_"}.map(&.to_slice)
         MIXPANEL_PREFIX = "mp_".to_slice
         MIXPANEL_SUFFIX = "_mixpanel".to_slice
 
@@ -169,7 +192,8 @@ module Gori
         # A cookie that is the same thing for a visitor nobody signed in: the edge's, an analytics or
         # consent script's, or a display setting.
         def self.tracking?(name : Bytes) : Bool
-          return true if Cookies.edge?(name)
+          # Akamai's mPulse, in capitals: `rt` is a refresh token.
+          return true if Cookies.edge?(name) || name == "RT".to_slice
           return true if TRACKING_COOKIES.any? { |t| t.size == name.size && AsciiBytes.starts_with_ci?(name, t) }
           return true if TRACKING_PREFIXES.any? { |pre| AsciiBytes.starts_with_ci?(name, pre) }
           AsciiBytes.starts_with_ci?(name, MIXPANEL_PREFIX) && name.size >= MIXPANEL_SUFFIX.size &&
@@ -177,26 +201,34 @@ module Gori
         end
 
         # The same bytes for everyone, whatever cookie came along: the discovery documents of
-        # RFC 8615; a build artifact, whose name changes with its content (`public, immutable`); the
+        # RFC 8615; a build artifact, whose name changes with its content (`immutable`); the
         # data of a page Next.js rendered ahead of any request (`/_next/data/` with a shared
         # lifetime); and a `.json` FILE a web server read from disk (a translation bundle), which
         # says so with `Last-Modified` and byte ranges, or with nginx's ETag where its gzip filter
-        # took the ranges away. A request that sent `Authorization` keeps the finding, since the
+        # took the ranges away, or stands in an S3 bucket. A request that sent `Authorization` keeps the finding, since the
         # server may have checked it before opening the file.
         private STATIC_JSON = {".json", ".map"}
 
         private def public_document?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          return false if ctx.req.headers.get?("Authorization")
+          return false if CacheableApi.caller_header?(ctx, "Authorization")
           path = ctx.req.target.partition('?')[0]
           return true if public_path?(path) || CacheableApi.key_set?(ctx.body_text)
           parts = ctx.cache_control
-          return true if parts.includes?("public") && parts.includes?("immutable")
+          return true if named_by_content?(parts, path)
           return false unless STATIC_JSON.any? { |ext| path.ends_with?(ext) }
           return true if path.starts_with?("/_next/data/") && CacheControl.int(parts, "s-maxage").try(&.>(0))
           return false unless modified = resp.headers.get?("Last-Modified")
-          resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" ||
+          resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" || resp.headers.get?("Server").try(&.strip) == "AmazonS3" ||
             nginx_file_tag?(resp.headers.get?("ETag"), modified)
         end
+
+        private def named_by_content?(parts : Array(String), path : String) : Bool
+          parts.includes?("immutable") && !CacheControl.directive?(parts, "private") &&
+            (parts.includes?("public") || CacheableApi.data_file.matches?(path))
+        end
+
+        # `/api/users/john.doe` is none.
+        class_getter data_file : Regex { /\.(?:\w{0,6}json|map|gltf|webmanifest)\z/i }
 
         # The site's metadata, and a web app's manifest.
         private def public_path?(path : String) : Bool

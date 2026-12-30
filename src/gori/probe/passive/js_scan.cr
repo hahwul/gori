@@ -2,6 +2,7 @@ require "../../ascii_bytes"
 require "../../utf8"
 require "./js_flow"
 require "./markup"
+require "./text_sieve"
 
 module Gori
   module Probe
@@ -27,7 +28,7 @@ module Gori
         # Inline <script>…</script>; group 1 = attributes, group 2 = body. `[\s\S]` matches
         # across newlines without depending on the DOTALL flag; non-greedy stops at the first
         # closing tag.
-        class_getter script_block : Regex { Utf8.tolerant(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/i) }
+        class_getter script_block : Regex { Utf8.tolerant(/<script\b([^>]*+)>((?:[^<]++|<(?!\/script\s*>))*+)<\/script\s*>/i) }
         # A src= attribute (external script — its inline body is empty) or a non-executable
         # <script type> (data/template island, not JS).
         class_getter has_src : Regex { /(?<![\w-])src\s*=/i }
@@ -119,7 +120,7 @@ module Gori
         # blanks there. Another event of seven letters has no `data`. The groups are its parameter.
         # Two patterns, each with a literal PCRE skips ahead on.
         class_getter message_handlers : Array({Regex, Regex?}) do
-          function = /[\s(]*(?:async\b\s*)?(?:function\b[^(]{0,80}\(\s*([\w$]+)[^)]{0,500}\)|([\w$]+)\s*(?:\)\s*)?=>)/
+          function = /[\s(]*+(?:async\b\s*+)?(?:function\b[^(]{0,80}\(\s*+([\w$]++)[^)]{0,500}\)|([\w$]++)\s*+(?:\)\s*+)?=>)/
           [{Utf8.tolerant(/addEventListener\s*(?:\?\.\s*)?\(\s*["'`] {7}["'`]\s*,#{function}/), nil}, {Utf8.tolerant(/onmessage\s*=(?!=)#{function}/), on_message},
            {Utf8.tolerant(/attachEvent\s*\(\s*["'`] {9}["'`]\s*,#{function}/), old_event}, {Utf8.tolerant(/\bmessageEvent\s*,#{function}/), old_event}]
         end
@@ -248,7 +249,7 @@ module Gori
           blocks = [] of String
           return blocks unless html
           comments = Comments.new(text.to_slice)
-          text.scan(JsScan.script_block) do |m|
+          closed_part(text).scan(JsScan.script_block) do |m|
             next if comments.hide?(m.byte_begin(0), m.byte_end(0))
             inline_code(m).try { |body| blocks << body }
           end
@@ -324,6 +325,28 @@ module Gori
           m[2]
         end
 
+        # The page up to its last `</script>`. Behind that no block ends, and `script_block` would read to the
+        # end of the page from every `<script>` there.
+        private def self.closed_part(text : String) : String
+          bytes = text.to_slice
+          stop = last_close(bytes) || return ""
+          AsciiBytes.index_ci(bytes[stop..], SCRIPT_OPEN) ? text.byte_slice(0, stop) : text
+        end
+
+        private def self.last_close(bytes : Bytes) : Int32?
+          i = bytes.size
+          while i = bytes.rindex('<'.ord.to_u8, i - 1)
+            if AsciiBytes.starts_with_ci?(bytes[i..], SCRIPT_CLOSE)
+              stop = skip_space(bytes, i + SCRIPT_CLOSE.size, bytes.size)
+              return stop + 1 if bytes[stop]? === '>'
+            end
+            break if i == 0
+          end
+        end
+
+        SCRIPT_OPEN  = "<script".to_slice
+        SCRIPT_CLOSE = "</script".to_slice
+
         # `scripts`, one fragment at a time with the BYTE offset it starts at in `text` (0 for a
         # JS response, which is one fragment). The passive JS reference scan (#1243) records
         # where in the response a literal sat, which `scripts`' bare strings cannot say; the two
@@ -333,7 +356,7 @@ module Gori
           if js
             yield text, 0
           elsif html
-            text.scan(JsScan.script_block) do |m|
+            closed_part(text).scan(JsScan.script_block) do |m|
               inline_code(m).try { |body| yield body, m.byte_begin(2) }
             end
           end
@@ -722,7 +745,7 @@ module Gori
         # URL opens with. `trusted` finds the message handlers that check their sender: what they read is
         # not the attacker's.
         def self.source_sink_pairs(code : String, sources = source_spans(code), kept : String? = nil,
-                                   trusted : TrustedSpans? = nil) : Array({String, String})
+                                   trusted : TrustedSpans? = nil, sieve : TextSieve::Sieve? = nil) : Array({String, String})
           pairs = [] of {String, String}
           # Whole-script source INDEX, which is also the prefilter. A sink can only pair with a
           # source that exists SOMEWHERE in the script, so a bundle with no source at all cannot
@@ -742,23 +765,23 @@ module Gori
           judged = walked = 0
           live = LiveSources.new(code, sources, trusted)
           JsScan.sinks.each do |(sink_re, sink_label)|
+            next if absent?(sieve, sink_re)
             found = Set(String).new
             # `scan`, NOT a `while m = sink_re.match(code, pos)` loop: re-entering `match` with a
             # start offset is ~515× slower than one `scan` walk for the SAME matches and the SAME
             # allocation (74.00ms vs 143.64µs over 2448 hits in a 256 KiB body — pure CPU inside
             # the match call; `match_at_byte_index` is just as slow, so it is not char↔byte
             # conversion). `scan` yields the same MatchData, so begin/end are unchanged.
-            navigates = NAV_SINKS.includes?(sink_label)
+            free = !NAV_SINKS.includes?(sink_label)
             code.scan(sink_re) do |m|
               from, to = m.byte_begin(0), m.byte_end(0)
-              next if navigates && !navigates?(code.to_slice, from, sink_label, m[0])
+              next unless free || navigates?(code.to_slice, from, sink_label, m[0])
               # The statement is walked only where a source stands near enough to be in it.
               next unless source_within?(live.index, from - WINDOW, from, to, to + WINDOW)
               return pairs if (walked += 1) > MAX_WALKED
               next unless source_beside?(code, live.index, from, to)
               return pairs if (judged += 1) > MAX_JUDGED
-              next unless takes_effect?(code, twin, sink_label, m)
-              next unless src = live.find { |index| source_reaching(code, twin, index, from, to, sink_label) }
+              next unless src = source_taken(code, twin, live, from, to, sink_label, m)
               pairs << {src, sink_label} if found.add?(src)
               break if found.count { |label| !label.ends_with?(ENCODED) } == live.index.size
             end
@@ -784,6 +807,12 @@ module Gori
 
         DECLARATIONS = {"const", "let", "var"}.map(&.to_slice)
         WINDOW_NAMES = {"window", "$window", "document", "self", "top", "parent", "globalThis", "opener", "contentWindow"}.map(&.to_slice)
+
+        # The source that the sink `m` matched at [from, to) takes, when it does anything with it.
+        private def self.source_taken(code : String, twin : Twin?, live : LiveSources, from : Int32, to : Int32,
+                                      sink : String, m : Regex::MatchData) : String?
+          live.find { |index| source_reaching(code, twin, index, from, to, sink) } if takes_effect?(code, twin, sink, m)
+        end
 
         # Is the `location` at `from` the browser's? A variable of that name is not, nor is a
         # property of some other object (`this.location = H.fromUrl(location.href)`, a router).
@@ -844,7 +873,10 @@ module Gori
             {/\bfetch\s*\((?:(?<!\)\.fetch\()|(?<=window\)\.fetch\(|self\)\.fetch\())/, "fetch", 0},
             {/(?<!window)\.open\s*\(/, "XMLHttpRequest.open", 1},
             {/\baxios(?:\.(?:get|post|put|patch|delete|request))?\s*\(/, "axios", 0},
-            {/(?:\$|\bjQuery)\.(?:ajax|get|post|getJSON)\s*\(/, "jQuery.ajax", 0},
+            {/(?:\$|\bjQuery)\.(?:get|post)\s*\(/, JQUERY_AJAX, 0},
+            # jQuery is `e` or `i()` in a bundle, and these two names are its own.
+            {/ajax(?<=\.ajax)\s*\(/, JQUERY_AJAX, 0},
+            {/getJSON(?<=\.getJSON)\s*\(/, JQUERY_AJAX, 0},
             {/\bnew\s+Request\s*\(/, "Request", 0},
             # `$("#box").load(url)`, whose answer goes into the page. `$(window).load(function(){…})` waits for
             # the page.
@@ -865,7 +897,7 @@ module Gori
         class_getter router_sources : Array({Regex, String}) do
           ([
             {/\buseParams\s*+\)?\s*+\(/, "useParams()"}, # `(0,r.useParams)()` in a bundle
-            {/\$?\broute\.params\b/, "route.params"},
+            {/\broute\.params\b/, "route.params"},
             {/\bmatch\.params\b/, "match.params"}, # React Router 4 and 5
             # Angular's, and AngularJS's.
             {/\bsnapshot\.(?:params|paramMap|queryParams|queryParamMap)\b/, "route.snapshot"},
@@ -900,12 +932,13 @@ module Gori
         # `kept` is the same script with string contents intact (`strip_comments`): a source after
         # a literal `?` lands in the query, where `../` re-points nothing.
         def self.request_source_pairs(code : String, sources = source_spans(code), messages = false,
-                                      kept : String? = nil, trusted : TrustedSpans? = nil) : Array({String, String})
+                                      kept : String? = nil, trusted : TrustedSpans? = nil,
+                                      sieve : TextSieve::Sieve? = nil) : Array({String, String})
           pairs = [] of {String, String}
           all = nil
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
           JsScan.request_sinks.each do |(sink_re, sink_label, arg)|
-            next if no_sink?(code, arg)
+            next if no_sink?(code, sink_re, arg, sieve)
             found = hits = 0
             # End of the last URL span read: a call nested in it was already read (keeps the walk
             # linear). Only the URL span: a call in a config's `success:` callback is its own request.
@@ -917,14 +950,13 @@ module Gori
               # Router sources are scanned on the first sink hit, so a script with no request
               # sink pays nothing for them, and one with no source at all returns here.
               all ||= LiveSources.new(code, sources.reject { |(_, label)| NOT_URL.includes?(label) || (!messages && label == MESSAGE_DATA) } +
-                                            router_spans(code), trusted)
+                                            router_spans(code, sieve), trusted)
               return pairs if all.index.empty?
               lo, hi = argument_span(code, m.byte_end(0), arg)
-              lo, hi = config_url_span(code, lo, hi)
+              lo, hi = config_url_span(code, twin, lo, hi)
               past = hi if lo < hi
-              template = value_template(code, twin, lo, hi) # before `path_end`: the twin walks forward
-              stop = path_end(code, twin, lo, hi)
-              next unless label = all.find { |index| url_source(code, index, lo, stop, template) }
+              parts = path_parts(code, twin, lo, hi)
+              next unless label = all.find { |index| first_of(parts) { |part| url_source(code, index, lo, part) } }
               pair = {label, sink_label}
               next if pairs.includes?(pair)
               pairs << pair
@@ -934,12 +966,13 @@ module Gori
           pairs
         end
 
+        JQUERY_AJAX = "jQuery.ajax"
         JQUERY_LOAD = "jQuery.load"
         JQUERY      = "jQuery".to_slice
 
         # The second argument is that of `.open(`, which is a request only next to XMLHttpRequest.
-        private def self.no_sink?(code : String, arg : Int32) : Bool
-          arg == 1 && !JsScan.xhr.matches?(code)
+        private def self.no_sink?(code : String, sink : Regex, arg : Int32, sieve : TextSieve::Sieve?) : Bool
+          absent?(sieve, sink) || (arg == 1 && !JsScan.xhr.matches?(code))
         end
 
         # Is the `.load(` at `at` not jQuery's?
@@ -974,20 +1007,29 @@ module Gori
           false
         end
 
-        # The first source (in `all`'s order) whose value lands unencoded in the path the URL span
-        # [lo, hi) builds, or nil. `template` is where the value sits that a template opens with.
-        private def self.url_source(code : String, all : SourceIndex, lo : Int32, hi : Int32, template : Int32?) : String?
+        private def self.first_of(parts : Array(UrlPart), & : UrlPart -> String?) : String?
+          parts.each { |part| yield(part).try { |found| return found } }
+        end
+
+        # A part of the path that a URL builds. `template` is where the value sits that a template opens with.
+        private record UrlPart, from : Int32, stop : Int32, template : Int32?
+
+        # The first source (in `all`'s order) whose value lands unencoded in `part` of the URL that starts at
+        # `lo`, or nil.
+        private def self.url_source(code : String, all : SourceIndex, lo : Int32, part : UrlPart) : String?
           bytes = code.to_slice
+          hi = part.stop
           calls = nil
           all.each do |(spans, label)|
             whole_url = WHOLE_URL.includes?(label)
             query = label.in?("location.search", "location.hash")
-            each_span_in(spans, lo, hi) do |b, e|
+            each_span_in(spans, part.from, hi) do |b, e|
               calls ||= calls_in(bytes, lo, hi)
-              own = template.try { |t| names_only?(bytes, t, b) } || !prefixed?(bytes, calls, lo, b)
+              own = part.template.try { |t| names_only?(bytes, t, b) } || !prefixed?(bytes, calls, lo, part.from, b)
+              own &&= part.from == lo || !side_prefixed?(bytes, lo, part.from)
               next if whole_url && own && !own_part_taken?(bytes, lo, b, e, skip_space(bytes, e, hi), hi)
               next if query && whole_query?(bytes, b, e, lo)
-              return label if reach(bytes, calls, Use::Request, label, lo, b, e, hi).yes?
+              return label if reach(bytes, nil, calls, Use::Request, label, lo, b, e, hi).yes?
             end
           end
           nil
@@ -1001,14 +1043,77 @@ module Gori
           skip_space(code.to_slice, i + 1, hi)
         end
 
-        # Where the path part of the URL span [lo, hi) ends: at the first `?` inside a string or
-        # template literal (blank in `code`, kept in `kept`), or `hi`.
-        private def self.path_end(code : String, twin : Twin?, lo : Int32, hi : Int32) : Int32
-          return hi unless twin
+        # What of the URL span [lo, hi) builds the path: all in front of the first `?` inside a string or
+        # template literal (blank in `code`, kept in `kept`). A `&page=` says that the `?` is in what
+        # stands in front of it. Neither says anything of the other side of a `?:`, where the path goes on.
+        private def self.path_parts(code : String, twin : Twin?, lo : Int32, hi : Int32) : Array(UrlPart)
+          return [UrlPart.new(lo, hi, nil)] unless twin
+          parts = [] of UrlPart
           c = code.to_slice
-          # A blank is ASCII, so it starts a char and `kept_at` lands on its twin exactly.
-          (lo...hi).find { |i| c[i] == ' '.ord && twin.kept[twin.kept_at(i)]? == '?'.ord } || hi
+          i = lo
+          template = value_template(code, twin, lo, hi)
+          while i < hi && parts.size < MAX_PARTS
+            # A blank is ASCII, so it starts a char and `kept_at` lands on its twin exactly.
+            if c[i] == ' '.ord && in_query?(twin.kept, twin.kept_at(i))
+              parts << UrlPart.new(lo, i, template)
+              i = other_side(c, i, hi) || return parts
+              lo = i + 1
+              template = value_template(code, twin, lo, hi)
+            end
+            i += 1
+          end
+          parts << UrlPart.new(lo, hi, template)
         end
+
+        # Is the `?:` whose other side starts at `from` joined to what stands in front of it, as in
+        # `"/api"+(p?"/x?p="+p:location.pathname)`?
+        private def self.side_prefixed?(bytes : Bytes, lo : Int32, from : Int32) : Bool
+          depth = 0
+          (from - 1).downto(lo) do |i|
+            case bytes[i]
+            when ')'.ord then depth += 1
+            when '('.ord
+              k = skip_space_back(bytes, i, lo)
+              return true if depth == 0 && k > lo && bytes[k - 1] == '+'.ord
+              depth -= 1 if depth > 0
+            end
+          end
+          false
+        end
+
+        MAX_PARTS = 8
+
+        # Where the `:` stands behind `i` that ends the side of a `?:` that `i` is in.
+        private def self.other_side(c : Bytes, i : Int32, hi : Int32) : Int32?
+          depth = open = 0
+          while i < hi
+            case c[i]
+            when '('.ord, '['.ord, '{'.ord then depth += 1
+            when ')'.ord, ']'.ord, '}'.ord then depth -= 1 if depth > 0
+            when '?'.ord
+              if c[i + 1]?.in?('?'.ord, '.'.ord)
+                i += 1
+              elsif depth == 0
+                open += 1
+              end
+            when ':'.ord
+              return i if depth == 0 && (open -= 1) < 0
+            end
+            i += 1
+          end
+        end
+
+        private def self.in_query?(kept : Bytes, k : Int32) : Bool
+          return true if kept[k]? == '?'.ord
+          return false unless kept[k]? == '&'.ord
+          stop = k + 1
+          while stop - k < PARAM_NAME && (byte = kept[stop]?) && (ident_char?(byte.unsafe_chr) || byte.unsafe_chr.in?('-', '.', '[', ']', '%'))
+            stop += 1
+          end
+          stop > k + 1 && kept[stop]? == '='.ord
+        end
+
+        PARAM_NAME = 64
 
         # `code` and `kept` hold the same chars (one emitted per consumed char), but not the same
         # bytes: a multi-byte char inside a literal is ONE blank in `code`. This walks both in
@@ -1026,6 +1131,20 @@ module Gori
           def text_at(off : Int32, size : Int32) : String
             k = {kept_at(off), @kept.size}.min
             Utf8.text(@kept[k, {size, @kept.size - k}.min])
+          end
+
+          # What of the code in [from, to) stands in its strings. The rest, and the `>` of a comparison in
+          # it, is left out.
+          def strings_in(from : Int32, to : Int32) : String
+            k = kept_at(from)
+            String.build(to - from) do |io|
+              while from < to && k < @kept.size
+                size = char_len(@kept[k])
+                io.write(@kept[k, {size, @kept.size - k}.min]) if @code[from] == ' '.ord
+                from += char_len(@code[from])
+                k += size
+              end
+            end
           end
 
           def kept_at(off : Int32) : Int32
@@ -1046,9 +1165,10 @@ module Gori
 
         # ROUTER_SOURCES occurrences in the same shape as `source_spans`, appended after it so a
         # SOURCES hit keeps its label.
-        private def self.router_spans(code : String) : SourceIndex
+        private def self.router_spans(code : String, sieve : TextSieve::Sieve?) : SourceIndex
           index = [] of {Array({Int32, Int32}), String}
           JsScan.router_sources.each do |(re, label)|
+            next if absent?(sieve, re)
             spans = [] of {Int32, Int32}
             code.scan(re) { |m| spans << {m.byte_begin(0), m.byte_end(0)} }
             index << {spans, label} unless spans.empty?
@@ -1087,7 +1207,7 @@ module Gori
         # value of its top-level `url:` key, or to nothing when it has none (Backbone's
         # `coll.fetch({data: …})`). Any other argument is returned as is. Each property is
         # walked as one top-level "argument" of the object.
-        private def self.config_url_span(code : String, lo : Int32, hi : Int32) : {Int32, Int32}
+        private def self.config_url_span(code : String, twin : Twin?, lo : Int32, hi : Int32) : {Int32, Int32}
           bytes = code.to_slice
           i = skip_space(bytes, lo, hi)
           return {lo, hi} unless i < hi && bytes[i] == '{'.ord
@@ -1096,13 +1216,21 @@ module Gori
             _, e = argument_span(code, prop, 0)
             e = hi if e > hi
             k = skip_space(bytes, prop, e)
-            if bytes[k, {URL_KEY.size, e - k}.min] == URL_KEY && (c = skip_space(bytes, k + URL_KEY.size, e)) < e && bytes[c] == ':'.ord
+            if (stop = url_key_end(bytes, twin, k, e)) && (c = skip_space(bytes, stop, e)) < e && bytes[c] == ':'.ord
               return {c + 1, e}
             end
             break unless e < hi && bytes[e] == ','.ord
             prop = e + 1
           end
           {hi, hi}
+        end
+
+        # Just past the key at `k` when it is `url`, `"url"` or `'url'`. What a quote holds is blank in `code`.
+        private def self.url_key_end(bytes : Bytes, twin : Twin?, k : Int32, e : Int32) : Int32?
+          return k + URL_KEY.size if bytes[k, {URL_KEY.size, e - k}.min] == URL_KEY
+          stop = k + URL_KEY.size + 1
+          return unless twin && stop < e && bytes[k].in?('"'.ord, '\''.ord) && bytes[stop] == bytes[k]
+          stop + 1 if twin.text_at(k + 1, URL_KEY.size).to_slice == URL_KEY
         end
 
         URL_KEY = "url".to_slice
@@ -1114,11 +1242,14 @@ module Gori
         #
         # `location.origin+` in front says nothing: the page's own path starts there anyway. Nor does the
         # `"".concat(` Babel writes for a template.
-        private def self.prefixed?(bytes : Bytes, calls : Array(Call), lo : Int32, b : Int32) : Bool
-          own_origin.match(Utf8.text(bytes[lo, {b - lo, ORIGIN_WINDOW}.min])).try { |m| lo += m[0].bytesize }
-          (lo...b).any? { |i| bytes[i].in?('+'.ord, '`'.ord) } ||
+        #
+        # `from` is where the side of a `?:` starts that `b` is in, or the URL's own start `lo`.
+        private def self.prefixed?(bytes : Bytes, calls : Array(Call), lo : Int32, from : Int32, b : Int32) : Bool
+          start = from
+          own_origin.match(Utf8.text(bytes[from, {b - from, ORIGIN_WINDOW}.min])).try { |m| start += m[0].bytesize }
+          (start...b).any? { |i| bytes[i].in?('+'.ord, '`'.ord) } ||
             calls.any? do |call|
-              call.open >= lo && call.holds?(b) && (call.comma.try { |comma| comma < b } || word_before?(bytes, lo, call.open, CONCAT))
+              call.open >= lo && !(from <= call.open < start) && call.holds?(b) && (call.comma.try { |comma| comma < b } || word_before?(bytes, lo, call.open, CONCAT))
             end
         end
 
@@ -1176,7 +1307,10 @@ module Gori
         #
         # `scan` yields NON-OVERLAPPING matches left to right, so within one entry both `begin` and
         # `end` are strictly increasing — the property `span_within?` binary-searches on.
-        def self.source_spans(code : String) : SourceIndex
+        #
+        # `sieve` is one read over a text that holds `code` (`Context#sieve`): it knows most of these
+        # patterns are not in there without a pass for each.
+        def self.source_spans(code : String, sieve : TextSieve::Sieve? = nil) : SourceIndex
           # One bucket per SOURCES entry, filled by the factored scans below and then emitted in
           # SOURCES order. `scan` walks left to right and never overlaps, so appending in scan
           # order leaves every bucket ascending in both begin and end — the property
@@ -1184,6 +1318,7 @@ module Gori
           # factored regex (location.href / location.pathname) inherits it as a subsequence.
           buckets = Array(Array({Int32, Int32})).new(JsScan.sources.size) { [] of {Int32, Int32} }
           JsScan.source_scans.each do |(re, slot_of)|
+            next if absent?(sieve, re)
             code.scan(re) do |m|
               next unless slot = slot_of[m[1]]?
               buckets[slot] << {m.byte_begin(0), m.byte_end(0)}
@@ -1192,16 +1327,22 @@ module Gori
           buckets[LOCATION_SLOT].sort! # two of the scans fill it
           JsScan.solo_sources.each do |slot|
             re, label = JsScan.sources[slot]
+            next if absent?(sieve, re)
             next add_named(code, JsScan.message_data_scan, buckets[slot]) if label == MESSAGE_DATA
             next add_named(code, JsScan.from_the_end[label], buckets[slot]) if JsScan.from_the_end.has_key?(label)
             code.scan(re) { |m| buckets[slot] << {m.byte_begin(0), m.byte_end(0)} }
           end
-          JsScan.sources.index { |(_, label)| label == MESSAGE_DATA }.try { |slot| add_message_data(code, buckets[slot]) }
+          JsScan.sources.index { |(_, label)| label == MESSAGE_DATA }.try { |slot| add_message_data(code, buckets[slot], sieve) }
           index = [] of {Array({Int32, Int32}), String}
           buckets.each_with_index do |spans, slot|
             index << {spans, JsScan.sources[slot][1]} unless spans.empty?
           end
           index
+        end
+
+        # Does `sieve`, one read over a text that holds the script, know that `re` is not in there?
+        def self.absent?(sieve : TextSieve::Sieve?, re : Regex) : Bool
+          !sieve.nil? && !sieve.may?(re)
         end
 
         # Each match of `re`, which opens inside a name, from where that name starts: `e.data` by the names
@@ -1220,13 +1361,13 @@ module Gori
         # `t.data` in `addEventListener("message",t=>{…})`: whatever a minifier named the event, inside
         # its handler. Added to `spans`, kept in order. Only a window's: a WebSocket, a Worker or an
         # EventSource has one fixed peer.
-        private def self.add_message_data(code : String, spans : Array({Int32, Int32})) : Nil
-          return unless JsScan.data_member.matches?(code)
+        private def self.add_message_data(code : String, spans : Array({Int32, Int32}), sieve : TextSieve::Sieve?) : Nil
+          return if absent?(sieve, JsScan.data_member) || !JsScan.data_member.matches?(code)
           known = spans.size
           bytes = code.to_slice
           handlers = 0
           JsScan.message_handlers.each do |(re, gate)|
-            next if gate.try(&.matches?(code)) == false
+            next if absent?(sieve, re) || gate.try(&.matches?(code)) == false
             code.scan(re) do |m|
               name = m[1]? || m[2]? || next
               next if MESSAGE_VARS.includes?(name) || !window?(receiver_before(bytes, m.byte_begin(0)))
@@ -1272,19 +1413,38 @@ module Gori
         # `messageEvent` is an argument: of the snippet's bare `eventer(messageEvent, …)`, or of any emitter
         # (`socket.on(messageEvent, …)`), whose own receiver counts.
         def self.receiver_before(bytes : Bytes, pos : Int32) : String?
+          receiver_span(bytes, pos).try { |(start, stop)| String.new(bytes[start, stop - start]) }
+        end
+
+        # The same with what it is a member of, `this.win`.
+        def self.receiver_path(bytes : Bytes, pos : Int32) : String?
+          receiver_span(bytes, pos).try do |(first, stop)|
+            start = path_start(bytes, first, 0)
+            String.new(bytes[start, stop - start])
+          end
+        end
+
+        private def self.receiver_span(bytes : Bytes, pos : Int32) : {Int32, Int32}?
           i = skip_space_back(bytes, pos, 0)
           if bytes[pos, {MESSAGE_EVENT.size, bytes.size - pos}.min] == MESSAGE_EVENT
-            return "" unless i > 0 && bytes[i - 1] == '('.ord
+            return {i, i} unless i > 0 && bytes[i - 1] == '('.ord
             i = skip_space_back(bytes, word_start(bytes, skip_space_back(bytes, i - 1, 0), 0), 0)
           end
           return nil unless i > 0 && bytes[i - 1] == '.'.ord
           stop = skip_space_back(bytes, i - 1, 0)
           stop -= 1 if stop > 0 && bytes[stop - 1] == '?'.ord # `window?.addEventListener`
-          start = word_start(bytes, stop, 0)
-          String.new(bytes[start, stop - start])
+          {word_start(bytes, stop, 0), stop}
         end
 
         private MESSAGE_EVENT = "messageEvent".to_slice
+
+        # Is the value at `pos` what `name` is set to, `name = …`?
+        def self.assigned_to?(bytes : Bytes, pos : Int32, name : String) : Bool
+          i = skip_space_back(bytes, pos, 0)
+          return false unless i > 0 && bytes[i - 1] == '='.ord
+          i = skip_space_back(bytes, i - 1, 0)
+          bytes[word_start(bytes, i, 0)...i] == name.to_slice
+        end
 
         # Where the function whose body starts at `from` ends: its `}`, or for an arrow's bare
         # expression the `)`, `,` or `;` after it. `window` bytes on at most.

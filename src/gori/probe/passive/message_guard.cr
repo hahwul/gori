@@ -1,4 +1,5 @@
 require "./rule"
+require "../../ascii_bytes"
 
 module Gori
   module Probe
@@ -19,8 +20,9 @@ module Gori
         class_getter leaves : Regex { Utf8.tolerant(/(?<![\w$.])(?:return|throw)\b[^;{}]*+;?\s*+\z/) }
         class_getter leaves_at_once : Regex { Utf8.tolerant(/\A(?:return|throw)\b/) }
         # `A.indexOf(e.origin)===-1` and `<0` say that it is not there; `!==-1`, `>-1` and `>=0` that it is.
-        class_getter not_found : Regex { Utf8.tolerant(/(?<![!=])==?=?\s*-\s*1\b|<\s*0\b/) }
-        class_getter found : Regex { Utf8.tolerant(/!==?\s*-\s*1\b|>\s*-\s*1\b|>=\s*0\b/) }
+        # So do `-1===`, `-1!==`, `0>` and `0<=` in front of it.
+        class_getter not_found : Regex { Utf8.tolerant(/(?<![!=])==?=?\s*-\s*1\b|<\s*0\b|-\s*1\s*==|(?<![\w$.])0\s*>(?!=)/) }
+        class_getter found : Regex { Utf8.tolerant(/!==?\s*-\s*1\b|>\s*-\s*1\b|>=\s*0\b|-\s*1\s*(?:!=|<(?!=))|(?<![\w$.])0\s*<=/) }
 
         # What follows the sender when it is compared: `===A`, `.toLowerCase()===A`.
         class_getter compared : Regex { Utf8.tolerant(/\A(?:\s*\.\s*(?:toLowerCase|trim|replace)\s*\([^()]*\))*\s*[!=]==?\s*(\S[\s\S]*)/) }
@@ -43,11 +45,29 @@ module Gori
         class_getter wildcard : Regex { /(?:(?<!\\)\.|\[\^(?:[^\]\\]|\\.)*\])[*+]\??(?!\\\.)/ }
         # What finds a name anywhere in what a function made of the origin.
         class_getter partly : Regex { Utf8.tolerant(/\A[^()]*\)\s*\??\.\s*(?:indexOf|includes|startsWith|match|search|endsWith\s*\(\s*(?!["'`]\.))/) }
-        class_getter quoted : Regex { Utf8.tolerant(/(["'])(?!(?:null|undefined|\*)?\1)(?:\\.|(?!\1)[^\\\n])*\1/) }
+        class_getter quoted : Regex { Utf8.tolerant(/(["'`])(?!(?:null|undefined|\*)?\1)(?:\\.|(?!\1|\$\{)[^\\\n])*\1/) }
+
+        # `var o=e.origin||e.originalEvent.origin`, `h=new URL(e.origin).hostname`: the sender under a name
+        # of its own. The groups are the name, the event and what of it.
+        class_getter renamed : Regex do
+          Utf8.tolerant(/(?<![\w$.])([\w$]+)\s*=(?!=)\s*(?:new\s+URL\s*\(\s*)?([\w$]+)(?:\s*\.\s*originalEvent)?\s*\??\.\s*(origin|source)\b(?:\s*\)\s*\.\s*(?:origin|hostname|host)\b)?(?:\s*\|\|\s*\2\s*\.\s*originalEvent\s*\.\s*\3\b)?\s*(?=[;,\n}]|\z)/)
+        end
+        # `const {origin,data}=e`, `{origin:t}=e`.
+        class_getter taken_apart : Regex { Utf8.tolerant(/\{([^{}]{0,200})\}\s*=\s*([\w$]+)\s*(?=[;,\n}]|\z)/) }
+        class_getter member_name : Regex { Utf8.tolerant(/\A\s*(origin|source)\s*(?::\s*([\w$]+)\s*)?\z/) }
+        MAX_NAMES = 4
+
+        # What a compiler makes of `r.current?.contentWindow`: `null===(t=r.current)||void 0===t?void 0:t.…`,
+        # `(t=r.current)===null||t===void 0?void 0:t.…`. Group 2 is what stands in front of the `?.`.
+        class_getter lowered : Regex do
+          value = %q(([^()]{1,200}(?:\([^()]{0,100}\)[^()]{0,100})?))
+          Utf8.tolerant(/(?:null\s*===?\s*\(\s*([\w$]+)\s*=\s*#{value}\)(?:\s*\|\|\s*void 0\s*===?\s*\1)?|\(\s*([\w$]+)\s*=\s*#{value}\)\s*===?\s*null(?:\s*\|\|\s*\3\s*===?\s*void 0)?)\s*\?\s*void 0\s*:\s*(?:\1|\3)(?![\w$])/)
+        end
 
         # A function of the script's own that is given the origin, unless its name says that it looks at
         # something else.
-        class_getter called : Regex { Utf8.tolerant(/(?<![\w$.])([\w$.]++)\s*+\((?:[^()]*,)?\s*+\z/) }
+        # A bundler calls another module's as `(0,r.isTrusted)(e.origin)`.
+        class_getter called : Regex { Utf8.tolerant(/(?|(?<![\w$.])([\w$.]++)|\(\s*0\s*,\s*([\w$.]++)\s*\))\s*+\((?:[^()]*,)?\s*+\z/) }
         class_getter no_judge : Regex { /(?:\A|\.)(?:if|while|for|switch|URL|String|Boolean|RegExp|typeof|is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|is(?:Valid|Absolute|WellFormed|Secure)?(?:Ur[il]|Https?)|(?:starts|ends)With|includes|indexOf|lastIndexOf|search|match|test|has|concat|log|debug|info|warn|error|trace|\w*(?:decode|encode)\w*)\z/i }
 
         # What makes `known?` read a check the wrong way round: `ALLOWED[e.origin]===undefined`,
@@ -66,17 +86,77 @@ module Gori
         # `limit` is how many checks are still read.
         def initialize(@code : Bytes, @raw : Bytes, @from : Int32, @to : Int32, @param : String?, @limit : Int32 = MAX_CHECKS)
           @known = {} of {Int32, Int32} => Bool? # each check of one condition asks for the same terms
+          @base = 0
+          undo_lowering
+          @names = {} of String => Bool
+          @named = nil.as(Regex?)
+          @tried = 0
+          @unended = 0
+          read_names
+        end
+
+        # Reads the lowered `?.` back into one, in a copy of the handler that has the same offsets.
+        private def undo_lowering : Nil
+          return unless AsciiBytes.index(@code[@from, @to - @from], "void 0".to_slice)
+          body = Utf8.text(@code[@from, @to - @from])
+          return unless body.bytesize == @to - @from && MessageGuard.lowered.matches?(body)
+          code, raw = @code[@from, @to - @from].dup, @raw[@from, @to - @from].dup
+          body.scan(MessageGuard.lowered) do |m|
+            kept = m[2]? ? 2 : 4
+            {code, raw}.each do |bytes|
+              bytes[m.byte_begin(0), m.byte_begin(kept) - m.byte_begin(0)].fill(' '.ord.to_u8)
+              bytes[m.byte_end(kept), m.byte_end(0) - m.byte_end(kept)].fill(' '.ord.to_u8)
+            end
+          end
+          @code, @raw, @base, @from, @to = code, raw, @from, 0, @to - @from
+        end
+
+        # Other names of the sender, true for its window. One given twice, or to a parameter as well, may be
+        # something else where it is checked.
+        private def read_names : Nil
+          return unless (event = @param) && !event.empty?
+          body = text(@from, @to)
+          body.scan(MessageGuard.renamed) { |m| add_name(body, m[1], m[3]) if m[2] == event }
+          body.scan(MessageGuard.taken_apart) do |m|
+            next unless m[2] == event
+            m[1].split(',') { |member| MessageGuard.member_name.match(member).try { |n| add_name(body, n[2]? || n[1], n[1]) } }
+          end
+          return if @names.empty?
+          @named = Utf8.tolerant(/(?<![\w$.])(?:#{@names.keys.map { |name| Regex.escape(name) }.join('|')})(?![\w$]|\s*:|\s*=(?!=))/)
+        end
+
+        private def add_name(body : String, name : String, what : String) : Nil
+          return if (@tried += 1) > MAX_NAMES || @names.has_key?(name)
+          word = Regex.escape(name)
+          return if body.scan(Utf8.tolerant(/(?<![\w$.])#{word}\s*=(?![=>])/)).size > 1
+          # A function in the handler that has a parameter of that name.
+          return if body.matches?(Utf8.tolerant(/(?<![\w$.])#{word}\s*=>|(?:\bfunction\b\s*[\w$]*\s*|(?<=[,(=]))\([^()]{0,200}(?<![\w$.])#{word}(?![\w$])[^()]{0,200}\)\s*(?:=>|\{)/))
+          @names[name] = what == "source"
+        end
+
+        # Where `text` names the sender, in order, and whether it is the sender's window.
+        private def senders(text : String) : Array({Int32, Int32, Bool})
+          found = [] of {Int32, Int32, Bool}
+          text.scan(MessageGuard.sender) do |m|
+            found << {m.byte_begin(0), m.byte_end(0), !m[2]?.nil?} if events?(m)
+            break if found.size > MAX_CHECKS
+          end
+          return found unless named = @named
+          text.scan(named) do |m|
+            found << {m.byte_begin(0), m.byte_end(0), @names[m[0]]}
+            break if found.size > 2 * MAX_CHECKS
+          end
+          found.sort_by!(&.[0])
         end
 
         # The guarded spans, in the order of their checks, and how many checks were read.
         def spans : {Array({Int32, Int32}), Int32}
           found = [] of {Int32, Int32}
           checks = 0
-          Utf8.text(@code[@from, @to - @from]).scan(MessageGuard.sender) do |m|
-            next unless events?(m)
+          senders(text(@from, @to)).each do |(at, _, _)|
             break if (checks += 1) > @limit
-            span = guarded(@from + m.byte_begin(0)) || next
-            found << span if span[0] < span[1]
+            span = guarded(@from + at) || next
+            found << {@base + span[0], @base + span[1]} if span[0] < span[1]
           end
           {found, checks}
         end
@@ -164,9 +244,43 @@ module Gori
           stop = statement_end(body)
           if says?(terms, operator, at, known: true)
             {body, stop}
-          elsif says?(terms, operator, at, known: false) && leaves?(body, stop) && !conditional?(skip_space_back(open) - 2)
-            {stop, block_end(stop)}
+          elsif says?(terms, operator, at, known: false)
+            return {stop, block_end(stop)} if leaves?(body, stop) && !conditional?(skip_space_back(open) - 2)
+            else_after(stop)
           end
+        end
+
+        # The `else` behind the statement that ends at `stop`.
+        private def else_after(stop : Int32) : {Int32, Int32}?
+          i = skip_space(stop)
+          i = skip_space(i + 1) if @code[i]? === ';'
+          return unless i + 4 < @to && @code[i, 4] == "else".to_slice && !name_char?(@code[i + 4])
+          body = skip_space(i + 4)
+          {body, statement_end(body)}
+        end
+
+        # The side of `COND?A:B` that runs for a known sender.
+        private def by_ternary(from : Int32, stop : Int32, at : Int32) : {Int32, Int32}?
+          mark, colon = ternary_marks(from, stop)
+          return unless mark && colon && at < mark
+          terms, operator = terms(from, mark)
+          return {mark + 1, colon} if says?(terms, operator, at, known: true)
+          {colon + 1, stop} if says?(terms, operator, at, known: false)
+        end
+
+        # The first `?` of the expression at [from, stop), and the `:` that belongs to it.
+        private def ternary_marks(from : Int32, stop : Int32) : {Int32?, Int32?}
+          mark = colon = nil
+          nested = 0
+          each_flat(from, stop) do |i, char|
+            if char == '?'
+              next if {@code[i + 1]?, @code[i - 1]?}.any?(&.===('?')) || @code[i + 1]? === '.'
+              mark ? (nested += 1) : (mark = i)
+            elsif char == ':' && mark && colon.nil?
+              nested == 0 ? (colon = i) : (nested -= 1)
+            end
+          end
+          {mark, colon}
         end
 
         private def leaves?(body : Int32, stop : Int32) : Bool
@@ -178,6 +292,7 @@ module Gori
         # `e.origin===A&&run(e.data)`, `e.origin!==A||run(e.data)`: what follows the check's term.
         private def behind_operator(edge : Int32, at : Int32) : {Int32, Int32}?
           stop = expression_end(edge + 1, commas: false)
+          by_ternary(edge + 1, stop, at).try { |span| return span }
           terms, operator = terms(edge + 1, stop)
           return unless operator && (term = terms.find { |(b, e)| b <= at < e })
           {term[1], stop} if known?(term) == (operator == '&')
@@ -204,10 +319,13 @@ module Gori
         private def judge(term : {Int32, Int32}) : Bool?
           code = text(*term)
           return if MessageGuard.turned.matches?(code) || !tests_sender?(*term)
-          negations = code.lstrip.each_char.take_while(&.in?('!', '(', ' ')).count('!')
+          # `return !A.includes(e.origin)?…`, `box.innerHTML=!known(e.origin)?…`
+          negations = code.sub(MessageGuard.led_in, "").lstrip.each_char.take_while(&.in?('!', '(', ' ')).count('!')
           differs = !MessageGuard.found.matches?(code) && (MessageGuard.not_found.matches?(code) || code.includes?("!="))
           differs == negations.odd?
         end
+
+        class_getter led_in : Regex { Utf8.tolerant(/\A\s*+(?:return\b|(?:(?:var|let|const)\s++)?[\w$.]++\s*+=(?![=>]))/) }
 
         # Does every operand in the term, `(e.origin===A||e.origin===B)`, ask for a sender the page names?
         private def tests_sender?(from : Int32, to : Int32) : Bool
@@ -224,15 +342,11 @@ module Gori
         end
 
         private def asks_sender?(from : Int32, to : Int32) : Bool
-          senders = 0
-          text(from, to).scan(MessageGuard.sender) do |m|
-            next unless events?(m)
-            break if (senders += 1) > MAX_CHECKS
-            before = Utf8.text(@raw[from, m.byte_begin(0)])
-            after = Utf8.text(@raw[from + m.byte_end(0), to - from - m.byte_end(0)])
-            return true if m[2]? ? known_window?(before, after) : known_origin?(before, after)
+          senders(text(from, to)).first(MAX_CHECKS).any? do |(first, last, window)|
+            before = Utf8.text(@raw[from, first])
+            after = Utf8.text(@raw[from + last, to - from - last])
+            window ? known_window?(before, after) : known_origin?(before, after)
           end
-          false
         end
 
         private def known_window?(before : String, after : String) : Bool
@@ -323,8 +437,7 @@ module Gori
 
         # The closing `/` of the pattern that opens at `i`, or `i` for a division.
         private def regex_end(i : Int32, to : Int32) : Int32
-          before = skip_space_back(i)
-          return i unless before == @from || word_before?(before, "return") || @code[before - 1].unsafe_chr.in?('(', '!', '&', '|', '=', ',')
+          return i if @unended > MAX_UNENDED || !operand_at?(i)
           k = i + 1
           in_class = false
           while k < to && (in_class || @code[k] != '/'.ord)
@@ -332,12 +445,24 @@ module Gori
             when '\\'.ord then k += 1
             when '['.ord  then in_class = true
             when ']'.ord  then in_class = false
-            when '\n'.ord then return i
+            when '\n'.ord then break
             end
             k += 1
           end
-          k < to ? k : i
+          return k if k < to && @code[k] == '/'.ord
+          # The next `/` reads the same bytes again.
+          @unended += k - i
+          i
         end
+
+        # Does a value start at `i`, where a `/` opens a pattern and does not divide?
+        private def operand_at?(i : Int32) : Bool
+          before = skip_space_back(i)
+          before == @from || word_before?(before, "return") || @code[before - 1].unsafe_chr.in?('(', '!', '&', '|', '=', ',')
+        end
+
+        # Bytes of a handler read for patterns that do not end.
+        MAX_UNENDED = 16_384
 
         # Where the expression from `i` ends: at a `;`, a bracket it does not open, or the end of a line that
         # nothing carries on.
@@ -349,6 +474,13 @@ module Gori
             when ')'.ord, ']'.ord, '}'.ord
               return i if depth == 0
               depth -= 1
+            when '\n'.ord
+              if depth == 0
+                return i if line_over?(i)
+                # Every newline of one run of blank lines gets the same answer.
+                i = skip_space(i)
+                next
+              end
             else return i if depth == 0 && ends_here?(i, commas)
             end
             i += 1
@@ -358,10 +490,9 @@ module Gori
 
         private def ends_here?(i : Int32, commas : Bool) : Bool
           case @code[i]
-          when ';'.ord  then true
-          when ','.ord  then !commas
-          when '\n'.ord then line_over?(i)
-          else               false
+          when ';'.ord then true
+          when ','.ord then !commas
+          else              false
           end
         end
 

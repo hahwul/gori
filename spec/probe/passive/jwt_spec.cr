@@ -39,7 +39,7 @@ describe Gori::Probe::Passive::JwtWeaknesses do
   it "reads a token from the header applications use instead of Authorization" do
     with_store do |store|
       tok = token(%({"alg":"none"}), %({"sub":"1","exp":9999999999}), "")
-      ["x-access-token", "X-Auth-Token"].each do |name|
+      ["x-access-token", "X-Auth-Token", "auth-token", "X-Authorization"].each do |name|
         dets = jwt(store, req_headers: "#{name}: #{tok}\r\n")
         dets.map(&.evidence).should eq(["#{name.downcase}: alg=none"])
       end
@@ -170,6 +170,19 @@ describe Gori::Probe::Passive::JwtWeaknesses do
   end
 
   # Keycloak keeps the login in progress in a session cookie whose token carries no `exp`.
+  it "names a claim .NET calls by a URL, and takes `expires_in` for an expiry" do
+    with_store do |store|
+      net = token(%({"alg":"HS256"}), %({"http://schemas.microsoft.com/ws/2008/06/identity/claims/role":"Admin",) +
+                                      %("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress":"a@b.test","exp":9999999999}))
+      jwt(store, req_headers: "Authorization: Bearer #{net}\r\n").map(&.evidence).should eq(["role, emailaddress"])
+      keycloak = token(%({"alg":"RS256"}), %({"realm_access":{"roles":["admin"]},"exp":9999999999}))
+      jwt(store, req_headers: "Authorization: Bearer #{keycloak}\r\n").map(&.evidence).should eq(["realm_access"])
+      adobe = ->(claims : String) { codes(jwt(store, req_headers: "Authorization: Bearer #{token(%({"alg":"RS256","x5u":"ims_na1-key-at-1.cer"}), claims)}\r\n")) }
+      adobe.call(%({"created_at":"1767060000000","expires_in":"86400000"})).should be_empty
+      adobe.call(%({"created_at":"1767060000000"})).should eq(["jwt_no_expiry"])
+    end
+  end
+
   it "does not ask KC_RESTART for an expiry" do
     with_store do |store|
       tok = token(%({"alg":"HS256"}), %({"cid":"app","ptc":"openid-connect"}))

@@ -51,6 +51,8 @@ describe Gori::Probe::Passive::AiEndpoints do
         .should eq([{Gori::Store::Severity::Low, "2 tools: search_docs get_page"}])
       tools(store, listed(%({"name":"get_page"},{"name":"runQuery"},{"name":"delete-user"})), req_headers: "Mcp-Session-Id: abc123\r\n")
         .should eq([{Gori::Store::Severity::Medium, "3 tools: runQuery delete-user"}])
+      tools(store, listed(%({"name":"start_time"},{"name":"close_price"}))).map(&.[0]).should eq([Gori::Store::Severity::Low])
+      tools(store, listed(%({"name":"book_flight"}))).map(&.[0]).should eq([Gori::Store::Severity::Medium])
       tools(store, "event: message\ndata: #{listed(%({"name":"get_page"}))}\n\n", ct: "text/event-stream")
         .should eq([{Gori::Store::Severity::Low, "1 tool: get_page"}])
     end
@@ -139,6 +141,25 @@ describe Gori::Probe::Passive::AiEndpoints do
     with_store do |store|
       {"update_user_info", "set_status", "create_history", "send_query"}.each do |name|
         tools(store, listed(%({"name":"#{name}"})))[0][0].should eq(Gori::Store::Severity::Medium), name
+      end
+    end
+  end
+
+  it "reads a Gemini request, and a history under a name of its own" do
+    with_store do |store|
+      [%({"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"systemInstruction":{"parts":[{"text":"You are the support agent of Acme."}],"role":"user"}}),
+       %({"message":"hi","chatHistory":[{"role":"system","content":"You are the support agent of Acme."},{"role":"user","content":"hello"}]}),
+      ].each { |body| chat(store, body).size.should eq(1), body }
+    end
+  end
+
+  it "counts a verb that is a noun elsewhere only where a tool's name opens on it" do
+    with_store do |store|
+      {"change_password", "close_issue", "book_appointment", "enable_user", "github_assign_role", "change_price", "change_booking_date", "archive_logs"}.each do |name|
+        tools(store, listed(%({"name":"#{name}"})))[0][0].should eq(Gori::Store::Severity::Medium), name
+      end
+      {"browse_book", "change_history", "change_log", "book_availability", "schedule", "summarize_comment"}.each do |name|
+        tools(store, listed(%({"name":"#{name}"})))[0][0].should eq(Gori::Store::Severity::Low), name
       end
     end
   end

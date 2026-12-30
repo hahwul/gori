@@ -169,6 +169,60 @@ describe Gori::Probe::Passive::SecretInUrl do
     end
   end
 
+  it "rates a link that GitHub, Supabase, Mux, Akamai or Bunny signed for one file as a signature" do
+    with_store do |store|
+      token = ->(claims : String) { "eyJhbGciOiJIUzI1NiJ9.#{Base64.urlsafe_encode(claims, padding: false)}.#{PROBE_KEY_TAIL}" }
+      github = token.call(%({"iss":"github.com","path":"/123/398-3e7e.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261230"}))
+      rate(store, "/123/398-3e7e.png?jwt=#{github}").should eq(Severity::Low)
+      rate(store, "/123/399-3e7e.png?jwt=#{github}").should eq(Severity::High)
+      supabase = token.call(%({"url":"avatars/u42/photo.png","iat":1735529700,"exp":1735533300}))
+      rate(store, "/storage/v1/object/sign/avatars/u42/photo.png?token=#{supabase}").should eq(Severity::Low)
+      rate(store, "/storage/v1/object/sign/avatars/u43/photo.png?token=#{supabase}").should eq(Severity::High)
+      id = "a1B2c3D4e5F6g7H8i9J0k1L2"
+      rate(store, "/#{id}.m3u8?token=#{token.call(%({"sub":"#{id}","aud":"v","exp":1735533300}))}").should eq(Severity::Low)
+      # The session of the user the path names.
+      rate(store, "/users/#{id}?token=#{token.call(%({"sub":"#{id}","aud":"web","exp":1735533300}))}").should eq(Severity::High)
+      rate(store, "/v/a.m3u8?token=exp=1735533300~acl=/v/*~hmac=#{"0a1b" * 16}").should eq(Severity::Low)
+      rate(store, "/v/playlist.m3u8?token=#{PROBE_KEY_TAIL}&expires=1735533300").should eq(Severity::Low)
+      rate(store, "/reset?token=#{PROBE_KEY_TAIL}&expires=1735533300").should eq(Severity::High)
+    end
+  end
+
+  it "passes over a coin's name and the place in a template that nobody filled in" do
+    with_store do |store|
+      {"USDT", "eth", "doge", "%7B%7Btoken%7D%7D", "{token}", "$%7BTOKEN%7D", "%3Ctoken%3E", "%25TOKEN%25", "[TOKEN]", "none", "NaN", "your_api_key", "YOUR-TOKEN-HERE"}.each do |value|
+        {value, rate(store, "/v1/price?token=#{value}")}.should eq({value, nil})
+      end
+      {"482913", "USDT42", "yourtokenis1", "[1,2]", "{\"a\":1}x"}.each { |value| rate(store, "/v1/price?token=#{value}").should eq(Severity::High), value }
+      rate(store, "/v1/price?password=winter").should eq(Severity::High)
+      {"password=mypassword", "pwd=my_password", "api_key=mysecret", "token=secret", "token=XKQPZV"}.each do |pair|
+        rate(store, "/login?#{pair}").should eq(Severity::High), pair
+      end
+      rate(store, "/login?api_key=MY_API_KEY").should be_nil
+    end
+  end
+
+  it "rates the anti-CSRF token of a shop's cart or of a way out as Low" do
+    with_store do |store|
+      hex = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+      rate(store, "/cart?delete=1&id_product=3&token=#{hex}").should eq(Severity::Low)
+      rate(store, "/user/logout?token=#{PROBE_KEY_TAIL}Zt4Rm9Q").should eq(Severity::Low)
+      rate(store, "/api/v1/user/logout?token=#{PROBE_KEY_TAIL}").should eq(Severity::High)
+      rate(store, "/index.php?controller=AdminOrders&token=#{hex}").should eq(Severity::High)
+    end
+  end
+
+  it "passes over the key that a service's snippet puts in the page" do
+    with_store do |store|
+      rate(store, "/flags/?token=#{PROBE_KEY_TAIL}", host: "api-js.mixpanel.com").should be_nil
+      rate(store, "/config?api_key=#{PROBE_KEY_TAIL}", host: "amplitude.com").should be_nil
+      rate(store, "/spaces/x/entries?access_token=#{PROBE_KEY_TAIL}", host: "cdn.contentful.com").should be_nil
+      rate(store, "/spaces/x/entries?access_token=#{PROBE_KEY_TAIL}", host: "preview.contentful.com").should eq(Severity::High)
+      rate(store, "/flags/?token=#{PROBE_KEY_TAIL}", host: "notmixpanel.com").should eq(Severity::High)
+      rate(store, "/v1/reveal?authorization=pk_9f8e7d6c5b4a39281706f5e4d3c2b1a0").should be_nil
+    end
+  end
+
   it "passes over the site a measuring service counts for" do
     with_store do |store|
       rate(store, "/v1/beacon/img.gif?token=#{PROBE_KEY_TAIL}&svisitor=&visitor=1&session=#{PROBE_KEY_TAIL}").should be_nil
@@ -185,6 +239,46 @@ describe Gori::Probe::Passive::SecretInUrl do
       end
       rate(store, "/v1/payment_intents/x?client_secret=pi_3Abc123_secret_#{PROBE_KEY_TAIL[0, 24]}").should eq(Severity::Low)
       rate(store, "/oauth/x?client_secret=#{PROBE_KEY_TAIL}").should eq(Severity::High)
+    end
+  end
+
+  it "does not take the visit a page reports to another site for a login" do
+    with_store do |store|
+      id = "3e7ecf1a-2beb-4c1d-9a0e-5f6b7c8d9e0f"
+      sent = ->(target : String, site : String, dest : String, type : String?, body : String?) do
+        probe_check(Gori::Probe::Passive::SecretInUrl.new,
+          probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: type, body: body,
+            req_headers: "Sec-Fetch-Site: #{site}\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Dest: #{dest}\r\n")).first?.try(&.severity)
+      end
+      pixel = "GIF89a" + "\u{1}" * 37
+      sent.call("/pba.gif?org_id=1101&s_id=#{id}", "cross-site", "empty", "image/gif", pixel).should eq(Severity::Info)
+      sent.call("/exd?tid=1&sid=#{id}", "cross-site", "empty", nil, nil).should eq(Severity::Info)
+      sent.call("/WTS/event.jpeg?accesskey=#{id}", "cross-site", "image", "image/jpeg", nil).should eq(Severity::Low)
+      # It opened something, or it stayed on the site that issued it.
+      sent.call("/me?sid=#{id}", "cross-site", "empty", "application/json", %({"name":"kim"})).should eq(Severity::Medium)
+      sent.call("/photo?sid=#{id}", "cross-site", "image", "image/jpeg", "x" * 4096).should eq(Severity::Medium)
+      sent.call("/photo?accesskey=#{id}", "cross-site", "image", "image/jpeg", "x" * 4096).should eq(Severity::High)
+      sent.call("/ping?sid=#{id}", "same-origin", "empty", nil, nil).should eq(Severity::Medium)
+      # To a host of its own for that, without a login.
+      sent.call("/log.gif?sid=#{id}", "same-site", "empty", "image/gif", pixel).should eq(Severity::Info)
+      sent.call("/log.gif?sid=#{id}", "same-site\r\nCookie: SESSION=1", "empty", "image/gif", pixel).should eq(Severity::Low)
+      sent.call("/log.gif?sid=#{id}", "cross-site\r\nCookie: s=#{id}", "empty", "image/gif", pixel).should eq(Severity::Medium)
+      # In the address of a script or a frame that the page of another site has.
+      sent.call("/ct?sid=#{id}", "cross-site", "script", "text/javascript", "a()").should eq(Severity::Info)
+      sent.call("/q.js?token=#{id}", "cross-site", "script", "text/javascript", "a()").should eq(Severity::Low)
+      sent.call("/q.js?access_token=#{id}", "cross-site", "script", "text/javascript", "a()").should eq(Severity::High)
+      sent.call("/tile?apiKey=#{id}", "cross-site", "image", "image/png", "x" * 4096).should eq(Severity::Medium)
+      sent.call("/tile?apiKey=#{id}", "same-origin", "image", "image/png", "x" * 4096).should eq(Severity::High)
+      # A chat's, which comes beside the login itself.
+      sent.call("/chat?session_id=#{id}", "cross-site\r\nAuthorization: Bearer x", "empty", "application/json", %({"messages":[]})).should eq(Severity::Low)
+      sent.call("/chat?session_id=1735529700123", "cross-site", "empty", "application/json", %({"messages":[]})).should eq(Severity::Info)
+    end
+  end
+
+  it "passes over the proof of work of Fastly's bot check" do
+    with_store do |store|
+      rate(store, "/_fs-ch-1T1wmsGaOgGaSxcX/pat?token=#{PROBE_KEY_TAIL}").should be_nil
+      rate(store, "/fs-ch/pat?token=#{PROBE_KEY_TAIL}").should eq(Severity::High)
     end
   end
 end

@@ -2,6 +2,7 @@ require "uri"
 require "./rule"
 require "./secrets"
 require "./json_objects"
+require "./account_step"
 require "../../media_type"
 require "../../ascii_bytes"
 
@@ -37,7 +38,12 @@ module Gori
                        "smsotp", "smscode", "mobileotp", "phoneotp", "emailotp", "emailcode", "loginotp", "logincode",
                        "verificationcode", "verifycode", "emailverificationcode", "phoneverificationcode", "smsverificationcode",
                        "mobileverificationcode", "mfacode", "2facode", "twofacode", "twofactorcode", "resetcode",
-                       "resetotp", "passwordresetcode", "resetpasswordcode", "resetpasswordotp", "forgotpasswordcode", "forgotpasswordotp"}
+                       "resetotp", "passwordresetcode", "resetpasswordcode", "resetpasswordotp", "forgotpasswordcode", "forgotpasswordotp",
+                       "debugotp", "otpdebug", "devotp", "testotp", "generatedotp", "userotp", "signupotp", "registerotp", "otpnumber"}
+        # What Korean services call one. A card payment's approval has the same names.
+        PROOF_NUMBER_KEYS = Set{"authno", "certno", "authnum", "certnum", "authnumber", "certnumber", "authcode", "certcode"}
+        # In the answer of a forgotten-password step only.
+        STEP_KEYS        = Set{"token", "link", "url"}
         RESET_TOKEN_KEYS = Set{"resettoken", "passwordresettoken", "resetpasswordtoken", "forgotpasswordtoken",
                                "forgotpwdtoken", "resetpwdtoken", "pwdresettoken", "passwordresetkey", "resetpasswordkey"}
         RESET_LINK_KEYS = Set{"resetlink", "reseturl", "passwordresetlink", "passwordreseturl", "resetpasswordlink",
@@ -56,7 +62,8 @@ module Gori
         MESSAGE_KEYS = Set{"message", "msg", "detail", "details", "description", "info", "text", "status", "result", "data", "response"}
 
         KINDS = {OTP_KEYS => :code, RESET_TOKEN_KEYS => :token, RESET_LINK_KEYS => :link, SEED_KEYS => :seed,
-                 PASSWORD_KEYS => :password, ISSUED_KEYS => :issued, MESSAGE_KEYS => :message}
+                 PASSWORD_KEYS => :password, ISSUED_KEYS => :issued, MESSAGE_KEYS => :message,
+                 PROOF_NUMBER_KEYS => :proof_number, STEP_KEYS => :step}
           .each_with_object({} of String => Symbol) { |(keys, kind), all| keys.each { |key| all[key] = kind } }
 
         # Nearly every JSON answer holds none of these, and each opens on a byte pair PCRE can skip to.
@@ -64,7 +71,8 @@ module Gori
         class_getter gates : Array(Regex) do
           [/[Oo][Tt][Pp]/, /assw(?:or)?d/, /[Pp]wd/, /ASSWORD/, /(?:[Rr]eset|[Ff]orgot|RESET)[A-Za-z_\-]{0,16}"\s*:\s*"/,
            /[a-zA-Z_\-][Cc]ode"\s*:\s*"?(?:\d{4,8}|[A-Z0-9]{6,8})[",}\s]/, /(?:[Mm]fa|2fa|[Ff]actor|uthenticator|[Aa]uth|ga)_?(?:[Ss]ecret|[Kk]ey)"/,
-           /ne[_\- ]?[Tt]ime[_\- ]?(?:[Pp]ass|[Pp]in|[Cc]ode)/, /(?:erification|ecurity|ogin) [Cc]ode/].map { |rx| Utf8.tolerant(rx) }
+           /ne[_\- ]?[Tt]ime[_\- ]?(?:[Pp]ass|[Pp]in|[Cc]ode)/, /(?:erification|ecurity|ogin) [Cc]ode/,
+           /(?:auth|cert)_?(?:[Nn]o|[Nn]um(?:ber)?)"/, /인증 ?번호|验证码|驗證碼|認証コード|digo de verifica/].map { |rx| Utf8.tolerant(rx) }
         end
 
         # Letters count in an answer to a request that asks for something: on a page that is read, a code of
@@ -76,6 +84,13 @@ module Gori
         class_getter told_code : Regex do
           name = %q((?:OTP|one[\s\-]?time (?:password|passcode|code|pin)|(?:verification|security|login|sign[\s\-]?in|authentication|sms) code))
           Utf8.tolerant(/\b#{name}(?: code| password)?(?: ?\(\w{2,8}\))?(?:(?: (?:for|to)(?: \w{1,20}){1,4}?)? is\s?:?|\s?[:=])\s?(\d{4,8})(?![\d\-*]| ?(?:sec|min|hour|attempt))|(?<![\d\-*])(\d{4,8}) (?:is|as) your (?:\w{1,20} ){0,3}?#{name}\b/i)
+        end
+        # `OTP sent successfully: 482913`, `인증번호 [482913]`, `您的验证码为482913`, `Su código de verificación es 482913`.
+        # Only a colon or a bracket, or the word for `is`, leads to the code: `OTP sent to 15550100` is a telephone.
+        class_getter told_abroad : Regex do
+          sent = %q(\bOTP (?:code )?(?:was |has been )?sent(?: successfully)?[.!]? ?[:\x28\[] ?(?:OTP ?[:=] ?)?(\d{4,8})(?![\d\-*]))
+          name = %q((?:인증 ?번호|验证码|驗證碼|認証コード|c(?:ó|o)digo de verifica(?:ci|ç)(?:ó|o|ã|a)[no]))
+          Utf8.tolerant(/#{sent}|#{name} ?(?:는|은|为|為|是|は|es|é)? ?[:：\[(【「]? ?(\d{4,8})(?![\d\-*]| ?(?:초|분|秒|分|seg|min))/)
         end
         # What a sentence says before a number it turns down, or before an error's.
         class_getter turned_down : Regex { Utf8.tolerant(/invalid|incorrect|wrong|expired|error|fail|already/i) }
@@ -92,40 +107,86 @@ module Gori
         MAX_VALUES = 64
 
         LABELS = {:code => "one-time code", :message => "one-time code", :token => "password reset token", :link => "password reset link",
-                  :seed => "TOTP seed", :password => "plaintext password", :issued => "plaintext password"}
+                  :seed => "TOTP seed", :password => "plaintext password", :issued => "plaintext password", :proof_number => "one-time code"}
+
+        FLOW_TOKEN = "flow token"
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless (resp = ctx.response) && (200..299).includes?(resp.status)
-          return unless Gori::MediaType.json_document?(ctx.content_type) && (text = ctx.body_text)
-          return unless AuthSecretInResponse.gates.any?(&.matches?(text)) && !JsonObjects.described.matches?(text)
+          return unless text = answer(ctx)
           exchange = Exchange.new(ctx, text)
+          return unless exchange.renews_password? || AuthSecretInResponse.gates.any?(&.matches?(text))
+          return if JsonObjects.described.matches?(text)
           seen = Set(String).new
           JsonObjects.each(text) do |members|
             record = Record.new(members)
-            members.each do |member|
-              kind = KINDS[AuthSecretInResponse.bare(member.key)]? || next
-              label = LABELS[kind]
-              next if seen.includes?(label) || !leaked?(kind, member, record, exchange)
-              seen << label
-              acc << Detection.new("auth_secret_in_response", Category::INFOLEAK, ctx.host, ctx.url,
-                "Authentication secret returned in a response", Store::Severity::High,
-                "#{label} in \"#{evidence_text(member.key)}\"", ctx.fid)
-            end
+            members.each { |member| judge(ctx, acc, member, record, exchange, seen) }
             seen.size < 4 && !exchange.spent?
           end
+        end
+
+        # The body of a JSON answer that says yes.
+        private def answer(ctx : Context) : String?
+          return unless (resp = ctx.response) && (200..299).includes?(resp.status)
+          return unless text = ctx.body_text
+          text if Gori::MediaType.json_document?(ctx.content_type) || unlabelled_json?(ctx, text)
+        end
+
+        # Reports `member` when it hands out a secret of a kind that is not among those `seen`.
+        private def judge(ctx : Context, acc : Array(Detection), member : JsonObjects::Member, record : Record,
+                          exchange : Exchange, seen : Set(String)) : Nil
+          kind = KINDS[AuthSecretInResponse.bare(member.key)]? || return
+          label = LABELS[kind]? || (AuthSecretInResponse.bare(member.key) == "token" ? "password reset token" : "password reset link")
+          # A bare `token` may name the flow, whose code was mailed, and the `resetToken` still follow.
+          unsure = kind == :step && label.ends_with?("token")
+          return if seen.includes?(label) || (unsure && seen.includes?(FLOW_TOKEN)) || !leaked?(kind, member, record, exchange)
+          seen << (unsure ? FLOW_TOKEN : label)
+          severity = unsure ? Store::Severity::Medium : Store::Severity::High
+          acc << Detection.new("auth_secret_in_response", Category::INFOLEAK, ctx.host, ctx.url,
+            "Authentication secret returned in a response", severity,
+            "#{label} in \"#{evidence_text(member.key)}\"", ctx.fid)
+        end
+
+        # PHP sends `echo json_encode(…)` as a page unless told otherwise. In the answer to a request that asks for
+        # something: a page that is read is a page.
+        private def unlabelled_json?(ctx : Context, text : String) : Bool
+          return false if ctx.req.method == "GET" || !(ctx.content_type.nil? || ctx.html? || MediaType.essence(ctx.content_type || "") == "text/plain")
+          text = text.lchop('\u{feff}').strip
+          (text.starts_with?('{') && text.ends_with?('}')) || (text.starts_with?('[') && text.ends_with?(']'))
         end
 
         private def leaked?(kind : Symbol, member : JsonObjects::Member, record : Record, exchange : Exchange) : Bool
           value = member.value
           case kind
-          when :code     then one_time_code?(member, record, exchange)
-          when :message  then told_code?(value, exchange)
-          when :token    then AuthSecretInResponse.token_value.matches?(value) && handed_out?(value, exchange)
-          when :link     then link_with_token?(value, exchange) && handed_out?(value, exchange)
-          when :seed     then AuthSecretInResponse.seed_value.matches?(value) && !exchange.enrolment?(record)
-          when :password then password?(value, record, exchange)
-          else                exchange.asked_openly? && password?(value, record, exchange)
+          when :code         then one_time_code?(member, record, exchange)
+          when :message      then told_code?(value, exchange)
+          when :token        then reset_token?(value, exchange)
+          when :link         then reset_link?(value, exchange)
+          when :step         then exchange.renews_password? && next_step?(member, exchange)
+          when :proof_number then proof_number?(member, record, exchange)
+          when :seed         then seed?(value, record, exchange)
+          when :password     then password?(value, record, exchange)
+          else                    exchange.asked_openly? && password?(value, record, exchange)
           end
+        end
+
+        private def proof_number?(member : JsonObjects::Member, record : Record, exchange : Exchange) : Bool
+          exchange.sends_code? && !member.value.to_i?.nil? && one_time_code?(member, record, exchange)
+        end
+
+        private def seed?(value : String, record : Record, exchange : Exchange) : Bool
+          AuthSecretInResponse.seed_value.matches?(value) && !exchange.enrolment?(record)
+        end
+
+        private def next_step?(member : JsonObjects::Member, exchange : Exchange) : Bool
+          AuthSecretInResponse.bare(member.key) == "token" ? reset_token?(member.value, exchange) : reset_link?(member.value, exchange)
+        end
+
+        private def reset_token?(value : String, exchange : Exchange) : Bool
+          AuthSecretInResponse.token_value.matches?(value) && handed_out?(value, exchange)
+        end
+
+        private def reset_link?(value : String, exchange : Exchange) : Bool
+          link_tokens(value, exchange).any? { |token| handed_out?(token, exchange) }
         end
 
         def self.bare(key : String) : String
@@ -134,7 +195,7 @@ module Gori
 
         private def one_time_code?(member : JsonObjects::Member, record : Record, exchange : Exchange) : Bool
           value = member.value
-          return false unless code?(value) && (exchange.asks? || value.to_i?)
+          return false unless code?(value) && (exchange.asks? || (value.to_i? && !exchange.handover?))
           return false if member.number? && counted?(member, record)
           !exchange.sent?(value)
         end
@@ -155,36 +216,38 @@ module Gori
         # something: a list of messages quotes the ones its owner received.
         private def told_code?(value : String, exchange : Exchange) : Bool
           return false if !exchange.asks? || exchange.text.bytesize > 4096
-          return false unless m = AuthSecretInResponse.told_code.match(value)
+          return false unless m = AuthSecretInResponse.told_code.match(value) || AuthSecretInResponse.told_abroad.match(value)
           return false if AuthSecretInResponse.turned_down.matches?(m.pre_match)
           code = m[1]? || m[2]
           code?(code) && !exchange.sent?(code)
         end
 
-        private def link_with_token?(value : String, exchange : Exchange) : Bool
-          return false if value.bytesize > 2048 || value.includes?(' ')
+        # What may be the token in a link of the forgotten-password step: `/reset/<user>/<token>` has two.
+        private def link_tokens(value : String, exchange : Exchange) : Array(String)
+          tokens = [] of String
+          return tokens if value.bytesize > 2048 || value.includes?(' ')
           after = value.lchop("https:").lchop("http:")
           after = after.byte_slice(after.byte_index('/', 2) || after.bytesize) if after.starts_with?("//")
-          return false unless after.starts_with?('/')
-          after.split(/[?#]/).any? do |part|
-            next token_segment?(part, exchange) if part.starts_with?('/')
-            part.split('&').any? do |pair|
+          return tokens unless after.starts_with?('/')
+          after.split(/[?#]/) do |part|
+            next token_segments(part, exchange, tokens) if part.starts_with?('/')
+            part.split('&') do |pair|
               name, _, token = pair.partition('=')
-              AuthSecretInResponse.link_name.matches?(name) && AuthSecretInResponse.link_token.matches?(token)
+              tokens << token if AuthSecretInResponse.link_name.matches?(name) && AuthSecretInResponse.link_token.matches?(token)
             end
           end
+          tokens
         end
 
         # `/account/reset/<token>`: the token stands behind the name of the step. A UUID there in the
         # settings of a page is the tenant's.
-        private def token_segment?(path : String, exchange : Exchange) : Bool
+        private def token_segments(path : String, exchange : Exchange, tokens : Array(String)) : Nil
           step = false
           path.split('/') do |segment|
-            return true if step && AuthSecretInResponse.link_token.matches?(segment) &&
-                           (exchange.asks? || !AuthSecretInResponse.uuid.matches?(segment))
+            tokens << segment if step && AuthSecretInResponse.link_token.matches?(segment) &&
+                                 (exchange.asks? || !AuthSecretInResponse.uuid.matches?(segment))
             step ||= AuthSecretInResponse.link_step.matches?(segment)
           end
-          false
         end
 
         private def password?(value : String, record : Record, exchange : Exchange) : Bool
@@ -207,11 +270,41 @@ module Gori
           end
 
           # GraphQL reads by POST: only a mutation asks for something there.
-          class_getter graphql_read : Regex { Utf8.tolerant(/\A(?![\s\S]*\bmutation\b)[\s\S]*?"query"\s*+:\s*+"\s*+(?:\\n|\s)*+(?:query\b|\{|subscription\b|fragment\b)/) }
+          class_getter graphql_change : Regex { Utf8.tolerant(/\bmutation\b/) }
+          class_getter graphql_read : Regex { Utf8.tolerant(/"query"\s*+:\s*+"\s*+(?:\\n|\s)*+(?:query\b|\{|subscription\b|fragment\b)/) }
 
           # The request asks for something to be done, rather than for what is there.
           getter? asks : Bool do
-            @ctx.req.method != "GET" && !@ctx.request_body_text.try { |body| Exchange.graphql_read.matches?(body) }
+            @ctx.req.method != "GET" && !@ctx.request_body_text.try { |body| Exchange.graphql_read.matches?(body) && !Exchange.graphql_change.matches?(body) }
+          end
+
+          # The step of a forgotten password, by the path. `/api/auth/reset` alone renews other things.
+          getter? renews_password : Bool do
+            asks? && AccountStep.of_path(@path)[0].takeover?
+          end
+
+          # The step that sends a code to a telephone or an address. Every path of an app may stand under
+          # `/mobile/`, and a certificate has a number of its own.
+          class_getter code_path : Regex do
+            to = %q((?:cert(?!ificat)|phone|mobile|e?mail))
+            asks = %q((?:send|req(?:uest)?|issue))
+            /sms|otp|verif|(?:auth|cert)[_\-]?(?:no|num|code|key)|#{to}[a-z_\-]{0,20}\/?#{asks}|#{asks}[a-z_\-]{0,20}\/?#{to}|(?:phone|e?mail)[\/_\-]?(?:auth(?!or)|cert(?!ificate))|(?:auth|cert)[\/_\-]?(?:phone|e?mail)|mobile[_\-]?(?:auth(?!or)|cert(?!ificate))|certification[\/_\-]?send/i
+          end
+          class_getter paid_path : Regex { /pay|order|card|approv|purchase|checkout|receipt|invoice/i }
+
+          getter? sends_code : Bool do
+            asks? && Exchange.code_path.matches?(@path) && !Exchange.paid_path.matches?(@path)
+          end
+
+          # The number a passenger tells the driver, or a buyer the courier, stands in the app for that.
+          class_getter handover_path : Regex { /\/(?:rides?|trips?|orders?|deliver(?:y|ies)|parcels?|shipments?|bookings?|pickups?|lockers?)(?:[\/_\-]|\z)/i }
+          # A login of the courier's app sends a code all the same.
+          class_getter sent_path : Regex { /send|sms|log-?in|sign-?(?:in|up)/i }
+          # `/api/orders/verify` may as well; `/api/rides/7781/verification-code` is the ride's own.
+          class_getter one_handover : Regex { /\/(?:rides?|trips?|orders?|deliver(?:y|ies)|parcels?|shipments?|bookings?|pickups?|lockers?)\/(?=[^\/]{0,60}\d)[^\/]++\/(?:(?:pick-?up|delivery|driver|handover)[_\-\/]?)?verif[\w\-]*+(?:\/code)?(?:\?|\z)/i }
+          getter? handover : Bool do
+            Exchange.handover_path.matches?(@path) && !Exchange.sent_path.matches?(@path) &&
+              (!@path.matches?(/verif/i) || Exchange.one_handover.matches?(@path))
           end
 
           # The password of a TURN server is made for one call.

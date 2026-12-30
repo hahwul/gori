@@ -12,7 +12,7 @@ module Gori
       module NamedSecret
         # Opens on the rarer end of the word, which PCRE skips to.
         class_getter literal : Regex do
-          Utf8.tolerant(/(?:cret|CRET)(?<=[Ss]ecret|SECRET)(?:[_\-]?(?:[Kk]ey|KEY))?_{0,2}(?:["']?\s{0,4}(?:[:=]|\|\||\?\?)\s{0,4}["'`]|\\"\s{0,4}:\s{0,4}\\")([^"'`\\\s]{16,200})["'`\\]/)
+          Utf8.tolerant(/(?:cret|CRET)(?<=[Ss]ecret|SECRET)(?:(?:[_\-]?(?:[Aa]ccess|ACCESS))?[_\-]?(?:[Kk]ey|KEY))?_{0,2}(?:["']?\s{0,4}(?:[:=]|\|\||\?\?)\s{0,4}["'`]|\\"\s{0,4}:\s{0,4}\\")([^"'`\\\s]{16,200})["'`\\]/)
         end
 
         # Another rule's, one that names no owner, one made for the visit, a sample's, and what a button
@@ -31,31 +31,46 @@ module Gori
         MAX_VALUES = 256
         MAX_NAMES  =   8
 
-        # The names of those that `text`, the body of `ctx`, gives away.
-        def self.names(ctx : Context, text : String) : Array(String)
+        # The names of those that `text`, the body of `ctx`, gives away: only the `members` of JSON, or any.
+        def self.names(ctx : Context, text : String, *, members : Bool = false) : Array(String)
           found = [] of String
-          return found unless served?(ctx) && literal.matches?(text)
-          return found if !ctx.html? && !ctx.js? && JsonObjects.described.matches?(text)
+          return found unless served?(ctx) && literal.matches?(text) && !describes?(ctx, text)
           code = Code.new(text.to_slice, ctx.html?)
           read = 0
           text.scan(literal) do |m|
             break if (read += 1) > MAX_VALUES || found.size == MAX_NAMES
-            next unless secret?(m[1]) && (name = named(text, code, m.byte_begin(0), m.byte_begin(1)))
+            next unless secret?(m[1]) && (name = named(text, code, m.byte_begin(0), m.byte_begin(1), members))
+            next if name.matches?(/secret[_\-]?access|access[_\-]?key/i) && temporary?(text, m.byte_begin(0))
             found << name unless found.includes?(name)
           end
           found
         end
 
+        # Is `text` a schema, whose secrets are descriptions of some?
+        private def self.describes?(ctx : Context, text : String) : Bool
+          !ctx.html? && !ctx.js? && JsonObjects.described.matches?(text)
+        end
+
+        # A session token stands beside keys that were handed out for an upload.
+        class_getter session_token : Regex { Utf8.tolerant(/session[_\-]?token/i) }
+
+        private def self.temporary?(text : String, at : Int32) : Bool
+          from = {at - KEYS_WINDOW, 0}.max
+          session_token.matches?(Utf8.text(text.to_slice[from, {2 * KEYS_WINDOW, text.bytesize - from}.min]))
+        end
+
+        KEYS_WINDOW = 400
+
         # The name around `at` that is given the literal at `value`, or nil when it says something else or
         # is only quoted there.
-        private def self.named(text : String, code : Code, at : Int32, value : Int32) : String?
+        private def self.named(text : String, code : Code, at : Int32, value : Int32, members : Bool) : String?
           bytes = text.to_slice
           from, stop = name_at(bytes, at, value)
           name = Utf8.text(bytes[from, stop - from])
           return if other_name.matches?(name)
           sign = stop + (bytes[stop...value].index(&.unsafe_chr.in?(':', '=', '|', '?')) || return)
           return unless live = code.at(sign)
-          name if live == bytes[sign] || data?(text, from, stop, value)
+          name if (live == bytes[sign] && !members) || data?(text, from, stop, value, members)
         end
 
         # An answer to a signed-in user may show them a secret of their own, so JSON counts only for a
@@ -87,15 +102,17 @@ module Gori
 
         # The member of JSON that a script holds in a string, which is written without a space
         # (`JSON.parse("{\"apiSecret\":\"…\"}")`, the rows of Next.js). Any other name in a string is the
-        # code sample of a guide, as a bundler ships it.
-        private def self.data?(text : String, from : Int32, stop : Int32, value : Int32) : Bool
+        # code sample of a guide, as a bundler ships it. What escapes the quotes of a value has any JSON, `spaced` or not.
+        private def self.data?(text : String, from : Int32, stop : Int32, value : Int32, spaced : Bool) : Bool
           bytes = text.to_slice
           return false unless from > 0 && bytes[from - 1] == '"'.ord
-          bytes[stop, value - stop].in?(PAIR, QUOTED_PAIR) && !OAuthClientSecret.command?(text, from)
+          sign = bytes[stop, value - stop]
+          (sign.in?(PAIR, QUOTED_PAIR) || (spaced && sign == SPACED_PAIR)) && !OAuthClientSecret.command?(text, from)
         end
 
         PAIR        = %q(":").to_slice
         QUOTED_PAIR = %q(\":\").to_slice
+        SPACED_PAIR = %q(": ").to_slice
 
         # The body without what its strings hold: of a page, the script that was last asked about. Asked
         # from front to back.

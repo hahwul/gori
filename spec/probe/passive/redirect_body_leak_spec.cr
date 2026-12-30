@@ -94,6 +94,17 @@ describe Gori::Probe::Passive::RedirectBodyLeak do
     end
   end
 
+  # A page of data with a box to sign in with.
+  it "does not take a small sign-in heading for the page when a table of data stands beside it" do
+    with_store do |store|
+      box = "<div class='modal'><h2>Sign in</h2></div>"
+      rows = (1..8).map { |i| "<tr><td>#{i}</td><td>Administrator</td></tr>" }.join
+      leaks(store, page("<h1>Users</h1><table>#{rows}</table>#{box}#{TEXT}")).map(&.[0]).should eq([Gori::Store::Severity::Medium])
+      leaks(store, page("<form action='/x'></form>#{box}#{TEXT}")).should be_empty
+      leaks(store, page("<h1>Sign in</h1><table>#{rows}</table>#{TEXT}")).should be_empty
+    end
+  end
+
   it "flags a list of small JSON records" do
     with_store do |store|
       list = "[" + (1..50).join(",") { |i| %({"id":#{i},"email":"u#{i}@acme.test","role":"user"}) } + "]"
@@ -118,7 +129,9 @@ describe Gori::Probe::Passive::RedirectBodyLeak do
        "<h2>Last login: yesterday</h2><table></table>", "<h1>Login history</h1><table></table>"}.each do |inner|
         leaks(store, page(inner + TEXT)).size.should eq(1), inner
       end
-      {"<h1>로그인</h1><form></form>", "<h2>Sign in to your account</h2><form></form>", "<form><input type=password name=p></form>"}.each do |inner|
+      links = (1..12).map { |i| "<a href='/p#{i}'>#{i}</a>" }.join
+      {"<h2>Sign in</h2><h1>Sign in to Acme</h1>#{links}", "<h2>로그인</h2>#{links}<form><input type=password name=p></form>",
+       "<h1>로그인</h1><form></form>", "<h2>Sign in to your account</h2><form></form>", "<form><input type=password name=p></form>"}.each do |inner|
         leaks(store, page(inner + TEXT)).should be_empty, inner
       end
     end
