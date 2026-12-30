@@ -686,6 +686,10 @@ describe Gori::Probe::Passive::SecurityHeaders do
       codes.call("iframe", "cross-site").should eq(["missing_csp"])
       codes.call("iframe", "same-origin").should eq(["missing_csp", "missing_x_frame_options"])
       codes.call("document", "cross-site").sort.should eq(["missing_coop", "missing_csp", "missing_x_frame_options"])
+      # Two headers that contradict each other are a mistake there as well.
+      sec(store, body: "<p>hi</p>", req_headers: "Sec-Fetch-Dest: iframe\r\nSec-Fetch-Site: cross-site\r\n",
+        resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors *\r\n\r\n")
+        .map(&.code).should contain("missing_x_frame_options")
     end
   end
 end

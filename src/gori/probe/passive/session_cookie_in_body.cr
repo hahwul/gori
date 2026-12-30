@@ -44,7 +44,7 @@ module Gori
           return if sent.empty? && given.empty?
           return unless text = ctx.client_body_text || ctx.body_text
           sent.select! { |(_, value)| printed?(text, value) }
-          given.select! { |(_, value)| printed?(text, value) && !in_link?(text, value) }
+          given.select! { |(name, value)| printed?(text, value) && !handed_on?(text, name, value) }
           (sent + given).each do |(name, value)|
             next if script_has?(ctx, resp, name, value)
             acc << Detection.new("session_cookie_in_body", Category::INFOLEAK, ctx.host, ctx.url,
@@ -63,14 +63,16 @@ module Gori
         end
 
         # `/cart;jsessionid=…`: a server that does not know yet whether the browser keeps its cookie writes it
-        # into the links of the first page.
-        private def in_link?(text : String, value : String) : Bool
+        # into the links and the forms of the first page. So does one that has a form send a token twice.
+        private def handed_on?(text : String, name : String, value : String) : Bool
           return false unless at = AsciiBytes.index(text.to_slice, value.to_slice)
-          before = Utf8.subject(String.new(text.to_slice[{at - 40, 0}.max...at]))
-          SessionCookieInBody.link_parameter.matches?(before)
+          before = Utf8.subject(String.new(text.to_slice[{at - 120, 0}.max...at]))
+          return true if SessionCookieInBody.link_parameter.matches?(before)
+          SessionCookieInBody.hidden_field.match(before).try(&.[1].compare(name, case_insensitive: true)) == 0
         end
 
-        class_getter link_parameter : Regex { /[;?&][\w.\-]{1,30}=\z/ }
+        class_getter link_parameter : Regex { /(?:[;?&]|%3[Bb]|%3[Ff]|%26)[\w.\-]{1,30}(?:=|%3[Dd])\z/ }
+        class_getter hidden_field : Regex { /<input\b[^<>]*\bname=["']?([\w.\-\[\]]{1,60})["']?[^<>]*\bvalue=["']?\z/i }
 
         private def session_cookies(lines : Array(String)) : Array({String, String})
           found = [] of {String, String}

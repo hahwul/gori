@@ -152,7 +152,6 @@ describe Gori::Probe::Passive::Cors do
       ["okay then", "[1]", %({"id":7}), %({"success":true,"id":7}), %({"code":4821}), %({"message":"kim"})].each do |body|
         found.call(200, body, "", "POST").should eq(1), body
       end
-      found.call(200, %({"id":7}), "", "OPTIONS").should eq(0)
       found.call(302, "<a href=/next>Found</a>", "Location: /next\r\n", "GET").should eq(0)
       # A header counts when it is there, and says something.
       exposed = "Access-Control-Expose-Headers: Date, X-Request-Id, X-Auth-Token\r\nX-Request-Id: 71f0\r\n"
@@ -172,6 +171,36 @@ describe Gori::Probe::Passive::Cors do
       end
       severity.call("https://plus.gov.kr/").should eq(Gori::Store::Severity::Low)
       severity.call("https://www.gov.kr/").should eq(Gori::Store::Severity::High)
+    end
+  end
+
+  it "counts an empty answer that a page of another site may ask for again" do
+    with_store do |store|
+      severity = ->(origin : String, body : String, method : String, request : String, response : String, status : Int32) do
+        probe_analyze(store, host: "api.shop.test", content_type: "application/json", body: body, method: method, status: status,
+          req_headers: "Origin: #{origin}\r\n#{request}",
+          resp_head: "HTTP/1.1 #{status} OK\r\nAccess-Control-Allow-Origin: #{origin}\r\nAccess-Control-Allow-Credentials: true\r\n#{response}\r\n")
+          .find(&.category.==(Gori::Probe::Category::CORS)).try(&.severity)
+      end
+      partner = "https://www.partner.test"
+      page = "Referer: #{partner}/\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\n"
+      cookie = "Cookie: session=k7Qx2Rv9TzLm4Wp8\r\n"
+      medium, high = Gori::Store::Severity::Medium, Gori::Store::Severity::High
+      # A beacon says no more than that it came.
+      severity.call(partner, "ok", "POST", page + cookie + "Content-Type: text/plain\r\n", "", 200).should be_nil
+      severity.call(partner, "[]", "GET", page, "", 200).should be_nil
+      severity.call(partner, "[]", "GET", page + cookie, "", 200).should eq(medium)
+      severity.call(partner, %({"success":true}), "POST", page + cookie + "Content-Type: application/json\r\n", "", 200).should eq(medium)
+      severity.call(partner, %({"success":true}), "DELETE", page + cookie, "", 200).should eq(medium)
+      # Any site has the origin `null` in a sandboxed frame.
+      severity.call("null", %({"success":true}), "GET", "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\n", "", 200).should eq(high)
+      # Both edited by hand, beside what the browser said of another request.
+      severity.call("https://evil.test", %({"id":7}), "GET", "Referer: https://evil.test/\r\nSec-Fetch-Site: same-site\r\n", "", 200).should eq(high)
+      # A preflight says what it asks for, and a redirect where to.
+      severity.call(partner, %({"id":7}), "OPTIONS", page + "Access-Control-Request-Method: PUT\r\n", "", 200).should be_nil
+      severity.call(partner, %({"id":7}), "OPTIONS", page, "", 200).should eq(medium)
+      severity.call(partner, %({"id":7}), "GET", page, "Location: /next\r\n", 302).should be_nil
+      severity.call(partner, %({"id":7}), "GET", page, "", 300).should eq(medium)
     end
   end
 end

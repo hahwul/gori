@@ -114,7 +114,7 @@ module Gori
         class_getter any_tag : Regex { Utf8.tolerant(/<[a-z!?\/]/i) }
 
         # Another site has the page in a frame, as it is made for (an advertisement, a payment form). Whether
-        # it may is a question for a page that is opened.
+        # it may is a question for a page that is opened, or that says both.
         private def framed_by_another?(ctx : Context) : Bool
           framed?(ctx) && ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "cross-site"
         end
@@ -272,7 +272,7 @@ module Gori
               acc << hdr(ctx, "missing_csp", "Missing Content-Security-Policy", Store::Severity::Medium)
             end
           end
-          check_framing(ctx, h, framed_ok, acc) unless framed_by_another?(ctx)
+          check_framing(ctx, h, framed_ok, acc)
           unless SecurityHeaders.nosniff?(h)
             acc << hdr(ctx, "missing_x_content_type_options", "Missing X-Content-Type-Options: nosniff", Store::Severity::Low)
           end
@@ -302,6 +302,7 @@ module Gori
           # protection — flag it too, not just a missing header (validate the value like XCTO).
           # The reverse holds too: a browser ignores X-Frame-Options once an enforcing policy has a
           # frame-ancestors, so one that admits any site undoes a SAMEORIGIN beside it.
+          return if framed_by_another?(ctx) && !(framed_ok == false && xfo_protective?(h))
           if framed_ok == false
             acc << hdr(ctx, "missing_x_frame_options", "Missing or ineffective X-Frame-Options", Store::Severity::Low,
               xfo_protective?(h) ? "frame-ancestors admits any site and overrides X-Frame-Options" : nil)

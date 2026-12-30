@@ -321,7 +321,18 @@ describe Gori::Probe::Passive::SharedCache do
         found.call("Cache-Control: private\r\n#{name}: max-age=600\r\n").should eq(1), name
         found.call("Cache-Control: public, max-age=600\r\n#{name}: no-store\r\n").should eq(0), name
       end
-      found.call("CDN-Cache-Control: max-age=600\r\nCloudflare-CDN-Cache-Control: no-store\r\n").should eq(0)
+      found.call("CDN-Cache-Control: max-age=600\r\nCloudflare-CDN-Cache-Control: no-store\r\n").should eq(1) # another CDN may
+      # Akamai's and Varnish's own words, and ones that do not say whether it is kept.
+      {"max-age=600+300", "max-age=600;varnish", %(max-age=600, content="ESI/1.0")}.each do |told|
+        found.call("Cache-Control: private\r\nSurrogate-Control: #{told}\r\n").should eq(1), told
+      end
+      ["must-revalidate", "stale-while-revalidate=60", %(content="ESI/1.0")].each do |told|
+        found.call("Cache-Control: public, max-age=600\r\nSurrogate-Control: #{told}\r\n").should eq(1), told
+      end
+      {"public, max-age=0, must-revalidate", "no-cache"}.each do |told|
+        found.call("Cache-Control: private\r\nCDN-Cache-Control: #{told}\r\n").should eq(0), told
+      end
+      found.call("Cache-Control: private\r\nCDN-Cache-Control: max-age=600\r\nCF-Cache-Status: DYNAMIC\r\n").should eq(0)
       # The browser's own copy is a matter of `Cache-Control`.
       cors = "Cache-Control: max-age=600\r\nCDN-Cache-Control: no-store\r\nAccess-Control-Allow-Origin: https://app.other.test\r\n"
       dets(store, "cors_no_vary_origin", origin: "https://app.other.test", resp_headers: cors).size.should eq(1)

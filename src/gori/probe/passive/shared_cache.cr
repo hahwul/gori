@@ -64,7 +64,7 @@ module Gori
           return if cookies.empty?
           return unless ctx.req.method.in?("GET", "HEAD") # an answer to POST is not reused
           return if withholds_set_cookie?(parts)
-          storeable = CacheControl.shared_storeable?(parts) && !always_revalidated?(parts)
+          storeable = CacheControl.shared_storeable?(parts) && !CacheControl.always_revalidated?(parts)
           why = storeable ? directive_evidence(parts) : served_from_cache(resp)
           return unless why
           cookies = kept_cookies(cookies, ctx)
@@ -178,7 +178,7 @@ module Gori
           # `private` bars shared caches even when `max-age` is set; a per-user browser copy of
           # one origin's ACAO cannot be served to another origin.
           return unless CacheControl.storeable?(parts)
-          return if CacheControl.directive?(parts, "private") || always_revalidated?(parts)
+          return if CacheControl.directive?(parts, "private") || CacheControl.always_revalidated?(parts)
           return if varies_on_origin?(resp)
           acc << Detection.new("cors_no_vary_origin", Category::CORS, ctx.host, ctx.url,
             "Reflected CORS origin on a cacheable response without Vary: Origin",
@@ -195,15 +195,6 @@ module Gori
             next false if eq.empty? || !{"no-cache", "private"}.includes?(name.strip)
             arg.strip.strip('"').split(',').any? { |field| field.strip == "set-cookie" }
           end
-        end
-
-        # Storeable, but stale on arrival: a shared lifetime of zero (`s-maxage`, which outranks
-        # `max-age` there, RFC 9111 §5.2.2.10) or a bare `no-cache`. The cache has to ask the origin
-        # before every reuse, so the next client gets an answer made for its own request.
-        # `public, max-age=0, must-revalidate` is what several hosts put on every page.
-        private def always_revalidated?(parts : Array(String)) : Bool
-          return true if parts.includes?("no-cache")
-          (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age")) == 0 && !CacheControl.serves_stale?(parts)
         end
 
         # `Vary` may be split across several headers (RFC 9110 §5.3 field-value combination), so

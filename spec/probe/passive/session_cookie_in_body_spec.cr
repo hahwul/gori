@@ -105,4 +105,15 @@ describe Gori::Probe::Passive::SessionCookieInBody do
       echoed(store, "PHPSESSID=#{SID}", SID, resp_headers: "Set-Cookie: PHPSESSID=#{SID}; HttpOnly\r\n").should eq(["PHPSESSID"])
     end
   end
+
+  it "leaves the first id where a server hands it on in a form or an encoded link" do
+    with_store do |store|
+      first = ->(name : String, body : String) do
+        echoed(store, "theme=dark", body, ct: "text/html", resp_headers: "Set-Cookie: #{name}=#{SID}; HttpOnly\r\n")
+      end
+      first.call("PHPSESSID", %(<form><input type="hidden" name="PHPSESSID" value="#{SID}"></form>)).should be_empty
+      first.call("JSESSIONID", "<a href='/login?returnUrl=%2Fcart%3Bjsessionid%3D#{SID}'>").should be_empty
+      first.call("PHPSESSID", %(<input type="hidden" name="uid" value="#{SID}">)).should eq(["PHPSESSID"])
+    end
+  end
 end

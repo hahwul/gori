@@ -57,7 +57,8 @@ module Gori
 
         # Is the CDN told to keep it, by a header of its own that goes before `Cache-Control: private`?
         private def kept_by_cdn(ctx : Context, resp : Proxy::Codec::RawResponse, acc : Array(Detection)) : Bool
-          return false unless (told = CacheControl.targeted(resp.headers)) && CacheControl.shared_storeable?(told)
+          return false unless (told = CacheControl.targeted(resp.headers)) && CacheControl.shared_storeable?(told) &&
+                              !CacheControl.always_revalidated?(told)
           report(ctx, resp, acc, "by the CDN", told.join(", "), true)
           true
         end
@@ -231,10 +232,10 @@ module Gori
           return false if CacheableApi.caller_header?(ctx, "Authorization")
           path = ctx.req.target.partition('?')[0]
           return true if public_path?(path) || CacheableApi.key_set?(ctx.body_text)
-          parts = ctx.cache_control
-          return true if named_by_content?(parts, path)
+          said = {ctx.cache_control, ctx.shared_cache_control}
+          return true if said.any? { |parts| named_by_content?(parts, path) }
           return false unless STATIC_JSON.any? { |ext| path.ends_with?(ext) }
-          return true if path.starts_with?("/_next/data/") && CacheControl.int(parts, "s-maxage").try(&.>(0))
+          return true if path.starts_with?("/_next/data/") && said.any? { |parts| CacheControl.int(parts, "s-maxage").try(&.>(0)) }
           return false unless modified = resp.headers.get?("Last-Modified")
           resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" || resp.headers.get?("Server").try(&.strip) == "AmazonS3" ||
             nginx_file_tag?(resp.headers.get?("ETag"), modified)
