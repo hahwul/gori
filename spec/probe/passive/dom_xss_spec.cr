@@ -1125,5 +1125,35 @@ describe Gori::Probe::Passive::DomXss do
         }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
       end
     end
+
+    it "takes a path or a query behind a base the app keeps under a name for the app's own" do
+      with_store do |store|
+        {
+          %q(location.href=e+"?utm_source="+new URLSearchParams(location.search).get("utm_source")), %q(location.href=ctx+"/order/detail.do?no="+location.hash.slice(1)),
+          %q(location.href=`${n.apiUrl}/signup?ref=${location.hash.slice(1)}`), %q(location.href="".concat(n.apiUrl,"/oauth?state=").concat(location.hash.slice(1))),
+          %q(window.open(e+"?sid="+location.hash.slice(1))), %q(location.href=`${i}/users/${location.hash.slice(1)}`),
+          %q(window.location.href="".concat(window.location.pathname,"?tab=").concat(location.hash.slice(1))),
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {
+          "location.href=e+location.hash.slice(1)", %q(location.href=e+"/"+location.hash.slice(1)), %q(location.href=(a?b:c)+location.hash.slice(1)),
+          %q(t=location.hash.slice(1),location.href=t+"?a="+t), %q(location.href=location.hash.slice(1)+"?a="+e), %q(location.href=`${location.hash.slice(1)}?a=${e}`),
+          %q(location.href=e+"//"+location.hash.slice(1)), %q(location.href="".concat(location.pathname,location.hash.slice(1))),
+          %q(location.href=f(e+"?a=",location.hash.slice(1))), %q(location.href=e+"?a"==="b"?location.hash.slice(1):"/"),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
+
+    it "tells a helper that changes the page's URL from one that reads it" do
+      with_store do |store|
+        {
+          %q(location=$.param.querystring(location.href,"lang=en")), %q(location.href=URL_add_parameter(location.href,"sort","asc")),
+          %q(location.href=getUrlWithParam(location.href,"a","b")),
+        }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+        {
+          %q(location.href=getParam(location.href,"next")), %q(location.href=$.url(location.href).param("next")), %q(location.href=getParamWithDefault(location.href,"next")),
+          %q(location.href=$.param.querystring(location.href)),
+        }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      end
+    end
   end
 end

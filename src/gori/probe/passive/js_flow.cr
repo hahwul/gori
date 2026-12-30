@@ -44,6 +44,7 @@ module Gori
           use = sink_use(sink)
           return nil if use.navigation? && twin && JsScan.own_host.matches?(twin.text_at(to, OWN_HOST_WINDOW))
           return nil if sink == TIMER && function?(bytes, sources, to, hi)
+          chosen = use.navigation? && twin ? JsScan.fixed_base.match(twin.text_at(to, OWN_HOST_WINDOW)).try { |m| to + m.byte_end(0) } : nil
           before = calls_in(bytes, lo, from)
           fixed = constant?(bytes, to, hi)
           given = [{to, hi}, handed_in(bytes, lo, from, hi, stop)].compact.map { |(a, z)| {a, z, calls_in(bytes, a, z)} }
@@ -57,6 +58,7 @@ module Gori
             end
             given.each do |(a, z, calls)|
               each_span_in(spans, a, z) do |b, e|
+                next if chosen && a == to && b >= chosen
                 reach = reach(bytes, twin, calls, use, label, a, b, e, z)
                 return label if reach.yes?
                 encoded ||= label if reach.encoded?
@@ -419,7 +421,15 @@ module Gori
         # and one segment of its own path (`"/"+location.pathname.split("/")[1]+"/login"`), which holds no
         # slash.
         class_getter own_host : Regex do
-          Utf8.tolerant(%r{\A\s*(?!(["'`])[^"'`]*\1\s*[!=]==?)["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):|#{JsScan.own_path}\}[?#])|\A\s*#{JsScan.own_path}\s*\+\s*(?:["'`][?#]|(?:[\w$]+\??\.)*location\??\.(?:search|hash)\s*\.replace\s*\()|\A\s*(?:["'`]{2}\s*\.concat\(\s*|["'`]\$\{\s*)?#{JsScan.site_origin}\s*(?:\}|[+,])\s*(?:["'`]?[/?#]|(?:[\w$]+\??\.)*location\??\.pathname)|\A\s*["'`]https?:(?://)?(?:["'`]\s*\+\s*|\$\{\s*)(?:[\w$]+\.)*location\.href\s*\.split\(\s*["'`](?:(?:https?)?:(?://)?|//)["'`]\s*\)\s*\[\s*1\s*\]|\A\s*["'`]/(?:["'`]\s*\+\s*|\$\{\s*)(?:[\w$]+\.)*location\.pathname\s*\.split\(\s*["'`]/["'`]\s*\)\s*\[\s*\d\s*\]\s*(?:\}|\+\s*["'`])/})
+          Utf8.tolerant(%r{\A\s*(?!(["'`])[^"'`]*\1\s*[!=]==?)["'`](?:/[^/\\"'`$\s]|[\w%~.\-]*[?#]|[\w%~.\-]+/|(?:https?:)?//[^/\\"'`$\s?#]+[/?#]|(?:mailto|tel|sms|whatsapp|tg):|#{JsScan.own_path}\}[?#])|\A\s*(["'`])\2\s*\.concat\(\s*#{JsScan.own_path}\s*,\s*["'`][?#]|\A\s*#{JsScan.own_path}\s*\+\s*(?:["'`][?#]|(?:[\w$]+\??\.)*location\??\.(?:search|hash)\s*\.replace\s*\()|\A\s*(?:["'`]{2}\s*\.concat\(\s*|["'`]\$\{\s*)?#{JsScan.site_origin}\s*(?:\}|[+,])\s*(?:["'`]?[/?#]|(?:[\w$]+\??\.)*location\??\.pathname)|\A\s*["'`]https?:(?://)?(?:["'`]\s*\+\s*|\$\{\s*)(?:[\w$]+\.)*location\.href\s*\.split\(\s*["'`](?:(?:https?)?:(?://)?|//)["'`]\s*\)\s*\[\s*1\s*\]|\A\s*["'`]/(?:["'`]\s*\+\s*|\$\{\s*)(?:[\w$]+\.)*location\.pathname\s*\.split\(\s*["'`]/["'`]\s*\)\s*\[\s*\d\s*\]\s*(?:\}|\+\s*["'`])/})
+        end
+
+        # The same behind a base the app keeps under a name: `e+"/login?next="+x`, `${n.apiUrl}/oauth?state=${x}`.
+        # Even an empty one leaves the page on a path or a query the app wrote. The name itself may hold
+        # the page's value, so this speaks only for what stands behind the literal.
+        class_getter fixed_base : Regex do
+          base = %q((?:[\w$]++\??\.)*+[\w$]++)
+          Utf8.tolerant(%r{\A\s*+(?:#{base}\s*+\+\s*+(["'`])|`\$\{\s*+#{base}\s*+\}|(["'`])\2\s*+\.concat\(\s*+#{base}\s*+,\s*+(["'`]))(?:/[^/\\"'`$\s]|[^"'`$\\]*?[?#])[^"'`$]*+(?:\1\s*+\+|\3\s*+\)?\s*+[,.]|\$\{)})
         end
 
         class_getter site_origin : Regex { %r{(?:["'`]//["'`]\s*\+\s*)?(?:[\w$]+\??\.)*location\??\.(?:origin|protocol\s*\+\s*["'`]//["'`]\s*\+\s*(?:[\w$]+\??\.)*location\??\.host(?:name)?|host)\b} }
@@ -490,13 +500,16 @@ module Gori
         class_getter parsed_member : Regex { Utf8.tolerant(/\A\s*\??\.\s*(?!(?:href|origin|host\w*|port|protocol|path\w*|toString|source|length)\b)[\w$]+(?!\s*=(?!=))/) }
         # A function named for the value it finds in a URL, not for what it does to the URL.
         class_getter value_getter : Regex { /param|quer|extract|\bexec\b|\bmatch\b|(?:url|query)vars?|\Aget\z|\Agup\z|\Aqs\z|\Aget\w*(?:redirect|return|next|dest|target|goto|callback|key|value|qs|arg)/i }
-        class_getter url_editor : Regex { /\A_*(?:set|update|upsert|replace|add|remove|delete|clear|change|strip|clean|toggle|append|insert|build|make|create|with|merge|edit|modify|stringify|serialize)/i }
+        # `URL_add_parameter`, `getUrlWithParam`.
+        class_getter url_editor : Regex { /(?-i:(?:[Uu]rl|URL|[Uu]ri|URI|[Hh]ref|[Ll]ink)_?(?:[Ww]ith|[Aa]dd|[Ss]et|[Uu]pdate|[Rr]eplace|[Rr]emove|[Aa]ppend))|\A_*(?:set|update|upsert|replace|add|remove|delete|clear|change|strip|clean|toggle|append|insert|build|make|create|with|merge|edit|modify|stringify|serialize)/i }
 
         private def self.takes_out?(bytes : Bytes, lo : Int32, b : Int32, call : Call, hi : Int32) : Bool
           stop = skip_space_back(bytes, call.open, lo)
           start = word_start(bytes, stop, lo)
           name = String.new(bytes[start, stop - start])
-          return true if JsScan.value_getter.matches?(name) && !JsScan.url_editor.matches?(name)
+          # jQuery BBQ's `$.param.querystring(url,"lang=en")`. With the URL alone it reads the query.
+          edits = JsScan.url_editor.matches?(name) || (name == "querystring" && call.commas > 0)
+          return true if JsScan.value_getter.matches?(name) && !edits
           after = skip_space(bytes, call.close + 1, hi)
           while after < hi && bytes[after] == ')'.ord && groups_only?(bytes, lo, b, after) # `(new URL(…)).searchParams`
             after = skip_space(bytes, after + 1, hi)
