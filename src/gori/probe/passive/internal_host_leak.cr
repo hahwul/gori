@@ -108,7 +108,8 @@ module Gori
             token = foreign_token(name, unescaped(value), ctx.host) || bare_name(line, ctx.host) || next
             evidence = "#{safe(name)}: #{safe(token)}"
             next unless seen.add?(evidence)
-            next if BodyLeaks.names?(sent ||= BodyLeaks.sent(ctx, {"Origin", "Referer"}), token)
+            sent ||= BodyLeaks.sent(ctx, {"Origin", "Referer"})
+            next if BodyLeaks.names?(sent, token)
             acc << Detection.new("internal_host_leak", Category::INFOLEAK, ctx.host, ctx.url,
               "Internal host disclosed in a response header", Store::Severity::Low,
               evidence, ctx.fid)

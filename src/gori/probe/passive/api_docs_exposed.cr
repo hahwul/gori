@@ -93,7 +93,6 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response
-          return if OpsEndpoint.code_host?(ctx.host) || SourceMap.package_host?(ctx.host, ctx.req.target)
           return check_file(ctx, acc) if spec_file?(ctx)
           json = Gori::MediaType.json_document?(ctx.content_type)
           # Only an HTML document (a UI page) or a JSON body (a spec) can carry these markers.
@@ -140,7 +139,9 @@ module Gori
           emit(acc, ctx, "OpenAPI/Swagger specification", Store::Severity::Low)
         end
 
+        # What a repository or a package has is a file of its author's, not the interface of the server.
         private def emit(acc : Array(Detection), ctx : Context, label : String, sev : Store::Severity) : Nil
+          return if OpsEndpoint.code_host?(ctx.host) || SourceMap.package_host?(ctx.host, ctx.req.target)
           acc << Detection.new("api_docs_exposed", Category::INFOLEAK, ctx.host, ctx.url,
             "API documentation or schema exposed", sev, label, ctx.fid)
         end

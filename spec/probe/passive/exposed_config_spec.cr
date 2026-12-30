@@ -247,7 +247,7 @@ describe Gori::Probe::Passive::ExposedConfig do
 
   it "wants a password in a wp-config, and no file of a repository or a guide" do
     with_store do |store|
-      found = ->(body : String, target : String, host : String, type : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: body, target: target, host: host).select(&.code.==("exposed_config")).size }
+      found = ->(body : String, target : String, host : String, type : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: body, target: target, host: host).count(&.code.==("exposed_config")) }
       config = ->(value : String) { "<?php\ndefine('DB_NAME','wp');\ndefine('DB_PASSWORD', #{value});\n" }
       { %('S3cretpw!') => 1, %("S3cretpw!") => 1, "getenv('DB_PASSWORD')" => 0, "$_ENV['DB_PASSWORD']" => 0, "''" => 0, "'password_here'" => 0 }.each do |value, count|
         found.call(config.call(value), "/wp-config.php.bak", "acme.test", "text/plain").should eq(count), value

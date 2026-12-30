@@ -226,13 +226,14 @@ module Gori
             start, k, value = out_of(bytes, lo, open, start, k, stop, value) || return
           end
           value = alone(bytes, twin, equals, start, k, stop, value) || return
-          if bytes[equals] == '='.ord && bytes[equals + 1] != '>'.ord
-            name = plain_name(bytes, lo, equals)
-            name ? [Keeper.new(name, k, value, false)] : taken_apart(bytes, equals, k, value)
-          else
-            return if (budget.returns -= 1) < 0
-            given_back(bytes, equals, k).try { |(name, from)| [Keeper.new(name, from, value, true)] }
-          end
+          return assigned(bytes, lo, equals, k, value) if bytes[equals] == '='.ord && bytes[equals + 1] != '>'.ord
+          return if (budget.returns -= 1) < 0
+          given_back(bytes, equals, k).try { |(name, from)| [Keeper.new(name, from, value, true)] }
+        end
+
+        private def self.assigned(bytes : Bytes, lo : Int32, equals : Int32, k : Int32, value : Value) : Array(Keeper)?
+          name = plain_name(bytes, lo, equals)
+          name ? [Keeper.new(name, k, value, false)] : taken_apart(bytes, equals, k, value)
         end
 
         # `const{searchParams:p}=new URL(location.href)`, `const{next,q=""}=Object.fromEntries(…)`: the pattern in
@@ -497,9 +498,13 @@ module Gori
           when PARAMS then Held::Query
           when URL    then Held::Link if value.held.whole?
           when EXEC   then Held::Part
-          when PARSE  then Held::Table if !WHOLE_LINK.includes?(value.label) && (value.held.whole? || value.held.part?)
+          when PARSE  then Held::Table if parameters?(value)
           else             value.held if DECODES.includes?(name)
           end
+        end
+
+        private def self.parameters?(value : Value) : Bool
+          !WHOLE_LINK.includes?(value.label) && (value.held.whole? || value.held.part?)
         end
 
         # What the variable holds when the value at [start, k) is not all it is given: one of two

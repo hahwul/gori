@@ -180,7 +180,7 @@ describe Gori::Probe::Passive::InternalHostLeak do
 
   it "leaves out a host that the request named, and reads one in an escaped address" do
     with_store do |store|
-      found = ->(target : String, sent : String, line : String) { probe_analyze(store, resp_head: "HTTP/1.1 302 Found\r\n#{line}\r\n\r\n", status: 302, target: target, req_headers: sent, body: "").select(&.code.==("internal_host_leak")).size }
+      found = ->(target : String, sent : String, line : String) { probe_analyze(store, resp_head: "HTTP/1.1 302 Found\r\n#{line}\r\n\r\n", status: 302, target: target, req_headers: sent, body: "").count(&.code.==("internal_host_leak")) }
       sso = "Location: https://sso.acme.test/authorize?redirect_uri=https%3A%2F%2F"
       found.call("/", "", "#{sso}cms.corp.internal%2Fcb").should eq(1)
       found.call("/login?next=https%3A%2F%2Fcms.corp.internal%2Fcb", "", "#{sso}cms.corp.internal%2Fcb").should eq(0)

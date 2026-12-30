@@ -678,7 +678,8 @@ module Gori
               drawn = BodyLeaks.drawing.matches?(text) if drawn.nil?
               next if drawn
             end
-            if BodyLeaks.names?(sent ||= BodyLeaks.sent(ctx), m[0])
+            sent ||= BodyLeaks.sent(ctx)
+            if BodyLeaks.names?(sent, m[0])
               asked << m[0]
               asked.size < MAX_ASKED ? next : break
             end

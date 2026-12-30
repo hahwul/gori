@@ -221,8 +221,6 @@ module Gori
           # (".../.git/config") and a redirect body carries nothing — same gate as
           # directory_listing, and for the same reason.
           return unless (200..299).includes?(resp.status)
-          # What a repository shows is its own content, not the configuration of a server.
-          return if OpsEndpoint.code_host?(ctx.host)
           full = ctx.body_text
           return if full.nil? || full.empty?
           text = head_of(full)
@@ -234,7 +232,7 @@ module Gori
           markup = markup?(text)
           ExposedConfig.signatures.each do |(pattern, label, severity)|
             next if markup && !label.in?(PHPINFO, WP_CONFIG)
-            acc << det(ctx, label, severity) if ctx.sieve.may?(pattern) && signed?(text, pattern, label, markup)
+            report(ctx, acc, label, severity) if ctx.sieve.may?(pattern) && signed?(text, pattern, label, markup)
           end
           return if markup
           check_dotenv(ctx, acc, text)
@@ -252,7 +250,7 @@ module Gori
           return unless found
           _, _, label, severity = found
           return if OpsEndpoint.user_file?(resp.headers)
-          acc << det(ctx, label, severity)
+          report(ctx, acc, label, severity)
         end
 
         # `.env` is checked only for a NON-document response. An HTML page that lists
@@ -266,7 +264,7 @@ module Gori
           # The example that a repository ships has `secret` and `root` for values.
           known = !ExposedConfig.example_path.matches?(Utf8.subject(ctx.req.target)) && ExposedConfig.dotenv.matches?(text)
           return unless known || ExposedConfig.dotenv_shape?(text) || named_dotenv?(ctx, text)
-          acc << det(ctx, ".env file", Store::Severity::High)
+          report(ctx, acc, ".env file", Store::Severity::High)
         end
 
         # Asked for by its name (`/.env~`, `/download?file=../.env`), it needs no more than an account in it, or a secret of any shape.
@@ -313,8 +311,10 @@ module Gori
         # Store::ACCUMULATING_EVIDENCE_CODES), so a host serving both a .env and a phpinfo page
         # names both rather than pinning to whichever was captured first. The title is FIXED so
         # the severity-driven title adoption in upsert_probe_issue has nothing to swap.
-        private def det(ctx : Context, label : String, severity : Store::Severity) : Detection
-          Detection.new("exposed_config", Category::INFOLEAK, ctx.host, ctx.url,
+        # What a repository shows is its own content, not the configuration of a server.
+        private def report(ctx : Context, acc : Array(Detection), label : String, severity : Store::Severity) : Nil
+          return if OpsEndpoint.code_host?(ctx.host)
+          acc << Detection.new("exposed_config", Category::INFOLEAK, ctx.host, ctx.url,
             "Server configuration or diagnostic file exposed", severity, label, ctx.fid)
         end
       end
