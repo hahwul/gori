@@ -119,4 +119,12 @@ describe Gori::Probe::Passive::DebugModeExposed do
        %({"buildId":"8f3k2"})}.each { |body| debug_pages(store, body).should be_empty }
     end
   end
+
+  it "tells Django's own page from a guide that names the setting" do
+    with_store do |store|
+      setting = "You are seeing this error because you have <code>DEBUG = True</code> in\n your Django settings"
+      debug_pages(store, "<p>#{setting} file. Change that to <code>False</code>, and Django will display a standard page.</p>").should eq(["Django debug page (DEBUG=True)"])
+      debug_pages(store, "<p>#{setting}, so errors show a traceback.</p>").should be_empty
+    end
+  end
 end

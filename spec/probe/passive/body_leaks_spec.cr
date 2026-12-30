@@ -743,4 +743,73 @@ describe Gori::Probe::Passive::BodyLeaks do
       found.call(%(<path d="M1 1a68 68 0 0 1-1.54 10.42.75.75 0 01-.1 1"/>)).should be_false
     end
   end
+
+  it "knows what parsers, drivers and runtimes say of a request they could not take" do
+    with_store do |store|
+      {
+        %({"error":"strconv.Atoi: parsing "abc": invalid syntax"})                                                     => "Go exception message",
+        %({"error":"sql: no rows in result set"})                                                                      => "Go exception message",
+        %({"error":"open /srv/app/data/7.json: no such file or directory"})                                            => "Go exception message",
+        %({"error":"Get "http://billing:8080/v1/7": context deadline exceeded"})                                       => "Go exception message",
+        %({"message":"For input string: "abc""})                                                                       => "Java exception message",
+        %({"message":"Required request body is missing: public void a.b.C.d(a.b.E)"})                                  => "Java exception message",
+        %({"message":"class java.lang.String cannot be cast to class java.lang.Integer"})                              => "Java exception message",
+        %({"message":"Index 5 out of bounds for length 3"})                                                            => "Java exception message",
+        %({"message":"could not execute statement"})                                                                   => "SQL error",
+        %({"message":"db.users.findById is not a function"})                                                           => "JavaScript exception message",
+        %({"error":"undefined local variable or method `usr' for main:Object"})                                        => "Ruby exception message",
+        %({"error":"no implicit conversion of String into Integer"})                                                   => "Ruby exception message",
+        %({"detail":"get_user() missing 1 required positional argument: 'id'"})                                        => "Python exception message",
+        %({"detail":"unsupported operand type(s) for +: 'int' and 'str'"})                                             => "Python exception message",
+        %({"detail":"Field 'id' expected a number but got 'abc'."})                                                    => "Python exception message",
+        %({"Message":"Sequence contains no elements"})                                                                 => ".NET exception message",
+        %({"Message":"Login failed for user 'app'."})                                                                  => "SQL Server error",
+        %({"message":"User: arn:aws:sts::123456789012:assumed-role/api/x is not authorized to perform: s3:GetObject"}) => "AWS error",
+        %({"error":{"root_cause":[{"type":"parsing_exception","reason":"x"}]}})                                        => "Elasticsearch error",
+        %({"message":"App\\\\Cart::add(): Argument #1 ($id) must be of type int, string given"})                       => "PHP exception message",
+      }.each do |body, label|
+        leaks(store, body).should eq([label]), body
+        leaks(store, body, 200).should be_empty, body
+      end
+      [%({"message":"x is not defined in your plan"}), %({"message":"Password is not a function of age"}), %({"message":"Login failed for user"}),
+       %({"message":"The list is out of range"}), %({"message":"You are not authorized to perform this action"})].each { |body| leaks(store, body).should be_empty, body }
+    end
+  end
+
+  it "rates an error that a page, a script or a guide only writes about as quoted" do
+    with_store do |store|
+      sql = "SQLSTATE[42S22]: Column not found"
+      found = ->(type : String, body : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n", content_type: type, body: body)
+          .select(&.code.==("error_stack_leak")).map(&.severity.label)
+      end
+      {
+        {"text/html", "<h1>Fix</h1><pre><code class=x>#{sql}</code></pre>"}, {"text/html", "<title>php - #{sql}</title><h1>#{sql}</h1>"},
+        {"application/javascript", %(const m={"42S22":"#{sql}"};)}, {"text/markdown", "# Errors\n#{sql}\n"},
+      }.each { |(type, body)| found.call(type, body).should eq(["low"]), body }
+      {
+        {"text/html", "<title>Shop</title><p>#{sql}</p>"}, {"text/html", "<code>SELECT 1</code><p>#{sql}</p>"}, {"text/html", "<pre>#{sql}</pre>"},
+        {"application/json", %({"message":"#{sql}"})}, {"text/plain", sql},
+        {"application/javascript", "<br />\n<b>Warning</b>:  x in <b>/srv/a.php</b> on line <b>12</b><br />\nvar a=1;"},
+      }.each { |(type, body)| found.call(type, body).should eq(["medium"]), body }
+    end
+  end
+
+  it "reads the line of a PHP error as Xdebug prints it" do
+    with_store do |store|
+      probe_analyze_html(store, "<th>Warning: Undefined variable $x in /srv/a.php on line <i>7</i></th>")
+        .select(&.code.==("error_stack_leak")).map(&.evidence).should eq(["PHP error output"])
+    end
+  end
+
+  it "takes the address that shows how to fill a field in, a range's last one and a release for no host" do
+    with_store do |store|
+      found = ->(html : String) { probe_codes_of(probe_analyze_html(store, html)).includes?("private_ip_leak") }
+      [%(<input name="gw" placeholder="192.168.1.1">), %(<textarea placeholder="e.g. 10.0.0.1"></textarea>), "<small>an address such as 192.168.1.10</small>",
+       "<td>10.0.0.0 - 10.255.255.255</td>", %(<meta name="app-version" content="10.4.0.2">), %(<script>{"latest":"10.2.0.14"}</script>),
+       %(<script>{"versions":["10.2.0.14","10.2.0.13"]}</script>)].each { |html| {html, found.call(html)}.should eq({html, false}) }
+      [%(<input name="gw" value="192.168.1.1">), %(<input placeholder="Host" value="10.0.0.5">), "<p>such a host is 10.0.0.5</p>", %(<meta name="origin" content="10.4.0.2">),
+       %(<script>{"servers":["10.2.0.14"]}</script>)].each { |html| {html, found.call(html)}.should eq({html, true}) }
+    end
+  end
 end

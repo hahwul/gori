@@ -195,7 +195,7 @@ module Gori
             # below: a page QUOTING the error matches too, exactly as it does there.
             # A template's file has another name (`.phtml`, `.inc`), so the markup stands for it there,
             # and CodeIgniter 3 prints a box of its own.
-            {/\.php(?:<\/b>)? on line (?:<b>)?\d+/, "PHP error output", Shown::Inline},
+            {/\.php(?:<\/[bi]>)? on line (?:<[bi]>)?\d+/, "PHP error output", Shown::Inline},
             {/<\/b> on line <b>\d+<\/b>|<h4>A PHP Error was encountered<\/h4>/, "PHP error output", Shown::Inline},
             # A real PHP stack/trace frame ("… /var/www/app.php(42): …") — the paren+line form
             # a path reference lacks; keeps the FP-prone bare "app.php:42" colon form out. The call, or
@@ -294,6 +294,35 @@ module Gori
             {/\[Errno \d+\] No such file or directory: /, "Python exception message", Shown::Message},
             {/\bI\/O error on (?:GET|POST|PUT|DELETE|PATCH) request for /, "Java exception message", Shown::Message},
             {/\bdial tcp(?:: lookup)? [\w.:\-\[\]]+/, "Go exception message", Shown::Message},
+            # More of them: a parser, a driver without a row, a call to a service that refused, a method that
+            # got other arguments than it takes.
+            {/\bstrconv\.(?:Atoi|Parse[A-Z][a-z]+): parsing /, "Go exception message", Shown::Message, /: parsing /},
+            {/\bsql: (?:no rows in result set|Scan error on column index \d|database is closed|converting argument )/, "Go exception message", Shown::Message},
+            {/\bmongo: no documents in result|\bthe provided hex string is not a valid ObjectID/, "Go exception message", Shown::Message},
+            {/\bopen [^\s"]{1,200}: (?:no such file or directory|permission denied)/, "Go exception message", Shown::Message, /: (?:no such file or directory|permission denied)/},
+            {/\brpc error: code = \w+ desc = /, "Go exception message", Shown::Message},
+            {/\b(?:Get|Post|Put|Delete) (?:\\?"|\\u0022|&(?:quot|#34);)https?:\\?\/\\?\/[^"\\\s&]{1,300}(?:\\?["&]|\\u0022): /, "Go exception message", Shown::Message, /(?:Get|Post|Put|Delete) (?:\\?"|\\u0022|&(?:quot|#34);)https?:/},
+            {/\bFor input string: (?:\\?"|\\u0022|&(?:quot|#34);)/, "Java exception message", Shown::Message},
+            {/\bRequired request body is missing: /, "Java exception message", Shown::Message},
+            {/\bclass [\w.$]+ cannot be cast to class [\w.$]+/, "Java exception message", Shown::Message, %r{ cannot be cast to class }},
+            {/\bIndex -?\d+ out of bounds for length \d/, "Java exception message", Shown::Message, %r{ out of bounds for length }},
+            {/\bfailed to lazily initialize a collection/, "Java exception message", Shown::Message},
+            {/\bduring \[[A-Z]+\] to \[https?:/, "Java exception message", Shown::Message},
+            {/\bcould not (?:prepare|execute|extract) (?:statement|query|ResultSet)\b/, "SQL error", Shown::Message},
+            {/(?<![\w.])[\w$]+(?:\.[\w$]+){1,6} is not a function\b/, "JavaScript exception message", Shown::Message, %r{ is not a function}},
+            {/\bmust be a (?:24 character hex string|string of 12 bytes)/, "JavaScript exception message", Shown::Message},
+            {/\bundefined local variable or method /, "Ruby exception message", Shown::Message},
+            {/\bno implicit conversion (?:of \w+ )?(?:into|from) |\bwrong number of arguments \(given \d/, "Ruby exception message", Shown::Message},
+            {/\b\w{1,80}\(\) (?:missing \d+ required (?:positional|keyword-only)|got an unexpected keyword|takes \d+ positional) argument/, "Python exception message", Shown::Message, /\(\) (?:missing \d+ required (?:positional|keyword-only)|got an unexpected keyword|takes \d+ positional) argument/},
+            {/\bunsupported operand type\(s\) for /, "Python exception message", Shown::Message},
+            {/\b(?:list|string|tuple) index out of range\b/, "Python exception message", Shown::Message},
+            {/\bField #{QUOTE}\w+#{QUOTE} expected a number but got /, "Python exception message", Shown::Message, %r{ expected a number but got }},
+            {/\bNullable object must have a value|\bSequence contains (?:no|more than one) (?:matching )?elements?\b/, ".NET exception message", Shown::Message},
+            {/\bLogin failed for user #{QUOTE}|\bA network-related or instance-specific error occurred/, "SQL Server error", Shown::Message},
+            {/\bNo type was found that matches the controller named /, ".NET exception message", Shown::Message},
+            {/\barn:aws[\w\-]*:(?:sts|iam)::\d{12}:[^\s"]{1,300} is not authorized to perform: /, "AWS error", Shown::Message, %r{ is not authorized to perform: }},
+            {/"root_cause"\s*:\s*\[\s*\{\s*"type"\s*:\s*"\w+_exception"/, "Elasticsearch error", Shown::Message},
+            {/\b[\w\\]{1,120}\(\): Argument #\d+ \(\$\w+\) must be /, "PHP exception message", Shown::Message, /\(\): Argument #/},
             # The runtimes and libraries that print an error in words of their own: a panic, a frame with its
             # arity, `die` with its file, a template that did not render, a driver's class with its message.
             {/\bthread '[^'\r\n]{1,80}' (?:\(\d{1,10}\) )?panicked at /, "Rust panic", Shown::OnError, /panicked at /},
@@ -436,8 +465,19 @@ module Gori
             next unless disclosed?(pat, gate, text)
             next if shown.message? && ctx.html? && !pat.matches?(Passive.without_scripts(text))
             (seen ||= [] of String) << label
-            acc << error_leak(ctx, shown, status, label)
+            acc << error_leak(ctx, status < 300 && (shown.on_error? || quoted?(ctx, pat, text)), label)
           end
+        end
+
+        class_getter page_title : Regex { Utf8.tolerant(/<title\b[^<>]{0,200}>([^<]{1,1000})/i) }
+
+        # Is what `pat` finds in this answer only written about? In a page it stands in a sample of code or heads
+        # an article, in a script it is text of the application, and Markdown is all prose.
+        private def quoted?(ctx : Context, pat : Regex, text : String) : Bool
+          return !pat.matches?(JsScan.strip(text)) if ctx.js?
+          return MediaType.essence(ctx.content_type) == "text/markdown" unless ctx.html?
+          return true if BodyLeaks.page_title.match(text).try { |m| pat.matches?(m[1]) }
+          !pat.matches?(Passive.without_samples(text))
         end
 
         # Would an answer of this status and type show what a signature of the kind `shown` finds? A script
@@ -578,8 +618,8 @@ module Gori
 
         # A page that is not an error may only be showing somebody's trace; what a redirect holds, nobody was
         # meant to see. The store keeps the title of the highest severity seen, so a real error page on the same host replaces this one.
-        private def error_leak(ctx : Context, shown : Shown, status : Int32, label : String) : Detection
-          if shown.on_error? && status < 300
+        private def error_leak(ctx : Context, quoted : Bool, label : String) : Detection
+          if quoted
             leak(ctx, "error_stack_leak", "Error/stack trace in a non-error response (may be quoted)", Store::Severity::Low, label)
           else
             leak(ctx, "error_stack_leak", "Error/stack trace disclosed", Store::Severity::Medium, label)
@@ -590,8 +630,10 @@ module Gori
           (prefilter.nil? || prefilter.matches?(text)) && pattern.matches?(text)
         end
 
-        # What the ranges themselves are called (`10.0.0.0/8`), which no host has for an address.
-        NETWORK_NAMES = Set{"10.0.0.0", "172.16.0.0", "192.168.0.0"}
+        # What the ranges themselves are called (`10.0.0.0/8`) and where they end, which no host has for an address.
+        NETWORK_NAMES = Set{"10.0.0.0", "172.16.0.0", "192.168.0.0", "10.255.255.255", "172.31.255.255", "192.168.255.255"}
+        # Of a field that shows how to fill it in: `placeholder="e.g. 192.168.1.10"`, `such as 10.0.0.5`.
+        class_getter example_before : Regex { Utf8.tolerant(/\bplaceholder\\?["']?\s{0,4}[:=]\s{0,4}\\?["'][^"'<>]{0,60}\z|(?:\be\.\s?g\.|\bex\.|\bexample:|\bsuch as|예\s?[):])[\s,:]{0,4}(?:<\w{1,8}>)?["'(]?\z/i) }
 
         private def check_private_ip(ctx : Context, acc : Array(Detection), text : String) : Nil
           # Private-IP scan skips script/style payloads, where dotted version strings dominate
@@ -613,7 +655,7 @@ module Gori
             start = m.byte_begin(0)
             from = {start - VERSION_WINDOW, 0}.max
             before = Utf8.text(text.to_slice[from, start - from])
-            next if version_context?(before) || file_version?(before, text.to_slice, m.byte_end(0))
+            next if version_context?(before) || BodyLeaks.example_before.matches?(before) || file_version?(before, text.to_slice, m.byte_end(0))
             if path_data?(before, text.to_slice, m.byte_end(0))
               drawn = BodyLeaks.drawing.matches?(text) if drawn.nil?
               next if drawn
@@ -822,7 +864,7 @@ module Gori
         # Tags may stand between the two (`<dt>Version</dt><dd>10.2.4.1</dd>`), other words and the end of a
         # table's row may not.
         class_getter version_context : Regex do
-          /(?:\bvers?(?=["'.:=_\-])\.?|(?:>|firmware|software)\s*+ver\b|versions?|build|release|assembly|revision|firmware|[?&;]v|버전|バージョン|版本)(?:[ _\-]?(?:name|number|no|string|id)\.?)?(?:["'\s:=#]|&nbsp;|<\/?(?!tr\b)\w{1,10}[^<>]{0,60}>)*+\z/i
+          /(?:\bvers?(?=["'.:=_\-])\.?|(?:>|firmware|software)\s*+ver\b|versions?|latest|build|release|assembly|revision|firmware|[?&;]v|버전|バージョン|版本)(?:[ _\-]?(?:name|number|no|string|id)\.?)?(?:["'\s]content=|["'\s:=#]|\[(?:\s?"\d[\d.]{0,20}",){0,4}|&nbsp;|<\/?(?!tr\b)\w{1,10}[^<>]{0,60}>)*+\z/i
         end
 
         VERSION_WINDOW = 80
