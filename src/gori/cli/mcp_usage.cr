@@ -74,7 +74,9 @@ module Gori::CLI
   # Advertised to some recorded session, called by none.
   def self.mcp_usage_never_called(summary : MCP::UsageLog::Summary,
                                   advertised : Set(String) = mcp_usage_advertised(summary)) : Array(String)
-    (advertised - summary.tools.keys.to_set).to_a.sort!
+    missing = [] of String
+    advertised.each { |name| missing << name unless summary.tools.has_key?(name) }
+    missing.sort!
   end
 
   private def self.usage_window(since : String) : String
@@ -90,9 +92,22 @@ module Gori::CLI
     "#{spec || "*"}#{" (#{notes.join("; ")})" unless notes.empty?}"
   end
 
+  # Most frequent first, ties by name. Names are unique in a tally,
+  # so the two fields fully determine the order.
+  private def self.usage_order(a : {String, Int32}, b : {String, Int32}) : Int32
+    a[1] == b[1] ? (a[0] <=> b[0]) : (b[1] <=> a[1])
+  end
+
+  private def self.ordered_usage(counts : Hash(String, Int32)) : Array({String, Int32})
+    counts.to_a.sort! { |a, b| usage_order(a, b) }
+  end
+
   # "a 12 · b 2", most frequent first, ties by name so the line is stable.
   private def self.usage_tally(counts : Hash(String, Int32), joiner : String = " ", sep : String = " · ") : String
-    counts.to_a.sort_by! { |(name, n)| {-n, name} }.join(sep) { |(name, n)| "#{name}#{joiner}#{n}" }
+    rows = ordered_usage(counts)
+    String.build do |io|
+      rows.join(io, sep) { |(name, n), output| output << name << joiner << n }
+    end
   end
 
   private def self.usage_size(values : Array(Int64)) : String
@@ -134,35 +149,63 @@ module Gori::CLI
     end
   end
 
+  # Only four names are displayed. Keep the best four as we go,
+  # including the alphabetical tie-break used by the full JSON counts.
+  private def self.usage_args(counts : Hash(String, Int32)) : String
+    return "" if counts.empty?
+    best = Array({String, Int32}).new(MCP_USAGE_TOP_ARGS)
+    counts.each do |entry|
+      if best.size == MCP_USAGE_TOP_ARGS
+        next if usage_order(entry, best.last) >= 0
+        best.pop
+      end
+      pos = best.index { |item| usage_order(entry, item) < 0 } || best.size
+      best.insert(pos, entry)
+    end
+    String.build do |io|
+      best.join(io, ' ') { |(arg, n), output| output << arg << '×' << n }
+    end
+  end
+
   private def self.usage_table(io : IO, summary : MCP::UsageLog::Summary) : Nil
     rows = summary.tools.to_a.sort_by! { |(name, stat)| {-stat.calls, name} }
     return if rows.empty?
     cells = rows.map do |(name, stat)|
-      top = stat.error_codes.to_a.sort_by! { |(code, n)| {-n, code} }.first?
-      args = stat.args.to_a.sort_by! { |(arg, n)| {-n, arg} }.first(MCP_USAGE_TOP_ARGS)
+      top = stat.error_codes.min_by? { |code, n| {-n, code} }
       [name, stat.calls.to_s, stat.errors.to_s, top ? "#{top[0]} ×#{top[1]}" : "",
        usage_size(stat.bytes), MCP::UsageLog::Summary.median(stat.ms).try(&.to_s) || "-",
-       args.join(' ') { |(arg, n)| "#{arg}×#{n}" }]
+       usage_args(stat.args)]
     end
     head = ["TOOL", "CALLS", "ERR", "TOP ERROR", "REPLY p50 / max", "p50 ms", "ARGS"]
     right = {1, 2, 5} # the numeric columns
     widths = head.map_with_index { |h, i| cells.max_of?(&.[i].size).try { |w| {w, h.size}.max } || h.size }
     io << '\n'
-    ([head] + cells).each do |row|
-      line = row.map_with_index do |cell, i|
-        next cell if i == row.size - 1 # the last column is not padded
-        right.includes?(i) ? cell.rjust(widths[i]) : cell.ljust(widths[i])
+    spaces = (" " * widths.max).to_slice
+    # p50 ms always has a value (or "-"). Stop there for a tool
+    # without arguments so the line needs no trailing trim.
+    cells.unshift(head)
+    cells.each do |row|
+      last = row.last.empty? ? row.size - 2 : row.size - 1
+      (0..last).each do |i|
+        io << "  " unless i.zero?
+        cell = row[i]
+        pad = spaces[0, widths[i] - cell.size]
+        numeric = right.includes?(i)
+        io.write(pad) if numeric
+        io << cell
+        io.write(pad) unless numeric || i == last
       end
-      io << line.join("  ").rstrip << '\n'
+      io << '\n'
     end
   end
 
   private def self.usage_footer(io : IO, summary : MCP::UsageLog::Summary) : Nil
     advertised = mcp_usage_advertised(summary)
-    never = mcp_usage_never_called(summary, advertised)
     lines = [] of String
     unless advertised.empty?
-      lines << "never called: #{never.size} of #{advertised.size} advertised tools (--json lists them)"
+      # Text only needs a count. JSON still lists the sorted names.
+      never = advertised.count { |name| !summary.tools.has_key?(name) }
+      lines << "never called: #{never} of #{advertised.size} advertised tools (--json lists them)"
     end
     lines << "not served, but asked for: #{usage_tally(summary.not_served, " ×", ", ")}" unless summary.not_served.empty?
     lines << "unknown tool names: #{usage_tally(summary.unknown, " ×", ", ")}" unless summary.unknown.empty?
@@ -174,7 +217,7 @@ module Gori::CLI
   # The same report for a script. Keys are written in a fixed order and every tally is
   # sorted, so two runs over one file print the same bytes.
   def self.mcp_usage_json(summary : MCP::UsageLog::Summary, since : String, enabled : Bool) : String
-    JSON.build do |j|
+    usage_document(summary.tools.size) do |j|
       j.object do
         j.field "enabled", enabled
         j.field "since", since
@@ -210,6 +253,14 @@ module Gori::CLI
     end
   end
 
+  # Budget for the fixed fields of each row. Argument names and
+  # errors can grow the document past this bounded starting size.
+  private def self.usage_document(tools : Int32, &) : String
+    String.build(256 + Math.min(tools, 4096) * 320) do |io|
+      JSON.build(io) { |j| yield j }
+    end
+  end
+
   private def self.usage_tool(j : JSON::Builder, name : String, stat : MCP::UsageLog::Summary::ToolStat) : Nil
     j.object do
       j.field "tool", name
@@ -226,7 +277,11 @@ module Gori::CLI
 
   private def self.usage_counts(j : JSON::Builder, counts : Hash(String, Int32)) : Nil
     j.object do
-      counts.to_a.sort_by! { |(name, n)| {-n, name} }.each { |(name, n)| j.field name, n }
+      if counts.size <= 1
+        counts.each { |name, n| j.field name, n }
+      else
+        ordered_usage(counts).each { |(name, n)| j.field name, n }
+      end
     end
   end
 

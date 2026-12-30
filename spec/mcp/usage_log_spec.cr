@@ -654,3 +654,185 @@ describe Gori::MCP::UsageLog do
     end
   end
 end
+
+describe Gori::MCP::UsageLog do
+  it "preserves space folding, controls and limits on plain and mixed labels" do
+    ["", " ", " a b ", " a  b  ", "a\tb", "한\u202e글", "\xff"].each do |s|
+      cleaned = s.scrub.gsub(/\p{C}/, "").gsub(/\s+/, " ").strip
+      Gori::MCP::UsageLog.clean(s, 2).should eq(cleaned.empty? ? nil : cleaned[0, 2])
+    end
+  end
+end
+
+describe Gori::MCP::UsageLog do
+  it "bounds unknown names after folding and retains only the name alphabet" do
+    Gori::MCP::UsageLog.token("K!α/\xffA_3").should eq("ka_3")
+    Gori::MCP::UsageLog.token("/#?!").should eq("?")
+    Gori::MCP::UsageLog.token("!Z" * 200).should eq("z" * 64)
+  end
+end
+
+describe Gori::MCP::UsageLog::Summary do
+  it "takes an upper median without reordering constant, sorted or mixed samples" do
+    [Array(Int64).new, [1_i64, 1_i64], [1_i64, 2_i64], [3_i64, 1_i64, 2_i64]].each do |values|
+      before = values.dup
+      Gori::MCP::UsageLog::Summary.median(values).should eq(before.sort[before.size // 2]?)
+      values.should eq(before)
+    end
+  end
+end
+
+describe Gori::MCP::UsageLog do
+  it "ends each append once when another writer replaces the log" do
+    with_usage_file do |path|
+      log = Gori::MCP::UsageLog.new(path, "local")
+      log.session(usage_session)
+      log.list(700, 2)
+      File.rename(path, "#{path}.1")
+      2.times { log.list(800, 2) }
+      File.read(path).ends_with?("\n").should be_true
+      usage_rows(path).map(&.["t"].as_s).should eq(%w[s l l])
+      Gori::MCP::UsageLog::Summary.read(path).catalogue_bytes.should eq([700, 800, 800])
+    end
+  end
+
+  it "keeps a printable name up to its exact limit and trims outer spaces" do
+    %w[A _x a.b].each do |name|
+      Gori::MCP::UsageLog.clean(name, name.size).should eq(name)
+      Gori::MCP::UsageLog.clean("  #{name} ", name.size).should eq(name)
+    end
+    Gori::MCP::UsageLog.clean("ABC", 2).should eq("AB")
+    Gori::MCP::UsageLog.clean("", 0).should be_nil
+  end
+end
+
+describe Gori::MCP::UsageLog::Summary do
+  it "counts repeated cleaned arguments and skips nonstrings" do
+    with_usage_file do |path|
+      File.write(path, %({"t":"c","sid":"a","tool":"test","args":[" x ",3,false,"","x","  ","한글"]}))
+      args = Gori::MCP::UsageLog::Summary.read(path).tools["test"].args
+      args.should eq({"x" => 2, "한글" => 1})
+    end
+  end
+
+  it "keeps refused sessions active across later list records" do
+    with_usage_file do |path|
+      File.write(path, <<-JSONL)
+        {"t":"l","sid":"one"}
+        {"t":"c","sid":"two","unknown":"local"}
+        {"t":"l","sid":"two"}
+        {"t":"l","sid":"three"}
+        {"t":"c","sid":"three","result":"NOT_SERVED","tool":"local"}
+        {"t":"s","sid":"three","client":"local"}
+        JSONL
+      summary = Gori::MCP::UsageLog::Summary.read(path)
+      {summary.sessions, summary.idle_sessions, summary.calls}.should eq({3, 1, 0})
+      summary.clients["local"].should eq(1)
+    end
+  end
+
+  it "honours later time and type keys around a cutoff including escaped keys" do
+    with_usage_file do |path|
+      File.write(path, <<-'JSONL')
+        {"t":"c","at":9,"sid":"a","tool":"old"}
+        {"t":"c","at":9,"sid":"a","t":"s","client":"before"}
+        {"t":"c","at":9,"sid":"a","tool":"new","at":10}
+        {"t":"c","at":9,"sid":"a","tool":"new","a\u0074":11}
+        {"t":"c","at":10,"sid":"a","tool":"equal"}
+        {"t":"c","at":9,"sid":
+        JSONL
+      summary = Gori::MCP::UsageLog::Summary.read(path, Time.unix(10))
+      summary.tools.keys.sort!.should eq(%w[equal new])
+      summary.tools["new"].calls.should eq(2)
+      summary.clients.keys.should eq(["before"])
+    end
+  end
+
+  it "finds the upper rank around bin edges and leaves long samples intact" do
+    values = Array(Int64).new(256) { |i| i.even? ? 255_i64 : 0_i64 }
+    [255_i64, 256_i64, Int64::MAX, -1_i64].each do |extra|
+      [1, 127, 128, 129].each do |n|
+        sample = values.dup
+        n.times { |i| sample[i] = extra }
+        before = sample.dup
+        Gori::MCP::UsageLog::Summary.median(sample).should eq(before.sort[128])
+        sample.should eq(before)
+      end
+    end
+  end
+end
+
+describe Gori::MCP::UsageLog::Summary do
+  it "uses the remainder of the rank inside each 256-value band" do
+    [255_i64, 256_i64, 511_i64, 512_i64, 65534_i64, 65535_i64].each do |edge|
+      [256, 257, 4096].each do |length|
+        values = Array(Int64).new(length) { |i| i.even? ? edge : edge - 1 }
+        original = values.dup
+        Gori::MCP::UsageLog::Summary.median(values).should eq(edge)
+        values.should eq(original)
+      end
+    end
+  end
+
+  it "matches a sorted copy for mixed bands and out-of-range samples" do
+    rng = Random.new(257)
+    [255, 256, 257, 512, 1023, 4096].each do |n|
+      base = Array(Int64).new(n) { rng.rand(0_i64..65535_i64) }
+      [0_i64, 256_i64, 65535_i64, 65536_i64, -1_i64, Int64::MAX].each do |value|
+        [0, n // 2, n - 1].each do |pos|
+          values = base.dup
+          values[pos] = value
+          expected = values.sort[n // 2]
+          Gori::MCP::UsageLog::Summary.median(values).should eq(expected)
+        end
+      end
+    end
+  end
+end
+
+describe Gori::MCP::UsageLog::Summary do
+  it "counts literal arguments and error fields at the time and size boundaries" do
+    with_usage_file do |path|
+      File.write(path, <<-JSONL)
+        {"t":"s","at":1,"sid":"0000dead","client":"editor"}
+        {"t":"c","at":9,"sid":"0000dead","tool":"old","args":[],"result":"ok","bytes":0,"ms":0}
+        {"t":"c","at":10,"sid":"0000dead","tool":"list_views","args":[],"result":"ok","bytes":0,"ms":2147483647}
+        {"t":"c","at":11,"sid":"0000dead","tool":"list_views","args":["limit","fields","limit"],"result":"INVALID_ARGUMENT","field":"limit","bytes":2147483647,"ms":2147483648}
+        {"t":"c","at":9999999999,"sid":"0000dead","tool":"list_views","args":["x"],"result":"error","bytes":9999999999,"ms":0}
+        {"t":"c","at":11,"sid":"0000dead","tool":"hidden","args":[],"result":"NOT_SERVED","bytes":0,"ms":1}
+        JSONL
+      summary = Gori::MCP::UsageLog::Summary.read(path, Time.unix(10))
+      summary.sessions.should eq(1)
+      summary.idle_sessions.should eq(0)
+      summary.clients.should eq({"editor" => 1})
+      summary.not_served.should eq({"hidden" => 1})
+      summary.tools.keys.should eq(["list_views"])
+      stat = summary.tools["list_views"]
+      stat.calls.should eq(3)
+      stat.errors.should eq(2)
+      stat.args.should eq({"limit" => 2, "fields" => 1, "x" => 1})
+      stat.error_codes.should eq({"INVALID_ARGUMENT:limit" => 1, "error" => 1})
+      stat.bytes.should eq([0_i64, 2147483647_i64])
+      stat.ms.should eq([2147483647_i64, 0_i64])
+    end
+  end
+
+  it "keeps edited and incomplete usage lines on the general reader" do
+    with_usage_file do |path|
+      line = %({"t":"c","at":10,"sid":"12345678","tool":"list_notes","args":["id"],"result":"ok","bytes":20,"ms":2})
+      lines = [line, line + " trailing", line[0...-1],
+               line.sub(%("id"), %("i\\u0064")),
+               line.sub(%("args":), %("undelivered":true,"extra":3,"args":)),
+               line.sub(%("ms":2), %("ms":2,"result":"error")),
+               line.sub(%("id"), %("한글","😀","#{"a" * 70}"))]
+      File.write(path, lines.join('\n'))
+      summary = Gori::MCP::UsageLog::Summary.read(path)
+      stat = summary.tools["list_notes"]
+      stat.calls.should eq(5)
+      stat.args.should eq({"id" => 4, "한글" => 1, "😀" => 1, "a" * 64 => 1})
+      stat.errors.should eq(1)
+      stat.undelivered.should eq(1)
+      stat.extra_args.should eq(3)
+    end
+  end
+end
