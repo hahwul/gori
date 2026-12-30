@@ -932,6 +932,7 @@ module Gori::Tui
             dirty = true if miner_controller.drain_seed_names
             dirty = true if drain_import_events
             dirty = true if drain_browser_launch
+            dirty = true if drain_browser_errors
             dirty = true if drain_android_events
             # Tick the top-bar clock: dirty only when the displayed minute changes, so the
             # idle loop wakes once a minute to repaint rather than every second.
@@ -1021,6 +1022,7 @@ module Gori::Tui
         end
         @import_cancel = true
         @browser_launch = nil
+        @browser_errors.close
         history_controller.cancel_searches
         # Drop the per-tab window title back to a neutral "𝓰𝓸𝓻𝓲" on leave — the shared term
         # outlives this Runner (project picker + the next session reuse it), so a stale
@@ -8365,11 +8367,38 @@ module Gori::Tui
         # replace the stop notice with a stale success or close the user's window.
         check.call if started.ok
         result.send(started)
+        if child = started.running
+          Runner.watch_browser(child, browser.name, @browser_errors)
+        end
       rescue ex
         result.send(Browser::Started.new("browser: #{ex.message}", ok: false))
       end
     rescue ex
       status("browser launch failed: #{ex.message}", :error)
+    end
+
+    # Long-lived children must not retain the Runner or its project. Only
+    # the UI fiber updates status. Closing the channel retires this window.
+    @browser_errors = Channel(String).new(16)
+
+    def self.watch_browser(child : Browser::Running, name : String, errors : Channel(String)) : Nil
+      spawn(name: "gori-browser-exit") do
+        if reason = child.wait_failure
+          errors.send("#{name} exited — #{reason}")
+        end
+      rescue Channel::ClosedError
+        # The project closed before the browser.
+      end
+    end
+
+    private def drain_browser_errors : Bool
+      select
+      when message = @browser_errors.receive
+        status(message, :error)
+        true
+      else
+        false
+      end
     end
 
     private def drain_browser_launch : Bool

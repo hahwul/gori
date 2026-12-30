@@ -256,6 +256,22 @@ describe Gori::ExternalOpen do
     end
   end
 
+  it "keeps the preview being opened when the clock moves backwards" do
+    with_preview_home do
+      dir = Gori::ExternalOpen.dir
+      Dir.mkdir_p(dir)
+      future = Time.utc + 1.hour
+      Gori::ExternalOpen::KEEP.times do |i|
+        path = File.join(dir, "old-#{i}.txt")
+        File.write(path, "old")
+        File.touch(path, future)
+      end
+      fresh = Gori::ExternalOpen.write("flow-1", nil, "fresh".to_slice)
+      File.read(fresh.path).should eq("fresh")
+      Dir.children(dir).size.should eq(Gori::ExternalOpen::KEEP)
+    end
+  end
+
   describe ".prune" do
     it "keeps the newest N and deletes the rest" do
       with_preview_home do |root|

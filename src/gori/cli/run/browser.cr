@@ -106,13 +106,19 @@ module Gori
                       "#{target.authority} — close it and retry to be sure"
           return
         end
-        STDERR.puts "gori browser · #{found.name} · #{CLI::Output.term_line(target.label)} · proxy #{target.authority}"
-        if endpoint = started.endpoint
-          STDERR.puts "  DevTools #{endpoint} — any local process can drive this browser"
-          STDERR.puts "  Playwright MCP: --cdp-endpoint #{endpoint} · chrome-devtools-mcp: --browserUrl #{endpoint}"
-        end
-        STDERR.puts "  Ctrl-C closes it"
+        browser_notice(found, target, started)
         running.exited.receive?
+      end
+
+      def self.browser_notice(found : Browser::Found, target : CaptureTarget, started : Browser::Started,
+                              err : IO = STDERR) : Nil
+        err.puts "gori browser · #{found.name} · #{CLI::Output.term_line(target.label)} · proxy #{target.authority}"
+        err.puts "  warning: #{CLI::Output.term_line(started.status)}" if started.warning
+        if endpoint = started.endpoint
+          err.puts "  DevTools #{endpoint} — any local process can drive this browser"
+          err.puts "  Playwright MCP: --cdp-endpoint #{endpoint} · chrome-devtools-mcp: --browserUrl #{endpoint}"
+        end
+        err.puts "  Ctrl-C closes it"
       end
 
       # The browser to open: `--browser ID` among the detected ones, else the first detected —

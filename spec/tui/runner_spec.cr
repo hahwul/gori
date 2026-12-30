@@ -71,6 +71,19 @@ private class RunnerSpecShell < Gori::Tui::Runner
     launch_browser(found)
   end
 
+  def preview_file(result : Gori::ExternalOpen::Result, program : String, args : Array(String)) : Nil
+    dispatch_preview(result, {program, args})
+  end
+
+  def browser_error : String?
+    deadline = Time.instant + 6.seconds
+    until drain_browser_errors
+      raise "missing browser error" if Time.instant > deadline
+      sleep 10.milliseconds
+    end
+    @toast
+  end
+
   def browser_result : String?
     deadline = Time.instant + 6.seconds
     until drain_browser_launch
@@ -180,6 +193,52 @@ private def runner_spec_capture(history : Gori::Tui::HistoryController, store : 
 end
 
 describe Gori::Tui::Runner do
+  it "reports a browser failure even after the initial launch result" do
+    posix_only!("a #!/bin/sh stand-in browser")
+    TuiContract.with_session("late-exit") do |session, root|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      path = File.join(root, "browser-stub")
+      # Synchronize with the first verdict even on a slow CI host.
+      File.write(path, <<-SHELL)
+        #!/bin/sh
+        i=0
+        while [ ! -f "$0.release" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+        echo 'window failed' >&2
+        exit 17
+        SHELL
+      File.chmod(path, 0o755)
+      runner.open_browser(Gori::Browser::Found.new("stub", "Test Browser", Gori::Browser::Kind::Chromium, path))
+      runner.browser_result.to_s.should contain("started Test Browser")
+      File.write("#{path}.release", "")
+      runner.browser_error.to_s.should contain("window failed (exit 17)")
+      runner.notifications.latest.try(&.level).should eq(:error)
+    end
+  end
+
+  it "shows both preview warnings while the viewer is open and reports a later refusal" do
+    posix_only!("a shell stand-in for the desktop opener")
+    TuiContract.with_session("viewer") do |session, root|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      result = Gori::ExternalOpen::Result.new(File.join(root, "flow-123-20261230-102000-123-0.html"), "text/html", 512, true)
+      # Only a nonblocking caller can release the viewer before its fallback exit.
+      release = File.join(root, "release")
+      script = %q(i=0; while [ "$i" -lt 100 ]; do [ -f "$1" ] && exit 4; sleep 0.03; i=$((i+1)); done; exit 99)
+      runner.preview_file(result, "/bin/sh", ["-c", script, "viewer", release])
+      File.write(release, "")
+      message = runner.toast.not_nil!
+      runner.notifications.latest.try(&.message).should eq(message)
+      runner.notifications.latest.try(&.level).should eq(:warn)
+      backend = MemoryBackend.new(80, 1)
+      Gori::Tui::Chrome.render_status(Gori::Tui::Screen.new(backend), Gori::Tui::Rect.new(0, 0, 80, 1),
+        focus: "HISTORY", hints: message)
+      backend.row(0).should contain("scripts may run")
+      backend.row(0).should contain("truncated")
+      error = runner.browser_error.to_s
+      error.should contain("exit 4")
+      error.should contain(result.path)
+    end
+  end
+
   it "keeps the keyboard free and reports a delayed browser failure or handoff" do
     posix_only!("a #!/bin/sh stand-in browser")
     previous_port = Gori::Settings.cli_bind_port

@@ -154,7 +154,14 @@ module Gori
 
     # A browser still up after the grace window. `exited` yields its exit status once: the
     # reaping fiber `spawn_detached` started owns the one `Process#wait` a child allows.
-    record Running, process : Process, exited : Channel(Process::Status)
+    record Running, process : Process, exited : Channel(Process::Status), diagnostic : Proc(Process::Status, String) do
+      # Only the caller that owns this child may consume its exit status.
+      def wait_failure : String?
+        status = exited.receive?
+        return "could not wait for browser" unless status
+        diagnostic.call(status) unless status.success?
+      end
+    end
 
     # What `start` did: the one-line status, whether the browser is up, and — when this
     # process spawned it and it is still running — the handle on it and its CDP endpoint.
@@ -166,9 +173,8 @@ module Gori
     # on a hard spawn failure. Creates the profile dir (and, for Firefox, writes
     # prefs + imports the CA) as a side effect.
     #
-    # The status reports whether the browser is actually UP, not merely spawned: it used
-    # to say "opened" the instant exec returned, so a browser that died on the spot was
-    # announced as a success with its explanation discarded along with its stderr (#700).
+    # A surviving process has started, but its window may still fail to open.
+    # Callers that need the eventual result use start and keep the running child.
     #
     # `grace` is injectable so specs need not race a deadline: a browser that really does
     # exit is reported the moment it does, whatever the window, so tests pass a generous
@@ -219,7 +225,7 @@ module Gori
       in Running
         endpoint = cdp ? await_endpoint(found, profile, child, endpoint_wait, stale) : nil
         note = warning || "CA trusted, proxy → #{spec.dial_authority}"
-        Started.new("opened #{found.name} — #{note}", ok: true, running: child, endpoint: endpoint, warning: !warning.nil?)
+        Started.new("started #{found.name} — #{note}", ok: true, running: child, endpoint: endpoint, warning: !warning.nil?)
       end
     end
 
@@ -453,7 +459,15 @@ module Gori
       when timeout(grace)
         nil
       end
-      return Running.new(process, exited) if status.nil?
+      unless status
+        # The process survived the grace period, but the window may still
+        # fail to open. Keep the bounded stderr available for that verdict.
+        diagnostic = ->(s : Process::Status) do
+          settle_stderr(eof)
+          failure_reason(tail.text, s)
+        end
+        return Running.new(process, exited, diagnostic)
+      end
       # Exiting 0 inside the grace window is a LAUNCHER handing off, not a failure: the
       # `firefox` and packaged-Chrome entry points hand the URL to an already-running
       # instance and return. Only a non-zero exit is a browser that refused to start.
@@ -461,12 +475,7 @@ module Gori
       # Wake on EOF rather than sleep a fixed settle: EOF means every writer is gone, so
       # `tail` holds everything the browser ever said. Bounded, because EOF may never come
       # — a Chromium zygote can outlive its parent still holding the write end.
-      settled = select
-      when eof.receive?
-        true
-      when timeout(STDERR_SETTLE)
-        false
-      end
+      settled = settle_stderr(eof)
       reason = failure_reason(tail.text, status)
       # Unblocks the drain fiber (its `read` raises) instead of stranding it and its fd.
       reader.close rescue nil
@@ -474,6 +483,15 @@ module Gori
       # report what exited non-zero but not that nothing is running — a wrapper that
       # backgrounds the real browser and returns non-zero lands here too.
       settled ? "quit right after starting — #{reason}" : "may not have started — #{reason}"
+    end
+
+    private def self.settle_stderr(eof : Channel(Nil)) : Bool
+      select
+      when eof.receive?
+        true
+      when timeout(STDERR_SETTLE)
+        false
+      end
     end
 
     # Read the child's stderr until it ends or the reader is closed under us. Draining is

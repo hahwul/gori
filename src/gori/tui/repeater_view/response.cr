@@ -94,16 +94,16 @@ class Gori::Tui::RepeaterView
     @decode_unicode && resp_unicode_escape_count > 0
   end
 
-  # The last send's {head, body} as WIRE BYTES — nil when nothing has been sent, or when the
-  # send errored and no response head was received.
+  # The shown response's {head, body, incomplete?} with the original wire bytes.
+  # Nil when nothing has been sent or no response head was received.
   #
   # For a consumer that needs the RESPONSE ITSELF rather than the pane's rendering of it: the
   # desktop preview (`Gori::ExternalOpen`) decodes the body against this head, which the plain
   # lines `resp_copy_all_text` produces could not be reconstructed from.
-  def response_wire : {Bytes, Bytes?}?
+  def response_wire : {Bytes, Bytes?, Bool}?
     result = shown_result
     return nil unless result && (result.ok? || !result.head.empty?)
-    {result.head, result.body}
+    {result.head, result.body, result.incomplete?}
   end
 
   # Combined head+body of the last result (hex source), cached; nil when not sent

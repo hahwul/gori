@@ -209,7 +209,8 @@ module Gori
       rescue ex
         raise Gori::Error.new("could not write the preview file: #{ex.message}")
       end
-      prune(root)
+      # Clock rollback and coarse timestamps can make the new file look oldest.
+      prune(root, keep: KEEP - 1, except: path)
       Result.new(path, MediaType.essence_of(head), bytes.size, truncated)
     end
 
@@ -258,9 +259,10 @@ module Gori
     # earlier gori left such trees behind). A `File.file?` filter dropped those directories out of the sweep
     # entirely, so they were never counted against `keep` and never deleted — a dir per archive
     # preview, accumulating under GORI_HOME forever, while the doc promises a bounded sweep.
-    def self.prune(root : String, keep : Int32 = KEEP) : Nil
+    def self.prune(root : String, keep : Int32 = KEEP, *, except : String? = nil) : Nil
       entries = Dir.children(root).compact_map do |name|
         p = File.join(root, name)
+        next if p == except
         # `follow_symlinks: false`: a dangling link raises under a following stat and would
         # drop out of the sweep the same way a directory did, permanently.
         {p, File.info(p, follow_symlinks: false).modification_time}
