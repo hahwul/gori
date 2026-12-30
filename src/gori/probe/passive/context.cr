@@ -218,6 +218,7 @@ module Gori
 
         # Is `answered_at` known? A saved Repeater tab keeps no time, so its answer has only a `Date`.
         def dated? : Bool
+          once!
           row.created_at > 0 || !response.try(&.headers.get?("Date")).try { |date| CookieDate.parse(date) }.nil?
         end
 

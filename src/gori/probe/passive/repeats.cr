@@ -1,4 +1,5 @@
 require "./context"
+require "./client_state_unsigned"
 
 module Gori
   module Probe
@@ -48,11 +49,12 @@ module Gori
           detail, row = ctx.detail, ctx.row
           body = detail.response_body
           return unless body && body.size >= MIN_BODY && ctx.ws_messages.empty? && detail.request_body.nil?
+          return if detail.client_request # some rules read that one too
           return unless row.method == "GET" && (resp = ctx.response) && !ctx.binary_media?
           hasher = Crystal::Hasher.new
           hasher = {row.scheme, row.host, row.port, row.target, row.status, row.state, row.source, row.content_type}.hash(hasher)
           hasher = {detail.http_version, detail.h2_conn_id.nil?, detail.response_body_truncated?, row.rewritten?,
-                    row.intercept_edited?, row.intercept_edited_response?, row.sent_by_gori?, ctx.planted.nil?}.hash(hasher)
+                    row.intercept_edited_request?, row.intercept_edited_response?, row.sent_by_gori?, ctx.planted.nil?}.hash(hasher)
           hasher = names(ctx.req.headers, hasher, row.target)
           hasher = names(resp.headers, hasher, row.target)
           hasher = disabled.hash(hasher)
@@ -111,7 +113,7 @@ module Gori
               hasher = cookies(h.value.to_slice, hasher, target.to_slice)
             elsif !volatile?(name) || object.matches?(Utf8.subject(h.value))
               hasher = h.value.hash(name.hash(hasher))
-            elsif name == "referer" && asked?(headers)
+            elsif name == "referer" # whose page made the request
               hasher = origin(h.value).hash(hasher)
             end
           end
@@ -122,14 +124,14 @@ module Gori
         class_getter object : Regex { Utf8.tolerant(/eyJ|\.eJ|rO0|Tzo|YTo|BAh|gA[JNSW]|AAEAAAD|\/wE|%2FwE|aced0005|(?:[Oa]|%4F|%61)(?::|%3A)\d/i) }
 
         # All but those of analytics scripts and of the edge, which change from page to page and which no rule
-        # counts, unless one holds an object or what the URL holds too.
+        # counts, unless one holds an object, a state in JSON or what the URL holds too.
         private def self.cookies(line : Bytes, hasher : Crystal::Hasher, target : Bytes) : Crystal::Hasher
           while line.size > 0
             crumb = line[0, line.index(';'.ord.to_u8) || line.size]
             line = line[{crumb.size + 1, line.size}.min..]
             eq = crumb.index('='.ord.to_u8) || crumb.size
             hasher = crumb.hash(hasher) if !CacheableApi.tracking?(AsciiBytes.trim(crumb[0, eq])) || object.matches?(Utf8.text(crumb)) ||
-                                           holds_param?(crumb, target)
+                                           ClientStateUnsigned.state?(AsciiBytes.trim(crumb[{eq + 1, crumb.size}.min..])) || holds_param?(crumb, target)
           end
           hasher
         end
@@ -145,12 +147,6 @@ module Gori
             at = stop < target.size ? stop : nil
           end
           false
-        end
-
-        # `Cors` and `VulnerableJsLibrary` ask the Referer whose page made the request, the one beside an `Origin`,
-        # the other when the browser does not say it itself.
-        private def self.asked?(headers : Proxy::Codec::HeaderList) : Bool
-          headers.has?("Origin") || !headers.has?("Sec-Fetch-Site")
         end
 
         private def self.origin(referer : String) : String

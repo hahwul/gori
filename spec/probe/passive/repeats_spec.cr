@@ -67,7 +67,8 @@ describe Gori::Probe::Passive::Repeats do
   it "tells whose page asked where a rule wants to know it" do
     asked = ->(from : String, more : Hash(String, String)) { key(flow(1_i64, req: {"Referer" => from}.merge(more))) }
     none = {} of String => String
-    asked.call("https://a.test/x", none).should eq(asked.call("https://b.test/", none))
+    asked.call("https://a.test/x", none).should eq(asked.call("https://a.test/y?z", none))
+    asked.call("https://a.test/x", none).should_not eq(asked.call("https://b.test/x", none))
     origin = {"Origin" => "https://a.test"}
     asked.call("https://a.test/x", origin).should eq(asked.call("https://a.test/y?z", origin))
     asked.call("https://a.test/x", origin).should_not eq(asked.call("https://b.test/x", origin))
@@ -136,6 +137,37 @@ describe Gori::Probe::Passive::Repeats do
       Passive.analyze(flow(3_i64)).map(&.code).should_not contain("jwt_alg_none"), name
     end
     Passive.analyze(flow(4_i64, req: {"Cookie" => "lang=O:4:\"User\":1:{s:2:\"id\";i:7;}"})).map(&.code).should contain("serialized_object")
+  end
+
+  it "tells a cookie apart that holds the state of a user, whatever its name" do
+    of = ->(cookie : String) { key(flow(1_i64, req: {"Cookie" => "_ga=#{cookie}"})) }
+    of.call(%({"id":7,"role":"member"})).should_not eq(of.call(%({"id":7,"role":"admin"})))
+    of.call("%7B%22role%22%3A%22member%22%7D").should_not eq(of.call("%7B%22role%22%3A%22admin%22%7D"))
+  end
+
+  it "keeps nothing of a request that a rule changed, and tells an edited one from an edited answer" do
+    changed = flow(1_i64)
+    changed.client_request = {changed.request_head, nil}
+    key(changed).should be_nil
+    edited = ->(request : Bool) do
+      detail = flow(1_i64)
+      row = detail.row
+      Gori::Store::FlowDetail.new(
+        Gori::Store::FlowRow.new(row.id, row.created_at, row.scheme, row.method, row.host, row.port, row.target, row.status, row.size,
+          row.state, content_type: row.content_type, intercept_edited_request: request, intercept_edited_response: true),
+        "HTTP/1.1", detail.request_head, nil, detail.response_head, detail.response_body)
+    end
+    key(edited.call(true)).should_not eq(key(edited.call(false)))
+  end
+
+  it "keeps a script that a signed-in user loads, and no page of theirs" do
+    token = [%({"alg":"HS256"}), %({"sub":"42","exp":1893456000}), "k7Qx2Rv9TzLm4Wp8k7Qx2Rv9TzLm4Wp8"].join('.') { |part| Base64.urlsafe_encode(part, padding: false) }
+    script = flow(1_i64, "#{SCRIPT}//in", req: {"Cookie" => "auth=#{token}"})
+    Passive.analyze(script)
+    kept?(script).should be_true
+    page = flow(2_i64, "<html>#{FILL}</html>", req: {"Cookie" => "auth=#{token}"}, resp: {"Content-Type" => "text/html"}, target: "/account")
+    Passive.analyze(page)
+    kept?(page).should be_false
   end
 
   it "keeps nothing of an answer that tells when a signature runs out" do
