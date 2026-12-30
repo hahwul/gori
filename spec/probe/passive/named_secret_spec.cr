@@ -157,4 +157,30 @@ describe Gori::Probe::Passive::NamedSecret do
       end
     end
   end
+
+  it "takes the hash of a query, the digest of a chunk and an error's name for no secret" do
+    with_store do |store|
+      hash = ->(seed : String) { Digest::SHA256.hexdigest(seed) }
+      {
+        "const m={RegenerateSigningSecret:\"#{hash.call("a")}\",ListWebhooks:\"#{hash.call("b")}\"}",
+        %(const m={"RevokeAppSecret":"#{hash.call("a")}"}),
+        %("static/js/"+e+"."+{"settings-secret":"#{hash.call("a")[0, 20]}",vault:"#{hash.call("b")[0, 20]}"}[e]+".js"),
+        %(const E={INVALID_SECRET:"ERR_AUTH_401_INVALID"}), %(const T={appSecret:"app-credentials-modal-2"}),
+      }.each { |body| named(store, body).should be_empty, body }
+      # Beside its own id, and under a name that says nothing of a call.
+      {
+        %(const c={"app-id":"#{hash.call("a")[0, 32]}","app-secret":"#{hash.call("b")[0, 32]}"}) => "app-secret",
+        %(const c={appId:"#{hash.call("a")[0, 32]}",appSecret:"#{hash.call("b")[0, 32]}"})       => "appSecret",
+      }.each { |body, name| named(store, body).map(&.[1]).should eq([name]), body }
+    end
+  end
+
+  it "leaves the keys that Alibaba and Tencent hand out for an upload" do
+    with_store do |store|
+      key = "D2Rg0O14Jf7WvaD02cFJQtiO3HyyNkeSEuafCBgV5vF0"
+      [%({"AccessKeySecret":"#{key}","SecurityToken":"CAISrADtzi0DTm0g"}), %({"accessKeySecret":"#{key}","stsToken":"CAISrADtzi0DTm0g"}),
+       %({"tmpSecretKey":"#{key}","sessionToken":"Vo186eKqW3dIq8LZ"})].each { |body| named(store, body, ct: "application/json").should be_empty, body }
+      named(store, %({"accessKeySecret":"#{key}"}), ct: "application/json").map(&.[1]).should eq(["accessKeySecret"])
+    end
+  end
 end

@@ -94,8 +94,9 @@ module Gori
           false
         end
 
-        # The page of a guide is a script too when Docusaurus or MDX built it, and prints a command line.
-        class_getter command : Regex { Utf8.tolerant(/\bcurl\b|--data|\s-d\s/) }
+        # The page of a guide is a script too when Docusaurus or MDX built it, and prints a command line or a
+        # block of code: `<pre><code class="language-js">`, Markdown's own fence.
+        class_getter command : Regex { Utf8.tolerant(/\bcurl\b|--data|\s-d\s|(?:\blanguage-\w|```[a-z]{1,12}\b|<code\b)(?!.*(?:<\/code|<script|```))/m) }
 
         def self.command?(text : String, at : Int32) : Bool
           from = Math.max(0, at - 300)
