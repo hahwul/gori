@@ -6,6 +6,7 @@ require "./frame"
 require "./highlight"
 require "./wrap"
 require "../env"
+require "../utf8"
 require "../settings"
 require "./gutter"
 require "./read_cursor"
@@ -337,15 +338,62 @@ module Gori::Tui
     #
     # Only a run of CRs directly before LF is part of a terminator.
     def self.normalize_lf(text : String) : String
-      return text unless text.byte_index("\r\n")
+      normalize_lf(text) { nil }
+    end
+
+    # Consult a caller's cache only when there is actual work to do.
+    def self.normalize_lf(text : String, & : -> String?) : String
+      first = next_crlf(text, 0) || return text
+      if cached = yield
+        return cached
+      end
       String.build(text.bytesize) do |io|
         start = 0
-        each_break(text) do |stop, lf|
+        each_crlf(text, first) do |stop, lf|
           io.write(text.to_slice[start, stop - start])
-          io << '\n'
-          start = lf + 1
+          start = lf # leave the LF for the next unchanged run
         end
         io.write(text.to_slice[start..])
+      end
+    end
+
+    # Count just the bytes normalization removes, without allocating
+    # an unopened note to decide whether it fits the undo history.
+    def self.normalized_lf_fits?(text : String, limit : Int32) : Bool
+      size = text.bytesize
+      return true if size <= limit
+      first = next_crlf(text, 0) || return false
+      each_crlf(text, first) do |stop, lf|
+        size -= lf - stop
+        return true if size <= limit
+      end
+      false
+    end
+
+    # LF-only files need just a single-byte search. On mixed input,
+    # copy through unchanged line breaks instead of visiting every LF.
+    private def self.next_crlf(text : String, start : Int32) : {Int32, Int32}?
+      while cr = text.byte_index('\r', start)
+        return {cr, cr + 1} if text.byte_at?(cr + 1) == 10
+        # An isolated CR is content. Only the run touching the next
+        # LF can be part of a terminator, even on an all-CR line.
+        lf = text.byte_index('\n', cr + 1) || return
+        stop = lf
+        while stop > cr && text.byte_at(stop - 1) == 13
+          stop -= 1
+        end
+        return {stop, lf} if stop < lf
+        start = lf + 1
+      end
+      nil
+    end
+
+    private def self.each_crlf(text : String, first : {Int32, Int32}, &) : Nil
+      stop, lf = first
+      loop do
+        yield stop, lf
+        pair = next_crlf(text, lf + 1) || break
+        stop, lf = pair
       end
     end
 
@@ -753,14 +801,22 @@ module Gori::Tui
     end
 
     private def with_wire_eols(lf_text : String) : String
-      return lf_text if @eols.all? { |e| e == "\n" || e.empty? } # nothing to restore
-      parts = lf_text.split('\n')
-      return lf_text unless parts.size == @eols.size
-      String.build do |io|
-        parts.each_with_index do |p, i|
-          io << p
+      return lf_text if @eols.all? { |e| e == "\n" || e.empty? }
+      # A changed line count invalidates the mapping. Copy the original byte
+      # ranges directly, including any CR that was part of the edited text.
+      bytes = lf_text.to_slice
+      breaks = @eols.size - 1
+      return lf_text unless bytes.count(10_u8) == breaks
+      String.build(bytes.size - breaks + @eols.sum(&.bytesize)) do |io|
+        start = i = 0
+        while stop = lf_text.byte_index('\n', start)
+          io.write(bytes[start, stop - start])
           io << @eols[i]
+          start = stop + 1
+          i += 1
         end
+        io.write(bytes[start..])
+        io << @eols.last
       end
     end
 
@@ -1655,7 +1711,15 @@ module Gori::Tui
     # result is only read.
     def searchable? : Bool
       # The LF between lines cannot complete a split UTF-8 character.
-      @lines.all?(&.valid_encoding?)
+      @lines.all? do |line|
+        # Skip full ASCII blocks only when a line is long enough and
+        # starts with ASCII. Keep early rejection of malformed sequences.
+        if line.bytesize >= 64 && line.byte_at(0) < 0x80
+          Utf8.valid?(line.to_slice)
+        else
+          line.valid_encoding?
+        end
+      end
     end
 
     # Swap every occurrence of `query` for `replacement` as ONE undoable edit (so a

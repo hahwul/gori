@@ -126,3 +126,14 @@ describe Gori::Tui::TagInput do
     row.should contain(input.tags.first)
   end
 end
+
+describe Gori::Tui::TagInput do
+  it "keeps popularity order within each match group and never lends out the known list" do
+    known = [{"pre-web", 5}, {"Web", 4}, {"WEB-X", 3}, {"web-y", 2}, {"a-web", 1}]
+    input = Gori::Tui::TagInput.new([] of String, known)
+    input.suggestions.clear
+    input.tags << "web"
+    type(input, "#We")
+    input.suggestions.map(&.[0]).should eq(%w[WEB-X web-y pre-web a-web])
+  end
+end
