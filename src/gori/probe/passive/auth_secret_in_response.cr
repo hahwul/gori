@@ -53,13 +53,16 @@ module Gori
                         "authenticatorkey", "gasecret"}
         PASSWORD_KEYS = Set{"password", "passwd", "pwd", "userpassword", "userpwd", "loginpassword", "accountpassword", "adminpassword",
                             "plainpassword", "plaintextpassword", "passwordplain", "cleartextpassword", "rawpassword", "memberpassword", "memberpwd",
-                            "userpw", "memberpw", "loginpw"}
+                            "userpw", "memberpw", "loginpw", "mempw", "loginpwd", "mempwd", "mbpassword"}
         # A password the server made up. An administrator who creates an account is shown it.
         ISSUED_KEYS = Set{"temppassword", "temporarypassword", "tmppassword", "initialpassword", "generatedpassword", "newpassword",
                           "defaultpassword"}
-        USER_KEYS    = Set{"username", "loginid", "loginname", "accountname", "user", "login", "nickname"}
-        MAIL_KEYS    = Set{"email", "emailaddress", "mail", "useremail", "loginemail"}
-        ROW_KEYS     = Set{"id", "uuid", "userid"}
+        USER_KEYS = Set{"username", "loginid", "loginname", "accountname", "user", "login", "nickname"}
+        # What Korean sites call the name somebody signs in with, and others a number of theirs.
+        USER_ID_KEYS = Set{"userid", "memberid", "memid", "mbid"}
+        class_getter login_id : Regex { /\A(?=.{4,20}\z)[a-z][a-z_]{1,15}\d{0,8}\z/ }
+        MAIL_KEYS = Set{"email", "emailaddress", "mail", "useremail", "loginemail"}
+        ROW_KEYS = Set{"id", "uuid", "userid"}
         MESSAGE_KEYS = Set{"message", "msg", "detail", "details", "description", "info", "text", "status", "result", "data", "response"}
 
         KINDS = {OTP_KEYS => :code, RESET_TOKEN_KEYS => :token, RESET_LINK_KEYS => :link, SEED_KEYS => :seed,
@@ -70,7 +73,7 @@ module Gori
         # Nearly every JSON answer holds none of these, and each opens on a byte pair PCRE can skip to.
         # `code` needs a letter in front: a bare one is the status member of half the APIs there are.
         class_getter gates : Array(Regex) do
-          [/[Oo][Tt][Pp]/, /ass[wW](?:or)?d/, /[Pp][wW](?:d|(?<=[rn]P[wW]|[rn]_[pP][wW])")/, /ASSWORD/, /(?:[Rr]eset|[Ff]orgot|RESET)[A-Za-z_\-]{0,16}\\?"\s*:\s*\\?"/,
+          [/[Oo][Tt][Pp]/, /ass[wW](?:or)?d/, /[Pp][wW](?:d|(?<=[rnm]P[wW]|[rnm]_[pP][wW])")/, /ASSWORD/, /(?:[Rr]eset|[Ff]orgot|RESET)[A-Za-z_\-]{0,16}\\?"\s*:\s*\\?"/,
            /[a-zA-Z_\-][Cc]ode"\s*:\s*"?(?:\d{4,8}|[A-Z0-9]{6,8})[",}\s]/, /(?:[Mm]fa|2fa|[Ff]actor|uthenticator|[Aa]uth|ga)_?(?:[Ss]ecret|[Kk]ey)"/,
            /ne[_\- ]?[Tt]ime[_\- ]?(?:[Pp]ass|[Pp]in|[Cc]ode)/, /(?:erification|ecurity|ogin) [Cc]ode/,
            /(?:auth|cert)_?(?:[Nn]o|[Nn]um(?:ber)?)"/, /인증 ?번호|验证码|驗證碼|認証コード|digo de verifica/].map { |rx| Utf8.tolerant(rx) }
@@ -222,6 +225,8 @@ module Gori
           value = member.value
           return false unless code?(value) && (exchange.asks? || (value.to_i? && !exchange.handover?))
           return false if member.number? && counted?(member, record)
+          # `{"loginCode":"1003","message":"…"}`: the number of a result.
+          return false if value.matches?(/\A\d00\d{1,2}\z/) && member.key.downcase.ends_with?("code")
           !exchange.sent?(value)
         end
 
@@ -419,7 +424,7 @@ module Gori
           # The account's own name, empty when it has none. Not nil, which `getter` would look up again
           # for each of ten thousand passwords in one object.
           getter user : String do
-            @members.find { |m| USER_KEYS.includes?(AuthSecretInResponse.bare(m.key)) && user_name?(m) }.try(&.value) || ""
+            @members.find { |m| user_name?(m) }.try(&.value) || ""
           end
 
           # `user` without the words a label for it is made of.
@@ -456,7 +461,10 @@ module Gori
           # the time it ends a TURN server's. A number or a UUID points at a row of another table: a
           # meeting has the `user` who called it and a password.
           private def user_name?(m : JsonObjects::Member) : Bool
-            !m.value.empty? && !m.number? && !AuthSecretInResponse.uuid.matches?(m.value) && !m.value.matches?(/\A1\d{9}:/) && !m.value.includes?(' ') && AuthSecretInResponse.bare(m.value) != AuthSecretInResponse.bare(m.key)
+            name = AuthSecretInResponse.bare(m.key)
+            return !m.number? && AuthSecretInResponse.login_id.matches?(m.value) if USER_ID_KEYS.includes?(name)
+            return false unless USER_KEYS.includes?(name)
+            !m.value.empty? && !m.number? && !AuthSecretInResponse.uuid.matches?(m.value) && !m.value.matches?(/\A1\d{9}:/) && !m.value.includes?(' ') && AuthSecretInResponse.bare(m.value) != name
           end
         end
 

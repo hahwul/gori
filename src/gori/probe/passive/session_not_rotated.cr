@@ -47,9 +47,19 @@ module Gori
         # Where one that failed, or is not done yet, sends the browser on; and a token on the way there.
         class_getter not_yet : Regex { /err(?:or|=)|fail|denied|invalid|(?:in|not.{0,3})correct|disabled|suspend|unauth|expired|retry|(?<!un)(?<!b)locked|blocked(?![\-_](?:dates?|days?|times?|slots?))|wrong|verif|approv(?!als|ed)|challenge|captcha|passcode|webauthn|authenticator|u2f|(?:second|two).?(?:factor|step)|login=|(?<![a-z])(?:t?otp|mfa|2fa|err|bad|duo|sms|pin(?!-?board)|codes?|choose.?method|security.?questions?)(?![a-z])|send.?code|[?&](?:msg|message|reason|alert|notice)=|[?&#]\w{0,20}(?:token|jwt|ticket)=/ }
         class_getter yes : Regex { Utf8.tolerant(/"(?:success|ok|authenticated|is_?authenticated|logged_?in|is_?logged_?in)"\s*+:\s*+(?:true|1)\b|"(?:status|result)"\s*+:\s*+(?:"(?:success|ok|succeeded)"|true\b)|"(?:error|has_?errors?)"\s*+:\s*+false\b|"(?:result|success)"\s*+:\s*+"Y"|"(?:user|member|account|profile)"\s*+:\s*+\{\s*+"(?!exists)|"(?:message|msg)"\s*+:\s*+"(?:(?:logged|signed)[ -]?in\b(?! users?\b)|(?:log-?in|sign-?in|authentication)(?: was| is)? success)/i) }
-        class_getter no : Regex { Utf8.tolerant(/"(?:success|ok|valid|authenticated|is_?authenticated|logged_?in|is_?logged_?in)"\s*+:\s*+(?:false|0|null)|"login(?:_?yn)?"\s*+:\s*+(?:false|"N")|(?:\A\s*+|"(?:user|account|member|profile|data|result)"\s*+:\s*+)\{[^{}\[\]]{0,2000}?"(?:is_?)?locked"\s*+:\s*+true|"code"\s*+:\s*+[45]\d\d\b|"errors?"\s*+:\s*+(?:"[^"]|true|\{\s*+"|\[\s*+[^\]\s])/i) }
+        class_getter no : Regex { Utf8.tolerant(/"(?:success|ok|valid|authenticated|is_?authenticated|logged_?in|is_?logged_?in)"\s*+:\s*+(?:false|0|null)|"login(?:_?yn)?"\s*+:\s*+(?:false|"N")|(?:\A\s*+|"(?:user|account|member|profile|data|result)"\s*+:\s*+)\{[^{}\[\]]{0,2000}?"(?:is_?)?locked"\s*+:\s*+true|"(?:result|data|is_?login|login_?yn)"\s*+:\s*+(?:false|"(?:N|false)")|"\w{0,20}(?:result|status)"\s*+:\s*+"(?:fail|error|false)|"err(?:or)?_?(?:code|no)"\s*+:\s*+(?:"(?!0*+"|success|ok"|none"|null")[^"]|-?[1-9])|"code"\s*+:\s*+[45]\d\d\b|"errors?"\s*+:\s*+(?:"[^"]|true|\{\s*+"|\[\s*+[^\]\s])/i) }
         # A refusal that only the message says, in an envelope that says yes: `{"ok":true,"message":"Wrong password"}`.
         class_getter refusal : Regex { Utf8.tolerant(/"(?:message|msg|(?:error|err|status|result|return|ret)_?(?:message|msg|text)|reason|detail|description)"\s*+:\s*+"[^"]{0,160}?(?:invalid|incorrect|wrong|fail|denied|not[ _](?:found|match|exist|valid|correct|allowed|registered|recogni[sz]ed|authori[sz]ed)|(?:does|do|did)(?: not|n.t) (?:match|exist)|(?<!un)(?<!b)locked|disabled|suspended|unauth|mismatch|try again|no such|일치하지|맞지 ?않|(?:아이디|비밀번호|정보|이메일|계정)[^"]{0,40}?확인(?:해|하세|하시| ?바랍)|잘못|실패|올바르지|존재하지|정확하지|틀[렸립]|正しく(?:あり|な)|失敗|错误|錯誤|失败|不正确|不存在)/i) }
+        # What the message of a login that went well says, whatever else the envelope does. There are too many
+        # ways to say no to know them all (`Your password has expired`, `휴면 계정입니다`).
+        class_getter message : Regex { Utf8.tolerant(/"(?:message|msg)"\s*+:\s*+"([^"]{2,512})"/i) }
+        class_getter welcome : Regex do
+          english = /(?<!un)(?<!not )(?<!without )success|welcome|(?<!be )(?<!not )(?:logged|signed)[ \-]?in|log-?in (?:ok|done|complete)|(?<![a-z])ok(?![a-z])|(?<!un)(?<!not )authenticated|granted|(?<![a-z])h(?:ello|i)(?![a-z])/i
+          korean = /(?:성공|완료)(?! ?(?:하지|되지|할 수))|(?:로그인|처리|확인) ?(?:되(?!지)|됐|됨|했|하였)|환영|반갑|(?<!비)정상(?![^"]{0,24}(?:않|못|아니|아닙))/i
+          others = /(?<!不)(?<!未)成功|歓迎|欢迎|歡迎|ようこそ|ログインしました|完了しました|[ée]xito|bienven|réussi|sucesso|bem-?vind|(?<!nicht )erfolg(?!los)|willkommen|angemeldet|benvenut|riuscit|başarı|hoş ?geldin|(?<!не )успешн|добро пожаловать|(?<!tidak )berhasil|(?<!không )thành công/i
+          Utf8.tolerant(/#{english}|#{korean}|#{others}/)
+        end
+        class_getter owner : Regex { Utf8.tolerant(/"(?:user|member|account|profile)"\s*+:\s*+\{\s*+"/i) }
         # A second step, or a login that is not the cookie: a token, a new session id, a JWT of any name.
         class_getter hands_out : Regex { Utf8.tolerant(/verif(?!ied)|(?:needs?|requires?|pending|await\w{0,3}|device)[_\- ]?approval|challenge|captcha|passcode|webauthn|u2f|(?:second|two).?(?:factor|step)|(?:(?<![a-z])(?:t?otp|mfa|2fa)|(?-i:(?<=[a-z])(?:Totp|TOTP|Otp|OTP|Mfa|MFA|2fa|2FA)))(?!_?(?:enabled|active|at)"\s*+:\s*+(?:false|null|0))|sms[_\-]?(?:code|verif|auth|challenge)|"(?![\w\-]{0,24}(?:csrf|xsrf))(?:[\w\-]{0,24}(?:token|jwt)|access|key|session_?id|sid)"\s*+:\s*+["{]|"auth_?code"\s*+:\s*+"(?=[^"\d]{0,64}\d)[^"\s]{12}|"eyJ[\w\-]{8}/i) }
 
@@ -153,9 +163,16 @@ module Gori
             return false unless Gori::MediaType.json_document?(ctx.content_type) || ctx.json_answer?
             return false unless (text = ctx.body_text) && text.bytesize <= MAX_BODY
             SessionNotRotated.yes.matches?(text) && !SessionNotRotated.no.matches?(text) && !SessionNotRotated.hands_out.matches?(text) &&
-              !SessionNotRotated.refusal.matches?(spelled(text))
+              !refused?(spelled(text))
           else false
           end
+        end
+
+        private def refused?(text : String) : Bool
+          return true if SessionNotRotated.refusal.matches?(text)
+          return false if SessionNotRotated.owner.matches?(text)
+          said = text.scan(SessionNotRotated.message).map(&.[1]).select(&.each_char.any?(&.letter?))
+          !said.empty? && said.none? { |message| SessionNotRotated.welcome.matches?(message) }
         end
 
         # PHP writes every letter beyond ASCII as `\uXXXX`.

@@ -70,4 +70,13 @@ describe Gori::Probe::Passive::AzureSasOverbroad do
       sas(store, "<x/>", target: target, status: 403).should be_empty
     end
   end
+
+  it "goes by the date of the answer where the flow has none of its own" do
+    with_store do |store|
+      {"2020-06-01T00:00:00Z" => 0, "2030-06-01T00:00:00Z" => 1}.each do |ends, count|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nDate: Wed, 30 Dec 2026 10:00:00 GMT\r\n\r\n", body: url("sv=2022-11-02&sr=c&sp=rwdl&se=#{ends}"))
+        probe_check(Gori::Probe::Passive::AzureSasOverbroad.new, detail).size.should eq(count), ends
+      end
+    end
+  end
 end

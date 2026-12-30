@@ -544,4 +544,14 @@ describe Gori::Probe::Passive::JsonObjects do
       { {"form.user1", "form.password1"}, {"#user-1", "#pass-1"} }.each { |(user, password)| {user, read.call(user, password)}.should eq({user, 0}) }
     end
   end
+
+  it "tells the number of a result from a code, and knows an account by the name one signs in with" do
+    with_store do |store|
+      { %("loginCode":"10001") => 0, %("verifyCode":"1000") => 0, %("smsCode":"2001") => 0, %("mfaCode":"1003") => 0,
+       %("smsCode":"4030") => 1, %("verifyCode":"8431") => 1, %("smsCode":"482913") => 1 }.each { |member, count| secrets_in(store, %({#{member},"message":"x"})).size.should eq(count), member }
+      { %("userId":"annlee","userPw":"Hunter2222") => 1, %("memberId":"kim_01","password":"Hunter2222") => 1, %("mb_id":"annlee","mb_password":"Hunter2222") => 1, %("memId":"annlee","memPw":"Hunter2222") => 1,
+       %("userId":"dc2d1f","password":"Hunter2222") => 0, %("userId":"48213","password":"Hunter2222") => 0, %("userId":"65a1f0c2e4b0a1d2c3e4f5a6","password":"x9Lkq1") => 0,
+       %("userId":"kZ3xPq9TRmW","password":"x9Lkq1") => 0 }.each { |members, count| secrets_in(store, "{#{members}}", method: "GET", req_body: nil).size.should eq(count), members }
+    end
+  end
 end

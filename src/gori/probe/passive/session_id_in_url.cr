@@ -42,7 +42,7 @@ module Gori
           slice = target.to_slice
           paren = slice.index(0x28_u8)
           query_at = slice.index(0x3f_u8)
-          return unless paren || query_at || slice.index(0x3b_u8)
+          return unless paren || query_at || slice.index(0x3b_u8) || target.includes?("%3B") || target.includes?("%3b")
           name = path_session(query_at ? target.byte_slice(0, query_at) : target) ||
                  ctx.query_pairs.each { |(raw, value)| (found = session_param(raw, value)) && break found }
           return unless name
@@ -53,6 +53,7 @@ module Gori
         private def path_session(path : String) : String?
           path = Utf8.subject(path)
           return "asp.net_sessionid (path)" if path.includes?('(') && SessionIdInUrl.aspnet_segment.matches?(path)
+          path = path.gsub(/%3b/i, ";") if path.includes?('%')
           return unless path.includes?(';')
           # Servlet URL rewriting (`encodeURL`) puts the id in a PATH parameter,
           # `/cart;jsessionid=0A1B`, never the query — the canonical shape this rule names first.

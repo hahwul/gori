@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/probe_harness"
 require "base64"
 
 # --- file-local harness (mirrors spec/probe_spec.cr's private with_store/capture_flow) ---
@@ -269,6 +270,14 @@ describe Gori::Probe::Passive::JwtWeaknesses do
       severity.call(%({"anon":true,"iss":"web","exp":4000000000})).should eq(Gori::Store::Severity::Low)
       [%({"sub":"","premium":false}), %({"anonymous":true,"entitlements":[]}), %({"anon":true,"data":[{"role":"guest"}]}), %({"anon":true,"features":"a"})]
         .each { |claims| {claims, severity.call(claims)}.should eq({claims, Gori::Store::Severity::High}) }
+    end
+  end
+
+  it "expects no end of an anti-forgery token or of a sign-in on its way" do
+    with_store do |store|
+      {"session" => 1, "app_estate" => 1, "XSRF-TOKEN" => 0, "csrf_token" => 0, "oauth_state" => 0, "state" => 0}.each do |name, count|
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", req_headers: "Cookie: #{name}=#{PROBE_JWT}\r\n", body: "x").count(&.code.==("jwt_no_expiry")).should eq(count), name
+      end
     end
   end
 end

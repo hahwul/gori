@@ -71,4 +71,12 @@ describe Gori::Probe::Passive::SessionIdInUrl do
       probe_codes_of(sid_dets(store, "/a;b")).should_not contain("session_id_in_url")
     end
   end
+
+  it "reads a path parameter whose semicolon is escaped" do
+    with_store do |store|
+      {"/cart.do%3Bjsessionid=0A1B2C3D4E5F6071" => 1, "/cart.do%3bjsessionid=0A1B2C3D4E5F6071" => 1, "/a%3Bv=1" => 0}.each do |target, count|
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", target: target, body: "x").count(&.code.==("session_id_in_url")).should eq(count), target
+      end
+    end
+  end
 end

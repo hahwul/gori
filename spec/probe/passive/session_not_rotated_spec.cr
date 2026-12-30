@@ -220,4 +220,21 @@ describe Gori::Probe::Passive::SessionNotRotated do
       [%({"error":false,"msg":"로그인되었습니다"}), %({"result":"Y","loginYn":"Y"}), %({"message":"Signed in as ann"})].each { |answer| {answer, found.call(answer)}.should eq({answer, 1}) }
     end
   end
+
+  it "wants a message that says yes, for there are too many ways to say no" do
+    with_store do |store|
+      said = ->(message : String) { login(store, status: 200, headers: "", answer: {success: true, message: message}.to_json) }
+      ["비밀번호가 다릅니다.", "등록되지 않은 회원입니다.", "계정이 잠겼습니다", "휴면 계정입니다", "로그인이 제한되었습니다", "로그인되지 않았습니다", "정상적으로 처리되지 않았습니다", "비정상적인 접근입니다",
+       "パスワードが違います", "ログインできませんでした", "密码有误", "登录不成功", "Senha inválida", "Falsches Passwort", "Anmeldung nicht erfolgreich", "Your password has expired", "Too many attempts",
+       "Unknown user", "Login was not successful", "Unsuccessful login", "You must be signed in"].each { |message| said.call(message).should be_empty, message }
+      ["로그인 성공", "로그인에 성공하였습니다", "환영합니다", "정상 처리되었습니다", "OK", "SUCCESS", "Logged in", "Welcome back, Ann", "Signed in as ann", "登录成功", "ログインしました", "Bienvenido",
+       "Connexion réussie", "Login realizado com sucesso", "Erfolgreich angemeldet", "Hello Ann", "", "200"].each { |message| said.call(message).should eq(FOUND), message }
+      # Whose account it is says more than a message.
+      login(store, status: 200, headers: "", answer: %({"success":true,"user":{"id":1},"message":"Dashboard"})).should eq(FOUND)
+      { %({"status":"success","result":false}) => 0, %({"status":"success","errorCode":"PWD_ERR"}) => 0, %({"status":"success","loginResult":"FAIL"}) => 0, %({"success":true,"isLogin":false}) => 0,
+       %({"status":"success","errorCode":"0000"}) => 1, %({"status":"success","errorCode":0}) => 1, %({"success":true,"data":null}) => 1 }.each do |answer, count|
+        login(store, status: 200, headers: "", answer: answer).size.should eq(count), answer
+      end
+    end
+  end
 end

@@ -160,4 +160,12 @@ describe Gori::Probe::Passive::SamlWeakAssertion do
       check.call("&SigAlg=x&Signature=abc").should be_empty
     end
   end
+
+  it "knows a sign-in page behind the #, and the end of a sign-in by its name" do
+    with_store do |store|
+      {"/app" => HIGH, "/app#/home" => HIGH, "/sso/complete" => HIGH, "/sso/success" => HIGH, "/app/#/login" => nil, "/#/login" => nil, "/#!/signin?next=a" => nil, "/sso/login" => nil}.each do |location, severity|
+        saml(store, response_xml, headers: "Location: #{location}\r\nSet-Cookie: PHPSESSID=8d1f0c2b7a6e5d4c3b2a; HttpOnly\r\n").map(&.[1]).should eq([severity].compact), location
+      end
+    end
+  end
 end
