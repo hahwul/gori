@@ -5,7 +5,7 @@ module Gori::Tui
   # Five Peaks in Gold and the full-screen scenes. Two by four
   # Braille dots per cell give a nearly square pixel on a terminal grid.
   class PickerWallpaper
-    private record Cell, x : Int32, y : Int32, glyph : String, fg : Color
+    private record Cell, x : Int32, y : Int32, glyph : Char, fg : Color
 
     DOTS  = {1, 8, 2, 16, 4, 32, 64, 128}
     BAYER = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5}
@@ -27,7 +27,7 @@ module Gori::Tui
       return if area.empty?
       key = {area.w, area.h, Theme.revision, !preview.nil?}
       if @key != key
-        @cells.clear
+        reset_cells(area)
         if scene = @scene
           compose_scene(scene, area.w, area.h, !preview.nil?)
         else
@@ -39,6 +39,18 @@ module Gori::Tui
       @cells.each do |cell|
         fg = frame >= FADE ? cell.fg : Theme.blend(cell.fg, bg, frame / FADE)
         screen.cell(area.x + cell.x, area.y + cell.y, cell.glyph, fg, bg)
+      end
+    end
+
+    # Array#clear keeps its buffer. If the previous drawing held over
+    # a full native scene and even twice the new canvas would be smaller,
+    # reserve just one new canvas instead of retaining the oversized grid.
+    private def reset_cells(area) : Nil
+      slots = area.w.to_i64 * area.h
+      if @cells.size > COLS * ROWS && @cells.size // 2 > slots
+        @cells = Array(Cell).new(slots.to_i)
+      else
+        @cells.clear
       end
     end
 
@@ -66,15 +78,35 @@ module Gori::Tui
 
     private def scale(scene, area, box : Rect? = nil) : Nil
       light = Theme.luma(Theme.bg) > 0.5
+      # At the original dimensions a destination cell covers exactly
+      # the eight dots of one source cell, in the same bit order.
+      if area.w == COLS && area.h == ROWS
+        return paint_native(scene, area, box, light)
+      end
       xs = columns(area.w, box)
       area.h.times do |row|
         y = area.y + row
+        # The four vertical footprints are shared by every cell in this row.
+        ys = StaticArray(Range(Int32, Int32), 4).new { |i| span(row * 4 + i, ROWS, area.h) }
         area.w.times do |x|
           fade = box ? clearance(x, y, box) : 1.0
           next if fade.zero?
-          mask, offset = sample(scene, x, row, xs, area.h)
+          mask, offset = sample(scene, x, xs, ys)
           next if mask.zero?
           paint(scene, x, y, mask, offset, fade, light)
+        end
+      end
+    end
+
+    private def paint_native(scene, area, box, light) : Nil
+      ROWS.times do |row|
+        y = area.y + row
+        COLS.times do |x|
+          offset = (row * COLS + x) * 4
+          mask = scene.byte_at(offset).to_i
+          next if mask.zero?
+          fade = box ? clearance(x, y, box) : 1.0
+          paint(scene, x, y, mask, offset, fade, light) unless fade.zero?
         end
       end
     end
@@ -103,16 +135,18 @@ module Gori::Tui
       dy = {y - box.bottom - ProjectPicker::DETAIL_ROWS + 1, 0}.max * 2
       return 0.0 if dx == 0 && dy == 0
       radius = {box.x // 3, 9}.min
+      # Points beyond the fade band have full intensity on both themes.
+      return 1.0 if dx >= radius || dy >= radius
       {Math.hypot(dx, dy) / radius, 1.0}.min ** 0.82
     end
 
     # Downsample at dot resolution. Keep thin lines and isolated stars by
     # collecting all source dots in each footprint. The brightest sets the ink.
-    private def sample(scene, x, y, columns, h)
+    private def sample(scene, x, columns, rows)
       mask = best = offset = 0
       DOTS.each_with_index do |bit, i|
         xs = columns[x * 2 + i % 2]
-        ys = span(y * 4 + i // 2, ROWS, h)
+        ys = rows[i // 2]
         ys.each do |sy|
           xs.each do |sx|
             pos = ((sy // 4) * COLS + sx // 2) * 4
@@ -141,13 +175,15 @@ module Gori::Tui
       strength = {r, g, b}.max
       return if strength * fade < 17
       # Preserve the hue but reverse the intensity on light backgrounds.
-      if light
-        hue = Color.rgb(r // 2, g // 2, b // 2)
-        fade *= strength / 255
-      else
-        hue = Color.rgb(r, g, b)
-      end
-      ink(x, y, mask, hue, fade)
+      color = if light
+                hue = Color.rgb(r // 2, g // 2, b // 2)
+                Theme.blend(hue, Theme.bg, fade * (strength / 255))
+              else
+                # The untinted parts of a dark scene already hold the final RGB.
+                hue = Color.rgb(r, g, b)
+                fade == 1.0 ? hue : Theme.blend(hue, Theme.bg, fade)
+              end
+      add_cell(x, y, mask, color)
     end
 
     private def compose(w : Int32, h : Int32) : Nil
@@ -180,6 +216,8 @@ module Gori::Tui
       sides += (centre - sides) * (centre / 20).clamp(0.0, 1.0)
       w.times do |col|
         first = start_row(col, w, margin, below)
+        # On short terminals the card can cover the entire column.
+        next if first > shore // 4 + 1
         left = ridge(col * 2, w, margin, sides, centre)
         right = ridge(col * 2 + 1, w, margin, sides, centre)
         landscape(col, first, shore, left, right, sides)
@@ -248,7 +286,7 @@ module Gori::Tui
           mask |= bit
           light = tone if tone > light
         end
-        ink(col, row, mask, hue, light)
+        add_cell(col, row, mask, Theme.blend(hue, Theme.bg, light)) unless mask.zero?
       end
     end
 
@@ -256,10 +294,9 @@ module Gori::Tui
       BAYER[(y & 3) * 4 + (x & 3)]
     end
 
-    private def ink(x, y, mask, hue, light) : Nil
-      return if mask.zero?
+    private def add_cell(x, y, mask, color) : Nil
       glyph = @ascii ? " ..:-=+*#"[mask.popcount] : (0x2800 + mask).chr
-      @cells << Cell.new(x, y, glyph.to_s, Theme.blend(hue, Theme.bg, light))
+      @cells << Cell.new(x, y, glyph, color)
     end
   end
 end

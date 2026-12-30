@@ -5,6 +5,29 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe CustomWallpaper do
+  it "distinguishes CRLF from a bare CR and reports a tab before other controls" do
+    CustomWallpaper.parse(" A\r\n \r\n    B").as(CustomWallpaper).lines.should eq(["A", "", "   B"])
+    CustomWallpaper.parse(" A\r\r\n").should eq("Use printable ASCII only")
+    CustomWallpaper.parse(" A\r").should eq("Use printable ASCII only")
+    CustomWallpaper.parse("\xFF\t").should eq("Replace tabs with spaces")
+    CustomWallpaper.parse(" " * 512 + "\t").should eq("Line exceeds 512 columns")
+  end
+
+  it "leaves the cells under spaces untouched throughout the fade" do
+    art = CustomWallpaper.parse("a b").as(CustomWallpaper)
+    grid = MemoryBackend.new(5, 2)
+    screen = Screen.new(grid)
+    screen.text(1, 1, "XYZ", Theme.text)
+    rect = Rect.new(1, 1, 3, 1)
+    art.draw(screen, rect, 0)
+    grid.row(1).should eq(" XYZ ")
+    art.draw(screen, rect, 1)
+    grid.row(1).should eq(" aYb ")
+    grid.fg_at(2, 1).should eq(Theme.text)
+    art.draw(screen, rect, PickerWallpaper::FADE)
+    grid.row(1).should eq(" aYb ")
+  end
+
   it "keeps indentation and blank lines within the drawing" do
     art = CustomWallpaper.parse("\uFEFF \r\n    A   \r\n\r\n  B   C \n   \n").as(CustomWallpaper)
     art.lines.should eq(["  A", "", "B   C"])
@@ -140,5 +163,15 @@ describe CustomWallpaper, "rendering" do
     wide.placement(160, 48, false).should_not be_nil
     wide.placement(160, 48, true).should be_nil
     wide.placement(39, 12).should be_nil
+  end
+
+  it "keeps the filename suffix at every transition in the available space" do
+    value = "custom:abcdef"
+    CustomWallpaper.label(value).should eq("abcdef.txt")
+    ["", "f", "ef", "a…f", "a…ef", "ab…ef", "abcdef", "a…f.txt", "a…ef.txt", "ab…ef.txt", "abcdef.txt"].each_with_index do |text, cols|
+      CustomWallpaper.label(value, cols).should eq(text)
+    end
+    CustomWallpaper.label("custom:a", 4).should eq("a")
+    CustomWallpaper.label("orbit", 3).should eq("or…")
   end
 end
