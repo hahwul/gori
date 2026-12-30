@@ -21,83 +21,64 @@ module Gori::Tui
       segments = [] of Segment
       return segments if line.empty?
       begin
-        chars = line.chars
-        n = chars.size
+        # ESC and the CSI parameters are ASCII. Copy runs directly, keeping
+        # the replacement characters that the old character walk produced.
+        line = line.scrub unless line.valid_encoding?
+        return [Segment.new(line, nil, nil, Attribute::None)] unless line.includes?(ESC)
+        bytes = line.to_slice
+        n = bytes.size
         buf = String::Builder.new
-        has_text = false
         fg = nil.as(Color?)
         bg = nil.as(Color?)
         attr = Attribute::None
         i = 0
         while i < n
-          c = chars[i]
-          if c == ESC && i + 1 < n
-            nxt = chars[i + 1]
-            if nxt == '['
-              # CSI: parameter bytes (0x30-0x3F), then intermediates (0x20-0x2F),
-              # then a final byte (0x40-0x7E). Only a final 'm' is SGR; anything else
-              # (cursor moves, erases, …) is consumed and dropped.
-              j = i + 2
-              ps = j
-              while j < n && 0x30 <= chars[j].ord <= 0x3F
-                j += 1
-              end
-              pe = j
-              while j < n && 0x20 <= chars[j].ord <= 0x2F
-                j += 1
-              end
-              if j < n
-                if chars[j] == 'm'
-                  if has_text
-                    segments << Segment.new(buf.to_s, fg, bg, attr)
-                    buf = String::Builder.new
-                    has_text = false
-                  end
-                  params = String.build { |sb| (ps...pe).each { |k| sb << chars[k] } }
-                  fg, bg, attr = apply_sgr(params, fg, bg, attr)
-                end
-                i = j + 1
-              else
-                # unterminated CSI → drop the remainder
-                i = n
-              end
-              next
-            elsif nxt == ']'
-              # OSC: consume until BEL (0x07) or ST (ESC \), then drop it.
-              j = i + 2
-              while j < n
-                if chars[j].ord == 0x07
-                  j += 1
-                  break
-                elsif chars[j] == ESC && j + 1 < n && chars[j + 1] == '\\'
-                  j += 2
-                  break
-                end
-                j += 1
-              end
-              i = j
-              next
-            else
-              # bare / two-char escape → drop the ESC and the following byte
-              i += 2
-              next
+          esc = bytes.index(0x1b_u8, i) || n
+          buf.write(bytes[i, esc - i]) if esc > i
+          break if esc >= n - 1
+          i = esc + 1
+          case bytes[i]
+          when 0x5b # CSI
+            i += 1
+            start = i
+            while i < n && 0x30 <= bytes[i] <= 0x3F
+              i += 1
             end
-          elsif c == ESC
-            # lone trailing ESC
-            i += 1
-            next
+            stop = i
+            while i < n && 0x20 <= bytes[i] <= 0x2F
+              i += 1
+            end
+            break if i == n
+            if bytes[i] == 'm'.ord
+              unless buf.empty?
+                segments << Segment.new(buf.to_s, fg, bg, attr)
+                buf = String::Builder.new
+              end
+              fg, bg, attr = apply_sgr(line.byte_slice(start, stop - start), fg, bg, attr)
+            end
+            # Even a malformed final consumes one whole character.
+            i += Char::Reader.new(line, i).current_char_width
+          when 0x5d # OSC, through BEL or ST
+            i = osc_end(bytes, i + 1)
           else
-            buf << c
-            has_text = true
-            i += 1
+            i += Char::Reader.new(line, i).current_char_width
           end
         end
-        segments << Segment.new(buf.to_s, fg, bg, attr) if has_text
+        segments << Segment.new(buf.to_s, fg, bg, attr) unless buf.empty?
         segments
       rescue
         # Paranoia backstop: never let a render frame crash on odd input.
         [Segment.new(strip(line), nil, nil, Attribute::None)]
       end
+    end
+
+    private def self.osc_end(bytes : Bytes, i : Int32) : Int32
+      while i < bytes.size
+        return i + 1 if bytes[i] == 0x07
+        return i + 2 if bytes[i] == 0x1b && bytes[i + 1]? == '\\'.ord
+        i += 1
+      end
+      i
     end
 
     # Apply one SGR sequence's parameters to the running style, returning the updated

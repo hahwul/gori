@@ -137,12 +137,23 @@ module Gori::Tui
       unit(us / 3_600_000_000.0, "h")
     end
 
+    # These bounded labels are shared across refreshes. Produce literals
+    # at compile time, and keep unbounded day and hour counts dynamic.
+    private SECONDS = {{ (0...60).map { |n| "#{n}s" } }}
+    private MINUTES = {{ (0...60).map { |n| "#{n}m" } }}
+    private HOURS   = {{ (0...24).map { |n| "#{n}h" } }}
+
     # A running clock, to the second while that means something: "38s", "4m 05s", "1h 12m".
     def self.clock(seconds : Int64) : String
       secs = {seconds, 0_i64}.max
-      return "#{secs}s" if secs < 60
-      return "#{secs // 60}m #{(secs % 60).to_s.rjust(2, '0')}s" if secs < 3600
-      "#{secs // 3600}h #{(secs % 3600 // 60).to_s.rjust(2, '0')}m"
+      return SECONDS[secs] if secs < 60
+      hours = secs >= 3600
+      units = hours ? secs // 60 : secs
+      String.build(24) do |io|
+        io << units // 60 << (hours ? "h " : "m ")
+        (units % 60).to_s(io, precision: 2)
+        io << (hours ? 'm' : 's')
+      end
     end
 
     # Compact relative age — "3s" / "5m" / "2h" / "1d" — for a row that reports how long ago
@@ -157,11 +168,11 @@ module Gori::Tui
     # (`Time::Instant` is monotonic) and passes through the same door anyway.
     def self.ago(seconds : Int64) : String
       secs = {seconds, 0_i64}.max
-      return "#{secs}s" if secs < 60
+      return SECONDS[secs] if secs < 60
       mins = secs // 60
-      return "#{mins}m" if mins < 60
+      return MINUTES[mins] if mins < 60
       hours = mins // 60
-      return "#{hours}h" if hours < 24
+      return HOURS[hours] if hours < 24
       "#{hours // 24}d"
     end
 

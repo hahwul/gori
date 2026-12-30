@@ -118,7 +118,7 @@ module Gori::Tui
         # A `words` line with no space has nowhere to break but the grid, and one with spaces
         # takes a byte walk: a pasted body in a note must not cost a grapheme walk per keystroke.
         return Layout.new(len, width, nil) unless words && len > width && line.byte_index(0x20)
-        return Layout.new(len, width, ascii_word_starts(line, width))
+        return Layout.new(len, width, ascii_word_starts(line, width, limit))
       end
       # `reveal` is Reveal.styled's visible whitespace markers. Tabs and controls can be
       # narrower there than their default named badges, so wrap at what is actually drawn —
@@ -159,13 +159,18 @@ module Gori::Tui
     end
 
     # `wrap_starts(words: true)` for printable ASCII: one byte is one char is one column.
-    private def self.ascii_word_starts(line : String, width : Int32) : Array(Int32)
-      starts = [0]
+    private def self.ascii_word_starts(line : String, width : Int32, limit : Int32?) : Array(Int32)
+      # A full grid is a lower bound on the number of word-wrapped
+      # rows. Keep one extra boundary for the last requested row.
+      rows = (line.bytesize - 1) // width
+      rows = limit.clamp(0, rows) if limit
+      starts = Array(Int32).new(rows + 1) << 0
       bytes = line.to_slice
       row = 0
       # Only the last space in the available columns can affect the break.
       # Bound each reverse search to one row, including for very long words.
       while bytes.size - row > width
+        break if limit && starts.size > limit
         space = bytes[row, width].rindex(0x20_u8)
         row += space ? space + 1 : width
         starts << row

@@ -38,6 +38,7 @@ module Gori::Tui
 
     @groups : Array({Symbol, String})
     @group_labels : Array(String)
+    @sections_by_group = {} of Symbol => Array(SettingsCatalog::Section)
 
     @search : PreferencesSearch?
     @wallpapers : WallpaperBrowser?
@@ -67,9 +68,7 @@ module Gori::Tui
       @forms = {} of Symbol => SettingsView
       SettingsCatalog::SECTIONS.each do |s|
         next unless s.kind == :form
-        v = SettingsView.new
-        v.reload(s.sym)
-        @forms[s.sym] = v
+        @forms[s.sym] = SettingsView.new(s.sym)
       end
     end
 
@@ -321,16 +320,22 @@ module Gori::Tui
 
     private def search_hits : Array(PreferencesSearch::Hit)
       hits = [] of PreferencesSearch::Hit
-      seen = Set(Symbol).new
       @groups.each_with_index do |(group, title), gi|
+        previous = nil.as(Symbol?)
+        path = ""
         targets(group).each_with_index do |(sec, index), focus|
           field = SettingsView::SECTIONS[sec.sym][index] if index >= 0
           next if (opener = field.try(&.opener)) && !opener_allowed?(opener)
           label = field.try(&.label) || sec.title
-          path = title == sec.title ? title : "#{title} › #{sec.title}"
+          # Targets are contiguous by section. Share the path across its fields.
+          first = previous != sec.sym
+          if first
+            path = title == sec.title ? title : "#{title} › #{sec.title}"
+            previous = sec.sym
+          end
           # Alias-only matches lead to the section's first field. Choice names
           # such as vim and helix lead directly to the corresponding selector.
-          aliases = seen.add?(sec.sym) ? sec.keywords.join(' ') : ""
+          aliases = first ? sec.keywords.join(' ') : ""
           choices = field.try(&.choices).try(&.join(' '))
           labels = field.try(&.choice_labels).try(&.values.join(' '))
           terms = "#{path} #{label} #{choices} #{labels}".downcase
@@ -639,8 +644,11 @@ module Gori::Tui
       area.center(w, h)
     end
 
+    @tallest_group : Int32?
+
     private def tallest_group : Int32
-      @groups.max_of { |g| height_of(g[0]) }
+      return @groups.max_of { |g| height_of(g[0]) } if @allowed_openers
+      @tallest_group ||= @groups.max_of { |g| height_of(g[0]) }
     end
 
     # Rows the longest field description wraps to at `width`. The descriptions are constants,
@@ -859,7 +867,9 @@ module Gori::Tui
     # no editor for — and the :action row with them: the picker has no shell to live-apply a
     # factory reset into, so offering the verb there would half-work).
     private def sections_of(gsym : Symbol) : Array(SettingsCatalog::Section)
-      SettingsCatalog.sections_in(gsym).select { |s| s.kind == :form || opener_allowed?(s.sym) }
+      sections = @sections_by_group[gsym] ||= SettingsCatalog.sections_in(gsym)
+      return sections unless @allowed_openers
+      sections.select { |s| s.kind == :form || opener_allowed?(s.sym) }
     end
 
     private def group_sections : Array(SettingsCatalog::Section)
@@ -870,7 +880,16 @@ module Gori::Tui
       SettingsView::SECTIONS[sym]?.try(&.size) || 0
     end
 
+    @targets_by_group = {} of Symbol => Array({SettingsCatalog::Section, Int32})
+
     private def targets(group : Symbol = group_sym) : Array({SettingsCatalog::Section, Int32})
+      # These indices depend on the catalog, not the form values. A restricted
+      # picker has a caller-owned set of permitted editors, so check it each time.
+      return build_targets(group) if @allowed_openers
+      @targets_by_group[group] ||= build_targets(group)
+    end
+
+    private def build_targets(group : Symbol) : Array({SettingsCatalog::Section, Int32})
       out = [] of {SettingsCatalog::Section, Int32}
       sections_of(group).each do |sec|
         if sec.kind == :form

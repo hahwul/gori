@@ -25,17 +25,24 @@ module Gori::Tui
     # when the field is too small for the extension and both ends of the name.
     def self.label(value : String, columns : Int32? = nil) : String
       name = Settings.custom_wallpaper_name(value)
-      label = name ? "#{name}.txt" : value
-      return label unless columns && label.bytesize > columns
+      unless name
+        return columns && value.bytesize > columns ? Screen.fit(value, columns) : value
+      end
+      return "#{name}.txt" unless columns && name.bytesize + 4 > columns
       return "" if columns <= 0
-      return Screen.fit(label, columns) unless name
       extension = columns >= 7 ? ".txt" : ""
       room = columns - extension.bytesize
       return name if name.bytesize <= room
       return name[-room..] if room < 3
       head = (room - 1) // 2
       tail = room - 1 - head
-      "#{name[0, head]}…#{name[-tail..]}#{extension}"
+      # Valid stems are ASCII, so both ends can be copied directly.
+      String.build(columns + 2) do |io|
+        io.write(name.to_slice[0, head])
+        io << '…'
+        io.write(name.to_slice[name.bytesize - tail, tail])
+        io << extension
+      end
     end
 
     def self.folder_label : String
@@ -85,17 +92,19 @@ module Gori::Tui
 
     def self.parse(raw : String) : CustomWallpaper | String
       return "File exceeds 64 KiB" if raw.bytesize > MAX_BYTES
-      rows = [] of String
+      # Keep slices into the input until the common margin is known.
+      # Only the final, visible rows need their own strings.
+      rows = [] of Bytes
       indent = MAX_COLS
-      raw.lchop('\uFEFF').each_line(chomp: false) do |line|
+      each_row(raw) do |line|
         return "More than #{MAX_ROWS} lines" if rows.size == MAX_ROWS
-        line = line.ends_with?("\r\n") ? line.rchop("\r\n") : line.rchop('\n')
-        return "Line exceeds #{MAX_COLS} columns" if line.bytesize > MAX_COLS
-        return "Replace tabs with spaces" if line.includes?('\t')
-        return "Use printable ASCII only" unless Screen.printable_ascii?(line)
-        line = line.rstrip
-        indent = {indent, line.bytesize - line.lstrip.bytesize}.min unless line.empty?
-        rows << line
+        return "Line exceeds #{MAX_COLS} columns" if line.size > MAX_COLS
+        unless Screen.printable_ascii?(line)
+          return "Replace tabs with spaces" if line.includes?('\t'.ord.to_u8)
+          return "Use printable ASCII only"
+        end
+        row, indent = trim_row(line, indent)
+        rows << row
       end
       while rows.last?.try(&.empty?)
         rows.pop
@@ -104,7 +113,33 @@ module Gori::Tui
       while rows.first.empty?
         rows.shift
       end
-      new(rows.map! { |row| row.empty? ? row : row.byte_slice(indent) })
+      new(rows.map { |row| row.empty? ? "" : String.new(row + indent) })
+    end
+
+    private def self.each_row(raw : String, & : Bytes ->) : Nil
+      start = raw.starts_with?('\uFEFF') ? "\uFEFF".bytesize : 0
+      while start < raw.bytesize
+        stop = raw.byte_index('\n', start) || raw.bytesize
+        line = raw.to_slice[start...stop]
+        # Only a CR followed by LF is a line ending.
+        line = line[0...-1] if stop < raw.bytesize && line.last? == '\r'.ord
+        start = stop + 1
+        yield line
+      end
+    end
+
+    # After ASCII validation the only whitespace left is an ordinary space.
+    private def self.trim_row(line : Bytes, indent : Int32) : {Bytes, Int32}
+      len = line.size
+      while len > 0 && line[len - 1] == 32
+        len -= 1
+      end
+      return {Bytes.empty, indent} if len == 0
+      spaces = 0
+      while spaces < indent && line[spaces] == 32
+        spaces += 1
+      end
+      {line[0, len], spaces}
     end
 
     # Use the same card, detail and sprite bounds as the picker. Reserve the
@@ -135,10 +170,11 @@ module Gori::Tui
     def draw(screen : Screen, rect : Rect, frame : Int32) : Nil
       return if frame <= 0
       fade = {frame / PickerWallpaper::FADE, 1.0}.min
-      ink = Theme.blend(Theme.focus_gold, Theme.bg, 0.65 * fade)
+      bg = Theme.bg
+      ink = Theme.blend(Theme.focus_gold, bg, 0.65 * fade)
       @lines.each_with_index do |line, y|
-        line.each_byte.with_index do |byte, x|
-          screen.cell(rect.x + x, rect.y + y, byte.chr, ink) unless byte == 32
+        line.to_slice.each_with_index do |byte, x|
+          screen.cell(rect.x + x, rect.y + y, byte.chr, ink, bg) unless byte == 32
         end
       end
     end

@@ -97,3 +97,16 @@ describe "Highlight.markdown_windowed" do
     end
   end
 end
+
+describe "Notes paragraph styling" do
+  it "finds every marker after long prose and distinguishes thematic breaks from lists" do
+    text = ("한글 words " * 100) + "**bold** \u0060x\u0060 ~~gone~~ [t](u) *em*"
+    line = md(text).first
+    joined(line).should eq(text)
+    line.map(&.text).should contain("**bold**")
+    line.map(&.text).should contain("[t](u)")
+    line.map(&.text).should contain("*em*")
+    md("  * * *  ").first.first.fg.should eq(Theme.muted)
+    md("  - words").first.first.fg.should eq(Theme.accent)
+  end
+end

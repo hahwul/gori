@@ -262,3 +262,59 @@ describe TabsOverlay do
     end
   end
 end
+
+describe TabsOverlay do
+  it "keeps hit testing aligned across toggles, swaps and both kinds of reset" do
+    slots, prefs = Gori::Settings.tab_slots?, Gori::Settings.tab_prefs
+    begin
+      Gori::Settings.tab_prefs = Chrome::TABS.map { |s, _| {s.to_s, s == :evidence} }
+      [true, false].each do |limit|
+        Gori::Settings.tab_slots = limit
+        o = TabsOverlay.new(evidence_available: false)
+        70.times do |i|
+          rows = o.to_prefs
+          count = rows.count(&.[1])
+          rows.first(count).all?(&.[1]).should be_true
+          box = o.overlay_box(Rect.new(0, 0, 60, 50)).not_nil!
+          rows.each_index do |j|
+            y = box.y + 2 + j + (j < count ? 0 : 1)
+            o.row_at(box, box.x + 3, y).should eq(j)
+          end
+          if count < rows.size
+            o.row_at(box, box.x + 3, box.y + 2 + count).should be_nil
+          end
+          case i
+          when 32 then o.reset_to_defaults
+          when 45 then o.reset
+          when 30, 40
+            o.set_selected(count - 1)
+            o.move_selected(1)
+          else
+            o.set_selected(i < 26 ? count : i % rows.size)
+            o.toggle_selected
+          end
+        end
+      end
+    ensure
+      Gori::Settings.tab_slots, Gori::Settings.tab_prefs = slots, prefs
+    end
+  end
+
+  it "distinguishes layout changes, sidebar changes and an explicit reset" do
+    o = TabsOverlay.new
+    o.unsaved?.should be_false
+    o.save_bar?.should be_false
+    o.move_selected(1)
+    o.save_bar?.should be_true
+    o.move_selected(-1)
+    o.unsaved?.should be_false
+    o.save_bar?.should be_false
+    o.sidebars.add("extra")
+    o.unsaved?.should be_true
+    o.save_bar?.should be_false
+    o.reset
+    o.unsaved?.should be_false
+    o.reset_to_defaults
+    o.save_bar?.should be_true
+  end
+end

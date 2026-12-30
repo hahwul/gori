@@ -498,3 +498,85 @@ describe Gori::Tui::HintRow do
     h.plain.should eq("메모  F1:Help")
   end
 end
+
+describe Gori::Tui::HintRow do
+  it "aligns wide warnings with the visible action at each width" do
+    row = HintRow.new(ascii: false, warning: "확인")
+    row.add("Exit", "Go", :exit, compact: "x", click: :go)
+    row.add("Next", "Other", :extra, click: :next)
+    row.fit(2).warning.should eq(Screen.fit("확인", 2))
+    row.click_at(0, row.fit(2)).should be_nil
+    row.click_at(0, row.fit(4)).should eq(:go)
+    fit = row.fit(10)
+    row.click_at(5, fit).should be_nil
+    row.click_at(6, fit).should eq(:go)
+    row.click_at(9, fit).should eq(:go)
+    row.click_at(10, fit).should be_nil
+  end
+
+  it "drops the last extras before secondary hints while preserving all primary items" do
+    h = HintRow.new
+    5.times do |i|
+      h.note("extra#{i}", :extra)
+      h.note("secondary#{i}", :secondary)
+      h.note("main#{i}", :primary)
+    end
+    h.fit(10)
+    h.navigation!
+    h.plain.should eq("secondary0  main0  main1  main2  main3  main4")
+    h.width.should eq(h.plain.size)
+    h.note("main5", :primary)
+    h.navigation!
+    h.plain.should eq("main0  main1  main2  main3  main4  main5")
+    h.note("main6", :primary)
+    h.navigation!.fit(500).forms.size.should eq(7)
+  end
+
+  it "keeps insertion order across long equal priority runs" do
+    h = HintRow.new
+    48.times { |i| h.note("a", i.even? ? HintRow::Priority::Primary : HintRow::Priority::Secondary) }
+    h.fit(10).forms.each_with_index do |form, i|
+      form.hidden?.should eq(!{0, 2, 4, 6}.includes?(i))
+    end
+  end
+end
+
+describe HintRow do
+  it "ignores both margins, the separator and compact hint gaps" do
+    hints = HintRow.new(ascii: false)
+    hints.add("Escape", "Quit", :exit, compact: "q", click: :quit)
+    hints.add("Return", "Open", :essential, compact: "o", click: :open)
+    [13, 14, 50].each do |room|
+      fit = hints.fit(room)
+      gap_at = room > 14 ? 11 : 6
+      hints.click_at(-1, fit).should be_nil
+      hints.click_at(0, fit).should eq(:quit)
+      hints.click_at(gap_at - 1, fit).should eq(:quit)
+      hints.click_at(gap_at, fit).should be_nil
+      hints.click_at(gap_at + fit.gap, fit).should eq(:open)
+      hints.click_at(fit.width - 1, fit).should eq(:open)
+      hints.click_at(fit.width, fit).should be_nil
+    end
+  end
+
+  it "keeps a warning out of the plain projection with wide keys and notes" do
+    hints = HintRow.new(ascii: false, warning: "알림")
+    hints.plain.should be_empty
+    hints.add("↵", "선택")
+    hints.note("e\u0301")
+    hints.add("X", "")
+    hints.plain.should eq("↵:선택  e\u0301  X:")
+  end
+
+  it "clips a shortcut separator at either edge without shifting its action" do
+    hints = HintRow.new
+    hints.add("F1", "Help")
+    output = MemoryBackend.new(5, 2)
+    screen = Screen.new(output)
+    hints.draw(screen, -3, 0, 20)
+    hints.draw(screen, 2, 1, 20)
+    output.row(0).should eq("Help ")
+    output.row(1).should eq("  F1:")
+    output.fg_at(4, 1).should eq(Theme.muted)
+  end
+end

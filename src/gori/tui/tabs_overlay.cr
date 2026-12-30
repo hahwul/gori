@@ -46,6 +46,7 @@ module Gori::Tui
     property on_reset : Proc(Nil)?
     property on_toast : Proc(String, Nil)?
 
+    private getter visible_count : Int32 = 0
     getter selected : Int32
     getter sidebars = Set(String).new
     @saved_sidebars = Set(String).new
@@ -54,7 +55,7 @@ module Gori::Tui
     def initialize(@evidence_available : Bool = true)
       @items = [] of {Symbol, String, Bool}
       @selected = 0
-      @saved = [] of {String, Bool}
+      @saved = [] of {Symbol, String, Bool}
       @discard_armed = false
       reset
     end
@@ -100,13 +101,13 @@ module Gori::Tui
 
     # Whether the working copy differs from the arrangement the card opened on.
     def unsaved? : Bool
-      to_prefs != @saved || @sidebars != @saved_sidebars
+      @items != @saved || @sidebars != @saved_sidebars
     end
 
     # The displayed bar may include a temporary fallback in a project without
     # Evidence. Only an explicit reset or a real bar edit should persist it.
     def save_bar? : Bool
-      @reset_requested || to_prefs != @saved
+      @reset_requested || @items != @saved
     end
 
     # ↵ saves; esc discards the working copy. At 80 columns the hint loses its tail, and the
@@ -226,10 +227,9 @@ module Gori::Tui
     # so any uncommitted edits from a prior esc-cancelled session are discarded.
     def reset : Nil
       @reset_requested = false
-      @items = Chrome.bar_partition(Chrome.reconcile(Settings.tab_prefs))
-      remove_unavailable_evidence
+      reset_items(Settings.tab_prefs)
       @selected = 0
-      @saved = to_prefs
+      @saved = @items.dup
       @saved_sidebars = Settings.subtab_sidebars.dup
       @sidebars = @saved_sidebars.dup
       @discard_armed = false
@@ -241,9 +241,16 @@ module Gori::Tui
     def reset_to_defaults : Nil
       @reset_requested = true
       @sidebars.clear
-      @items = Chrome.bar_partition(Chrome.reconcile([] of {String, Bool}))
-      remove_unavailable_evidence
+      reset_items([] of {String, Bool})
       @selected = @selected.clamp(0, {@items.size - 1, 0}.max)
+    end
+
+    # The list stays partitioned. Swapping rows preserves the boundary,
+    # so only a reset or a successful toggle changes the visible count.
+    private def reset_items(prefs : Array({String, Bool})) : Nil
+      @items = Chrome.bar_partition(Chrome.reconcile(prefs))
+      remove_unavailable_evidence
+      @visible_count = @items.count { |(_, _, visible)| visible }
     end
 
     private def remove_unavailable_evidence : Nil
@@ -274,10 +281,6 @@ module Gori::Tui
       toggle_selected
     end
 
-    private def visible_count : Int32
-      @items.count { |(_, _, v)| v }
-    end
-
     # Send the selected row across the seam — onto the bar as its last slot, or off it as the
     # first row below. A MOVE, not a flag: the row lands where the partition says a row in that
     # state belongs, and the selection follows it there so the operator can see where it went.
@@ -293,8 +296,10 @@ module Gori::Tui
       @items.delete_at(@selected)
       # Both directions land at the same index — the seam — because that is where the partition
       # puts a row of either state: the last slot on the bar, or the first row below it.
+      @visible_count -= 1 if vis
       at = visible_count
       @items.insert(at, {sym, label, !vis})
+      @visible_count += 1 unless vis
       @selected = at
       true
     end
@@ -441,7 +446,7 @@ module Gori::Tui
       # left to say so. Labels are one ink either way: an off-bar tab is one `0` from open, so
       # dimming it would be the card saying something the app does not do.
       if slot = slot_of(i)
-        screen.text(box.x + 3, py, slot.to_s, Theme.accent, bg)
+        screen.cell(box.x + 3, py, ('0'.ord + slot).chr, Theme.accent, bg)
       elsif vis
         screen.cell(box.x + 3, py, '✓', Theme.accent, bg)
       end

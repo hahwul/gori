@@ -1517,3 +1517,13 @@ describe "TextArea horizontal caret and reveal cells" do
     b.bg_at(0, 0).should eq(Theme.accent_bg)
   end
 end
+
+describe Gori::Tui::TextArea do
+  it "preserves mixed terminators and malformed bytes through an edit with a trailing empty line" do
+    editor = Gori::Tui::TextArea.new("a\r\nb\nc\r\r\n")
+    editor.set_text_keeping_eols("한글\n\n\xff\n")
+    editor.wire_text.should eq("한글\r\n\n\xff\r\r\n")
+    editor.set_text_keeping_eols("one\nline")
+    editor.wire_text.should eq("one\nline")
+  end
+end

@@ -79,10 +79,50 @@ module Gori::Tui
       screen.fill(canvas, Theme.bg)
       note, color = render_preview(screen, canvas)
       screen.text(list.x, box.bottom - 3, Screen.fit(note, width), color, Theme.panel)
-      hints.draw(screen, list.x, box.bottom - 2, width) if standalone
+      draw_footer(screen, list.x, box.bottom - 2, width) if standalone
+    end
+
+    # The Preferences host can extend its own hints. Reuse only the
+    # standalone footer, whose bindings are fixed by this browser.
+    private record Footer, width : Int32, ascii : Bool, valid : Bool, row : HintRow, fitted : HintRow::Fitted
+    @footer : Footer?
+
+    private def draw_footer(screen, x, y, width) : Nil
+      ascii = ConsoleGlyphs.ascii?
+      valid = !choice.nil?
+      footer = @footer
+      unless footer && footer.width == width && footer.ascii == ascii && footer.valid == valid
+        row = hints
+        @footer = footer = Footer.new(width, ascii, valid, row, row.fit(width))
+      end
+      footer.row.draw(screen, x, y, footer.fitted)
+    end
+
+    # Keep just the visible page. Check the value too, as scrolling
+    # and updates to the choices can both change the item at an offset.
+    @labels = [] of {String, String}
+    @label_width = 0
+
+    private def list_label(value, offset) : String
+      if saved = @labels[offset]?
+        return saved[1] if saved[0] == value
+      end
+      label = CustomWallpaper.label(value, @label_width)
+      label += "  built-in" if Settings::PICKER_WALLPAPERS.includes?(value)
+      entry = {value, label}
+      if offset == @labels.size
+        @labels << entry
+      else
+        @labels[offset] = entry
+      end
+      label
     end
 
     private def render_list(screen, list) : Nil
+      if @label_width != list.w - 2 || @labels.size > {list.h, @choices.size}.min
+        @label_width = list.w - 2
+        @labels.clear
+      end
       @scroll = Viewport.scroll_to_show(@selected, @scroll, list.h, @choices.size)
       list.h.times do |offset|
         index = @scroll + offset
@@ -91,11 +131,13 @@ module Gori::Tui
         bg = active ? Theme.accent_bg : Theme.panel
         fg = active ? Theme.text_bright : Theme.text
         y = list.y + offset
-        screen.fill(Rect.new(list.x, y, list.w, 1), bg)
-        screen.cell(list.x, y, '▎', Theme.accent, bg) if active
-        label = CustomWallpaper.label(value, list.w - 2)
-        label += "  built-in" if Settings::PICKER_WALLPAPERS.includes?(value)
-        screen.text(list.x + 2, y, Screen.fit(label, list.w - 2), fg, bg)
+        # Frame.card has already cleared unselected rows to Theme.panel.
+        if active
+          screen.fill(Rect.new(list.x, y, list.w, 1), bg)
+          screen.cell(list.x, y, '▎', Theme.accent, bg)
+        end
+        label = list_label(value, offset)
+        screen.text(list.x + 2, y, label, fg, bg, width: list.w - 2)
       end
       Frame.scroll_gauge(screen, list, @choices.size, @scroll, true, Theme.panel) do |pos|
         move(pos.row - @selected)
@@ -137,10 +179,16 @@ module Gori::Tui
     private def draw_lines(screen, canvas, lines, width) : Bool
       rect = canvas.center(width, lines.size)
       start = {canvas.x - rect.x, 0}.max
-      lines.each_with_index do |line, i|
-        y = rect.y + i
-        next unless canvas.y <= y < canvas.bottom && start < line.bytesize
-        screen.text(rect.x + start, y, line.byte_slice(start), Theme.focus_gold, Theme.bg, width: canvas.w)
+      return true if canvas.w <= 0 || canvas.h <= 0
+      first = {canvas.y - rect.y, 0}.max
+      last = {canvas.bottom - rect.y, lines.size}.min
+      (first...last).each do |i|
+        line = lines[i]
+        next if start >= line.bytesize
+        # All drawings are printable ASCII. Include one cell beyond the
+        # right edge so Screen.text still knows when to add an ellipsis.
+        visible = start == 0 ? line : line.byte_slice(start, canvas.w + 1)
+        screen.text(rect.x + start, rect.y + i, visible, Theme.focus_gold, Theme.bg, width: canvas.w)
       end
       width > canvas.w || lines.size > canvas.h
     end

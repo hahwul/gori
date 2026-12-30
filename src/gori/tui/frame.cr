@@ -24,7 +24,9 @@ module Gori::Tui
     def self.card(screen : Screen, rect : Rect, title : String? = nil, *,
                   bg : Color = Theme.panel, border : Color = Theme.border) : Nil
       return if rect.w < 2 || rect.h < 2
-      screen.fill(rect, bg)
+      # Every border cell is overwritten below, including both
+      # corners of a two-column card. Clear only the interior.
+      screen.fill(rect.inset(1, 1), bg)
 
       x0, y0 = rect.x, rect.y
       x1, y1 = rect.right - 1, rect.bottom - 1
@@ -37,10 +39,8 @@ module Gori::Tui
       # edges
       screen.hline(x0 + 1, y0, rect.w - 2, H, border, bg)
       screen.hline(x0 + 1, y1, rect.w - 2, H, border, bg)
-      ({y0 + 1, 0}.max...{y1, screen.height}.min).each do |yy|
-        screen.cell(x0, yy, V, border, bg)
-        screen.cell(x1, yy, V, border, bg)
-      end
+      screen.rule_column(x0, y0 + 1, rect.h - 2, border, bg)
+      screen.rule_column(x1, y0 + 1, rect.h - 2, border, bg)
 
       if title && !title.empty? && rect.w > 6
         screen.text(x0 + 2, y0, " #{title} ", Theme.text_bright, bg, Attribute::Bold, width: rect.w - 4)
@@ -226,13 +226,11 @@ module Gori::Tui
       thumb = focused ? Theme.focus_gold : Theme.muted
       thumb = Theme.accent if screen.scrollbars.try(&.grabbed?(content))
       rail = Theme.blend(Theme.muted, bg, 0.65)
-      ({content.y, 0}.max...{content.bottom, screen.height}.min).each do |y|
-        if track.thumb?(y)
-          screen.cell(content.right, y, '┃', thumb, thumb)
-        else
-          screen.cell(content.right, y, '│', rail, bg)
-        end
-      end
+      first = content.y + track.offset
+      last = first + track.length
+      screen.rule_column(content.right, content.y, track.offset, rail, bg)
+      screen.rule_column(content.right, first, track.length, thumb, thumb, heavy: true)
+      screen.rule_column(content.right, last, content.bottom - last, rail, bg)
       track
     end
 
@@ -654,10 +652,11 @@ module Gori::Tui
     # The selection band on row `y` of a bordered card `box`: the row inside the border filled
     # with the accent band when `selected` (the panel otherwise) and the `▎` bar in its first
     # cell. Returns that fill, for the row's own text.
-    def self.row_band(screen : Screen, box : Rect, y : Int32, selected : Bool) : Color
+    # Pass prefilled only for a fresh panel row already cleared by Frame.card.
+    def self.row_band(screen : Screen, box : Rect, y : Int32, selected : Bool, *, prefilled : Bool = false) : Color
       bg = selected ? Theme.accent_bg : Theme.panel
       return bg if box.w < 3 || y <= box.y || y >= box.bottom - 1
-      screen.fill(Rect.new(box.x + 1, y, box.w - 2, 1), bg)
+      screen.fill(Rect.new(box.x + 1, y, box.w - 2, 1), bg) if selected || !prefilled
       screen.cell(box.x + 1, y, selected ? '▎' : ' ', Theme.accent, bg)
       bg
     end

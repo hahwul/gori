@@ -105,4 +105,62 @@ describe Gori::Tui::PickerWallpaper do
     grid.grid.flatten.uniq!.size.should be > 2
     grid.grid.flatten.all? { |c| ' ' <= c <= '~' }.should be_true
   end
+
+  it "preserves the original dot masks and dark-theme colours at native preview size" do
+    saved = Theme.active_name
+    Theme.apply("goridark")
+    w, h = PickerWallpaper::COLS, PickerWallpaper::ROWS
+    area = Rect.new(2, 1, w, h)
+    PickerWallpaper::SCENES.each do |name, data|
+      grid = MemoryBackend.new(w + 4, h + 2)
+      art = PickerWallpaper.new(ascii: false, name: name)
+      art.draw(Screen.new(grid), PickerWallpaper::FADE, preview: area)
+      (w * h).times do |i|
+        offset = 4 * i
+        mask = data.byte_at(offset)
+        r, g, b = data.byte_at(offset + 1), data.byte_at(offset + 2), data.byte_at(offset + 3)
+        x, y = area.x + i % w, area.y + i // w
+        if mask.zero? || {r, g, b}.max < 17
+          grid.grid[y][x].should eq(' ')
+        else
+          grid.grid[y][x].should eq((0x2800 + mask).chr)
+          grid.fg_grid[y][x].should eq(Color.rgb(r, g, b))
+        end
+      end
+    end
+  ensure
+    Theme.apply(saved) if saved
+  end
+
+  it "keeps the same dots through a thumbnail resize, a palette change and a return to full size" do
+    saved = Theme.active_name
+    [true, false].each do |ascii|
+      art = PickerWallpaper.new(ascii: ascii, name: "aurora")
+      Theme.apply("goridark")
+      original = wallpaper_frame(art)
+      tiny = MemoryBackend.new(20, 9)
+      art.draw(Screen.new(tiny), 3, preview: Rect.new(-3, -1, 31, 14))
+      Theme.apply("goriday")
+      fresh = PickerWallpaper.new(ascii: ascii, name: "aurora")
+      bright = wallpaper_frame(art)
+      bright.grid.should eq(original.grid)
+      bright.fg_grid.should eq(wallpaper_frame(fresh).fg_grid)
+      Theme.apply("goridark")
+      wallpaper_frame(art).fg_grid.should eq(original.fg_grid)
+    end
+  ensure
+    Theme.apply(saved) if saved
+  end
+
+  it "restores the small thumbnail exactly after showing a large scene" do
+    art = PickerWallpaper.new(name: "aurora")
+    screen = Screen.new(MemoryBackend.new(20, 10))
+    art.draw(screen, 8, preview: Rect.new(0, 0, 320, 90))
+    small = Rect.new(0, 0, 20, 10)
+    left, right = MemoryBackend.new(20, 10), MemoryBackend.new(20, 10)
+    art.draw(Screen.new(left), 8, preview: small)
+    PickerWallpaper.new(name: "aurora").draw(Screen.new(right), 8, preview: small)
+    left.grid.should eq(right.grid)
+    left.fg_grid.should eq(right.fg_grid)
+  end
 end

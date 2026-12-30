@@ -955,3 +955,18 @@ describe PreferencesView, "wallpaper preview dimensions" do
     end
   end
 end
+
+describe PreferencesView do
+  it "rechecks allowed editors after the picker has already searched the catalog" do
+    allowed = Set{:theme, :hotkeys}
+    v = PreferencesView.new(allowed)
+    v.open_default
+    type_setting(v, "/hotkeys")
+    v.@search.try(&.matches.any? { |hit| hit.label == "Key Bindings" }).should be_true
+    v.handle_key(pkey(ESC))
+    allowed.delete(:hotkeys)
+    v.open_default
+    type_setting(v, "/hotkeys")
+    v.@search.try(&.matches.any? { |hit| hit.label == "Key Bindings" }).should be_false
+  end
+end

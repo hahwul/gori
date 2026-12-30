@@ -351,7 +351,7 @@ module Gori::Tui
     # this form is still on screen. Feeds the Bind rows' `Settings.bind_run_note`.
     property live_bind : Proc({String, Int32}?)? = nil
 
-    def initialize
+    def initialize(section : Symbol = :network)
       @values = ["", "", ""]
       @baseline = [] of String # last persisted/loaded values — @values != @baseline means unsaved
       @network_upstream_raw = ""
@@ -360,7 +360,7 @@ module Gori::Tui
       @preedit = ""
       @status = nil.as(String?)
       @theme_scroll = 0 # top row of the THEME list viewport (see render_theme_list)
-      reload
+      reload(section)
     end
 
     private def fields

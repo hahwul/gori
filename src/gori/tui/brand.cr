@@ -84,6 +84,20 @@ module Gori::Tui
       {ch, fg}
     end
 
+    # A fixed shape, but no cached colours. Compute where each
+    # solid stroke starts and ends once for both light and dark themes.
+    private STROKES = begin
+      strokes = [] of {Int32, Int32, Int32, Char}
+      ART.each_with_index do |line, row|
+        start = 0
+        line.each_char.chunk { |ch| ch }.each do |ch, run|
+          strokes << {start, row, run.size, ch} unless ch == ' '
+          start += run.size
+        end
+      end
+      strokes
+    end
+
     # Static gilded art (no entrance animation). Defaults to the theme's gold
     # (focus_gold: logo-sampled champagne gold on dark, deepened logo gold on
     # light), so the mark reads as the real brand gold in every palette.
@@ -91,12 +105,9 @@ module Gori::Tui
     # (includes the art's leading spaces).
     def self.draw_art(screen : Screen, origin_x : Int32, y : Int32,
                       *, fg : Color = Theme.focus_gold) : Nil
-      ART.each_with_index do |line, i|
-        line.each_char_with_index do |ch, col|
-          next if ch == ' '
-          glyph, colour = ink(ch, fg)
-          screen.cell(origin_x + col, y + i, glyph, colour, Theme.bg, attr: Attribute::Bold)
-        end
+      STROKES.each do |col, row, width, ch|
+        glyph, colour = ink(ch, fg)
+        screen.hline(origin_x + col, y + row, width, glyph, colour, Theme.bg, attr: Attribute::Bold)
       end
     end
 
