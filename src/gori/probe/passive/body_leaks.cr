@@ -97,6 +97,8 @@ module Gori
             # The same frame inside a JSON string, as Spring Boot's `trace` member prints it: the
             # escaped tab puts a `t` right before `at`, so the `\b` above never holds there.
             {/\\tat [\w.$\/@\-]+\([\w$]+\.(?:java|kt):\d+\)/, "Java stack frame", Shown::OnError},
+            # One of the objects Jackson writes a `Throwable` as.
+            {/"fileName"\s*:\s*"[\w$]+\.(?:java|kt|scala|groovy)"\s*,\s*"lineNumber"\s*:\s*-?\d/, "Java stack frame", Shown::OnError},
             {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError, /at [\w.$<>]+ \(/},
             # The same frame inside JSON: one string with escaped newlines (Express and Nest error
             # bodies) or one string per frame (Apollo's `extensions.stacktrace`).
@@ -118,7 +120,7 @@ module Gori
             # node's mysql2 adds to an error that was sent whole. .NET's JSON writers escape quotes.
             {/You have an error in your SQL syntax; check the manual/, "MySQL error", Shown::Inline},
             {/(?:syntax error|unterminated quoted (?:string|identifier)) at or near (?:\\?"|&(?:quot|#34);|\\u0022)/, "PostgreSQL error", Shown::Inline, %r{ at or near }},
-            {/Unclosed quotation mark after the character string|Incorrect syntax near (?:'|&#0?39;|\\u0027)/, "SQL Server error", Shown::Inline},
+            {/Unclosed quotation mark after the character string|Incorrect syntax near (?:the keyword )?(?:'|&#0?39;|\\u0027)/, "SQL Server error", Shown::Inline},
             {/\bSQLITE_ERROR: (?=[a-z0-9]+ (?:\\?["']|&(?:quot|#\d\d);|\\u0022|\w))|\bsqlite3\.OperationalError: /, "SQLite error", Shown::Inline},
             {/\bE11000 duplicate key error collection/, "MongoDB error", Shown::Inline},
             {/"sqlMessage"\s*:\s*"/, "MySQL error", Shown::Inline},
@@ -157,7 +159,11 @@ module Gori
             # tail above, and without a .pdb no frame has a position.
             {/"[Ee]xceptionType"\s*:\s*"[\w.`+]+"\s*,\s*"[Ss]tackTrace"\s*:\s*"[^"]/, ".NET exception", Shown::OnError},
             # A .NET frame with its source position, the shape a developer exception page prints.
-            {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.cs:line \d+/, ".NET stack frame", Shown::OnError, /\.cs:line \d+/},
+            {/\bat [\w.`<>$]+\([^)\r\n]*\) in [^\r\n]*\.(?:cs|vb|fs|cshtml|razor):line \d+/, ".NET stack frame", Shown::OnError, /\.(?:cs|vb|fs|cshtml|razor):line \d+/},
+            # Without a .pdb no frame has a position: the trace in a member of its own, or two in a row, whose
+            # arguments have no `:` as those of Java and Node do.
+            {/"\w{0,20}[Ss]tack_?[Tt]race\w{0,10}"\s*:\s*"(?:\\[rn]| )*at [\w.`+<>\[\],]{3,200}\((?!\w{1,80}\.(?:java|kt|scala|groovy):|Native Method|Unknown Source)/, ".NET stack frame", Shown::OnError, /[Ss]tack_?[Tt]race/},
+            {/^[ \t]+at [\w.`<>+]{3,200}\((?!Native Method|Unknown Source)[^():\r\n]*\)\r?\n[ \t]+at [\w.`<>+]{3,200}\([^():\r\n]*\)/m, ".NET stack frame", Shown::OnError, /\)\r?\n[ \t]+at /},
             # Rails: any ActiveRecord class, but only when error-shaped (`: message` / newline-
             # `at`), so a real error (RecordNotFound, Rollback, StatementInvalid, …) is caught
             # while the ubiquitous doc mention "ActiveRecord::Base guide" is not. The class may be
@@ -216,6 +222,30 @@ module Gori
             {/near (?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);).{1,80}?(?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);): syntax error/, "SQLite error", Shown::ErrorOnly, /: syntax error/},
             {/\bConversion failed when converting /, "SQL Server error", Shown::ErrorOnly},
             {/\bThe multi-part identifier /, "SQL Server error", Shown::ErrorOnly},
+            # Told by an ordinary statement with a value too much, too long or of another type.
+            {/\boperator does not exist: /, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bcolumn \w{1,63}\.\w{1,63} does not exist/, "PostgreSQL error", Shown::ErrorOnly, %r{ does not exist}},
+            {/\bfunction [\w.]{1,64}\([\w ,.\[\]"\\]{0,200}\) does not exist/, "PostgreSQL error", Shown::ErrorOnly, /\) does not exist/},
+            {/\bsyntax error at end of input\b/, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bvalue too long for type character/, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bis out of range for type (?:integer|bigint|smallint)/, "PostgreSQL error", Shown::ErrorOnly, %r{ out of range for type }},
+            {/\binvalid byte sequence for encoding /, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bmust appear in the GROUP BY clause/, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bpermission denied for (?:table|relation|schema|view) \w/, "PostgreSQL error", Shown::ErrorOnly},
+            {/\bProcedure or function (?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);)?[\w.$\[\]]{1,128}(?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);)? expects parameter /, "SQL Server error", Shown::ErrorOnly, %r{ expects parameter }},
+            {/\bCould not find stored procedure /, "SQL Server error", Shown::ErrorOnly},
+            {/\bError converting data type \w+ to \w+/, "SQL Server error", Shown::ErrorOnly},
+            {/\bCannot insert the value NULL into column /, "SQL Server error", Shown::ErrorOnly},
+            {/\bCannot insert duplicate key row in object /, "SQL Server error", Shown::ErrorOnly},
+            {/\bString or binary data would be truncated/, "SQL Server error", Shown::ErrorOnly},
+            {/\bMust declare the scalar variable /, "SQL Server error", Shown::ErrorOnly},
+            {/\]\[SQL Server\]|\[Microsoft\]\[ODBC /, "SQL Server error", Shown::OnError},
+            {/\b(?:Data too long|Data truncated|Out of range value) for column /, "MySQL error", Shown::ErrorOnly},
+            {/\bIncorrect (?:integer|datetime|date|decimal|double|string) value: /, "MySQL error", Shown::ErrorOnly},
+            {/\bField #{QUOTE}[\w$\-]{1,64}#{QUOTE} doesn(?:\\?'|\\u0027|&#0?39;)t have a default value/, "MySQL error", Shown::ErrorOnly, /t have a default value/},
+            {/\bColumn #{QUOTE}[\w.$\-]{1,128}#{QUOTE} in (?:where|field|order|group|on) (?:clause|list|statement) is ambiguous/, "MySQL error", Shown::ErrorOnly, %r{ is ambiguous}},
+            {/\bXPATH syntax error: /, "MySQL error", Shown::ErrorOnly},
+            {/\bThe used SELECT statements have a different number of columns/, "MySQL error", Shown::ErrorOnly},
             {/\bDB::Exception: /, "ClickHouse error", Shown::OnError},
             # The same through a library: Spring's JDBC template and Hibernate, Rust's sqlx, WordPress.
             {/\bbad SQL grammar \[/, "SQL error", Shown::OnError},
@@ -244,6 +274,21 @@ module Gori
             {/\bcannot unmarshal \S{1,40}(?: \S{1,40})? into Go /, "Go exception message", Shown::Message},
             {/Error:Field validation for /, "Go exception message", Shown::Message},
             {/\bCannot deserialize value of type `/, "Java exception message", Shown::Message},
+            {/\bFailed to convert (?:property )?value of type #{QUOTE}[\w.$\[\];]+#{QUOTE} to required type /, "Java exception message", Shown::Message, %r{ to required type }},
+            {/\bValidation failed for argument \[\d+\] in /, "Java exception message", Shown::Message},
+            {/\(class [\w.$]+(?:\[[^\]]{0,200}\])?\), not marked as ignorable/, "Java exception message", Shown::Message},
+            {/\bNo enum constant [\w$]+\.[\w.$]/, "Java exception message", Shown::Message},
+            {/\bCannot (?:set propert(?:y|ies) (?:\S{1,80} )?of (?:undefined|null)|destructure property )/, "JavaScript exception message", Shown::Message},
+            {/\binvalid literal for int\(\) with base \d+: /, "Python exception message", Shown::Message},
+            {/#{QUOTE} object has no attribute #{QUOTE}/, "Python exception message", Shown::Message},
+            {/\b(?:Undefined (?:array key|variable|index|property)|Attempt to read property) (?:\\?"|\\u0022|&(?:quot|#34);|\$)/, "PHP exception message", Shown::Message},
+            # A call to another host that failed, which names the host, and a file that is not there.
+            {/\b(?:getaddrinfo (?:ENOTFOUND|EAI_AGAIN)|connect E(?:CONNREFUSED|HOSTUNREACH|TIMEDOUT)) [\w.:\-]+/, "JavaScript exception message", Shown::Message},
+            {/\bENOENT: no such file or directory, \w+ #{QUOTE}/, "JavaScript exception message", Shown::Message},
+            {/ConnectionPool\(host=#{QUOTE}/, "Python exception message", Shown::Message},
+            {/\[Errno \d+\] No such file or directory: /, "Python exception message", Shown::Message},
+            {/\bI\/O error on (?:GET|POST|PUT|DELETE|PATCH) request for /, "Java exception message", Shown::Message},
+            {/\bdial tcp(?:: lookup)? [\w.:\-\[\]]+/, "Go exception message", Shown::Message},
             # CGI::Carp's `fatalsToBrowser`.
             {/<h1>Software error:<\/h1>/, "Perl error", Shown::OnError},
           ] of {Regex, String, Shown} | {Regex, String, Shown, Regex}).map do |entry|
@@ -335,7 +380,7 @@ module Gori
           whole = ctx.long_script_text || client
           # `text` is the front of `whole`, so what is not in there is not in `text` either.
           sieve = ctx.sieve
-          check_errors(ctx, acc, text, sieve, resp.status)
+          check_errors(ctx, acc, text, sieve, error_status(ctx, resp.status, text))
           check_secrets(ctx, acc, whole, sieve)
           check_named_secret(ctx, acc, whole) if sieve.admits?(BodyLeaks.named_needs)
           check_public_tokens(ctx, acc, client, sieve)
@@ -343,6 +388,16 @@ module Gori
           # see check_html_sinks. It is nil only when the body is empty, which `text` above has
           # already ruled out for this branch, so the fallback is belt-and-braces.
           check_html_sinks(ctx, acc, ctx.client_body_text || text) if ctx.html?
+        end
+
+        # GraphQL and JSON-RPC answer an error with a 200, and say so in the body.
+        class_getter json_error : Regex do
+          Utf8.tolerant(/\A\s*+\{\s*+(?:"errors"\s*+:\s*+\[\s*+\{|"data"\s*+:[\s\S]*?,\s*+"errors"\s*+:\s*+\[\s*+\{\s*+"(?:message|path|locations|extensions)"|(?:"(?:jsonrpc|id)"\s*+:\s*+[^,{\[]{1,80},\s*+){1,2}"error"\s*+:\s*+\{)/)
+        end
+
+        private def error_status(ctx : Context, status : Int32, text : String) : Int32
+          return status unless status < 400 && Gori::MediaType.json_document?(ctx.content_type)
+          ctx.sieve.may?(BodyLeaks.json_error) && BodyLeaks.json_error.matches?(text) ? 500 : status
         end
 
         private def check_errors(ctx : Context, acc : Array(Detection), text : String, sieve : TextSieve::Sieve, status : Int32) : Nil

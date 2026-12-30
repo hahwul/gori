@@ -396,6 +396,65 @@ describe Gori::Probe::Passive::BodyLeaks do
     end
   end
 
+  it "reads what a database says to an ordinary statement that does not fit" do
+    with_store do |store|
+      {
+        %q({"error":"operator does not exist: integer = text"})                                  => "PostgreSQL error",
+        "column u.pasword does not exist"                                                        => "PostgreSQL error",
+        "function lower(integer) does not exist"                                                 => "PostgreSQL error",
+        "syntax error at end of input"                                                           => "PostgreSQL error",
+        "value too long for type character varying(20)"                                          => "PostgreSQL error",
+        %q({"error":"value \"99999999999\" is out of range for type integer"})                   => "PostgreSQL error",
+        %q(column "u.id" must appear in the GROUP BY clause or be used in an aggregate function) => "PostgreSQL error",
+        "permission denied for table users"                                                      => "PostgreSQL error",
+        "Incorrect syntax near the keyword 'WHERE'."                                             => "SQL Server error",
+        "Procedure or function 'GetUser' expects parameter '@id', which was not supplied."       => "SQL Server error",
+        "Could not find stored procedure 'dbo.GetUser'."                                         => "SQL Server error",
+        "Error converting data type varchar to int."                                             => "SQL Server error",
+        "Cannot insert the value NULL into column 'name'"                                        => "SQL Server error",
+        "String or binary data would be truncated."                                              => "SQL Server error",
+        "[Microsoft][ODBC Driver 17 for SQL Server][SQL Server]Login failed"                     => "SQL Server error",
+        "Data too long for column 'name' at row 1"                                               => "MySQL error",
+        "Incorrect integer value: 'abc' for column 'id' at row 1"                                => "MySQL error",
+        "Field 'email' doesn't have a default value"                                             => "MySQL error",
+        "Column 'id' in where clause is ambiguous"                                               => "MySQL error",
+        "XPATH syntax error: '~8.0.36'"                                                          => "MySQL error",
+      }.each { |body, label| {body, leaks(store, body)}.should eq({body, [label]}) }
+      ["value too long for type character varying(20)", "permission denied for table users"].each { |body| leaks(store, body, 200).should be_empty }
+      ["The column does not exist", "the operator does not exist in this region", "This field is ambiguous",
+       "Permission denied for tables", "Value is out of range"].each { |body| {body, leaks(store, body)}.should eq({body, [] of String?}) }
+    end
+  end
+
+  it "reads a .NET trace that has no source positions, and a frame as Jackson writes it" do
+    with_store do |store|
+      {
+        %q({"Message":"An error has occurred.","StackTrace":"   at Acme.Web.CartController.Get(Int32 id)\r\n   at lambda_method(Closure , Object)"}) => ".NET stack frame",
+        "Oops\n   at Acme.Web.Cart.Get(Int32 id)\r\n   at Acme.Web.Global.Run()\r\n"                                                                 => ".NET stack frame",
+        "   at Acme.Web.Cart.Get(Int32 id) in c:\\src\\Cart.vb:line 12"                                                                              => ".NET stack frame",
+        %q({"stackTrace":[{"methodName":"get","fileName":"Cart.java","lineNumber":42,"className":"com.acme.Cart"}]})                                 => "Java stack frame",
+      }.each { |body, label| {body, leaks(store, body)}.should eq({body, [label]}) }
+      # Java's own lines without a position, and prose that is laid out alike.
+      leaks(store, "\tat com.acme.Cart.get(Native Method)\n\tat com.acme.Cart.run(Unknown Source)\n").should be_empty
+      leaks(store, %q({"stacktrace":"at the time of writing (see below)"})).should be_empty
+    end
+  end
+
+  # GraphQL and JSON-RPC say in the body what the status does not.
+  it "reads an error answer that GraphQL or JSON-RPC sent with a 200" do
+    with_store do |store|
+      message = "Cannot read properties of undefined (reading 'id')"
+      [%({"errors":[{"message":"#{message}","path":["user"]}],"data":null}), %({"data":{"user":null},"errors":[{"message":"#{message}"}]}),
+       %({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"#{message}"}})].each do |body|
+        {body, leaks(store, body, 200)}.should eq({body, ["JavaScript exception message"]})
+      end
+      [%({"data":{"post":{"title":"#{message}"}}}), %({"errors":[],"data":{"title":"#{message}"}}), %({"message":"#{message}"}),
+       %({"jsonrpc":"2.0","id":1,"result":{"text":"#{message}"}})].each do |body|
+        {body, leaks(store, body, 200)}.should eq({body, [] of String?})
+      end
+    end
+  end
+
   it "names an error once, however many of its spellings are there" do
     with_store do |store|
       leaks(store, %(MongoServerError: bad\n{"code":2,"codeName":"BadValue"})).should eq(["MongoDB error"])
@@ -448,6 +507,15 @@ describe Gori::Probe::Passive::BodyLeaks do
         %q({"error":"Key: 'Login.Email' Error:Field validation for 'Email' failed on the 'required' tag"}) => "Go exception message",
         %q({"message":"Object reference not set to an instance of an object."})                            => ".NET exception message",
         %q({"message":"JSON parse error: Cannot deserialize value of type `int` from String \"x\""})       => "Java exception message",
+        %q({"message":"Failed to convert value of type 'java.lang.String' to required type 'long'"})       => "Java exception message",
+        %q({"message":"No enum constant com.acme.Status.FOO"})                                             => "Java exception message",
+        %q({"message":"Cannot destructure property 'id' of 'req.body' as it is undefined."})               => "JavaScript exception message",
+        %q({"message":"connect ECONNREFUSED 10.1.2.3:5432"})                                               => "JavaScript exception message",
+        %q({"message":"ENOENT: no such file or directory, open '/srv/app/x.json'"})                        => "JavaScript exception message",
+        %q({"detail":"invalid literal for int() with base 10: 'abc'"})                                     => "Python exception message",
+        %q({"detail":"'User' object has no attribute 'naem'"})                                             => "Python exception message",
+        %q({"message":"Undefined array key \"id\""})                                                       => "PHP exception message",
+        %q({"error":"dial tcp: lookup db.internal: no such host"})                                         => "Go exception message",
       }.each do |body, label|
         {body, leaks(store, body)}.should eq({body, [label]})
         {body, leaks(store, body, 200)}.should eq({body, [] of String?})
