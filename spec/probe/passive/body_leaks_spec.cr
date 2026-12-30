@@ -81,8 +81,9 @@ describe Gori::Probe::Passive::BodyLeaks do
       }
       low = {"low", "Error/stack trace in a non-error response (may be quoted)"}
       medium = {"medium", "Error/stack trace disclosed"}
-      [200, 201, 302].each { |status| found.call(trace, status).should eq([low]), status.to_s }
-      [400, 404, 500, 503].each { |status| found.call(trace, status).should eq([medium]), status.to_s }
+      [200, 201].each { |status| found.call(trace, status).should eq([low]), status.to_s }
+      # Nobody reads the body of a redirect, so nothing is quoted there.
+      [302, 400, 404, 500, 503].each { |status| found.call(trace, status).should eq([medium]), status.to_s }
       found.call("<b>Warning</b>: x in <b>/srv/db.php</b> on line <b>12</b>", 200).should eq([medium])
       found.call("SQLSTATE[42S02]: Base table not found", 200).should eq([medium])
     end
@@ -686,6 +687,58 @@ describe Gori::Probe::Passive::BodyLeaks do
       page.call("S.init({#{list}})", "application/javascript").should be_empty
       page.call("<html><script>a()</script><p>Cannot read property 'x' of undefined</p></html>", "text/html")
         .should eq(["JavaScript exception message"])
+    end
+  end
+
+  it "reads the whole of a page for a private address, and neither an arc nor a release for one" do
+    with_store do |store|
+      ip = ->(body : String) { probe_analyze_html(store, body).select(&.code.==("private_ip_leak")).map(&.evidence) }
+      ip.call("<p>" + "lorem ipsum " * 8_000 + %(</p><script src="http://192.168.77.10/a.js"></script>)).should eq(["192.168.77.10"])
+      ip.call(%(<path d="M1 1a9.75 9.75 0 10-10.421 10.42.75.75 0 01-.107 1.496"/>)).should be_empty
+      ip.call(%(<path d="M1 1a68 68 0 0 1-1.54 10.74.8.8 0 0 1-.76.64"/>)).should be_empty
+      ip.call(%(<path d="M1 1"/><pre>tcp 10.42.75.75 0 0 LISTEN</pre>)).should eq(["10.42.75.75"])
+      ip.call(%(<img src="https://cdn.acme.test/window/10.13.0.5-release_5314/icons/sprites.png">)).should be_empty
+    end
+  end
+
+  it "finds a key right behind an escape" do
+    with_store do |store|
+      key = "gh" + "p_a7Kd92LmQx4TzRb81VnYc3WsPfG65HjEuXoN"
+      found = ->(body : String) { probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", body: body).any?(&.code.==("secret_in_body")) }
+      ["\\n", "\\t", "\\u003d", "\\u0026", "\\u003e", "%3D", "\\u001b[32m", "\\u001b[1;32m"].each do |mark|
+        {mark, found.call(%({"log":"token:#{mark}#{key}"}))}.should eq({mark, true})
+      end
+      # Letters of a word are no escape.
+      ["n", "zz", "%zz"].each { |mark| {mark, found.call(%({"log":"token:#{mark}#{key}"}))}.should eq({mark, false}) }
+    end
+  end
+
+  it "takes the errors of a batched GraphQL answer for an error" do
+    with_store do |store|
+      body = %([{"errors":[{"message":"java.lang.NullPointerException: x\\n\\tat com.shop.user.UserService.load(UserService.java:88)"}],"data":null}])
+      probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", content_type: "application/json", body: body)
+        .select(&.code.==("error_stack_leak")).map(&.severity.label).uniq!.should eq(["medium"])
+    end
+  end
+
+  it "finds a button that sends the form over http, and a javascript: URL behind a space" do
+    with_store do |store|
+      found = ->(tag : String) { probe_codes_of(probe_analyze_html(store, tag)).select(&.in?("insecure_form_action", "inline_js_uri")) }
+      found.call(%(<form action="/a"><button formaction="http://acme.test/pay">x</button></form>)).should eq(["insecure_form_action"])
+      found.call(%(<button formaction="https://acme.test/pay">x</button>)).should be_empty
+      found.call(%(<button data-formaction="http://acme.test/pay">x</button>)).should be_empty
+      found.call(%(<a href="/docs?x&formaction=http://acme.test/pay">x</a><p>formaction="http://acme.test/pay"</p>)).should be_empty
+      found.call(%(<button title="use formaction=http://acme.test/pay">x</button>)).should be_empty
+      found.call(%(<button onclick="a>b&&go()" formaction="http://acme.test/pay">x</button>)).should eq(["insecure_form_action"])
+      found.call(%(<a href=" javascript:run(q)">x</a>)).should eq(["inline_js_uri"])
+    end
+  end
+
+  it "tells the address in a log on a page with a drawing from an arc" do
+    with_store do |store|
+      found = ->(text : String) { probe_codes_of(probe_analyze_html(store, "<svg><path d='M0 0'/></svg>#{text}")).includes?("private_ip_leak") }
+      ["<td>10.0.0.12 200 1024</td>", "<pre>10.20.3.12,443,100</pre>", "<pre>node1 10.0.0.5 443 1 0 12</pre>", "<pre>3,10.0.0.5,80,1,0,42</pre>"].each { |text| {text, found.call(text)}.should eq({text, true}) }
+      found.call(%(<path d="M1 1a68 68 0 0 1-1.54 10.42.75.75 0 01-.1 1"/>)).should be_false
     end
   end
 end

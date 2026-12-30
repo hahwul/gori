@@ -48,11 +48,14 @@ module Gori
 
         MAX_COOKIE_NAMES = 3
 
+        def each_time? : Bool
+          true
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
-          parts = ctx.cache_control
-          check_set_cookie(ctx, resp, parts, acc)
-          check_cors_vary(ctx, resp, parts, acc)
+          check_set_cookie(ctx, resp, ctx.shared_cache_control, acc)
+          check_cors_vary(ctx, resp, ctx.cache_control, acc) # a browser's own copy is one too
         end
 
         private def check_set_cookie(ctx : Context, resp : Proxy::Codec::RawResponse,
@@ -61,7 +64,7 @@ module Gori
           return if cookies.empty?
           return unless ctx.req.method.in?("GET", "HEAD") # an answer to POST is not reused
           return if withholds_set_cookie?(parts)
-          storeable = CacheControl.shared_storeable?(parts) && !always_revalidated?(parts)
+          storeable = CacheControl.shared_storeable?(parts) && !CacheControl.always_revalidated?(parts)
           why = storeable ? directive_evidence(parts) : served_from_cache(resp)
           return unless why
           cookies = kept_cookies(cookies, ctx)
@@ -88,7 +91,35 @@ module Gori
         # after its own cache, on every static file of the site.
         # Nor is a cookie that is being taken away anyone's session.
         private def kept_cookies(cookies : Array(String), ctx : Context) : Array(String)
-          cookies.select { |c| CacheableApi.app_cookie?(c.to_slice, first_only: true) && !Cookies.deletion?(c.split(';'), ctx) }
+          made = ctx.response.try { |resp| served_at(ctx, resp) }
+          cookies.select do |c|
+            CacheableApi.app_cookie?(c.to_slice, first_only: true) && !Cookies.deletion?(c.split(';'), ctx) &&
+              !(made && set_behind_cache?(c, *made))
+          end
+        end
+
+        # When a copy left the cache and when it had come there. Some caches keep the `Date` of the answer and
+        # some write their own, which the time of the capture tells apart.
+        private def served_at(ctx : Context, resp : Proxy::Codec::RawResponse) : {Int64, Int64}?
+          age = resp.headers.get?("Age").try(&.strip.to_i?) || return
+          return unless age > FETCH_TIME
+          date = resp.headers.get?("Date").try { |value| CookieDate.parse(value) }.try(&.to_unix) || return
+          seen = ctx.row.created_at // 1_000_000
+          {date, date + age}.each { |now| return {now, now - age} if (seen - now).abs <= CLOCKS_APART }
+        end
+
+        CLOCKS_APART = 5
+
+        # A cookie that runs out a round time after the copy was served was not in it: the edge adds the
+        # country, an experiment, a visit to each answer it sends.
+        private def set_behind_cache?(cookie : String, served : Int64, stored : Int64) : Bool
+          expires = cookie.split(';').find(&.lstrip.downcase.starts_with?("expires=")) || return false
+          at = CookieDate.parse(expires.partition('=')[2]).try(&.to_unix) || return false
+          round_minutes?(at - served) && !round_minutes?(at - stored)
+        end
+
+        private def round_minutes?(seconds : Int64) : Bool
+          seconds > 0 && (seconds + 2) % 60 <= 4
         end
 
         private def named(names : Array(String)) : String
@@ -147,7 +178,7 @@ module Gori
           # `private` bars shared caches even when `max-age` is set; a per-user browser copy of
           # one origin's ACAO cannot be served to another origin.
           return unless CacheControl.storeable?(parts)
-          return if CacheControl.directive?(parts, "private") || always_revalidated?(parts)
+          return if CacheControl.directive?(parts, "private") || CacheControl.always_revalidated?(parts)
           return if varies_on_origin?(resp)
           acc << Detection.new("cors_no_vary_origin", Category::CORS, ctx.host, ctx.url,
             "Reflected CORS origin on a cacheable response without Vary: Origin",
@@ -164,15 +195,6 @@ module Gori
             next false if eq.empty? || !{"no-cache", "private"}.includes?(name.strip)
             arg.strip.strip('"').split(',').any? { |field| field.strip == "set-cookie" }
           end
-        end
-
-        # Storeable, but stale on arrival: a shared lifetime of zero (`s-maxage`, which outranks
-        # `max-age` there, RFC 9111 §5.2.2.10) or a bare `no-cache`. The cache has to ask the origin
-        # before every reuse, so the next client gets an answer made for its own request.
-        # `public, max-age=0, must-revalidate` is what several hosts put on every page.
-        private def always_revalidated?(parts : Array(String)) : Bool
-          return true if parts.includes?("no-cache")
-          (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age")) == 0 && !CacheControl.serves_stale?(parts)
         end
 
         # `Vary` may be split across several headers (RFC 9110 §5.3 field-value combination), so

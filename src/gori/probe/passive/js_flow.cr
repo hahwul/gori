@@ -28,7 +28,7 @@ module Gori
 
         # Sinks that run their argument as code. `encodeURIComponent` leaves `'()*` alone, enough to
         # leave a single-quoted string and call something, so it is no defence there.
-        CODE_SINKS = {"eval", "Function", TIMER}
+        CODE_SINKS = {"eval", "Function", TIMER, "jQuery.globalEval"}
 
         # Sinks that use every argument. The others use the first alone
         # (`setTimeout(restore, 300, location.pathname)`).
@@ -461,19 +461,58 @@ module Gori
         # `var e=t.retJson,n=e.ret;…e.data.url`: is `e` there a member of the script's own that has nothing
         # to do with an event?
         # Only a name that a minifier gives: `msg` is one its author chose for what it holds.
-        class_getter own_value : Regex { Utf8.tolerant(/\b(?:var|let|const)\s++([\w$]{1,2}+)\s*+=(?!=)\s*+(?![\w$.]*(?i:e?vent|evt|data|detail|messag|msg|payload))[\w$]++(?:\.[\w$]++)++\s*+[,;]/) }
+        class_getter own_value : Regex { Utf8.tolerant(/\b(?:var|let|const)\s++([\w$]{1,2}+)\s*+=(?!=)\s*+(?:this\b|(?![\w$.]*(?i:e?vent|evt|data|detail|messag|msg|payload))[\w$]++(?:\.[\w$]++)++)\s*+[,;]/) }
+        # An event has its `data` from the sender; one that is given to it makes it another object
+        # (`e.data=e.data||{};t.open("GET",u(e.url,e.data))`).
+        class_getter data_given : Regex { Utf8.tolerant(/(?<![\w$.])(?!(?:msg|message|evt?|event)\.)([\w$]++)\.data\s*+=(?!=)(?!\s*+(?:\1\.originalEvent\b|[\w$]++\.data\s*+[;,)}]|(?!\1\.data\s*+(?:\|\||\?))[^;,{}]{0,80}?(?<![\w$.])\1\.data\b))/) }
+        # A function that is given a message, up to its body: `w.onmessage=function(e){`,
+        # `ws.addEventListener("message",e=>{`. The group is what the message comes to.
+        class_getter message_callback : Regex { Utf8.tolerant(/(?:(?<![\w$.])((?:[\w$]++\.){0,6})(?:onmessage\s*+=|addEventListener\s*+\(\s*+["'`] {7}["'`]\s*+,)|["'`] {7}["'`]\s*+,)\s*+\(?\s*+(?:async\b\s*+)?(?:function\b[^(){}]{0,80}\([^()]{0,80}\)|\(?[\w$,\s]{1,80}\)?\s*=>)\s*\z/) }
+        # What sends one that the page made for itself.
+        class_getter channel_made : Regex { Utf8.tolerant(/\A\s*+new\s++(?:(?:window|self|globalThis)\.)?(?:(?:Shared)?Worker|WebSocket|BroadcastChannel|MessageChannel|EventSource)\b/) }
+        class_getter channel_name : Regex { /(?:\A|[._$])(?:ws|sse|\w*(?:socket|worker|channel|event_?source))\z/i }
+        CALLBACK_HEAD = 240
 
         private def self.renamed?(bytes : Bytes, b : Int32) : Bool
           name = bytes[b, word_end(bytes, b, bytes.size) - b]
           from = {b - CALLBACK_WINDOW, 0}.max
-          Utf8.text(bytes[from, b - from]).scan(JsScan.own_value) do |m|
-            next unless m[1].to_slice == name
-            at = from + m.byte_begin(0)
-            # A function between the two that takes an `e` has its own.
-            return true unless block_left?(bytes, at, b) || declared_at(bytes, at, b, m[1]) > at
+          near = Utf8.text(bytes[from, {b + name.size + 8, bytes.size}.min - from])
+          callback = callback_head(bytes, from, b, String.new(name))
+          {JsScan.own_value, callback ? nil : JsScan.data_given}.each do |pattern|
+            next unless pattern
+            near.scan(pattern) do |m|
+              next unless m[1].to_slice == name
+              at = from + m.byte_begin(0)
+              return true if at == b
+              # A function between the two that takes an `e` has its own.
+              return true unless at > b || block_left?(bytes, at, b) || declared_at(bytes, at, b, m[1]) > at
+            end
           end
-          false
+          callback ? own_channel?(bytes, *callback) : false
         end
+
+        # Where the function starts that is given a message and calls it `name` around `b`, and what the message
+        # comes to: "" for a call that does not say.
+        private def self.callback_head(bytes : Bytes, from : Int32, b : Int32, name : String) : {Int32, String}?
+          open = declared_at(bytes, from, b, name)
+          return unless open > from
+          start = {open - CALLBACK_HEAD, 0}.max
+          open += 1 if bytes[open] == '>'.ord
+          return unless m = JsScan.message_callback.match(Utf8.text(bytes[start, open - start]))
+          {start + m.byte_begin(0), m[1]?.try(&.rchop('.')) || ""}
+        end
+
+        # Is what a message comes to at `at` a worker, a socket or a channel that the page made, `w=new Worker(u)`, or is called one?
+        # Its sender is then the page's own choice. A window may have any name.
+        private def self.own_channel?(bytes : Bytes, at : Int32, receiver : String) : Bool
+          receiver = receiver.rchop(".port1").rchop(".port2").rchop(".port")
+          return false if receiver.empty?
+          return true if JsScan.channel_name.matches?(receiver)
+          value = given_last(bytes, {at - NAMED_BEFORE, 0}.max, at, receiver) || return false
+          JsScan.channel_made.matches?(Utf8.text(bytes[value, {CHANNEL_MADE, bytes.size - value}.min]))
+        end
+
+        CHANNEL_MADE = 60
 
         # Where the innermost function around `pos` with a parameter `name` begins its body, looking
         # back to `from`, or `from` itself. A minifier calls every first parameter `e`, so the same

@@ -881,7 +881,7 @@ describe "Gori::Probe::Passive (new patterns)" do
       probe_codes_of(empty).should_not contain("cors_null_origin")
       exposed = probe_analyze(store,
         resp_head: "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: null\r\n" \
-                   "Access-Control-Expose-Headers: X-Account\r\n\r\n", status: 204, content_type: nil)
+                   "Access-Control-Expose-Headers: X-Account\r\nX-Account: 71\r\n\r\n", status: 204, content_type: nil)
       probe_codes_of(exposed).should contain("cors_null_origin")
     end
   end
@@ -952,6 +952,21 @@ describe "Gori::Probe::Passive (new patterns)" do
         end
         severity.call("private, max-age=60", authed).should eq(low)
         severity.call("private", authed).should eq(low)
+      end
+    end
+
+    it "goes by what the CDN alone is told of a JSON answer" do
+      with_store do |store|
+        found = ->(cache : String) do
+          probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n#{cache}\r\n", content_type: "application/json",
+            body: %({"id":1}), req_headers: "Cookie: sid=k7Qx2Rv9Tz4WmNb3\r\n").find(&.code.==("cacheable_json")).try(&.severity)
+        end
+        found.call("Cache-Control: private, no-cache\r\nCDN-Cache-Control: max-age=600\r\n").should eq(Gori::Store::Severity::Medium)
+        found.call("Cache-Control: no-store\r\nSurrogate-Control: max-age=600\r\n").should eq(Gori::Store::Severity::Medium)
+        found.call("Cache-Control: no-store\r\nCDN-Cache-Control: max-age=0\r\n").should be_nil
+        # What is left is the browser's copy.
+        found.call("Cache-Control: max-age=600\r\nCDN-Cache-Control: no-store\r\n").should eq(Gori::Store::Severity::Low)
+        found.call("Cache-Control: private\r\nCDN-Cache-Control: public, max-age=31536000, immutable\r\n").should eq(Gori::Store::Severity::Medium)
       end
     end
 

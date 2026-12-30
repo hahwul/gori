@@ -23,6 +23,10 @@ module Gori
             Category::HEADERS)
         end
 
+        def each_time? : Bool # the line ends are not in the key of `Repeats`
+          true
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.raw_response
           head = resp.raw_head

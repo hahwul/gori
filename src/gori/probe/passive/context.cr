@@ -7,6 +7,7 @@ require "../../params"
 require "../../multipart"
 require "../../entity"
 require "../../utf8"
+require "../../form_data"
 require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
 require "./cache_control"
@@ -171,6 +172,14 @@ module Gori
           row.content_type
         end
 
+        # A finding hangs on more than this exchange: the time, or what was sent before. So the next one like it
+        # is scanned again (`Repeats`).
+        def once! : Nil
+          @once = true
+        end
+
+        getter? once = false
+
         # The response Content-Type, downcased ONCE per flow. html?/js? are each called from
         # several rules plus the body getters (~12 calls per flow between them), and every call
         # used to allocate its own throwaway downcased copy of the same header value. Rules that
@@ -193,16 +202,23 @@ module Gori
           @cache_control = resp ? CacheControl.parse(resp.headers) : [] of String
         end
 
+        # What a shared cache in front of the site goes by.
+        getter shared_cache_control : Array(String) do
+          response.try { |resp| CacheControl.targeted(resp.headers) } || cache_control
+        end
+
         # When the response was sent: its own `Date`, or the time of the capture. A date in one of its
         # headers is judged by this and not by the clock, which has moved on when a HAR is imported or a
         # project scanned again. The clock is all there is for a saved Repeater tab (`dated?`).
         getter answered_at : Time do
+          once!
           response.try(&.headers.get?("Date")).try { |date| CookieDate.parse(date) } ||
             (row.created_at > 0 ? Time.unix_ms(row.created_at // 1000) : Time.utc)
         end
 
         # Is `answered_at` known? A saved Repeater tab keeps no time, so its answer has only a `Date`.
         def dated? : Bool
+          once!
           row.created_at > 0 || !response.try(&.headers.get?("Date")).try { |date| CookieDate.parse(date) }.nil?
         end
 
@@ -309,6 +325,83 @@ module Gori
         # empty value. Split once for the rules that read every parameter: a page's analytics call
         # has sixty of them.
         getter query_pairs : Array({String, String}) { split_query(req.target) }
+
+        # The fields of a `multipart/form-data` request, without its files. A larger one is an upload.
+        getter multipart_fields : Array({String, String}) { read_multipart }
+
+        private def read_multipart : Array({String, String})
+          return [] of {String, String} unless MediaType.multipart?(req.headers.get?("Content-Type"))
+          fields = FormData.from_flow("", @detail.request_head, @detail.request_body, MULTIPART_CAP) || [] of FormData::Field
+          fields.compact_map { |field| {field.name, field.value} if field.note.nil? && !field.value.empty? }
+        end
+
+        MULTIPART_CAP = 1024 * 1024
+
+        # The JSON that a page gives its script in attributes (`<div id="app" data-config="{&quot;…}">`), one
+        # to a line. What a button copies is a sample.
+        getter attribute_json : String? { read_attribute_json }
+
+        class_getter json_attribute : Regex { Utf8.tolerant(/="\{&quot;[^"]*+(?<=\})"|='\{"[^']*+(?<=\})'/) }
+        class_getter sample_attribute : Regex { Utf8.tolerant(/(?:copy|clipboard|code|snippet|example|sample|placeholder|title|request|response|body|data-content)[\w\-]*\s?\z/i) }
+
+        private def read_attribute_json : String?
+          return unless html? && sieve.may?(Context.json_attribute) && (text = client_body_text)
+          found = String.build do |io|
+            text.scan(Context.json_attribute) do |m|
+              at = m.byte_begin(0)
+              from = {at - 40, 0}.max
+              next if Context.sample_attribute.matches?(Utf8.text(text.to_slice[from, at - from]))
+              io << m[0].byte_slice(2, m[0].bytesize - 3).gsub("&quot;", "\"").gsub("&amp;", "&") << '\n'
+              break if io.bytesize > ATTRIBUTES_CAP
+            end
+          end
+          found.presence
+        end
+
+        ATTRIBUTES_CAP = 512 * 1024
+
+        # JSON by its label, or by how it opens under a label that says nothing of it: PHP sends
+        # `echo json_encode(…)` as a page, others as text or with no type at all.
+        getter? json_answer : Bool { opens_json? }
+
+        private def opens_json? : Bool
+          return true if MediaType.json_document?(content_type)
+          return false unless content_type.nil? || html? || MediaType.essence(content_type).in?("", "text/plain")
+          return false unless (text = body_text) && Context.json_opening.matches?(text)
+          !html? || !page_behind?(text)
+        end
+
+        # A page behind what a script printed in front of it (`[]<!DOCTYPE html>…`). What stands in the JSON itself
+        # is a mail or a template of it, and `0` or a warning may follow it.
+        private def page_behind?(text : String) : Bool
+          bytes = text.to_slice
+          from = Context.json_end(bytes) || 0
+          Context.page_opening.matches?(Utf8.text(bytes[from, {PAGE_WINDOW, bytes.size - from}.min])) && (from > 0 || bytes.size < BODY_CAP)
+        end
+
+        PAGE_WINDOW = 4096
+
+        # Where the object or the list that `bytes` opens with ends.
+        def self.json_end(bytes : Bytes) : Int32?
+          depth = 0
+          quoted = escaped = false
+          bytes.each_with_index do |c, i|
+            if quoted
+              quoted = escaped || c != '"'.ord
+              escaped = !escaped && c == '\\'.ord
+            else
+              case c
+              when '"'.ord          then quoted = true
+              when '{'.ord, '['.ord then depth += 1
+              when '}'.ord, ']'.ord then return i + 1 if (depth -= 1) <= 0
+              end
+            end
+          end
+        end
+
+        class_getter page_opening : Regex { Utf8.tolerant(/<(?:!doctype|html|head|body)\b/i) }
+
+        class_getter json_opening : Regex { Utf8.tolerant(/\A\x{FEFF}?\s*+(?:\{\s*+["}]|\[\s*+(?:\{\s*+"|[\["\]]))/) }
 
         private def split_query(target : String) : Array({String, String})
           # '?' (0x3f) is < 0x80, so in UTF-8 it is ALWAYS a standalone '?' char, and most flows have

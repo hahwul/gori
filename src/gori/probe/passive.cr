@@ -1,6 +1,7 @@
 require "./issue"
 require "./passive/context"
 require "./passive/rule"
+require "./passive/repeats"
 require "./passive/tech"
 require "./passive/secret_in_url"
 require "./passive/referer_credentials"
@@ -196,13 +197,11 @@ module Gori
         # and which rules survived depended on their order. The raise was caught a layer up
         # (`Probe::Scan`, `supervise`), so this changes no crash behaviour; it changes how
         # much of the scan survives.
-        RULES.each do |r|
-          next if Probe.rule_disabled?(r.info.id, disabled)
-          begin
-            r.check(ctx, acc)
-          rescue ex
-            Log.debug(exception: ex) { "passive rule #{r.info.id} failed on flow #{detail.row.id}" }
-          end
+        key = Repeats.key(ctx, disabled)
+        if key && (known = Repeats.find(key, ctx))
+          recall(ctx, acc, known, disabled)
+        else
+          run(ctx, acc, key, disabled)
         end
         custom.each do |r|
           r.check(ctx, acc)
@@ -212,6 +211,37 @@ module Gori
         acc
       ensure
         ctx.try(&.release)
+      end
+
+      private def self.run(ctx : Context, acc : Array(Detection), key : Repeats::Key?, disabled : Set(String)) : Nil
+        found = Repeats::Findings.new if key
+        RULES.each_with_index do |r, i|
+          next if Probe.rule_disabled?(r.info.id, disabled)
+          before = acc.size
+          begin
+            r.check(ctx, acc)
+          rescue ex
+            found = nil
+            Log.debug(exception: ex) { "passive rule #{r.info.id} failed on flow #{ctx.row.id}" }
+          end
+          (before...acc.size).each { |k| found << {i, acc[k]} } if found && !r.each_time?
+        end
+        Repeats.keep(key, found, ctx) if key && found && !ctx.once?
+      end
+
+      # `run` of an exchange that was scanned before: its findings then, in the order of the rules, and those
+      # that the rest of the rules have now.
+      private def self.recall(ctx : Context, acc : Array(Detection), known : Repeats::Findings, disabled : Set(String)) : Nil
+        RULES.each_with_index do |r, i|
+          next if Probe.rule_disabled?(r.info.id, disabled)
+          if r.each_time?
+            r.check(ctx, acc)
+          else
+            known.each { |(rule, d)| acc << d if rule == i }
+          end
+        rescue ex
+          Log.debug(exception: ex) { "passive rule #{r.info.id} failed on flow #{ctx.row.id}" }
+        end
       end
 
       # Re-scan only WebSocket text payloads (cheap path for post-101 message events). Custom rules

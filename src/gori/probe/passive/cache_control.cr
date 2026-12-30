@@ -51,6 +51,45 @@ module Gori
           parts || [] of String
         end
 
+        # The headers meant for the CDN alone (RFC 9213), which goes by them and not by `Cache-Control`; its own
+        # name before the common one.
+        TARGETED = {"Cloudflare-CDN-Cache-Control", "Vercel-CDN-Cache-Control", "Netlify-CDN-Cache-Control",
+                    "CDN-Cache-Control", "Surrogate-Control"}
+
+        # What decides whether a copy is kept. `Surrogate-Control: content="ESI/1.0"` says nothing of it.
+        KEEPING = {"no-store", "private", "no-cache", "public", "max-age", "s-maxage"}
+
+        # What is said to it, with the lifetime as the shared cache's that it is; nil when nothing is. Of two
+        # CDNs that are told apart, one that may keep it is enough.
+        def targeted(headers : Proxy::Codec::HeaderList) : Array(String)?
+          # Cloudflare says that it did not.
+          return if headers.get?("CF-Cache-Status").try(&.strip.downcase).in?("dynamic", "bypass")
+          first = nil.as(Array(String)?)
+          TARGETED.each do |name|
+            next unless headers.has?(name)
+            parts = headers.get_all(name).flat_map { |value| parse(value) }
+            next unless parts.any? { |part| KEEPING.any? { |directive| directive_named?(part, directive) } }
+            parts = parts.map { |part| directive_named?(part, "max-age") ? lifetime(part) : part }
+            return parts if shared_storeable?(parts)
+            first ||= parts
+          end
+          first
+        end
+
+        # Varnish and Fastly add how long an old copy will do, or whom it is for: `max-age=3600+600;varnish`.
+        private def lifetime(part : String) : String
+          part.sub("max-age", "s-maxage").split('+', 2)[0].split(';', 2)[0].rstrip
+        end
+
+        # Storeable, but stale on arrival: a shared lifetime of zero (`s-maxage`, which outranks
+        # `max-age` there, RFC 9111 §5.2.2.10) or a bare `no-cache`. The cache has to ask the origin
+        # before every reuse, so the next client gets an answer made for its own request.
+        # `public, max-age=0, must-revalidate` is what several hosts put on every page.
+        def always_revalidated?(parts : Array(String)) : Bool
+          return true if parts.includes?("no-cache")
+          (int(parts, "s-maxage") || int(parts, "max-age")) == 0 && !serves_stale?(parts)
+        end
+
         # Token present as a WHOLE directive — `parts` are already stripped and downcased, so the
         # name is whatever precedes the first `=`.
         def directive?(parts : Array(String), name : String) : Bool

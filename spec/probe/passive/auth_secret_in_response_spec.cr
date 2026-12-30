@@ -490,4 +490,29 @@ describe Gori::Probe::Passive::JsonObjects do
     Gori::Probe::Passive::JsonObjects.each(%([{"a":1},{"a":2},{"a":3}])) { (count += 1) < 2 }
     count.should eq(2)
   end
+
+  it "finds a reset token in an answer that failed and in JSON within JSON, and no code of a refusal" do
+    with_store do |store|
+      token = "c7d1f0a94be24c6f8f5b3f2d1a0e9b8c7d6e5f4a"
+      found = [%(password reset token in "resetToken")]
+      ask = %({"email":"a@b.test"})
+      [400, 500].each do |status|
+        secrets_in(store, %({"error":"mail failed","resetToken":"#{token}"}), target: "/api/password/forgot", req_body: ask, status: status).should eq(found)
+        secrets_in(store, %({"error":"wrong code","otp":"482913"}), status: status).should be_empty
+      end
+      secrets_in(store, {"ok" => true, "data" => %({"resetToken":"#{token}"})}.to_json, target: "/api/password/forgot", req_body: ask).should eq(found)
+    end
+  end
+
+  it "does not take the name of an error for a token" do
+    with_store do |store|
+      found = ->(token : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n", status: 400, content_type: "application/json",
+          body: %({"errors":{"resetToken":"#{token}"}}), method: "POST", target: "/api/password/reset",
+          req_headers: "Content-Type: application/json\r\n", req_body: %({"email":"a@b.test"})).any?(&.code.==("auth_secret_in_response"))
+      }
+      found.call("ERR_TOKEN_4003").should be_false
+      ["k3j9x7q2m5v8b1n4c6z0", "RST_938271", "PWD_20394", "AB_CDEF_1234"].each { |token| {token, found.call(token)}.should eq({token, true}) }
+    end
+  end
 end

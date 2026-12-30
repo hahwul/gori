@@ -20,7 +20,20 @@ module Gori
         class_getter guard : Regex { Utf8.tolerant(/\A(?:\)\]\}',?|(?:for\s?\(;;\)|while\s?\((?:1|true)\));)\s*+/) }
 
         # An API description or a request collection: it prints an example under every name.
-        class_getter described : Regex { Utf8.tolerant(/\A\s*+\{\s*+(?:"(?:\$schema|definitions|components|paths)"\s*+:|[\s\S]{0,2048}?"(?:openapi|swagger|asyncapi)"\s*+:\s*+"\d)|"schema"\s*:\s*"https?:\/\/schema\.getpostman\.com/) }
+        # Their names are an application's as well (`{"components":[…]}`), so what they hold decides, or the
+        # version at the top.
+        class_getter described : Regex do
+          text = /"(?:[^"\\]|\\.)*+"/
+          version = /"(?:openapi|swagger|asyncapi)"\s*+:\s*+"\d/
+          schema = /"\$schema"\s*+:\s*+"[^"]{0,200}(?:json-schema\.org|schemastore)/
+          part = /"components"\s*+:\s*+\{\s*+"(?:schemas|responses|parameters|examples|requestBodies|headers|securitySchemes|links|callbacks|pathItems)"\s*+:/
+          path = /"paths"\s*+:\s*+\{\s*+"\//
+          definition = /"(?:definitions|\$defs)"\s*+:\s*+\{\s*+"[^"]{1,200}"\s*+:\s*+\{\s*+"(?:type|title|description|properties|required|\$ref|enum|allOf|oneOf|anyOf|additionalProperties|example|format|items|default|x-[\w\-]{1,40})"\s*+:/
+          described = /#{schema}|#{part}|#{path}|#{definition}|#{version}/
+          inner = /\{(?:[^{}"]|#{text}|\{(?:[^{}"]|#{text}|\{(?:[^{}"]|#{text})*+\})*+\})*+\}/
+          # At the top, or a whole description further in, `"spec":{"openapi":"3.0.3","info":{…`.
+          Utf8.tolerant(/\A\s*+\{(?:[^{}"]|(?!#{described})#{text}|#{inner})*+(?:#{described})|#{version}[^"]{0,20}+"\s*+,\s*+"(?:info|paths|servers|host|basePath|tags|components|channels|jsonSchemaDialect|x-[\w\-]{1,40})"\s*+:|"info"\s*+:\s*+\{\s*+"(?:title|version|description|contact|license)"[\s\S]{0,600}?"paths"\s*+:\s*+\{\s*+"\/|"schema"\s*:\s*"https?:\/\/schema\.getpostman\.com/)
+        end
 
         # Every object until the block answers false.
         def self.each(text : String, &block : Array(Member) -> Bool) : Nil

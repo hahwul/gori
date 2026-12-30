@@ -259,10 +259,14 @@ describe Gori::Probe::Passive::SecretInUrl do
       sent.call("/photo?sid=#{id}", "cross-site", "image", "image/jpeg", "x" * 4096).should eq(Severity::Medium)
       sent.call("/photo?accesskey=#{id}", "cross-site", "image", "image/jpeg", "x" * 4096).should eq(Severity::High)
       sent.call("/ping?sid=#{id}", "same-origin", "empty", nil, nil).should eq(Severity::Medium)
-      # To a host of its own for that, without a login.
+      # To a host of its own for that, which gets the cookies of the site along with it. An empty answer may be
+      # that of a login.
       sent.call("/log.gif?sid=#{id}", "same-site", "empty", "image/gif", pixel).should eq(Severity::Info)
-      sent.call("/log.gif?sid=#{id}", "same-site\r\nCookie: SESSION=1", "empty", "image/gif", pixel).should eq(Severity::Low)
-      sent.call("/log.gif?sid=#{id}", "cross-site\r\nCookie: s=#{id}", "empty", "image/gif", pixel).should eq(Severity::Medium)
+      sent.call("/log.gif?sid=#{id}", "same-site\r\nCookie: SESSION=1", "empty", "image/gif", pixel).should eq(Severity::Info)
+      sent.call("/log?sid=#{id}", "same-site\r\nCookie: SESSION=1", "empty", nil, nil).should eq(Severity::Low)
+      # What the tracker keeps in a cookie is still the number of a visit; on the site itself it is a login.
+      sent.call("/log.gif?sid=#{id}", "cross-site\r\nCookie: s=#{id}", "empty", "image/gif", pixel).should eq(Severity::Info)
+      sent.call("/log.gif?sid=#{id}", "same-origin\r\nCookie: s=#{id}", "empty", "image/gif", pixel).should eq(Severity::Medium)
       # In the address of a script or a frame that the page of another site has.
       sent.call("/ct?sid=#{id}", "cross-site", "script", "text/javascript", "a()").should eq(Severity::Info)
       sent.call("/q.js?token=#{id}", "cross-site", "script", "text/javascript", "a()").should eq(Severity::Low)
@@ -312,6 +316,71 @@ describe Gori::Probe::Passive::SecretInUrl do
     with_store do |store|
       rate(store, "/_fs-ch-1T1wmsGaOgGaSxcX/pat?token=#{PROBE_KEY_TAIL}").should be_nil
       rate(store, "/fs-ch/pat?token=#{PROBE_KEY_TAIL}").should eq(Severity::High)
+    end
+  end
+
+  it "passes over the signature on a report, and keeps the one on a download" do
+    with_store do |store|
+      found = ->(site : String, body : String) do
+        probe_check(Gori::Probe::Passive::SecretInUrl.new,
+          probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/pcs/view?xai=AKAO&sig=Cg0ArKJSzKq7ZtW1xYv3", content_type: "image/gif", body: body,
+            req_headers: "Sec-Fetch-Site: #{site}\r\nSec-Fetch-Dest: image\r\n")).map(&.severity)
+      end
+      found.call("cross-site", "GIF89a" + "\u{1}" * 37).should be_empty
+      found.call("cross-site", "x" * 4096).should eq([Severity::Low])
+    end
+  end
+
+  it "rates a token that opens one picture, one film or nothing of a person Low" do
+    with_store do |store|
+      hex = "9f8d72c1a4b35e6f7081a2b3c4d5e6f7"
+      jwt = ->(claims : String) { "#{Base64.urlsafe_encode(%({"alg":"HS256"}), padding: false)}.#{Base64.urlsafe_encode(claims, padding: false)}.c2lnbmF0dXJl" }
+      found = ->(target : String, type : String) do
+        probe_check(Gori::Probe::Passive::SecretInUrl.new,
+          probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, content_type: type, body: "x" * 4096)).first?.try(&.severity)
+      end
+      found.call("/image?src=https%3A%2F%2Fcdn.acme.test%2Fa.png&width=640&token=#{hex}", "image/png").should eq(Severity::Low)
+      found.call("/avatar/42?token=#{hex}", "image/png").should eq(Severity::High)
+      found.call("/report?url=https%3A%2F%2Facme.test%2F&token=#{hex}", "text/html").should eq(Severity::High)
+      found.call("/mail?tk=#{jwt.call(%({"t":81432,"iat":1798609351,"exp":1798619351}))}", "text/html").should eq(Severity::Low)
+      [%({"id":5,"exp":1798619351}), %({"idx":5,"exp":1798619351}), %({"t":"alice"}), %({"exp":1798619351,"jti":"k7Qx2Rv9"})].each do |claims|
+        {claims, found.call("/mail?tk=#{jwt.call(claims)}", "text/html")}.should eq({claims, Severity::High})
+      end
+    end
+  end
+
+  it "keeps the rating of a token that opens more than a public picture" do
+    with_store do |store|
+      hex = "3f9a1c7e5b2d8f604a6c9e1b7d3f5a8c0e2b4d6f"
+      rate = ->(target : String, type : String, cache : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\nCache-Control: #{cache}\r\n\r\n", content_type: type, body: "x" * 2000, target: target,
+          req_headers: "Sec-Fetch-Dest: image\r\nSec-Fetch-Site: same-origin\r\n").select(&.code.==("secret_in_url")).map(&.severity.label)
+      }
+      rate.call("/image?src=%2Fa.png&token=#{hex}", "image/png", "public, max-age=60").should eq(["low"])
+      rate.call("/file?url=%2Fpassports%2F8812.jpg&token=#{hex}", "image/jpeg", "private, no-store").should eq(["high"])
+      rate.call("/file?url=%2Fa.jpg&token=#{hex}", "application/json", "max-age=60").should eq(["high"])
+      rate.call("/export/customers.zip?token=#{hex}&sig=#{hex}", "application/zip", "max-age=60").should eq(["high"])
+    end
+  end
+
+  it "reports the signature of what an empty answer took" do
+    with_store do |store|
+      found = ->(method : String, target : String) {
+        probe_analyze(store, resp_head: "HTTP/1.1 201 Created\r\n\r\n", status: 201, method: method, target: target,
+          req_headers: "Sec-Fetch-Site: cross-site\r\n").any?(&.code.==("secret_in_url"))
+      }
+      found.call("PUT", "/docs/a.pdf?sv=2024-05-04&sr=b&sp=cw&sig=k3j9x7q2m5v8b1n4").should be_true
+      found.call("POST", "/invoke?sp=%2Frun&sv=1.0&sig=k3j9x7q2m5v8b1n4").should be_true
+      found.call("GET", "/pagead/adview?ai=x&sig=k3j9x7q2m5v8b1n4").should be_false
+      found.call("GET", "/a.png?Expires=1&Key-Pair-Id=K1&Signature=k3j9x7q2m5v8b1n4").should be_true
+    end
+  end
+
+  it "reads a token of nothing but times in one go" do
+    payload = "{#{"\"t\":1#{" " * 200}" * 5}\"x\"}"
+    token = [%({"alg":"HS256"}), payload].join('.') { |part| Base64.urlsafe_encode(part, padding: false) } + ".k7Qx2Rv9TzLm4Wp8k7Qx2Rv9"
+    with_store do |store|
+      probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", target: "/a?access_token=#{token}", body: "x").map(&.code).should contain("secret_in_url")
     end
   end
 end

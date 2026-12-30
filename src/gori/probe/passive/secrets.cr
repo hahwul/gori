@@ -44,6 +44,26 @@ module Gori
           false
         end
 
+        # Behind the last letter of an escape (`"key:\nghp_…"`, `\u003dAKIA…`, `%3Dsk_live_…`) no word starts, and
+        # that is where a log or a URL inside of JSON has its keys. Only asked of a text that has the prefix.
+        ESCAPE = %q((?<=\\[nrtbf]|\\u00[0-9A-Fa-f]{2}|\\x[0-9A-Fa-f]{2}|%[0-9A-F]{2}|\[\dm|\[\d\dm|\[\d;\d\dm))
+        # The pattern where any letter may stand in front, and where an escape must.
+        @@behind_escape = Hash(Regex, {Regex, Regex}?).new.compare_by_identity
+
+        # `leaked?` of a body, where a key may stand behind such an escape too. Whichever it is, it matches with any
+        # letter in front: nearly every body is done after that one question.
+        def self.disclosed?(pattern : Regex, prefilter : Regex?, text : String) : Bool
+          behind = @@behind_escape.fetch(pattern) do
+            bare = pattern.source.lchop?("\\b")
+            @@behind_escape[pattern] = bare ? {Regex.new(bare, pattern.options), Regex.new(ESCAPE + bare, pattern.options)} : nil
+          end
+          return leaked?(pattern, prefilter, text) if behind.nil?
+          # A gate that asks for the start of a word itself says nothing about a key behind an escape.
+          gated = prefilter.nil? || prefilter.matches?(text)
+          return false unless (gated || prefilter.try(&.source.starts_with?("\\b"))) && behind[0].matches?(text)
+          (gated && leaked?(pattern, nil, text)) || leaked?(behind[1], nil, text)
+        end
+
         # The same written another way: the digits, the alphabet, one letter over and over, or words
         # (`sk_live_yourSecretKeyHere`, `ghp_1234567890abcdefghij…`). One random key in 100,000 holds
         # one of these.
@@ -105,10 +125,12 @@ module Gori
             {/\b(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE\b)[0-9A-Z]{16}\b
               (?!(?:\\?\/|%(?:25)?2[Ff]|\\u002[Ff]|&[#]x2[Ff];|&[#]47;)\d{8}(?!\d))
               (?<![?&;]AWSAccessKeyId=.{20})(?<!u0026AWSAccessKeyId=.{20})
+              (?<!AWSAccessKeyId%3[Dd].{20}|AWSAccessKeyId%253[Dd].{20}|AWSAccessKeyId\\u003[dDeE].{20}|AWSAccessKeyId\\x3[dDeE].{20})
               (?!(?<=<AWSAccessKeyId>.{20})<\/AWSAccessKeyId>\s*+<(?:\/Error|StringToSign|CanonicalRequest|SignatureProvided|RequestId|HostId|Resource)\b)
               (?!(?<=AWSAccessKeyId":".{20}|AWSAccessKeyId":[ ]".{20}|AWSAccessKeyId"[ ]value=".{20})["'](?![^{}]{0,1024}?[Ss]ecret)(?:[^{}]{0,1024}?["'][Pp]olicy["']|,?[^{}"']{0,40}["'][Xx]-[Aa]mz-[Ss]ecurity-[Tt]oken["']))/x, AWS_KEY_ID},
-            # GitHub's documentation prints one token under every prefix.
-            {/\bgh(?!._16C7e42F292c6912E7)(?:[pousr]_[0-9A-Za-z]{36}|r_[0-9A-Za-z]{76})\b/, "GitHub token"},
+            # GitHub's documentation prints one token under every prefix. The prefix stands in one piece in front:
+            # `gh` alone is in every other word of English.
+            {/\bgh[pousr]_(?!16C7e42F292c6912E7)(?:[0-9A-Za-z]{36}|(?<=ghr_)[0-9A-Za-z]{76})\b/, "GitHub token"},
             {/\bgithub_pat_[0-9A-Za-z_]{22,}\b/, "GitHub fine-grained token"},
             # GitLab's stable rules cover classic and routable PATs, with an optional version field on routable tokens.
             {/pat-(?<=\bglpat-)(?:[0-9A-Za-z_\-]{20}|[0-9A-Za-z_\-]{27,300}\.(?:[0-9a-z]{2}\.)?[0-9a-z]{9})(?![0-9A-Za-z_\-])/, "GitLab token"},

@@ -83,7 +83,7 @@ module Gori
         # that a script fetched may be a page all the same (PJAX), so there the status decides.
         private def unseen_page?(ctx : Context, status : Int32) : Bool
           wanted = ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase) || return false
-          return true if wanted.in?("image", "script", "style", "font")
+          return true if wanted.in?("image", "script", "style", "font", "video", "audio", "track", "manifest", "worker", "sharedworker")
           status >= 400 && !wanted.in?("document", "iframe", "frame", "embed", "object")
         end
 
@@ -96,11 +96,35 @@ module Gori
             return length.strip == "0"
           end
           return false if !ctx.row.state.complete? || ctx.detail.response_body_truncated?
+          return true if untagged?(ctx)
           # Chunks are stored as they came, so an empty answer in chunks has a body to decode.
           return ctx.body_text.try(&.blank?) != false unless ctx.detail.response_body.nil?
           # HTTP/2 ends the stream instead. An import without bodies looks the same, so only a flow
           # the proxy saw counts.
           !!ctx.row.source.try(&.proxy?) && !ctx.detail.http_version.starts_with?("HTTP/1")
+        end
+
+        # `success`, or JSON, for a script that asked. A fragment of a page has tags, and a body that could not
+        # be decoded says nothing.
+        private def untagged?(ctx : Context) : Bool
+          return false unless ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip) == "empty"
+          (text = ctx.body_text) ? !text.includes?('\u{FFFD}') && !SecurityHeaders.any_tag.matches?(text) : false
+        end
+
+        class_getter any_tag : Regex { Utf8.tolerant(/<[a-z!?\/]/i) }
+
+        # Another site has the page in a frame, as it is made for (an advertisement, a payment form). Whether
+        # it may is a question for a page that is opened, or that says both.
+        private def framed_by_another?(ctx : Context) : Bool
+          framed?(ctx) && ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "cross-site"
+        end
+
+        private def opened_securely?(ctx : Context) : Bool
+          ctx.scheme == "https" && !framed?(ctx)
+        end
+
+        private def framed?(ctx : Context) : Bool
+          ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip.downcase.in?("iframe", "frame", "embed", "object")) || false
         end
 
         # HSTS with no max-age, max-age=0 (RFC 6797: instructs the UA to DROP the policy), a
@@ -261,8 +285,8 @@ module Gori
           # test — any value counts, `unsafe-none` included: it is the browser default, so
           # flagging it would just re-report every unset document under a second code. Info, not
           # Low: broad hardening, not a directly exploitable defect. A browser ignores the header on
-          # a page that came over plain http.
-          if ctx.scheme == "https" && h.get?("Cross-Origin-Opener-Policy").nil?
+          # a page that came over plain http, and in a frame.
+          if opened_securely?(ctx) && h.get?("Cross-Origin-Opener-Policy").nil?
             acc << hdr(ctx, "missing_coop", "Missing Cross-Origin-Opener-Policy", Store::Severity::Info)
           end
           check_referrer_policy(ctx, h, acc)
@@ -278,6 +302,7 @@ module Gori
           # protection — flag it too, not just a missing header (validate the value like XCTO).
           # The reverse holds too: a browser ignores X-Frame-Options once an enforcing policy has a
           # frame-ancestors, so one that admits any site undoes a SAMEORIGIN beside it.
+          return if framed_by_another?(ctx) && !(framed_ok == false && xfo_protective?(h))
           if framed_ok == false
             acc << hdr(ctx, "missing_x_frame_options", "Missing or ineffective X-Frame-Options", Store::Severity::Low,
               xfo_protective?(h) ? "frame-ancestors admits any site and overrides X-Frame-Options" : nil)

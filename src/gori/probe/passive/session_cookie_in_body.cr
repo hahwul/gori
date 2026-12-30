@@ -39,17 +39,42 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
-          lines = ctx.req.headers.get_all("Cookie")
-          return if lines.empty?
-          candidates = session_cookies(lines)
-          return if candidates.empty?
+          sent = session_cookies(ctx.req.headers.get_all("Cookie"))
+          given = session_cookies(issued(ctx, resp)).reject { |cookie| sent.any?(&.[0].== cookie[0]) }
+          return if sent.empty? && given.empty?
           return unless text = ctx.client_body_text || ctx.body_text
-          candidates.each do |(name, value)|
-            next unless printed?(text, value) && !script_has?(ctx, resp, name, value)
+          sent.select! { |(_, value)| printed?(text, value) }
+          given.select! { |(_, value)| printed?(text, value) && !handed_on?(text, value) }
+          (sent + given).each do |(name, value)|
+            next if script_has?(ctx, resp, name, value)
             acc << Detection.new("session_cookie_in_body", Category::INFOLEAK, ctx.host, ctx.url,
               "Session cookie value in a response body", Store::Severity::Medium, evidence_text(name), ctx.fid)
           end
         end
+
+        # A page or a script may print the cookie in the very answer that sets it. JSON that does is a login's,
+        # for a client that keeps no cookies.
+        private def issued(ctx : Context, resp : Proxy::Codec::RawResponse) : Array(String)
+          return [] of String unless ctx.html? || ctx.js?
+          resp.headers.get_all("Set-Cookie").compact_map do |line|
+            segments = Utf8.subject(line).split(';')
+            segments[0] if segments.any?(&.strip.compare("httponly", case_insensitive: true).== 0) && !Cookies.deletion?(segments, ctx)
+          end
+        end
+
+        # `/cart;jsessionid=…`: a server that does not know yet whether the browser keeps its cookie writes it
+        # into the links and the forms of the first page. So does one that has a form send a token twice.
+        private def handed_on?(text : String, value : String) : Bool
+          return false unless at = AsciiBytes.index(text.to_slice, value.to_slice)
+          before = Utf8.subject(String.new(text.to_slice[{at - FIELD_WINDOW, 0}.max...at]))
+          SessionCookieInBody.link_parameter.matches?(before) || SessionCookieInBody.field.matches?(before)
+        end
+
+        FIELD_WINDOW = 400
+
+        class_getter link_parameter : Regex { /(?:[;?&]|\\u0026|\\x26|%3[Bb]|%3[Ff]|%26)[\w.\-]{1,30}(?:=|%3[Dd])\z/ }
+        # Whatever the field is called: a framework names its cookie and its field each in its own way.
+        class_getter field : Regex { /<(?:input|meta)\b[^<>]*\z/i }
 
         private def session_cookies(lines : Array(String)) : Array({String, String})
           found = [] of {String, String}
@@ -85,6 +110,7 @@ module Gori
         end
 
         private def script_has?(ctx : Context, resp : Proxy::Codec::RawResponse, name : String, value : String) : Bool
+          ctx.once! # the value may stand in the Referer
           return true if ctx.req.headers.any? { |h| h.name.compare("Cookie", case_insensitive: true) != 0 && AsciiBytes.index(h.value.to_slice, value.to_slice) }
           return true if AsciiBytes.index(ctx.req.target.to_slice, value.to_slice)
           return true if ctx.request_body_text.try { |body| AsciiBytes.index(body.to_slice, value.to_slice) }

@@ -69,7 +69,7 @@ module Gori
         # Nearly every JSON answer holds none of these, and each opens on a byte pair PCRE can skip to.
         # `code` needs a letter in front: a bare one is the status member of half the APIs there are.
         class_getter gates : Array(Regex) do
-          [/[Oo][Tt][Pp]/, /assw(?:or)?d/, /[Pp]wd/, /ASSWORD/, /(?:[Rr]eset|[Ff]orgot|RESET)[A-Za-z_\-]{0,16}"\s*:\s*"/,
+          [/[Oo][Tt][Pp]/, /assw(?:or)?d/, /[Pp]wd/, /ASSWORD/, /(?:[Rr]eset|[Ff]orgot|RESET)[A-Za-z_\-]{0,16}\\?"\s*:\s*\\?"/,
            /[a-zA-Z_\-][Cc]ode"\s*:\s*"?(?:\d{4,8}|[A-Z0-9]{6,8})[",}\s]/, /(?:[Mm]fa|2fa|[Ff]actor|uthenticator|[Aa]uth|ga)_?(?:[Ss]ecret|[Kk]ey)"/,
            /ne[_\- ]?[Tt]ime[_\- ]?(?:[Pp]ass|[Pp]in|[Cc]ode)/, /(?:erification|ecurity|ogin) [Cc]ode/,
            /(?:auth|cert)_?(?:[Nn]o|[Nn]um(?:ber)?)"/, /인증 ?번호|验证码|驗證碼|認証コード|digo de verifica/].map { |rx| Utf8.tolerant(rx) }
@@ -94,7 +94,8 @@ module Gori
         end
         # What a sentence says before a number it turns down, or before an error's.
         class_getter turned_down : Regex { Utf8.tolerant(/invalid|incorrect|wrong|expired|error|fail|already/i) }
-        class_getter token_value : Regex { /\A(?=[^\d]*\d)[A-Za-z0-9_\-.~+\/=:|]{8,1024}\z/ }
+        # Not the name of an error (`ERR_TOKEN_4003`).
+        class_getter token_value : Regex { /\A(?=[^\d]*\d)(?!(?=\w*?(?:ERR|INVALID|EXPIRED|FAIL|MISSING|DENIED|REQUIRED|FORBID|UNAUTH|NOT_|BAD_))[A-Z]{2,20}(?:_[A-Z]{2,20}|_\d{1,6}){1,8}\z)[A-Za-z0-9_\-.~+\/=:|]{8,1024}\z/ }
         # In a link: too long and too mixed for a word.
         class_getter link_token : Regex { /\A(?=(?:[^\d]*\d){2})[A-Za-z0-9_\-.~]{16,}\z/ }
         class_getter link_name : Regex { /\A(?!code_challenge|api_?-?key|.*(?:client|tenant|public|site)).*(?:token|code|key|hash|secret|ticket|otp|signature)|\A(?:t|k|h|sig)\z/i }
@@ -118,15 +119,24 @@ module Gori
           return if JsonObjects.described.matches?(text)
           seen = Set(String).new
           JsonObjects.each(text) do |members|
-            record = Record.new(members)
-            members.each { |member| judge(ctx, acc, member, record, exchange, seen) }
+            judge_record(ctx, acc, members, exchange, seen)
+            # An answer of another service, handed on as a string.
+            members.each do |member|
+              next unless member.value.starts_with?("{\"") || member.value.starts_with?("[{\"")
+              JsonObjects.each(member.value) { |inner| judge_record(ctx, acc, inner, exchange, seen); seen.size < 4 && !exchange.spent? }
+            end
             seen.size < 4 && !exchange.spent?
           end
         end
 
-        # The body of a JSON answer that says yes.
+        private def judge_record(ctx : Context, acc : Array(Detection), members : Array(JsonObjects::Member), exchange : Exchange, seen : Set(String)) : Nil
+          record = Record.new(members)
+          members.each { |member| judge(ctx, acc, member, record, exchange, seen) }
+        end
+
+        # The body of a JSON answer. One that says no still hands out the token when only the mail failed.
         private def answer(ctx : Context) : String?
-          return unless (resp = ctx.response) && (200..299).includes?(resp.status)
+          return if (resp = ctx.response).nil? || resp.status.in?(300..399)
           return unless text = ctx.body_text
           text if Gori::MediaType.json_document?(ctx.content_type) || unlabelled_json?(ctx, text)
         end
@@ -134,7 +144,7 @@ module Gori
         # Reports `member` when it hands out a secret of a kind that is not among those `seen`.
         private def judge(ctx : Context, acc : Array(Detection), member : JsonObjects::Member, record : Record,
                           exchange : Exchange, seen : Set(String)) : Nil
-          kind = KINDS[AuthSecretInResponse.bare(member.key)]? || return
+          kind = kind_of(ctx, member) || return
           label = LABELS[kind]? || (AuthSecretInResponse.bare(member.key) == "token" ? "password reset token" : "password reset link")
           # A bare `token` may name the flow, whose code was mailed, and the `resetToken` still follow.
           unsure = kind == :step && label.ends_with?("token")
@@ -144,6 +154,12 @@ module Gori
           acc << Detection.new("auth_secret_in_response", Category::INFOLEAK, ctx.host, ctx.url,
             "Authentication secret returned in a response", severity,
             "#{label} in \"#{evidence_text(member.key)}\"", ctx.fid)
+        end
+
+        # What a refusal calls a code or a password is what it was sent.
+        private def kind_of(ctx : Context, member : JsonObjects::Member) : Symbol?
+          kind = KINDS[AuthSecretInResponse.bare(member.key)]?
+          kind if kind.in?(:token, :link) || !ctx.row.status.try(&.>=(400))
         end
 
         # PHP sends `echo json_encode(…)` as a page unless told otherwise. In the answer to a request that asks for

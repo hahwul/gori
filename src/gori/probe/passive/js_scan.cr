@@ -170,7 +170,9 @@ module Gori
             {/\bdocument\.write(?:ln)?\s*\(/, "document.write"},
             {/\.srcdoc\s*=(?!=)/, "iframe.srcdoc"},
             {/\beval(?:\s*\)|\s*\?\.)?\s*\(/, "eval"}, # and `(0,eval)(…)`
-            {/\bnew\s+Function\s*\(/, "Function"},
+            {/(?<![\w$.])Function\s*\(/, "Function"},  # with `new` or without
+            {/\.globalEval\s*\(/, "jQuery.globalEval"},
+            {/\.bypassSecurityTrust(?:Html|Script)\s*\(/, "bypassSecurityTrustHtml"},
             {/\bset(?:Timeout|Interval)\s*\(/, TIMER},
             # With the prop's own `:{__html:` / `={{__html:`: a `{` ends a statement here, so without
             # it the value React code writes was outside the window.
@@ -194,6 +196,9 @@ module Gori
             # jQuery parses a string of markup; `FormData.append("k",v)` and the DOM's own do not. Opens
             # on `pend(`, a literal PCRE skips ahead on: 12µs a bundle, not 150µs.
             {/pend\s*\((?=\s*["'`])(?<=\.append\(|\.prepend\()/, JQUERY_INSERT},
+            {/\.replaceWith\s*\((?=\s*["'`])/, JQUERY_INSERT},
+            # The property as a render function gives it, `h("div",{innerHTML:q})`.
+            {/\binnerHTML(?<=[{,\s]innerHTML)\s*:/, "innerHTML"},
           ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
         end
 

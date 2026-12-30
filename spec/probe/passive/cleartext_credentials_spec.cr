@@ -363,4 +363,31 @@ describe Gori::Probe::Passive::CleartextCredentials do
       dets(store, req_body: "id=kim&#{form}").map(&.code).should eq(["cleartext_credentials"])
     end
   end
+
+  it "reads the password of a multipart form, a GraphQL query and a blog's XML-RPC" do
+    with_store do |store|
+      part = ->(name : String, value : String) { "--x\r\nContent-Disposition: form-data; name=\"#{name}\"\r\n\r\n#{value}\r\n" }
+      found = ->(type : String, body : String) { dets(store, req_content_type: type, req_body: body).map(&.code) }
+      form = "multipart/form-data; boundary=x"
+      found.call(form, part.call("username", "alice") + part.call("password", "Summer2026!") + "--x--\r\n").should eq(["cleartext_credentials"])
+      found.call(form, part.call("username", "") + part.call("password", "") + "--x--\r\n").should be_empty
+      found.call(form, "--x\r\nContent-Disposition: form-data; name=\"password\"; filename=\"a.txt\"\r\n\r\nSummer2026!\r\n--x--\r\n").should be_empty
+      found.call("application/json", %({"query":"mutation{login(email:\\"a@b.test\\",password:\\"Summer2026!\\"){t}}"})).should eq(["cleartext_credentials"])
+      found.call("application/json", %({"query":"mutation($p:String!){login(password:$p){t}}","variables":{}})).should be_empty
+      call = ->(name : String) { "<methodCall><methodName>#{name}</methodName><params><param><value>alice</value></param><param><value>Summer2026!</value></param></params></methodCall>" }
+      found.call("text/xml", call.call("wp.getUsersBlogs")).should eq(["cleartext_credentials"])
+      found.call("text/xml", call.call("system.multicall")).should be_empty
+    end
+  end
+
+  it "reads the argument of a GraphQL query and not the code a comment quotes" do
+    with_store do |store|
+      sent = ->(json : String) {
+        probe_analyze(store, scheme: "http", resp_head: "HTTP/1.1 200 OK\r\n\r\n", method: "POST", req_headers: "Content-Type: application/json\r\n",
+          req_body: json).any?(&.code.==("cleartext_credentials"))
+      }
+      sent.call(%({"query":"mutation{login(user:\\"a\\",password:\\"Str0ng!pw\\"){id}}"})).should be_true
+      sent.call(%({"comment":"Use connect(user: \\"app\\", password: \\"Str0ng!pw\\") as told"})).should be_false
+    end
+  end
 end

@@ -106,4 +106,12 @@ describe Gori::Probe::Passive::GraphqlSuggestions do
       end
     end
   end
+
+  it "reads GraphQL JSON that is labelled text or a page" do
+    with_store do |store|
+      body = %({"errors":[{"message":"Cannot query field \\"nam\\" on type \\"User\\". Did you mean \\"name\\"?"}]})
+      ["text/plain", "text/html"].each { |ct| probe_codes_of(gql(store, body, ct: ct)).should contain("graphql_field_suggestions") }
+      probe_codes_of(gql(store, "<p>#{body}</p>", ct: "text/html")).should_not contain("graphql_field_suggestions")
+    end
+  end
 end
