@@ -119,12 +119,15 @@ module Gori
           type, comma, payload = data.partition(',')
           return false if comma.empty?
           json = type.includes?(";base64") ? Base64.decode_string(payload) : URI.decode(payload)
-          json.scrub.matches?(/"mappings"\s*:\s*"[;,]*"/) && !json.scrub.matches?(/"sources(?:Content)?"\s*:\s*\[\s*"/)
+          json = json.scrub
+          return true if json.matches?(/"mappings"\s*:\s*"[;,]*"/) && !json.matches?(/"sources(?:Content)?"\s*:\s*\[\s*"/)
+          # Or of one that has no name and no text (`"sources":[""],"sourcesContent":[" "]`).
+          json.matches?(/"sources"\s*:\s*\[\s*(?:""\s*,?\s*)*+\]/) && json.matches?(/"sourcesContent"\s*:\s*\[\s*(?:"(?:\s|\\[nrt])*+"\s*,?\s*)*+\]/)
         rescue Base64::Error
           false
         end
 
-        EMPTY_MAP = 1024
+        EMPTY_MAP = 16 * 1024
 
         # The map this response points at, as written: the header form first, emitted instead of
         # the comment by some bundlers/CDNs and read for any content type, then the comment in a

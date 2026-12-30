@@ -720,4 +720,14 @@ describe Gori::Probe::Passive::BodyLeaks do
         .select(&.code.==("error_stack_leak")).map(&.severity.label).uniq!.should eq(["medium"])
     end
   end
+
+  it "finds a button that sends the form over http, and a javascript: URL behind a space" do
+    with_store do |store|
+      found = ->(tag : String) { probe_codes_of(probe_analyze_html(store, tag)).select(&.in?("insecure_form_action", "inline_js_uri")) }
+      found.call(%(<form action="/a"><button formaction="http://acme.test/pay">x</button></form>)).should eq(["insecure_form_action"])
+      found.call(%(<button formaction="https://acme.test/pay">x</button>)).should be_empty
+      found.call(%(<button data-formaction="http://acme.test/pay">x</button>)).should be_empty
+      found.call(%(<a href=" javascript:run(q)">x</a>)).should eq(["inline_js_uri"])
+    end
+  end
 end

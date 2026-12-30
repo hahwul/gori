@@ -360,4 +360,15 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
       script_hits(store, "/js/app.js", %q(O.VERSION="1.2.0",O.TRANSITION_DURATION=150,O.p={};)).should be_empty
     end
   end
+
+  it "reads the version of jQuery UI and lodash inside a bundle" do
+    with_store do |store|
+      name = ->(code : String) { script_hits(store, "/js/app.js", code).map(&.not_nil!.partition(':')[0]) }
+      name.call(%q(t.ui=t.ui||{};var i=t.ui.version="1.12.1",s=0;)).should eq(["jQuery UI 1.12.1"])
+      name.call(%q(a.ui=a.ui||{};a.ui.version||a.extend(a.ui,{version:"1.8.16",keyCode:{ALT:18}});)).should eq(["jQuery UI 1.8.16"])
+      name.call(%q(X.VERSION="4.17.20",r("bind bindKey curry".split(" "),f);)).should eq(["lodash 4.17.20"])
+      name.call(%q(t.ui=t.ui||{};var i=t.ui.version="1.13.3";)).should be_empty
+      name.call(%q(app.ui.version="1.2.0";)).should be_empty
+    end
+  end
 end

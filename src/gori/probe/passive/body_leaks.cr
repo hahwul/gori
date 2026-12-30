@@ -338,13 +338,16 @@ module Gori
         # it's a distinct, higher-impact case than a passively-loaded sub-resource.
         class_getter insecure_form : Regex { Utf8.tolerant(/<form\b[^>]*(?<![-\w])action\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
 
+        # A button may send the form elsewhere than the form says.
+        class_getter insecure_formaction : Regex { Utf8.tolerant(/formaction(?<![-\w]formaction)\s*=\s*["']?http:\/\/#{PUBLIC_HOST}/i) }
+
         # A javascript: URL in an executable attribute — a client-side script sink. The negative
         # lookahead drops the ubiquitous no-op forms (javascript:void(0), javascript:;), a bare
         # value or comment, the browser's own navigation calls and the ASP.NET postback every
         # WebForms link is, each of which must be the whole URL. A comment holding a `%` is not one:
         # a decoded newline ends it. React writes a `throw` into a form that it submits itself.
         class_getter inline_js_uri : Regex do
-          Utf8.tolerant(/(?<![-\w])(?:href|src|action|formaction)\s*=\s*["']?javascript:
+          Utf8.tolerant(/(?<![-\w])(?:href|src|action|formaction)\s*=\s*(?:["']\s{0,20})?javascript:
             (?!(?:\s|%20)*+(?:\(?void|;|"|'
               |(?:(?:return\s+)?(?:true|false)|undefined|null|0|\{\}|\/\*\*\/|\#
                 |(?:(?:window|self|top|parent|document)\.)?(?:history\.(?:back|forward|go)|print|close|(?:location|history)\.reload)\(\s*+-?+\d?+\s*+\))?\s*+;?+\s*+["'>]
@@ -724,7 +727,7 @@ module Gori
           src = BodyLeaks.src_gate.matches?(text)
           active = (src && BodyLeaks.mixed_active.matches?(text)) || BodyLeaks.mixed_active_link.matches?(text) ||
                    BodyLeaks.mixed_active_object.matches?(text)
-          {active, src && BodyLeaks.mixed_passive.matches?(text), BodyLeaks.insecure_form.matches?(text)}
+          {active, src && BodyLeaks.mixed_passive.matches?(text), BodyLeaks.insecure_form.matches?(text) || BodyLeaks.insecure_formaction.matches?(text)}
         end
 
         # A target="_blank" anchor with no rel=noopener/noreferrer lets the opened page repoint

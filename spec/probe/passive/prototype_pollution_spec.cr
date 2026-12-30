@@ -715,4 +715,27 @@ describe Gori::Probe::Passive::PrototypePollution do
       end
     end
   end
+
+  it "tells a hook, a cookie jar and a store named _ from lodash" do
+    with_store do |store|
+      {
+        %q(_=jQuery.attrHooks[k];_&&"set"in _&&_.set(n,g,r);), "_.remove(e,s);_.set(e,s,f);", "_.set({open:a,at:b},c,d);",
+      }.each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 0}) }
+      {
+        # lodash's own `remove` takes a function, and what else the script calls says what `_` is.
+        "_.remove(list,x=>x.id===7);_.set(e,s,f);", "_.map(a,b);_.remove(e,s);_.set(e,s,f);", "_.set({},path,v);",
+      }.each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 1}) }
+    end
+  end
+
+  it "passes over a class linked with Object.create and the class of a DOM node" do
+    with_store do |store|
+      {
+        "b.__proto__=a,b.prototype=Object.create(a&&a.prototype),b.prototype.constructor=b",
+        "a.createDocumentFragment().constructor.prototype[G]=H", %q(d.createElement("a").constructor.prototype[k]=v),
+      }.each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 0}) }
+      {"o.constructor.prototype[k]=v", "b.__proto__=a,b.prototype=Object.create(c.prototype)"}
+        .each { |code| {code, proto_sink_count(js_dets(store, code))}.should eq({code, 1}) }
+    end
+  end
 end

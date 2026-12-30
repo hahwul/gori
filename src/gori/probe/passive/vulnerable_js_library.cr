@@ -218,8 +218,11 @@ module Gori
             {"jQuery", /\bjquery\s*+:\s*+["`]#{VER}[^"`]{0,400}["`]\s*+,\s*+(?:\/\/[^\n]{0,120}\n\s*+)?(?:constructor|length)\s*+:/},
             {"jQuery", /\.fn\s*+=\s*+[\w$]{1,20}\.prototype\s*+=\s*+\{\s*+(?:\/\/[^\n]{0,120}\n\s*+)?jquery\s*+:\s*+(?<variable>[\w$]{1,20}+)\s*+,\s*+constructor\s*+:/},
             {"DOMPurify", /\.version\s*=\s*["'`]#{VER}["'`]\s*[,;]\s*[\w$]+\.removed\s*=/},
-            {"lodash", /\.VERSION\s*=\s*["'`]#{VER}["'`]\s*,\s*[\w$]+\(\[\s*["'`]bind["'`]\s*,\s*["'`]bindKey["'`]/},
+            {"lodash", /\.VERSION\s*=\s*["'`]#{VER}["'`]\s*,\s*[\w$]+\((?:\[\s*["'`]bind["'`]\s*,\s*["'`]bindKey["'`]|["'`]bind bindKey )/},
             {"lodash", /\bVERSION\s*+=\s*+["'`]#{VER}["'`]\s*+;\s*+(?:\/\*++[^*]{0,120}\*\/\s*+)?var\s++LARGE_ARRAY_SIZE\b/},
+            # `$.ui=$.ui||{};var version=$.ui.version="1.12.1"`, and before 1.11 `$.extend($.ui,{version:"1.10.3",keyCode:{`.
+            {"jQuery UI", /\.ui\s*=\s*[\w$]+\.ui\s*\|\|\s*\{\s*\}\s*[;,)]+\s*(?:var\s+[\w$]+\s*=\s*)?[\w$]+\.ui\.version\s*=\s*["'`]#{VER}["'`]/},
+            {"jQuery UI", /\.extend\(\s*[\w$]+\.ui\s*,\s*\{\s*version\s*:\s*["'`]#{VER}["'`]\s*,\s*keyCode\s*:/},
             {"AngularJS", /\bfull\s*:\s*["'`]#{VER}["'`]\s*,\s*major\s*:\s*\d+\s*,\s*minor\s*:\s*\d+\s*,\s*dot\s*:\s*\d+\s*,\s*codeName\s*:/},
             {"Bootstrap", /\.VERSION\s*=\s*["'`](?=3\.)#{VER}["'`]\s*[,;]\s*[\w$]+\.TRANSITION_DURATION\s*=\s*150\b/},
             {"PDF.js", /\bdocId(?:\s*:\s*[\w$.]{1,30}+)?\s*,\s*apiVersion\s*:\s*["'`](?=\d+\.\d+\.)#{VER}["'`]/},

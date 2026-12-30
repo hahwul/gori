@@ -187,4 +187,14 @@ describe Gori::Probe::Passive::SourceMap do
       maps(store, body: map.call(%({"version": 3, "sources": ["a.ts"], "sourcesContent": ["let a"], "mappings": ""}))).size.should eq(1)
     end
   end
+
+  it "passes over an inline map of a source with no name and no text" do
+    with_store do |store|
+      map = ->(json : String) { "x\n//# sourceMappingURL=data:application/json;base64,#{Base64.strict_encode(json)}".to_slice }
+      maps(store, body: map.call(%({"version":3,"sources":[""],"sourcesContent":[" "],"mappings":"AAAA","names":[]}))).should be_empty
+      maps(store, body: map.call(%({"version":3,"sources":[""],"sourcesContent":["let a"],"mappings":"AAAA"}))).size.should eq(1)
+      maps(store, body: map.call(%({"version":3,"sources":[""],"mappings":"AAAA"}))).size.should eq(1)
+      maps(store, body: map.call(%({"version":3,"sources":["","a.ts"],"sourcesContent":[" "," "],"mappings":"AAAA"}))).size.should eq(1)
+    end
+  end
 end
