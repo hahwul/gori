@@ -59,15 +59,28 @@ module Gori
         private def kept_by_cdn(ctx : Context, resp : Proxy::Codec::RawResponse, acc : Array(Detection)) : Bool
           return false unless (told = CacheControl.targeted(resp.headers)) && CacheControl.shared_storeable?(told) &&
                               !CacheControl.always_revalidated?(told)
-          report(ctx, resp, acc, "by the CDN", told.join(", "), true)
+          own = ctx.cache_control
+          withheld = CacheControl.directive?(own, "private") || CacheControl.directive?(own, "no-store")
+          report(ctx, resp, acc, "by the CDN", told.join(", "), true, withheld)
           true
         end
 
         private def report(ctx : Context, resp : Proxy::Codec::RawResponse, acc : Array(Detection), reason : String, evidence : String,
-                           shared : Bool) : Nil
+                           shared : Bool, withheld : Bool = false) : Nil
           emit(ctx, acc, "cacheable_json", "JSON response may be cached (#{reason})", evidence,
-            shared && CacheableApi.signed_in?(ctx, resp) ? Store::Severity::Medium : Store::Severity::Low)
+            shared && CacheableApi.signed_in?(ctx, resp) && (withheld || someones?(ctx)) ? Store::Severity::Medium : Store::Severity::Low)
         end
+
+        # Does the address or the answer speak of a person? A site's features, news and translations are
+        # asked for with a session too, and are kept for all on purpose. An answer that the server itself
+        # calls private is one's own whatever it says.
+        private def someones?(ctx : Context) : Bool
+          CacheableApi.own_path.matches?(ctx.req.target.partition('?')[0]) ||
+            ctx.body_text.try { |text| CacheableApi.own_field.matches?(text) } || false
+        end
+
+        class_getter own_path : Regex { Utf8.tolerant(/[\/_\-](?:me|my|mine|self|whoami|viewer|(?:current[_\-]?)?user(?:s|info|data)?|accounts?|profiles?|members?|customers?|patients?|carts?|baskets?|orders?|checkout|wallets?|balances?|invoices?|billing|payments?|transactions?|subscriptions?|messages?|inbox|notifications?|favou?rites?|wish-?lists?|sessions?|tokens?|addresses|cards?)(?![a-z])/i) }
+        class_getter own_field : Regex { Utf8.tolerant(/"(?:(?:user|customer|member|account|patient|contact|billing|shipping)?_?(?:e-?mail(?:_?address)?|(?:first|last|full|user|nick)_?name|phone(?:_?number)?|birth_?da(?:y|te)|address_?(?:line_?)?1|balance)|(?:current_?|logged_?in_?)?user(?:_?(?:id|info|data))?|me|viewer|my_?\w+|profile|(?:customer|member|patient)(?:_?id)?|(?:cart|basket|order|invoice|subscription|session|conversation)(?:_?id)?|orders|cart_?items|(?:access|refresh|id|csrf|auth|session)_?token|ssn|iban|roles|permissions)"\s*+:\s*+(?!null|false|""|\[\s*+\]|\{\s*+\})/i) }
 
         # Only an answer to GET or HEAD is reused without the server naming both a lifetime and the
         # URL it stands for (RFC 9110 §9.3.3): a GraphQL POST or a JSON write is not kept.
@@ -248,7 +261,7 @@ module Gori
         end
 
         private def named_by_content?(parts : Array(String), path : String) : Bool
-          return true if a_year?(parts) && CacheableApi.hashed_file.matches?(path)
+          return true if a_year?(parts, path) && CacheableApi.hashed_file.matches?(path)
           parts.includes?("immutable") && !CacheControl.directive?(parts, "private") &&
             (parts.includes?("public") || CacheableApi.data_file.matches?(path))
         end
@@ -256,10 +269,12 @@ module Gori
         # The other way to say `immutable`: a year for every cache, of a file with a hash for a name
         # (`horizon.specrules-5654ba2e.json`), and not a date, a number, the end of a UUID or a record's id in
         # MongoDB, which has 24 digits.
-        class_getter hashed_file : Regex { /(?<!-[0-9a-f]{4}-[0-9a-f]{4})[.\-_](?=[a-f]*\d)(?=\d*[a-f])(?![0-9a-f]{24}\.)[0-9a-f]{8,64}\.(?:json|map)\z/ }
+        class_getter hashed_file : Regex { /(?<!-[0-9a-f]{4}-[0-9a-f]{4})[.\-_](?=[a-f]*\d)(?=\d*[a-f])(?![0-9a-f]{24}\.)[0-9a-f]{8,64}(?:\.(?:min|[a-z]{2}(?:-[A-Za-z]{2,4})?)){0,2}\.(?:json|map)(?:\.(?:br|gz))?\z/ }
 
-        private def a_year?(parts : Array(String)) : Bool
-          CacheControl.directive?(parts, "public") && (CacheControl.int(parts, "max-age") || 0) >= 31_536_000
+        # One that was compressed ahead (`auth-fece0d784f570c85.min.en.json.br`) is a file, whoever may keep it.
+        private def a_year?(parts : Array(String), path : String) : Bool
+          packed = path.ends_with?(".br") || path.ends_with?(".gz")
+          (packed || CacheControl.directive?(parts, "public")) && (CacheControl.int(parts, "max-age") || 0) >= 31_536_000
         end
 
         # `/api/users/john.doe` is none.

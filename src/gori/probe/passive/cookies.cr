@@ -40,7 +40,7 @@ module Gori
         EDGE_NAMES = {"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss", "bm_lso",
                       "ak_bmsc", "_abck", "sbsd", "sbsd_o", "aka_a2", "gclb", "gaesa", "pxcts", "tipmix",
                       "x-ms-routing-name", "awselb", "awselbcors", "aws-waf-token", "cookiesession1",
-                      "barra_counter_session", "kp_uidz", "scouter", "wmonid", "whatap"}.map(&.to_slice)
+                      "ak-inject-mpulse", "akamai_generated_location", "barra_counter_session", "kp_uidz", "scouter", "wmonid", "whatap"}.map(&.to_slice)
         EDGE_PREFIXES = {"__cf", "awsalb", "arraffinity", "applicationgatewayaffinity", "bigipserver",
                          "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px", "akacd_", "akaalb_", "akavpau_", "akaas_",
                          "bni_", "f5avr", "_fs_ch_st_", "_fs_ch_cp_"}.map(&.to_slice)
@@ -176,7 +176,11 @@ module Gori
         class_getter setting_value : Regex { /\A"?(?:[\w.\-]{1,2}|(?i:true|false|yes|off|null|none)|[a-z]{2}[\-_][A-Za-z]{2,4}|[A-Z]{3})"?\z/ }
 
         private def setting?(name : String, pair : String) : Bool
-          Cookies.setting_value.matches?(Utf8.subject(pair.partition('=')[2].strip)) && !login?(name, pair)
+          Cookies.setting_value?(pair) && !login?(name, pair)
+        end
+
+        def self.setting_value?(pair : String) : Bool
+          setting_value.matches?(Utf8.subject(pair.partition('=')[2].strip))
         end
 
         # A cookie that browsers refuse without Secure has a finding of its own that says so, and is

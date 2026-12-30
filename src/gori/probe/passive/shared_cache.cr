@@ -77,12 +77,19 @@ module Gori
         end
 
         # What the kept cookies are worth: a session High, and any other Medium. An answer that a cache
-        # just served has passed whoever set them up, so a country or an experiment there is Low, but not
-        # what names a person, holds a basket or is a token (`access=eyJ…`).
+        # just served has passed whoever set them up, so an experiment there is Low, but not what names a
+        # person, holds a basket or is a token (`access=eyJ…`). Nobody gets anything from the country or
+        # the flag of another visitor (`geo=KR`).
         private def kept_severity(names : Array(String), cookies : Array(String), resp : Proxy::Codec::RawResponse) : Store::Severity
           return Store::Severity::High if names.any? { |n| SharedCache.session_ish.matches?(n) }
+          return Store::Severity::Low if cookies.all? { |c| nobodys?(c.partition(';')[0]) }
           return Store::Severity::Medium if names.any? { |n| SharedCache.personal.matches?(n) } || cookies.any? { |c| Cookies.token?(c) }
           CacheStatus.classify(resp.headers).hit? ? Store::Severity::Low : Store::Severity::Medium
+        end
+
+        # `cart=17` is a setting by its value alone.
+        private def nobodys?(pair : String) : Bool
+          Cookies.setting_value?(pair) && !SharedCache.personal.matches?(Utf8.subject(pair.partition('=')[0]))
         end
 
         class_getter personal : Regex { /user|(?:\A|[_\-.])u?id\z|account|member|customer|cart|basket|order|profile|email/i }

@@ -343,6 +343,7 @@ describe Gori::Probe::Passive::SecretInUrl do
       found.call("/avatar/42?token=#{hex}", "image/png").should eq(Severity::High)
       found.call("/report?url=https%3A%2F%2Facme.test%2F&token=#{hex}", "text/html").should eq(Severity::High)
       found.call("/mail?tk=#{jwt.call(%({"t":81432,"iat":1798609351,"exp":1798619351}))}", "text/html").should eq(Severity::Low)
+      found.call("/r?tid=#{jwt.call(%({"t":81432}))}", "text/html").should eq(Severity::Low)
       [%({"id":5,"exp":1798619351}), %({"idx":5,"exp":1798619351}), %({"t":"alice"}), %({"exp":1798619351,"jti":"k7Qx2Rv9"})].each do |claims|
         {claims, found.call("/mail?tk=#{jwt.call(claims)}", "text/html")}.should eq({claims, Severity::High})
       end

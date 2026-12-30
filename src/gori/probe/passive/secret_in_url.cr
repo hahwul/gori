@@ -314,8 +314,8 @@ module Gori
         def self.claims(value : String) : String?
           return unless value.starts_with?("eyJ") && (segment = value.split('.', 3)[1]?)
           # Not for Base64 to refuse: it raises, which cost a URL of ten thousand short tokens half a
-          # second. `"iss":"supabase"` alone is 22 characters of it.
-          return if segment.bytesize < 22 || segment.bytesize % 4 == 1 || !segment.each_byte.all? { |b| base64url?(b) }
+          # second. `{"t":81432}` is 15 characters of it.
+          return if segment.bytesize < 12 || segment.bytesize % 4 == 1 || !segment.each_byte.all? { |b| base64url?(b) }
           Utf8.text(Base64.decode(segment))
         rescue Base64::Error
           nil
