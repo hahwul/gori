@@ -292,7 +292,7 @@ describe Gori::Probe::Analyzer do
 
   # The Fuzzer hands over every row one drain took. A commit each held the TUI's thread.
   it "records a batch of details as scan_detail would, in one commit" do
-    resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nServer: nginx\r\nSet-Cookie: a=1\r\n\r\n"
+    resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nServer: nginx\r\nSet-Cookie: sid=k7Qx2Rv9\r\n\r\n"
     found = [] of Array({String, String, Int32 | Int64, Array(String), String?, Int64?})
     [false, true].each do |batched|
       with_store do |store|

@@ -196,6 +196,8 @@ module Gori
           Log.debug(exception: ex) { "custom passive rule failed on flow #{detail.row.id}" }
         end
         acc
+      ensure
+        ctx.try(&.release)
       end
 
       # Re-scan only WebSocket text payloads (cheap path for post-101 message events). Custom rules

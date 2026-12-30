@@ -106,7 +106,7 @@ module Gori
             samesite = flags["samesite"]?.try(&.downcase)
             visit = embedded && !login?(name, nv)
             check_secure(ctx, name, visit, acc) if ctx.scheme == "https" && !has_secure && !prefixed && !needs_secure?(flags, samesite)
-            unless flags.has_key?("httponly") || visit || script_read_csrf?(name) || tracking
+            unless flags.has_key?("httponly") || visit || script_read_csrf?(name) || tracking || setting?(name, nv)
               acc << cookie(ctx, "cookie_no_httponly", "Cookie without HttpOnly flag", Store::Severity::Low, name)
             end
             if samesite.nil?
@@ -130,10 +130,11 @@ module Gori
         # An answer to what a page loaded from another site: the pixel, script or frame of an ad exchange
         # or a measuring service. The cookie it sets there numbers a browser (`TDID`, `uid`, `khaos`),
         # unless its name says it is a login, or the value is a token. A front end that signs somebody in at
-        # an API of another site sends a password there.
+        # an API of another site sends a password there. What a frame of such a service asks its own host for
+        # is no `cross-site` request, but Chrome tells there too that the site of the page is another one.
         private def embedded?(ctx : Context) : Bool
           headers = ctx.req.headers
-          headers.get?("Sec-Fetch-Site").try(&.strip) == "cross-site" &&
+          (headers.get?("Sec-Fetch-Site").try(&.strip) == "cross-site" || !headers.get?("Sec-Fetch-Storage-Access").nil?) &&
             !headers.get?("Sec-Fetch-Dest").try(&.strip).in?(nil, "document") &&
             !(ctx.req.method == "POST" && ctx.request_body_text.try { |body| signs_in?(body) })
         end
@@ -168,6 +169,14 @@ module Gori
 
         private def login?(name : String, pair : String) : Bool
           SharedCache.session_ish.matches?(name) || TOKEN_PAIR.includes?(name.downcase) || Cookies.token?(pair)
+        end
+
+        # A flag, a country, a language or a currency: nothing that a script could steal. Not of a cookie named
+        # after a session, which a poor generator may number `1`.
+        class_getter setting_value : Regex { /\A"?(?:[\w.\-]{1,2}|(?i:true|false|yes|off|null|none)|[a-z]{2}[\-_][A-Za-z]{2,4}|[A-Z]{3})"?\z/ }
+
+        private def setting?(name : String, pair : String) : Bool
+          Cookies.setting_value.matches?(Utf8.subject(pair.partition('=')[2].strip)) && !login?(name, pair)
         end
 
         # A cookie that browsers refuse without Secure has a finding of its own that says so, and is

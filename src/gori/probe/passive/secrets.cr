@@ -20,13 +20,16 @@ module Gori
         # What separates the lines of a PEM block in a served page (see "private key block" below).
         PEM_BREAK = %q((?:[\s"'`+,]|\\+[nr]|<br ?/?>|&#1[03];)++)
 
+        # A password made of the words of a README and a number, `mysecretpassword1`.
+        README_PASSWORD = %q((?:password|passwd|pass|p4ssw0rd|passw0rd|secret|secure|strong|username|user|database|db|root|admin|super|your|my|the|app|some|random|test|example|here|redacted|postgres|mysql|mongo|[_\-])++\d{0,4})
+
         # From a database URI's `://` to its `@`. Every match of that pattern holds one, and unlike
         # the scheme alternation in front it opens on a literal, so it is the pattern's prefilter.
         #
         # The password is no slot for one (`<password>`, `#{password}`, `$db_password`, `%PASSWORD%`),
         # nor MongoDB's example. On a host with no dot, which is a compose file's, it is not made of
         # the words a README writes there either (`mysecretpassword`, `password123`).
-        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your)?[_\-]?pass(?:word|wd)?@|changeme@|secret@|yourpass|&lt;|%3C|(?:password|passwd|pass|p4ssw0rd|passw0rd|secret|secure|strong|username|user|database|db|root|admin|super|your|my|the|app|some|random|test|example|here|redacted|postgres|mysql|mongo|[_\-])++\d{0,4}@(?![\w\-]+\.))|[<{\[•]|[#]\{|\$[{\x28]|%\x28|%[A-Z_]+%@|\$(?:[A-Z_]+|\w*(?:[Pp]ass|[Pp]wd|[Ss]ecret|[Cc]red)\w*)@|\*{3}|\d{1,5};|D1fficultP%40ssw0rd@)[^\s:@\/]{8,}@)
+        DB_USERINFO = %q(:\\?\/\\?\/[^\s:@\/]{0,64}:(?!(?i:(?:my|your)?[_\-]?pass(?:word|wd)?@|changeme@|secret@|yourpass|&lt;|%3C|README_PASSWORD@(?![\w\-]+\.))|[<{\[•]|[#]\{|\$[{\x28]|%\x28|%[A-Z_]+%@|\$(?:[A-Z_]+|\w*(?:[Pp]ass|[Pp]wd|[Ss]ecret|[Cc]red)\w*)@|\*{3}|\d{1,5};|D1fficultP%40ssw0rd@)[^\s:@\/]{8,}@).sub("README_PASSWORD", README_PASSWORD)
 
         # A vendor's own placeholder: the key format with its random part written as a run
         # (`hooks.slack.com/services/T00000000/B00000000/XXXXXXXX…`, `AKIAXXXXXXXXXXXXXXXX`,
@@ -51,8 +54,24 @@ module Gori
         # its dashes.
         def self.placeholder?(match : String) : Bool
           return true if masked.matches?(match)
+          return jdbc_sample?(match) if match.starts_with?("jdbc:")
           !match.includes?('@') && !match.includes?(';') && !match.starts_with?('-') && sample.matches?(match)
         end
+
+        # A README's, by its host or its password, and `user=postgres&password=postgres` or its words on a
+        # host with no dot, as in a URI.
+        private def self.jdbc_sample?(match : String) : Bool
+          host = match[jdbc_host, 1]? || return false
+          password = match.rpartition("assword=")[2]
+          return true if sample_host.matches?(host) || sample_password.matches?(password)
+          !host.includes?('.') && (password == match[jdbc_user, 1]? || readme_password.matches?(password))
+        end
+
+        class_getter jdbc_host : Regex { /\Ajdbc:[a-z0-9:]{3,30}:\\?\/\\?\/([^\s:\/\\?;,]{1,200})/ }
+        class_getter jdbc_user : Regex { /[?&;][Uu]ser(?:[Nn]ame)?=([^&;]{1,128})/ }
+        class_getter sample_host : Regex { /(?:\A|[.\-])(?:(?:your|my)(?:[\-_.]|host|server|db|database|domain|company)|example\.(?:com|org|net)\z)|\A(?:host|hostname|server|servername|address)\z/i }
+        class_getter sample_password : Regex { /([A-Za-z0-9])\1{7}|[Yy]our|YOUR|(?i:example|placeholder|replace|redacted)/ }
+        class_getter readme_password : Regex { /\A(?i:#{README_PASSWORD})\z/ }
 
         # The third field is an optional prefilter, true of every text the pattern matches, and the last
         # is what `TextSieve` asks of one. A caller reading a short value can ignore both.
@@ -181,6 +200,7 @@ module Gori
             # Vendor keys with a prefix of their own and a fixed shape, none of them meant for a
             # page. A format with a weak prefix (`dapi`, `r8_`, `key-`) is left out.
             {/\bhvs\.(?:[A-Za-z0-9_\-]{90,120}|(?=[A-Za-z]{0,23}\d)[A-Za-z0-9]{24})(?![A-Za-z0-9_\-])/, "HashiCorp Vault token"},
+            {/\bhvb\.[A-Za-z0-9_\-]{138,300}(?![A-Za-z0-9_\-])/, "HashiCorp Vault token"},
             {/\.atlasv1\.(?<=\b[A-Za-z0-9]{14}\.atlasv1\.)[A-Za-z0-9_\-=]{60,70}/, "Terraform Cloud token"},
             {/\bpat[A-Za-z0-9]{14}\.[0-9a-f]{64}\b/, "Airtable access token"},
             {/\bpat-(?:na|eu)\d-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/, "HubSpot access token"},
@@ -208,6 +228,49 @@ module Gori
             # object and a secret in base64. The DSN a page carries is public.
             {/\bsntry(?:[uaim]_[0-9a-f]{64}\b|s_eyJ(?:[A-Za-z0-9+\/]|\\\/){40,500}+={0,2}_(?:[A-Za-z0-9+\/]|\\\/){43}(?![A-Za-z0-9+\/]))/, "Sentry auth token"},
             {/\bxkeysib-[0-9a-f]{64}-[A-Za-z0-9]{16}\b/, "Brevo API key"},
+            # The keys Azure issues now carry a mark of Microsoft's own at a fixed place: those of its AI and
+            # DevOps services, of a Function App and of a storage account.
+            {/JQQJ99(?<=\b[A-Za-z0-9]{52}JQQJ99)[A-Za-z0-9]{26}\b/, "Azure API key"},
+            {/AzFu(?<=(?<![\w\-])[\w\-]{44}AzFu)[\w\-]{5}[AQgw]==/, "Azure Functions key"},
+            {/\+ASt(?<=(?<![A-Za-z0-9+\/])[A-Za-z0-9+\/]{76}\+ASt)[A-Za-z0-9+\/]{5}[AQgw]==/, "Azure Storage account key"},
+            {/Q~(?<=(?<![\w~.\-])[\w~.]{3}\dQ~)[\w~.\-]{31,34}(?![\w~.\-])/, "Microsoft Entra client secret"},
+            {/ABSK(?<=(?<![A-Za-z0-9+\/])ABSK)[A-Za-z0-9+\/]{109,269}+={0,2}+(?![A-Za-z0-9+\/=])/, "Amazon Bedrock API key"},
+            {/\bv1\.0-[0-9a-f]{24}-[0-9a-f]{146}\b/, "Cloudflare origin CA key"},
+            {/\b(?:cfut_|cfat_|cfk_)[A-Za-z0-9]{40,64}\b/, "Cloudflare API token"},
+            {/\btskey-(?:auth|api|client|scim|webhook)-[A-Za-z0-9]{10,24}(?:CNTRL)?-[A-Za-z0-9]{20,40}\b/, "Tailscale key"},
+            {/\b(?:fm2_|fm1a_|fm1r_)[A-Za-z0-9+\/]{100,}={0,3}/, "Fly.io access token"},
+            {/\b(?:dp\.pt\.|dp\.ct\.|dp\.sa\.|dp\.scim\.|dp\.audit\.|dp\.st\.(?:[a-z0-9_\-]{2,35}\.)?)[A-Za-z0-9]{40,44}\b/, "Doppler token"},
+            {/\bops_eyJ[A-Za-z0-9+\/]{250,}={0,3}/, "1Password service account token"},
+            # But the key of its own README.
+            {/\bAGE-SECRET-KEY-1(?!GQ9778VQXMMJVE8SK7J6)[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b/, "age secret key"},
+            {/tkn_(?<=\bpscale_tkn_)[\w=.\-]{32,64}|\bpscale_(?:pw|oauth)_[\w=.\-]{32,64}/, "PlanetScale token"},
+            {/_sk_(?<=\bmdb_sa_sk_)[\w\-]{40}\b/, "MongoDB Atlas service account secret"},
+            {/\bglc_eyJ[A-Za-z0-9+\/]{40,400}={0,3}/, "Grafana Cloud token"},
+            {/\b(?:dt0c01\.|dt0s01\.)[A-Za-z0-9]{24}\.[A-Za-z0-9]{64}\b/, "Dynatrace token"},
+            {/\bbkua_[0-9a-f]{40}\b/, "Buildkite token"},
+            {/\bCCIPAT_[A-Za-z0-9]{22}_[0-9a-f]{40}\b/, "CircleCI token"},
+            {/\bpul-[0-9a-f]{40}\b/, "Pulumi access token"},
+            {/\brubygems_[0-9a-f]{48}\b/, "RubyGems API key"},
+            {/\bAKCp[A-Za-z0-9]{69}\b/, "JFrog API key"},
+            {/\b(?:squ_|sqa_|sqp_)[0-9a-f]{40}\b/, "SonarQube token"},
+            {/\bfigd_[A-Za-z0-9_\-]{40}(?![A-Za-z0-9_\-])/, "Figma token"},
+            {/\bCFPAT-[A-Za-z0-9_\-]{43}(?![A-Za-z0-9_\-])/, "Contentful management token"},
+            {/\bvercel_blob_rw_[A-Za-z0-9]{16}_[A-Za-z0-9]{30,}\b/, "Vercel Blob token"},
+            {/\bpplx-[A-Za-z0-9]{48}\b/, "Perplexity API key"},
+            {/\btvly-(?:dev-|prod-)?[A-Za-z0-9]{32}\b/, "Tavily API key"},
+            {/\be2b_[0-9a-f]{40}\b/, "E2B API key"},
+            {/\bnapi_[a-z0-9]{64}\b/, "Neon API key"},
+            {/\bnfp_[A-Za-z0-9]{36}\b/, "Netlify token"},
+            {/\bEZAK[A-Za-z0-9]{54}\b/, "EasyPost API key"},
+            {/\bFLWSECK-[0-9a-f]{32}-X\b/, "Flutterwave secret key"},
+            {/\bsecret_[A-Za-z0-9]{43}\b/, "Notion token"},
+            {/\bsk-lf-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/, "Langfuse secret key"},
+            {/\b(?:#{hex_behind("sk_")})[0-9a-f]{47}\b/, "ElevenLabs API key"},
+            {/\bphx_[A-Za-z0-9]{43,48}\b/, "PostHog personal API key"},
+            {/\baccess_token\$production\$[0-9a-z]{16}\$[0-9a-f]{32}\b/, "Braintree access token"},
+            # Not a file named by its hash (`/img/<md5>-us1.png`), nor the zeros and the digits of a guide.
+            {/(?:-us1|-us2|-us3|-us4|-us5|-us6|-us7|-us8|-us9)(?<=(?<![\w\/.\-])[0-9a-f]{32}-us\d)(?<!0{8}-us\d|9abcdef-us\d)\d?(?![\w.\/\-])/, "Mailchimp API key"},
+            {/\.webhook\.office\.com\\?\/webhookb2\\?\/[0-9a-f\-]{36}@[0-9a-f\-]{36}\\?\/IncomingWebhook\\?\/[0-9a-f]{32}/, "Microsoft Teams webhook url"},
             {/\bdiscord(?:app)?\.com\\?\/api\\?\/(?:v\d{1,2}\\?\/)?webhooks\\?\/\d{17,20}\\?\/[A-Za-z0-9_\-]{60,}/, "Discord webhook url", /webhooks\\?\/\d/},
             # A database/broker URI carrying inline credentials — the single most common shape a
             # leaked config file or a stack trace exposes. Guarded twice against the tutorial /
@@ -226,6 +289,8 @@ module Gori
             # is `root:rootpassword`. JDBC's `sqlserver://host:1433;user=a@b` has a port there.
             {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse|mssql|sqlserver)(?:\+[a-z0-9_]{1,20})?(?!:\\?\/\\?\/([^\s:@\/]{1,64}):\1@[\w\-]+(?![\w.\-]))#{DB_USERINFO}(?!localhost|127\.0\.0\.1|\[::1\]|(?:[\w\-]+\.){0,4}example\.(?:com|org|net|mongodb\.net)\b)[\w.\-]+/,
              "database URI with inline credentials", /#{DB_USERINFO}/},
+            # And as JDBC does, with the password behind the address: `jdbc:postgresql://db1:5432/app?user=app&password=…`.
+            {/\bjdbc:[a-z0-9:]{3,30}:\\?\/\\?\/(?!localhost|127\.)[^\s"'<>?;]{3,200}[?;](?:[^\s"'<>]{0,200}?[&;])?[Pp]assword=(?![xX]{4}|(?:\[[^\s"'<>&;]{0,60}\]|\([^\s"'<>&;]{0,60}\)|:\w{1,60}+|\.{3,60}+|(?i:(?:my|your|new|db|the|some)?[_\-]?(?:pass(?:word|wd)?|passw0rd|p4ssw0rd|secret|changeme|root|admin|test)))(?![^\s"'<>&;]))[^\s"'<>&;${}%*\\]{6,}/, "database URI with inline credentials", /\bjdbc:/},
             # The same as .NET writes it (`Server=db1;Database=app;User Id=sa;Password=…`), which takes a
             # user and a password that is a value: a script assigns `password=o.password;`, `getPass(a)` or
             # `null`. The words of a README are none either, when they are all there is, nor is the user's
@@ -234,6 +299,11 @@ module Gori
             {connection_string(pwd), "database connection string with a password", pwd},
             {/<machineKey [^>]{0,400}?(?:validation|decryption)Key="[0-9A-Fa-f]{32,}"/, "ASP.NET machineKey", /<machineKey /},
           ] of {Regex, String} | {Regex, String, Regex}).map { |entry| {Utf8.tolerant(entry[0]), entry[1], Utf8.tolerant(entry[2]?), TextSieve.needs(entry[0])} }
+        end
+
+        # `prefix` with each of the hex digits behind it: `TextSieve` asks for four letters.
+        private def self.hex_behind(prefix : String) : String
+          "0123456789abcdef".each_char.join('|') { |digit| "#{prefix}#{digit}" }
         end
 
         # By the name of its password without what it opens on, `key`: a pair of letters that PCRE skips ahead on.

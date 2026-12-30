@@ -246,7 +246,7 @@ module Gori
           # A class, an assertion or a control character. A back reference takes its digits along.
           private def escape : Nil
             what = @src[@i + 1].unsafe_chr
-            raise Unknown.new unless what.in?('d', 'D', 'w', 'W', 's', 'S', 'b', 'B', 'A', 'z', 'Z', 'n', 'r', 't') || what.ascii_number?
+            raise Unknown.new unless what.in?('d', 'D', 'w', 'W', 's', 'S', 'b', 'B', 'A', 'z', 'Z', 'K', 'n', 'r', 't') || what.ascii_number?
             @i += 2
             while what.ascii_number? && peek.try(&.ascii_number?)
               @i += 1

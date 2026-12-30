@@ -47,6 +47,7 @@ module Gori
         @decoded_body_done = false
         @body_text : String?
         @body_text_done = false
+        @body_text_cut = false
         @operator_body_text : String?
         @operator_body_text_done = false
         @operator_whole_text : String?
@@ -227,7 +228,7 @@ module Gori
         # archives. `image/svg+xml` is XML text (and an XSS carrier), so it is not one of them.
         # `application/octet-stream` is deliberately absent: it is the sniffable type
         # `MimeConfusion` and `ExposedConfig` read, and it labels served text files routinely.
-        BINARY_MEDIA_PREFIXES = {"image/", "audio/", "video/", "font/"}
+        BINARY_MEDIA_PREFIXES = {"image/", "audio/", "video/", "font/", "application/vnd.openxmlformats-", "application/vnd.oasis.opendocument."}
         BINARY_MEDIA_TYPES    = {"application/wasm", "application/font-woff", "application/x-font-woff",
                                  "application/x-font-ttf", "application/x-font-otf",
                                  "application/vnd.ms-fontobject", "application/zip",
@@ -374,7 +375,8 @@ module Gori
           return @decoded_body if @decoded_body_done
           @decoded_body_done = true
           cap = js? ? SCRIPT_BODY_CAP : (html? ? CLIENT_BODY_CAP : BODY_CAP)
-          decoded, _ = Proxy::Codec::ContentDecode.decode(@detail.response_head, @detail.response_body, cap)
+          scratch = @scratch = Context.take_scratch
+          decoded, _ = scratch.use { Proxy::Codec::ContentDecode.decode(@detail.response_head, @detail.response_body, cap) }
           bytes = @whole_body = decoded || @detail.response_body
           # Browsers and JSON clients drop the byte order mark PHP and .NET put in front of an answer, and
           # a rule that reads the body from its first character would find no JSON behind it.
@@ -382,6 +384,25 @@ module Gori
         end
 
         BYTE_ORDER_MARK = "\u{FEFF}".to_slice
+
+        # The buffer that the last scan decoded its body into, for the next one. A scan may be under way in
+        # another fiber, so it is taken out for as long as one runs.
+        @@spare : Proxy::Codec::Scratch?
+        @scratch : Proxy::Codec::Scratch?
+        # One script in a hundred is longer than a megabyte, and they are a third of all that is decoded.
+        SCRATCH_KEPT = 4 * 1024 * 1024
+
+        protected def self.take_scratch : Proxy::Codec::Scratch
+          scratch, @@spare = @@spare, nil
+          scratch || Proxy::Codec::Scratch.new(SCRATCH_KEPT)
+        end
+
+        # The scan is over. What it reported holds copies; the body's bytes are gone from here.
+        def release : Nil
+          return unless scratch = @scratch
+          @scratch = @decoded_body = @whole_body = nil
+          @@spare = scratch.trim
+        end
 
         # The first `size` bytes of the body, or fewer.
         def body_start(size : Int32) : Bytes?
@@ -428,7 +449,27 @@ module Gori
           # A cap can split the last character of a mislabelled text body, so that tail is not
           # held against it.
           return @body_text = nil if binary_media? && !Unicode.valid?(Context.whole_chars(slice))
+          if slice.size > BINARY_CAP && unnamed_binary?(slice)
+            slice = slice[0, BINARY_CAP]
+            @body_text_cut = true
+          end
           @body_text = Utf8.text(slice)
+        end
+
+        # What is read of a binary body whose type does not say that it is one (Protobuf, map tiles, a stream
+        # of video): 64 KB of one took longer to repair than a page takes to scan.
+        BINARY_CAP = 16 * 1024
+
+        # A dump that a server calls text, or gives no type, is read like a text.
+        class_getter text_type : Regex { /\A[^;]*(?:text|json|xml|script|html)/ }
+
+        # What holds texts of an application between its bytes: databases, and memory.
+        STORES = {"SQLite format 3", "JAVA PROFILE", "PGDMP", "REDIS0", "\u{7f}ELF"}
+
+        private def unnamed_binary?(slice : Bytes) : Bool
+          return false unless type = ct_low.presence
+          return false if type.matches?(Context.text_type) || !slice[0, 1024].includes?(0_u8)
+          STORES.none? { |opening| slice[0, opening.bytesize] == opening.to_slice } && !Utf8.valid?(Context.whole_chars(slice))
         end
 
         # `body_text` of a response whose type says nothing about its content: nil when the bytes are
@@ -449,7 +490,7 @@ module Gori
           @operator_body_text_done = true
           text = body_text
           bytes = @whole_body
-          return @operator_body_text = text if bytes.nil? || bytes.empty? || (text && bytes.size == decoded_body.try(&.size))
+          return @operator_body_text = text if bytes.nil? || bytes.empty? || (text && !@body_text_cut && bytes.size == decoded_body.try(&.size))
           @operator_body_text = Utf8.text(bytes[0, {bytes.size, BODY_CAP}.min])
         end
 
@@ -570,10 +611,14 @@ module Gori
           @client_source_index ||= client_code.map { |c| JsScan.source_spans(c, sieve) }
         end
 
-        # `client_source_index`, with `e.data` in it only for a script that listens for messages.
+        # `client_source_index`, with `e.data` in it only for a script that listens for messages, and with
+        # the variables that a script keeps a source in.
         def client_taint_index : Array(JsScan::SourceIndex)
+          budget = JsScan::Budget.new
           @client_taint_index ||= client_source_index.map_with_index do |index, i|
-            Cspt.messages?(index, self, i) ? index : index.reject { |(_, label)| label == JsScan::MESSAGE_DATA }
+            next index if index.empty?
+            index = index.reject { |(_, label)| label == JsScan::MESSAGE_DATA } unless Cspt.messages?(index, self, i)
+            JsScan.with_names(client_code[i], client_scripts_nocomment[i], index, budget)
           end
         end
 
