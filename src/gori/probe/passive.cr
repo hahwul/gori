@@ -75,6 +75,13 @@ require "./passive/client_decides"
 require "./passive/search_dsl_in_param"
 require "./passive/client_identity_param"
 require "./passive/image_gps_metadata"
+require "./passive/account_role_param"
+require "./passive/signed_url_client_key"
+require "./passive/sql_order_in_param"
+require "./passive/template_in_param"
+require "./passive/social_login_unverified"
+require "./passive/personal_data_anonymous"
+require "./passive/crypto_key_in_js"
 require "./custom_rule"
 
 module Gori
@@ -159,6 +166,13 @@ module Gori
         SearchDslInParam.new,
         ClientIdentityParam.new,
         ImageGpsMetadata.new,
+        AccountRoleParam.new,
+        SignedUrlClientKey.new,
+        SqlOrderInParam.new,
+        TemplateInParam.new,
+        SocialLoginUnverified.new,
+        PersonalDataAnonymous.new,
+        CryptoKeyInJs.new,
       ] of Rule
 
       # WS-only subset used when a flow was already fully analyzed and new WebSocket frames arrive.
