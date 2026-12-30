@@ -85,3 +85,78 @@ struct Crystal::CompactNodes(Reserved)
     self
   end
 end
+
+# Allocate the fields for blocks, named arguments, macro expansions and
+# uncommon lookup state only when a call needs them. The compiler also
+# clears fields during inference, so assigning nil must update an existing
+# record without allocating a new one.
+class Crystal::Call
+  private class Extras
+    property block : Block?
+    property block_arg : ASTNode?
+    property named_args : Array(NamedArgument)?
+    property before_vars : MetaVars?
+    property with_scope : Type?
+    property expanded : ASTNode?
+    property expanded_macro : Macro?
+    property subclass_notifier : Type?
+    property visibility = Visibility::Public
+    property? uses_with_scope = false
+  end
+
+  @extras : Extras?
+
+  {% for name in %w[block block_arg named_args before_vars with_scope expanded expanded_macro subclass_notifier] %}
+    def {{ name.id }}
+      @extras.try(&.{{ name.id }})
+    end
+
+    def {{ name.id }}=(value)
+      (@extras ||= Extras.new).{{ name.id }} = value if value || @extras
+      value
+    end
+  {% end %}
+
+  def visibility
+    @extras.try(&.visibility) || Visibility::Public
+  end
+
+  def visibility=(visibility : Visibility)
+    (@extras ||= Extras.new).visibility = visibility if @extras || !visibility.public?
+    visibility
+  end
+
+  def uses_with_scope?
+    @extras.try(&.uses_with_scope?) || false
+  end
+
+  def uses_with_scope=(value : Bool)
+    (@extras ||= Extras.new).uses_with_scope = value if value || @extras
+    value
+  end
+end
+
+# Most typed methods have no override chain or target-specific attributes.
+class Crystal::Def
+  private class Extras
+    property previous : DefWithMetadata?
+    property next : Def?
+    property target_features : String?
+    property target_cpu : String?
+    property yield_vars : Array(Var)?
+    property self_restriction_type : Type?
+  end
+
+  @extras : Extras?
+
+  {% for name in %w[previous next target_features target_cpu yield_vars self_restriction_type] %}
+    def {{ name.id }}
+      @extras.try(&.{{ name.id }})
+    end
+
+    def {{ name.id }}=(value)
+      (@extras ||= Extras.new).{{ name.id }} = value if value || @extras
+      value
+    end
+  {% end %}
+end

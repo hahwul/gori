@@ -100,10 +100,6 @@ if [[ $src == --specs ]]; then
   shift
   exec scripts/run_specs.sh windows "$@"
 fi
-if [[ -n ${GORI_WINDOWS_SMOKE_SHARD:-} && -n ${GITHUB_OUTPUT:-} ]]; then
-  # The full suite reuses the verified overlay and dependencies after smoke.
-  echo "library-path=$CRYSTAL_LIBRARY_PATH" >> "$GITHUB_OUTPUT"
-fi
 shift 2
 mkdir -p "$(dirname "$out")"
 if [[ $src == --smoke ]]; then

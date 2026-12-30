@@ -1,7 +1,7 @@
 # A hosted runner builds one batch at a time. Limit resident compiler pages
 # only on disposable Windows runners. The OS can page out private memory
 # above this budget, so report that separately from the peak working set.
-param([string] $Bash, [switch] $WithTui)
+param([string] $Program, [switch] $WithTui)
 
 $ErrorActionPreference = 'Stop'
 $hosted = $IsWindows -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
@@ -18,18 +18,18 @@ public static class CompilerMemory {
 '@
 }
 
-$start = [System.Diagnostics.ProcessStartInfo]::new($Bash)
+$start = [System.Diagnostics.ProcessStartInfo]::new($Program)
 $start.UseShellExecute = $false
 foreach ($arg in $args) {
     $start.ArgumentList.Add($arg)
 }
 
 $names = @('crystal', 'gori-crystal', 'spec')
-$limit = 4352MB
+# The waiting driver stays resident alongside its frontend. Leave room
+# for both in the 4.25 GiB budget, including overhead between samples.
+$budget = 4352MB
+$limit = $budget - 64MB
 if ($WithTui) {
-    # The last shard normally compiles below 2 GiB. Reserve another
-    # 768 MiB for ConPTY and the clipboard check if that shard grows.
-    $limit = 3584MB
     $names += 'gori', 'python', 'powershell', 'cmd', 'conhost', 'OpenConsole', 'winpty-agent'
 }
 $build = [System.Diagnostics.Process]::Start($start)
@@ -62,7 +62,7 @@ while (!$build.WaitForExit(500)) {
         if ($bytes -gt $peak) { $peak = $bytes }
         $allocated = $compiler.PrivateMemorySize64
         if ($allocated -gt $privatePeak) { $privatePeak = $allocated }
-        # Exclude short toolchain probes and leave room below 4.5 GiB.
+        # Exclude short toolchain probes.
         if (!$hosted -or $bytes -lt 512MB -or $seen[$compiler.Id] -eq $started) { continue }
         # A worker can finish after enumeration. Read the handle once and
         # distinguish a later compiler that happens to reuse the same PID.
