@@ -105,6 +105,15 @@ describe Gori::Probe::Passive::ExposedConfig do
     end
   end
 
+  # A line that was a comment and a record at once doubled the ways to read the file.
+  it "reads a password file behind many comments that look like records" do
+    with_store do |store|
+      comments = "# owner:ops width:12px\n" * 60
+      config_files(store, "#{comments}admin:$apr1$abcd1234$0123456789abcdefghijkl\n").should eq([".htpasswd credentials"])
+      Time.measure { config_files(store, "#{comments * 5}a{b:c}\n").should be_empty }.should be < 1.second
+    end
+  end
+
   it "reads a wp-config.php that is PHP and has a password, not one quoted or a sample" do
     with_store do |store|
       line = "define( 'DB_PASSWORD', 'hunter2' );"

@@ -63,7 +63,7 @@ module Gori
             # prefix is the anchor — a bare `user:password` line would match nothing here. Every line
             # up to it is a record too (`daemon:*:18375:…` in a shadow file, `{SHA}…:Bob Smith`) or a
             # comment, so a README or a compose file that quotes one is out.
-            {/\A\x{FEFF}?(?:(?:(?:#|(?![\s\-|:])[^\n:]*+:(?!\s))[^\n]*+|[ \t\r]*+)\n){0,400}?[\w.\-@][\w.\-@ ]{0,63}:(?:\$(?:apr1|2[aby]|[1567]|g?y)\$[^\s:]{8,}|\{S?SHA\}[A-Za-z0-9+\/]{27,}={0,2}[ \t]*\r?$)/m,
+            {/\A\x{FEFF}?(?:(?:(?:#|(?![#\s\-|:])[^\n:]*+:(?!\s))[^\n]*+|[ \t\r]*+)\n){0,400}?[\w.\-@][\w.\-@ ]{0,63}:(?:\$(?:apr1|2[aby]|[1567]|g?y)\$[^\s:]{8,}|\{S?SHA\}[A-Za-z0-9+\/]{27,}={0,2}[ \t]*\r?$)/m,
              ".htpasswd credentials", Store::Severity::High},
             # wp-config.php served as source instead of executed: the DB password define().
             # `wp-config-sample.php` ships with `password_here`.
