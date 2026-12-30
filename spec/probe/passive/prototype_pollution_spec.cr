@@ -688,7 +688,7 @@ describe Gori::Probe::Passive::PrototypePollution do
           "cfg['__proto__']=input;",
           "a?(t=b,o.__proto__=t):0;",
           "a?(t=b,o.__proto__=c):function(){}();",
-          "o.__proto__=newest;", "o.__proto__=f.bindings;", "a.prototype=b,o.__proto__=c;",
+          "o.__proto__=newest;", "o.__proto__=f.bindings;", "o.__proto__=options.fn;", "a.prototype=b,o.__proto__=c;",
         }.each { |code| proto_sink_count(js_dets(store, code)).should eq(1), code }
       end
     end

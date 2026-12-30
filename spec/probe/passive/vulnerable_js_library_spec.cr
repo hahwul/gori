@@ -296,10 +296,12 @@ describe Gori::Probe::Passive::VulnerableJsLibrary do
         %q(a.fn=a.prototype={jquery:"1.12.4",constructor:a,length:0})                                                                  => JQ,
         %q(function t(){}return t.version="2.0.12",t.removed=[],t)                                                                     => DP,
         %q(send("GetDocRequest",{docId:n._docId,apiVersion:"2.16.105",data:r}))                                                        => PDF,
-        %q(var f="3.7.1";E.fn=E.prototype={jquery:f,constructor:E,})                                                                   => nil,
-        %q(save({docId,apiVersion:"2.0"}))                                                                                             => nil,
-        %q(getDocument({docId:n,apiVersion:"4.2.67",data:r}))                                                                          => nil,
-        %q(var app={version:"1.12.4",jquery:!0,removed:[]})                                                                            => nil,
+        # Another `t` than the one the version comes in.
+        %q(var t="1.8.0";n(t);!function(e,t){E.fn=E.prototype={jquery:t,constructor:E,length:0}}(w,v)) => nil,
+        %q(var f="3.7.1";E.fn=E.prototype={jquery:f,constructor:E,})                                   => nil,
+        %q(save({docId,apiVersion:"2.0"}))                                                             => nil,
+        %q(getDocument({docId:n,apiVersion:"4.2.67",data:r}))                                          => nil,
+        %q(var app={version:"1.12.4",jquery:!0,removed:[]})                                            => nil,
       }.each { |body, hit| {body, script_hits(store, "/static/app.3f2a.js", body)}.should eq({body, hit ? [hit] : [] of String?}) }
       far = "x();" * 60_000 + %q(a.fn=a.prototype={jquery:"1.12.4",constructor:a,length:0})
       script_hits(store, "/static/app.3f2a.js", far).should eq([JQ])

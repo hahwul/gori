@@ -1037,12 +1037,39 @@ module Gori
 
         # Where the path part of the URL span [lo, hi) ends: at the first `?` inside a string or
         # template literal (blank in `code`, kept in `kept`), or `hi`. A `&page=` says that the `?` is in what
-        # stands in front of it.
+        # stands in front of it. Neither says anything of the other side of a `?:`.
         private def self.path_end(code : String, twin : Twin?, lo : Int32, hi : Int32) : Int32
           return hi unless twin
           c = code.to_slice
-          # A blank is ASCII, so it starts a char and `kept_at` lands on its twin exactly.
-          (lo...hi).find { |i| c[i] == ' '.ord && in_query?(twin.kept, twin.kept_at(i)) } || hi
+          i = lo
+          while i < hi
+            # A blank is ASCII, so it starts a char and `kept_at` lands on its twin exactly.
+            if c[i] == ' '.ord && in_query?(twin.kept, twin.kept_at(i))
+              i = other_side(c, i, hi) || return i
+            end
+            i += 1
+          end
+          hi
+        end
+
+        # Where the `:` stands behind `i` that ends the side of a `?:` that `i` is in.
+        private def self.other_side(c : Bytes, i : Int32, hi : Int32) : Int32?
+          depth = open = 0
+          while i < hi
+            case c[i]
+            when '('.ord, '['.ord, '{'.ord then depth += 1
+            when ')'.ord, ']'.ord, '}'.ord then depth -= 1 if depth > 0
+            when '?'.ord
+              if c[i + 1]?.in?('?'.ord, '.'.ord)
+                i += 1
+              elsif depth == 0
+                open += 1
+              end
+            when ':'.ord
+              return i if depth == 0 && (open -= 1) < 0
+            end
+            i += 1
+          end
         end
 
         private def self.in_query?(kept : Bytes, k : Int32) : Bool
@@ -1073,6 +1100,20 @@ module Gori
           def text_at(off : Int32, size : Int32) : String
             k = {kept_at(off), @kept.size}.min
             Utf8.text(@kept[k, {size, @kept.size - k}.min])
+          end
+
+          # What of the code in [from, to) stands in its strings. The rest, and the `>` of a comparison in
+          # it, is left out.
+          def strings_in(from : Int32, to : Int32) : String
+            k = kept_at(from)
+            String.build(to - from) do |io|
+              while from < to && k < @kept.size
+                size = char_len(@kept[k])
+                io.write(@kept[k, {size, @kept.size - k}.min]) if @code[from] == ' '.ord
+                from += char_len(@code[from])
+                k += size
+              end
+            end
           end
 
           def kept_at(off : Int32) : Int32

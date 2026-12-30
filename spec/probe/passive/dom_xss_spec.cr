@@ -926,7 +926,7 @@ describe Gori::Probe::Passive::DomXss do
        "(0,r.isTrustedOrigin)(e.origin)&&(#{sink})",
        "var t;e.source===(null===(t=r.current)||void 0===t?void 0:t.contentWindow)&&(#{sink})",
        "var t;if(e.source!==((t=r.current)===null||t===void 0?void 0:t.contentWindow))return;#{sink}",
-       "e.origin!==t?console.warn(\"x\"):#{sink}", "e.origin===t?#{sink}:console.warn(\"x\")", "if(e.origin!==t){log()}else{#{sink}}", "if(e.origin!==t)log();else #{sink}",
+       "e.origin!==t?console.warn(\"x\"):#{sink}", "return !A.includes(e.origin)?0:(#{sink})", "return A.includes(e.origin)?(#{sink}):0", "e.origin===t?#{sink}:console.warn(\"x\")", "if(e.origin!==t){log()}else{#{sink}}", "if(e.origin!==t)log();else #{sink}",
        "e.origin===`https://search.example.net`&&(#{sink})"].each { |body| listen.call(body).should be_empty, body }
     end
 
@@ -937,7 +937,7 @@ describe Gori::Probe::Passive::DomXss do
        "var o=e.origin;console.log(o);#{sink}", "var o=e.data.origin;if(o!==A)return;#{sink}", "var o=e.origin;o=e.data.o;if(o!==A)return;#{sink}",
        "var o=e.origin;if(o.indexOf(\"acme.test\")<0)return;#{sink}", "var o=e.origin;list.forEach(function(o){if(o!==A)return});#{sink}",
        "var s=e.source;if(s!==window.parent)return;#{sink}", "e.source===(null===(t=window.opener)||void 0===t?void 0:t)&&(#{sink})",
-       "if(e.source===null){#{sink}}", "e.origin===t?log():#{sink}", "e.origin!==t?#{sink}:log()", "if(e.origin!==t)log();#{sink}",
+       "if(e.source===null){#{sink}}", "return !A.includes(e.origin)?(#{sink}):0", "var t=!A.includes(e.origin)?(#{sink}):0", "e.origin===t?log():#{sink}", "e.origin!==t?#{sink}:log()", "if(e.origin!==t)log();#{sink}",
        "e.origin===`https://${e.data.host}`&&(#{sink})", "x?log(e.origin):#{sink}"].each { |body| listen.call(body).should_not be_empty, body }
     end
 
@@ -1098,6 +1098,15 @@ describe Gori::Probe::Passive::DomXss do
           %q(box.innerHTML=location.hash.replace(/<[^>]+>/g,"")), %q(box.innerHTML=location.hash.replace(/[^<\w]/g,"")),
           %q(box.innerHTML="<a title='"+location.hash.replace(/</g,"&lt;")+"'>"), %q(box.innerHTML=location.hash.replace(/&/g,"&amp;")),
           %q(box.innerHTML=decodeURIComponent(location.hash.replace(/</g,"&lt;"))),
+          # Only the first of them goes, or the value needs none where it stands.
+          %q(box.innerHTML=location.hash.slice(1).replace("<","&lt;").replace(">","&gt;")),
+          %q(document.write('<iframe src="'+location.search.replace(/[<>"']/g,"")+'">')), %q(box.innerHTML="<input value="+location.hash.replace(/[<>"']/g,"")+">"),
+          # A quote leaves the attribute that a name takes the value to, and the `>` in front is code.
+          %q(q=location.hash.slice(1).replace(/</g,"&lt;"),box.innerHTML='<a title="'+q+'">'),
+          %q(box.innerHTML='<a title="'+(a>b?location.hash.replace(/</g,"&lt;"):"")+'">'),
+          # Decoded behind it.
+          %q(box.innerHTML=location.search.replace(/</g,"").split("&").map(decodeURIComponent)[0]), %q(box.innerHTML=atob(location.hash.slice(1).replace(/</g,""))),
+          %q(box.innerHTML=location.hash.replace(/</g,"&lt;").replace(/&lt;/g,"<")),
         }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
       end
     end
@@ -1122,6 +1131,8 @@ describe Gori::Probe::Passive::DomXss do
         {
           "box.innerHTML=await(await fetch(location.hash.slice(1))).text()",
           "box.innerHTML=await(await fetch(new URL(location.href).searchParams.get('u'))).text()",
+          # The script's own `get`, which takes a value out of the URL.
+          %q($("#a").html(get(location.href,"msg"))), %q(location.href=get(location.href,"next")), %q(box.innerHTML=(0,r.get)(location.href,"msg")),
         }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
       end
     end
@@ -1152,6 +1163,8 @@ describe Gori::Probe::Passive::DomXss do
         {
           %q(location.href=getParam(location.href,"next")), %q(location.href=$.url(location.href).param("next")), %q(location.href=getParamWithDefault(location.href,"next")),
           %q(location.href=$.param.querystring(location.href)),
+          %q(location.href=getUrlSettingsParam(location.href,"next")), %q(location.href=getParamFromUrlAddress(location.href,"next")),
+          %q(location.href=querystring("returnUrl",location.href)),
         }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
       end
     end

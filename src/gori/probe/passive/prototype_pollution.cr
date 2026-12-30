@@ -49,7 +49,7 @@ module Gori
         # (`(s=c).prototype=…,s.prototype.constructor=s,s.__proto__=u`) or shortened by Terser
         # (`(t.prototype.constructor=t).__proto__=e`), or asks whether the browser can
         # (Closure's `try{return b.__proto__=a,b.a}`).
-        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:[\w$]+(?:\.[\w$]+)*\.(?:prototype|fn)\b(?!\s*[.\[(])|new\s+[\w$]|[\w$]+\s*(?:\.bind|\[\s*["'`]bind["'`]\s*\])\(|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*(?:__proto__\s*:|["']?[\w$]+["']?\s*:\s*\d+\s*\}))/) }
+        class_getter named_prototype : Regex { Utf8.tolerant(/\A\s*(?:(?:[\w$]+(?:\.[\w$]+)*\.prototype|(?:[\w$]|jQuery|Zepto)\.fn)\b(?!\s*[.\[(])|new\s+[\w$]|[\w$]+\s*(?:\.bind|\[\s*["'`]bind["'`]\s*\])\(|(?:null|true|false|void 0|![01]|\{\s*\}|Uint8Array|Array|Object|Function|Error|EventTarget|HTMLElement)\s*(?:[;,)}\n]|\z)|\{\s*(?:__proto__\s*:|["']?[\w$]+["']?\s*:\s*\d+\s*\}))/) }
         class_getter link_fallback : Regex { Utf8.tolerant(/\bsetPrototypeOf\b|\bnew\.target\b|\.prototype\.constructor\s*=\s*[\w$]+\s*(?:[,;]\s*[\w$]+|\))\z|\.prototype\s*=\s*[\w$]+\.prototype\s*[,;]\s*[\w$]+\z|\btry\s*\{\s*return\s+[\w$]+\z/) }
         FALLBACK_WINDOW = 200
         # A link made when there is one to make (`e&&(t.__proto__=e)`, `if(e)t.__proto__=e`), or when a

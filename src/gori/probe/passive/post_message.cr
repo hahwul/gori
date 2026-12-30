@@ -197,6 +197,7 @@ module Gori
         private def judge_handlers(code : String, ctx : Context, stripped : String, budget : Budget) : {Bool, Bool}
           unchecked = weak = false
           worker = nil # read once per script, and only for a handler it can decide
+          names = ConsentNames.new(code)
           PostMessage.each_handler(code, stripped, budget, ctx.sieve) do |handler|
             if PostMessage.own_scope?(handler.receiver)
               worker = PostMessage.worker?(stripped, ctx) if worker.nil?
@@ -204,21 +205,54 @@ module Gori
             end
             weak ||= handler.weak?
             unchecked ||= handler.unchecked? &&
-                          !(PostMessage.consent_call.matches?(handler.body) && PostMessage.consent?(code, handler.at)) &&
-                          !(PostMessage.consent_answer.matches?(handler.body) && PostMessage.consent_name.matches?(code))
+                          !(PostMessage.consent_call.matches?(handler.body) && PostMessage.consent?(names, handler.at)) &&
+                          !PostMessage.answers_consent?(names, handler)
             break if weak && unchecked
           end
           {unchecked, weak}
         end
+
+        # Whether a script names a consent framework anywhere, read once and only when a post or a handler
+        # comes to depend on it.
+        class ConsentNames
+          getter code : String
+          getter? found : Bool { PostMessage.consent_name.matches?(@code) }
+
+          def initialize(@code : String)
+          end
+        end
+
+        # An answer of a consent framework. Prebid names the one half in a default of the function around it
+        # (`callbackArgs:i=["returnValue","success"]`), and takes the API's name for a parameter.
+        def self.answers_consent?(names : ConsentNames, handler : Handler) : Bool
+          return true if answer?(handler.body) && names.found?
+          return false unless consent_call_id.matches?(handler.body)
+          from = {handler.at - ANSWER_WINDOW, 0}.max
+          near = Utf8.text(names.code.to_slice[from, {handler.to + ANSWER_WINDOW, names.code.bytesize}.min - from])
+          answer?(near) && (near.includes?("callbackArgs") || consent_name.matches?(near))
+        end
+
+        class_getter consent_call_id : Regex { Utf8.tolerant(/\bcallId\b/) }
+        ANSWER_WINDOW = 1_000
 
         # A window message handler: its body at [from, to), its parameter (nil when it is taken apart) and
         # what it was registered on, at `at`. `named` is one given by name, which counts only when it reads
         # the message. `relayed` is the function that the one written there gives the event to.
         record Handler, body : String, at : Int32, from : Int32, to : Int32, param : String?, receiver : String?,
           named : Bool, destructured : Bool, relayed : Bool do
+          # Not of an address the handler takes apart after its check: `u=new URL(href);u.origin.includes(h)`.
           def weak? : Bool
-            PostMessage.weak_origin.matches?(body)
+            asked = 0
+            body.scan(PostMessage.weak_origin) do |m|
+              return true if (asked += 1) > MAX_WEAK
+              name = JsScan.receiver_before(body.to_slice, m.byte_begin(0))
+              return true if name.nil? || name.empty? || name == param
+              return true unless body.matches?(/(?<![\w$.])#{Regex.escape(name)}\s*=\s*(?:new\s+URL\b|document\b)(?![^;,]*\.origin\b)/)
+            end
+            false
           end
+
+          MAX_WEAK = 8
 
           def unchecked? : Bool
             return false if destructured || PostMessage.checks_sender?(body) || PostMessage.event_judged?(body, param)
@@ -240,9 +274,15 @@ module Gori
         class Budget
           property checks = 512
           @handlers = 256
+          @lookups = 64
 
           def handler? : Bool
             (@handlers -= 1) >= 0
+          end
+
+          # May the listener call of another script ask whose name it is made on?
+          def lookup? : Bool
+            (@lookups -= 1) >= 0
           end
         end
 
@@ -257,7 +297,7 @@ module Gori
         def self.each_handler(code : String, stripped : String, budget : Budget, sieve : TextSieve::Sieve? = nil, & : Handler ->) : Nil
           bytes = code.to_slice
           live = live_bytes(code, stripped)
-          windows = Windows.new(bytes, live)
+          windows = Windows.new(bytes, live, budget)
           methods = {} of String => {Int32, String}?
           judged = 0
           listeners.each do |(re, gate)|
@@ -293,7 +333,7 @@ module Gori
           getter receiver : String?
           @lookups = 0
 
-          def initialize(@bytes : Bytes, @live : Bytes)
+          def initialize(@bytes : Bytes, @live : Bytes, @budget : Budget)
           end
 
           # Is the call at `at` code, and made on a window?
@@ -301,7 +341,7 @@ module Gori
             return false if @live[at] == ' '.ord
             name = @receiver = JsScan.receiver_before(@bytes, at)
             return true if JsScan.window?(name)
-            return false if name.nil? || name.empty? || (@lookups += 1) > MAX_LOOKUPS
+            return false if name.nil? || name.empty? || (@lookups += 1) > MAX_LOOKUPS || !@budget.lookup?
             JsScan.window_named?(@live, at, name)
           end
         end
@@ -405,7 +445,7 @@ module Gori
         # Group 1 is what it says.
         class_getter answered : Regex { Utf8.tolerant(/\.\s*postMessage\s*(?:\?\.\s*)?\(((?:[^()]|\([^()]*+\))*?),\s*(?:[\w$]+\s*\??\.\s*origin|\{\s*targetOrigin\s*:\s*[\w$]+\s*\??\.\s*origin\s*\})\s*(?:,[^()]{0,100})?\)/) }
         # A handler that is one statement, `{if("ping"===e.data)` or `"ping"===e.data&&` in front of it.
-        class_getter only_answers : Regex { Utf8.tolerant(/\A\s*\{?\s*(?:if\s*\((?:[^(){};]|\([^(){};]*\))*\)\s*\{?|(?:[^(){};=&]*+(?:===?[^(){};=&]*+)?&&)++)?\s*(?:return\b\s*)?\(?\s*[\w$.?]*\s*\)?\s*;?[\s}]*\z/) }
+        class_getter only_answers : Regex { Utf8.tolerant(/\A\s*+\{?\s*+(?:if\s*+\((?:[^(){};]|\([^(){};]*+\))*+\)\s*+\{?|(?:[^(){};=&]*+(?:===?[^(){};=&]*+)?&&)++)?\s*+(?:return\b\s*+)?\(?\s*+[\w$.?]*+\s*+\)?\s*+;?[\s}]*+\z/) }
 
         def self.checks_origin?(body : String) : Bool
           body = body.gsub(logged, "") if logged.matches?(body)
@@ -570,6 +610,7 @@ module Gori
           bytes = code.to_slice
           live = PostMessage.live_bytes(code, stripped)
           posts = read = 0
+          names = ConsentNames.new(code)
           star = -1
           code.scan(PostMessage.post_call) do |m|
             next if live[m.byte_begin(0)] == ' '.ord # an example in a string
@@ -579,7 +620,7 @@ module Gori
             return false if (read += 1) > MAX_CALLS
             text = call_text(bytes, m.byte_end(0)) || next
             next if !PostMessage.wildcard_target.matches?(text) || tells_nothing?(text, html)
-            next if PostMessage.consent?(code, m.byte_begin(0))
+            next if PostMessage.consent?(names, m.byte_begin(0))
             return true if (posts += 1) > MAX_POSTS || !own_window?(bytes, live, m.byte_begin(0))
           end
           false
@@ -593,11 +634,18 @@ module Gori
         # A consent request, on its way up to whichever frame holds the framework, or the handler that
         # waits for its answer. A stub is given the names (`}("__tcfapi","__tcfapiCall")`), so they stand
         # near it and not in it.
-        def self.consent?(code : String, pos : Int32) : Bool
+        def self.consent?(names : ConsentNames, pos : Int32) : Bool
+          code = names.code
           from = {pos - CONSENT_WINDOW, 0}.max
           near = Utf8.text(code.to_slice[from, {pos + CONSENT_WINDOW, code.bytesize}.min - from])
-          consent_protocol.matches?(near) || (consent_answer.matches?(near) && consent_name.matches?(code))
+          consent_protocol.matches?(near) || (answer?(near) && names.found?)
         end
+
+        private def self.answer?(text : String) : Bool
+          consent_value.matches?(text) && consent_answer.matches?(text)
+        end
+
+        class_getter consent_value : Regex { Utf8.tolerant(/\breturnValue\b/) }
 
         # Does the `.postMessage` at `pos` post to the window the script runs in?
         private def own_window?(bytes : Bytes, live : Bytes, pos : Int32) : Bool

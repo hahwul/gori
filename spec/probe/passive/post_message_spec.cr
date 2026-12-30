@@ -226,6 +226,8 @@ describe Gori::Probe::Passive::PostMessage do
         %q(U.on(socket,"message",function(e){run(e.data)});),
         # The browser's event out of Closure's, and a consent answer under names kept elsewhere.
         %q(_.L(window,"message",function(b){xw(a,b.h)},!1);),
+        # Prebid's, whose other half is a default of the function around it.
+        %q(function c({apiName:n,callbackArgs:i=["returnValue","success"]}){window.addEventListener("message",function(e){const r=t(e.data);r?.callId&&o[r.callId](...i.map(k=>r[k]))},!1)}),
         %q(var K="__tcfapi"+"Return";U.on(window,"message",function(e){var t=JSON.parse(e.data)[K],n=calls[t.callId];n(t.returnValue,t.success)});),
       }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
     end
@@ -246,6 +248,9 @@ describe Gori::Probe::Passive::PostMessage do
         %q(function listen(w){w.addEventListener("message",function(e){run(e.data)})}listen(port);),
         %q(var w=window.port;w.addEventListener("message",function(e){run(e.data)});),
         %q(function a(){var w=window;w.focus()}),
+        # The name is a window in another function, or was one before.
+        %q(function a(){var e=window;e.focus()}function b(){let e=new WebSocket(u);e.addEventListener("message",function(t){run(t.data)})}),
+        %q(var w=window;w.focus();w=new Worker(u);w.addEventListener("message",function(e){run(e.data)});),
       }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
     end
   end
@@ -262,11 +267,18 @@ describe Gori::Probe::Passive::PostMessage do
         %q(window.addEventListener("message",function(e){if("ping"===e.data){e.source.postMessage({type:"pong"},e.origin)}});),
         %q(window.addEventListener("message",e=>{if(e.origin!==o)return;e.source.postMessage(run(e.data),e.origin)});),
       }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+      # A comment is blank here: a long one kept the rule from the listener behind it.
+      asked = "window.addEventListener('message',function(e){//#{"x" * 600}\nif('ping'===e.data){#{" " * 600}e.source.postMessage('pong',e.origin)}});"
+      js(store, asked).should_not contain("postmessage_no_origin")
+      js(store, asked + "window.addEventListener('message',function(e){run(e.data)});").should contain("postmessage_no_origin")
     end
   end
 
   it "flags a check for the page's own name anywhere in the origin" do
     with_store do |store|
+      # Behind the check, of an address the message names.
+      js(store, %q(window.addEventListener("message",e=>{if(e.origin!==o)return;var u=new URL(e.data.href);u.origin.includes(h)&&run(u)});)).should_not contain("postmessage_weak_origin")
+      js(store, %q(window.addEventListener("message",e=>{var u=new URL(e.origin);u.origin.includes(h)&&run(e.data)});)).should contain("postmessage_weak_origin")
       {"e.origin.indexOf(location.hostname)<0", "!e.origin.includes(window.location.host)", "!e.origin.endsWith(document.domain)", "e.origin.indexOf(cfg.domain)<0"}.each do |check|
         js(store, %(window.addEventListener("message",e=>{if(#{check})return;run(e.data)});)).should contain("postmessage_weak_origin"), check
       end

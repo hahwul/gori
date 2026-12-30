@@ -319,10 +319,13 @@ module Gori
         private def judge(term : {Int32, Int32}) : Bool?
           code = text(*term)
           return if MessageGuard.turned.matches?(code) || !tests_sender?(*term)
-          negations = code.lstrip.each_char.take_while(&.in?('!', '(', ' ')).count('!')
+          # `return !A.includes(e.origin)?…`, `box.innerHTML=!known(e.origin)?…`
+          negations = code.sub(MessageGuard.led_in, "").lstrip.each_char.take_while(&.in?('!', '(', ' ')).count('!')
           differs = !MessageGuard.found.matches?(code) && (MessageGuard.not_found.matches?(code) || code.includes?("!="))
           differs == negations.odd?
         end
+
+        class_getter led_in : Regex { Utf8.tolerant(/\A\s*+(?:return\b|(?:(?:var|let|const)\s++)?[\w$.]++\s*+=(?![=>]))/) }
 
         # Does every operand in the term, `(e.origin===A||e.origin===B)`, ask for a sender the page names?
         private def tests_sender?(from : Int32, to : Int32) : Bool

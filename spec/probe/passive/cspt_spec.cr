@@ -33,6 +33,11 @@ describe Gori::Probe::Passive::Cspt do
       cspt_dets(store, %(var m="café";fetch("/api/search?q=" + location.hash.slice(1));)).should be_empty
       cspt_dets(store, %(fetch(`/api/items?page=${location.hash.slice(1)}`); t("日本");)).should be_empty
       cspt_dets(store, %(var m="café";fetch("/api/" + location.hash.slice(1) + "?q=1");)).size.should eq(1)
+      # The query of the other side of a `?:` says nothing of this one.
+      cspt_dets(store, %(fetch(a?b+"&p=1":"/x/"+location.hash.slice(1));)).size.should eq(1)
+      cspt_dets(store, %(fetch(a?"/y?p=1":"/x/"+location.hash.slice(1));)).size.should eq(1)
+      cspt_dets(store, %(fetch(`/y?p=${a?b:c}&q=${location.hash.slice(1)}`);)).should be_empty
+      cspt_dets(store, %(fetch(a?"/x":"/y?p="+(b?c:d)+location.hash.slice(1));)).should be_empty
       # An app-chosen prefix before the whole URL still counts.
       cspt_dets(store, %(fetch("/proxy/" + location.href);)).map(&.evidence).should eq(["location.href → fetch"])
     end
