@@ -687,12 +687,31 @@ module Gori
           markup = nil.as(String?)
           if BodyLeaks.js_uri_gate.matches?(text) && BodyLeaks.inline_js_uri.matches?(text)
             markup = Passive.markup(text)
-            flag_inline_js_uri(ctx, acc) if BodyLeaks.inline_js_uri.matches?(markup)
+            flag_inline_js_uri(ctx, acc) if in_tag?(markup)
           end
           if BodyLeaks.blank_gate.matches?(text) && opens_other_site?(ctx, text) && opens_other_site?(ctx, markup || Passive.markup(text))
             flag_reverse_tabnabbing(ctx, acc)
           end
         end
+
+        # Does an address of the kind stand in a tag, and not in a text about one (`&lt;a href="javascript:…"&gt;`)?
+        private def in_tag?(markup : String) : Bool
+          bytes = markup.to_slice
+          read = 0
+          markup.scan(BodyLeaks.inline_js_uri) do |m|
+            return true if (read += 1) > 64
+            from = at = m.byte_begin(0)
+            floor = {at - 2_000, 0}.max
+            # A `<` may stand in an attribute in front of it.
+            4.times do
+              break unless from > floor && (from = bytes[floor...from].rindex('<'.ord.to_u8).try(&.+(floor)))
+              return true if BodyLeaks.open_tag.matches?(Utf8.text(bytes[from...at]))
+            end
+          end
+          false
+        end
+
+        class_getter open_tag : Regex { Utf8.tolerant(/\A<[a-z](?:[^"'<>]|"[^"]*+"|'[^']*+')*+\z/i) }
 
         # `[^<>]`, not `[^>]`: a body of unclosed `<meta` tags made each of them read to the end.
         class_getter upgrade_meta : Regex { Utf8.tolerant(/<meta\b(?=[^<>]*\bhttp-equiv\s*=\s*["']?Content-Security-Policy["'\s])[^<>]*\bupgrade-insecure-requests\b/i) }

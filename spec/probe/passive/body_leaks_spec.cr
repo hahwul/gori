@@ -171,6 +171,8 @@ describe Gori::Probe::Passive::BodyLeaks do
       codes.call("#{copy}<p>x</p><textarea>#{embed}</textarea>").should be_empty
       codes.call(%(<script>f.src="javascript:var d=document.open();"</script><!-- <a href="javascript:go()"> -->)).should be_empty
       codes.call(%(<form action="javascript:throw new Error(&#x27;React form unexpectedly submitted.&#x27;)">)).should be_empty
+      codes.call(%(<pre>&lt;a href="javascript:alert(1)"&gt;</pre><p>Never use href="javascript:foo()"</p>)).should be_empty
+      codes.call(%(<p>1 < 2</p><a class="a>b" href="javascript:foo()">x</a>)).should eq(["inline_js_uri"])
     end
   end
 
