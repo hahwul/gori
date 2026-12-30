@@ -41,6 +41,7 @@ describe Gori::Probe::Passive::SourceMap do
       ["/js/jquery-3.6.0.min.map", "/js/bootstrap.min.js.map", "/css/app.css.map", "/api/app.json"]
         .each { |target| maps(store, target: target, content_type: "application/json", body: map.to_slice).should be_empty, target }
       maps(store, target: "/css/app.map", content_type: "application/json", body: %({"version":3,"sources":["../a.scss"],"names":[]}).to_slice).should be_empty
+      maps(store, target: "/loader.js.map", content_type: "application/json", body: %({"version":3,"sources":[],"names":[],"mappings":""}).to_slice).should be_empty
       maps(store, target: "/world.map", content_type: "application/json", body: %({"version":3,"tiles":[]}).to_slice).should be_empty
       maps(store, target: "/app.js.map", resp_head: "HTTP/1.1 404 Not Found\r\n\r\n", content_type: "application/json", status: 404, body: map.to_slice).should be_empty
     end

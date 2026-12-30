@@ -93,11 +93,12 @@ module Gori
         # a server may put `)]}'` in front of it. A stylesheet's is left out here too.
         class_getter map_path : Regex { /\A[^?#]{1,1000}(?<!\.css)\.map(?:[?#]|\z)/i }
         class_getter map_open : Regex { Utf8.tolerant(/\A(?:\)\]\}'?[^\n]{0,40}\n)?\s*+\{\s*+"version"\s*+:\s*+"?3"?\s*+,\s*+"(?:file|sources|sourcesContent|sourceRoot|names|mappings|sections|debugId)"\s*+:/) }
-        class_getter only_styles : Regex { Utf8.tolerant(/"sources"\s*+:\s*+\[\s*+"[^"]{1,1000}\.(?:s?css|less|sass|styl)"/) }
+        # Of no source, or of a stylesheet's.
+        class_getter not_a_script : Regex { Utf8.tolerant(/"sources"\s*+:\s*+\[\s*+(?:\]|"[^"]{1,1000}\.(?:s?css|less|sass|styl)")/) }
 
         private def check_served(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response.try { |resp| (200..299).includes?(resp.status) } && (text = ctx.body_text)
-          return if !SourceMap.map_open.matches?(text) || SourceMap.only_styles.matches?(text)
+          return if !SourceMap.map_open.matches?(text) || SourceMap.not_a_script.matches?(text)
           name = Utf8.subject(ctx.req.target).partition('?')[0].rpartition('/')[2]
           return if SourceMap.public_library?(name.sub(/(?:\.m?js)?\.map\z/i, ".js"))
           acc << Detection.new("sourcemap_exposed", Category::INFOLEAK, ctx.host, ctx.url,

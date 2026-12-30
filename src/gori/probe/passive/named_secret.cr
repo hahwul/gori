@@ -47,13 +47,17 @@ module Gori
         end
 
         # A literal of Basic authentication in a script: `Authorization:"Basic YXBwOnMzY3IzdA=="`, and the pair a
-        # script encodes itself, `btoa("app:s3cr3t")`.
-        class_getter basic : Regex { Utf8.tolerant(/Basic (?<=["'`]Basic )([A-Za-z0-9+\/]{8,300}={0,2})["'`]|btoa\(\s{0,4}["'`]([^"'`\\\s:${}<>]{1,64}:[^"'`\\\s${}<>]{4,128})["'`]\s{0,4}\)/) }
+        # script encodes itself, `"Basic "+btoa("app:s3cr3t")`.
+        class_getter basic : Regex do
+          Utf8.tolerant(/Basic (?<=["'`]Basic )(?:([A-Za-z0-9+\/]{8,300}={0,2})["'`]|(?:["'`]\s{0,4}(?:\+|\.concat\()|\$\{)\s{0,4}(?:(?:window|self|globalThis)\.)?btoa\(\s{0,4}["'`]([^"'`\\\s:${}<>]{1,64}:[^"'`\\\s${}<>]{4,128})["'`]\s{0,4}\))/)
+        end
         BASIC = "Authorization: Basic"
 
-        # A password nobody chose: a guide's (`user:pass`, `username:password`, `Aladdin:open sesame`), the
-        # user's name again, a slot.
-        class_getter shown_password : Regex { /\A(?:my|your|the|a|some)?[_\-]?(?:pass(?:word|wd)?|pwd|secret|token|key|open sesame|bar|test|example|x+|\*+|\.+)(?:123)?\z|\Ayour|[<>{}\[\]$]/i }
+        # A password nobody chose: a guide's (`user:pass`, `client_id:client_secret`, `Aladdin:open sesame`,
+        # `elastic:changeme`), the user's name again, a slot.
+        class_getter shown_password : Regex do
+          /\A(?:(?:my|your|the|a|some|client|api|app|access|user)?[_\-]?(?:pass(?:word|wd|phrase)?|passw0rd|pwd|secret|token|key)(?:[_\-]?key)?|changeme|open sesame|bar|test|example|x+|\*+|\.+)(?:123)?\z|\Ayour|[<>{}\[\]$]/i
+        end
 
         # Does `text`, the script or page of `ctx`, hold one?
         def self.basic?(ctx : Context, text : String) : Bool
@@ -64,8 +68,8 @@ module Gori
             break if (read += 1) > MAX_VALUES
             encoded = m[1]?
             next unless chosen?(encoded ? decoded(encoded) : m[2])
-            # The quote is the string's own, not one inside another string.
-            at = m.byte_begin(0) + (encoded ? "Basic ".bytesize + encoded.bytesize : 0)
+            # The closing quote, or the call, is code and not a sample inside of another string.
+            at = m.byte_begin(0) + (encoded ? "Basic ".bytesize + encoded.bytesize : m[0].byte_index("btoa") || 0)
             return true if code.at(at) == text.to_slice[at] && !OAuthClientSecret.command?(text, m.byte_begin(0))
           end
           false
@@ -75,7 +79,7 @@ module Gori
         private def self.chosen?(pair : String?) : Bool
           return false unless pair
           user, _, password = pair.partition(':')
-          return false if user.empty? || password.size < 4 || password.compare(user, case_insensitive: true) == 0
+          return false if user.empty? || password.size < 4 || password.rchop('@').compare(user, case_insensitive: true) == 0
           !shown_password.matches?(password) && !Secrets.masked.matches?(password)
         end
 

@@ -222,7 +222,8 @@ module Gori
             {/\b(?:fm2_|fm1a_|fm1r_)[A-Za-z0-9+\/]{100,}={0,3}/, "Fly.io access token"},
             {/\b(?:dp\.pt\.|dp\.ct\.|dp\.sa\.|dp\.scim\.|dp\.audit\.|dp\.st\.(?:[a-z0-9_\-]{2,35}\.)?)[A-Za-z0-9]{40,44}\b/, "Doppler token"},
             {/\bops_eyJ[A-Za-z0-9+\/]{250,}={0,3}/, "1Password service account token"},
-            {/\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b/, "age secret key"},
+            # But the key of its own README.
+            {/\bAGE-SECRET-KEY-1(?!GQ9778VQXMMJVE8SK7J6)[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b/, "age secret key"},
             {/tkn_(?<=\bpscale_tkn_)[\w=.\-]{32,64}|\bpscale_(?:pw|oauth)_[\w=.\-]{32,64}/, "PlanetScale token"},
             {/_sk_(?<=\bmdb_sa_sk_)[\w\-]{40}\b/, "MongoDB Atlas service account secret"},
             {/\bglc_eyJ[A-Za-z0-9+\/]{40,400}={0,3}/, "Grafana Cloud token"},
@@ -248,7 +249,8 @@ module Gori
             {/\b(?:#{hex_behind("sk_")})[0-9a-f]{47}\b/, "ElevenLabs API key"},
             {/\bphx_[A-Za-z0-9]{43,48}\b/, "PostHog personal API key"},
             {/\baccess_token\$production\$[0-9a-z]{16}\$[0-9a-f]{32}\b/, "Braintree access token"},
-            {/(?:-us1|-us2|-us3|-us4|-us5|-us6|-us7|-us8|-us9)(?<=\b[0-9a-f]{32}-us\d)\d?\b/, "Mailchimp API key"},
+            # Not a file named by its hash (`/img/<md5>-us1.png`), nor the zeros and the digits of a guide.
+            {/(?:-us1|-us2|-us3|-us4|-us5|-us6|-us7|-us8|-us9)(?<=(?<![\w\/.\-])[0-9a-f]{32}-us\d)(?<!0{8}-us\d|9abcdef-us\d)\d?(?![\w.\/\-])/, "Mailchimp API key"},
             {/\.webhook\.office\.com\\?\/webhookb2\\?\/[0-9a-f\-]{36}@[0-9a-f\-]{36}\\?\/IncomingWebhook\\?\/[0-9a-f]{32}/, "Microsoft Teams webhook url"},
             {/\bdiscord(?:app)?\.com\\?\/api\\?\/(?:v\d{1,2}\\?\/)?webhooks\\?\/\d{17,20}\\?\/[A-Za-z0-9_\-]{60,}/, "Discord webhook url", /webhooks\\?\/\d/},
             # A database/broker URI carrying inline credentials — the single most common shape a
@@ -269,7 +271,7 @@ module Gori
             {/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqps?|clickhouse|mssql|sqlserver)(?:\+[a-z0-9_]{1,20})?(?!:\\?\/\\?\/([^\s:@\/]{1,64}):\1@[\w\-]+(?![\w.\-]))#{DB_USERINFO}(?!localhost|127\.0\.0\.1|\[::1\]|(?:[\w\-]+\.){0,4}example\.(?:com|org|net|mongodb\.net)\b)[\w.\-]+/,
              "database URI with inline credentials", /#{DB_USERINFO}/},
             # And as JDBC does, with the password behind the address: `jdbc:postgresql://db1:5432/app?user=app&password=…`.
-            {/\bjdbc:[a-z0-9:]{3,30}:\\?\/\\?\/(?!localhost|127\.)[^\s"'<>?;]{3,200}[?;](?:[^\s"'<>]{0,200}?[&;])?[Pp]assword=(?!(?i:(?:my|your|db)?[_\-]?pass(?:word|wd)?|secret|changeme|root|admin|test)(?![^\s"'<>&;]))[^\s"'<>&;${}%*\\]{6,}/, "database URI with inline credentials", /\bjdbc:/},
+            {/\bjdbc:[a-z0-9:]{3,30}:\\?\/\\?\/(?!localhost|127\.)[^\s"'<>?;]{3,200}[?;](?:[^\s"'<>]{0,200}?[&;])?[Pp]assword=(?![\[(:.]|[xX]{4}|(?i:(?:my|your|new|db|the|some)?[_\-]?(?:pass(?:word|wd)?|passw0rd|p4ssw0rd|secret|changeme|root|admin|test)\d{0,4})(?![^\s"'<>&;]))[^\s"'<>&;${}%*\\]{6,}/, "database URI with inline credentials", /\bjdbc:/},
             # The same as .NET writes it (`Server=db1;Database=app;User Id=sa;Password=…`), which takes a
             # user and a password that is a value: a script assigns `password=o.password;`, `getPass(a)` or
             # `null`. The words of a README are none either, when they are all there is, nor is the user's

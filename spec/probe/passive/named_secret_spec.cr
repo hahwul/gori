@@ -42,14 +42,14 @@ describe Gori::Probe::Passive::NamedSecret do
     with_store do |store|
       pair = "svc:#{PROBE_KEY_TAIL[0, 12]}"
       [%(fetch("/api",{headers:{Authorization:'Basic #{basic.call(pair)}'}})), %(x.setRequestHeader("Authorization","Basic #{basic.call(pair)}")),
-       %(h.Authorization=`Basic #{basic.call(pair)}`), %(h.Authorization="Basic "+btoa("#{pair}"))]
+       %(h.Authorization=`Basic #{basic.call(pair)}`), %(h.Authorization="Basic "+btoa("#{pair}")), %(h.Authorization=`Basic ${btoa("#{pair}")}`), %(h.Authorization="Basic ".concat(window.btoa("#{pair}")))]
         .each { |code| {code, named(store, code)}.should eq({code, [{medium, "Authorization: Basic"}]}) }
       named(store, "<script>var a='Basic #{basic.call(pair)}'</script>", ct: "text/html").should eq([{medium, "Authorization: Basic"}])
       # A guide's pair, a client with no secret, the user's name again, a sample in a string, a comment, text.
-      ["user:pass", "username:password", "web:", "admin:admin", "Aladdin:open sesame", "app:YOUR_SECRET", "no pair in here"]
+      ["user:pass", "username:password", "web:", "admin:admin", "Aladdin:open sesame", "app:YOUR_SECRET", "client_id:client_secret", "clientId:clientSecret", "API_KEY:API_SECRET", "elastic:changeme", "anonymous:anonymous@", "no pair in here"]
         .each { |value| {value, named(store, "a='Basic #{basic.call(value)}'")}.should eq({value, [] of {Gori::Store::Severity, String?}}) }
       [%(s="headers:{Authorization:'Basic #{basic.call(pair)}'}"), "/* 'Basic #{basic.call(pair)}' */", "t('Basic Authentication')",
-       "btoa(user+\":\"+pass)", "btoa(`${user}:${pass}123`)", "s=\"btoa('#{pair}')\""].each { |code| named(store, code).should be_empty, code }
+       "btoa(user+\":\"+pass)", "btoa(`${user}:${pass}123`)", %(s="'Basic '+btoa('#{pair}')"), %(btoa("gid://shopify/Product/632910392")), %(btoa("Product:12345"))].each { |code| named(store, code).should be_empty, code }
       named(store, "<pre>'Basic #{basic.call(pair)}'</pre>", ct: "text/html").should be_empty
     end
   end

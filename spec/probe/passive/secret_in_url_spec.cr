@@ -299,6 +299,9 @@ describe Gori::Probe::Passive::SecretInUrl do
       token = "token=7b748219-29d3-4685-b573-ff5a1b2c3d4e"
       sent.call("/m/a.mp4?#{token}", "Cache-Control: public, max-age=31536000\r\n").should eq(Severity::Low)
       sent.call("/m/a.mp4?#{token}", "Cache-Control: private, max-age=60\r\n").should eq(Severity::High)
+      ["public, max-age=0", "public", "public, no-cache", "no-store, public, max-age=60", "private, public, max-age=60"]
+        .each { |value| sent.call("/m/a.mp4?#{token}", "Cache-Control: #{value}\r\n").should eq(Severity::High), value }
+      sent.call("/reports/q3.pdf?#{token}", "Cache-Control: public, max-age=31536000\r\n").should eq(Severity::High)
       sent.call("/m/a.mp4?access_#{token}", "Cache-Control: public, max-age=31536000\r\n").should eq(Severity::High)
       sent.call("/api/me?#{token}", "Cache-Control: public, max-age=31536000\r\n").should eq(Severity::High)
     end

@@ -346,10 +346,19 @@ module Gori
         end
 
         # A picture or a recording that the server lets every cache keep: whatever its `token` is, the file is
-        # not for one visitor only.
+        # not for one visitor only. A document may be, and `public, max-age=0` is what Express says of any file.
         private def public_file?(ctx : Context) : Bool
-          return false unless ctx.row.status.try { |status| 200 <= status < 300 } && CacheControl.directive?(ctx.cache_control, "public")
-          SecretInUrl.media_file.matches?(Utf8.subject(ctx.req.target.partition('?')[0]))
+          return false unless ctx.row.status.try { |status| 200 <= status < 300 } && kept_by_all?(ctx.cache_control)
+          path = Utf8.subject(ctx.req.target.partition('?')[0])
+          SecretInUrl.media_file.matches?(path) && !SecretInUrl.document.matches?(path)
+        end
+
+        class_getter document : Regex { /\.(?:pdf|zip)\z/i }
+
+        private def kept_by_all?(parts : Array(String)) : Bool
+          return false unless CacheControl.directive?(parts, "public")
+          return false if {"private", "no-store", "no-cache"}.any? { |name| CacheControl.directive?(parts, name) }
+          (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age") || 0) > 0
         end
 
         # The severity of a key by what the page asked the browser for with it.

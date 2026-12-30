@@ -1096,6 +1096,9 @@ describe "Gori::Probe::Passive (new patterns)" do
         code.call("/api/users/john.doe", "Cache-Control: max-age=31536000, immutable\r\n", authed).should be_true
         code.call("/a/horizon.specrules-5654ba2e.json", "Cache-Control: public, max-age=31536000\r\n", authed).should be_false
         code.call("/a/horizon.specrules-5654ba2e.json", "Cache-Control: public, max-age=3600\r\n", authed).should be_true
+        ["report-20261230", "user_10000042", "550e8400-e29b-41d4-a716-446655440000", "550e8400-e29b-41d4-a716-4466554400ab"].each do |name|
+          code.call("/a/#{name}.json", "Cache-Control: public, max-age=31536000\r\n", authed).should be_true, name
+        end
         code.call("/a/users-defaced.json", "Cache-Control: public, max-age=31536000\r\n", authed).should be_true
         code.call("/locales/de.json", "#{dated}Server: AmazonS3\r\nCache-Control: max-age=60\r\n", authed).should be_false
         code.call("/_next/data/b1/en.json", "Cache-Control: s-maxage=600, stale-while-revalidate\r\n", authed).should be_false

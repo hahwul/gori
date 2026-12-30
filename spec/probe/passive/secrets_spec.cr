@@ -248,6 +248,8 @@ describe Gori::Probe::Passive::Secrets do
     ["#{"a1" * 26}JQQJ99#{"B2" * 12}", "#{"a1" * 60}JQQJ99#{"B2" * 13}", "#{"a1" * 60}+ASt#{"b2" * 40}", "#{"a1" * 60}AzFu#{"b2" * 2}cQ==",
      "a1B8Q~short", "v1.0-#{"a1" * 12}-#{"b2" * 40}", "cfut_#{"a1" * 10}", "tskey-auth-your-key-here", "dp.pt.#{"x" * 43}", "phc_#{"a1" * 22}",
      "pk-lf-#{uuid}", "pul-#{"a1" * 21}", "#{"a1" * 16}-us-east-1", "#{"a1" * 20}-us14", "sk_#{"a1" * 32}", "pplx-7b-online", "napi_create_reference_and_more", "pi_3Mt_secret_#{"a1" * 21}b", "FLWSECK_TEST-#{"a1" * 16}-X",
+     "/img/#{"a1" * 16}-us1.png", "/i18n/#{"a1" * 16}-us1", "#{"0" * 32}-us1", "#{"0123456789abcdef" * 2}-us6",
+     "jdbc:postgresql://db1:5432/app?user=app&password=[password]", "jdbc:postgresql://db1:5432/app?user=app&password=Password123",
      "jdbc:postgresql://db1:5432/app?user=app&password=password", "jdbc:postgresql://db1:5432/app?user=app&password=${DB_PASSWORD}",
      "jdbc:postgresql://localhost:5432/app?user=app&password=#{PROBE_KEY_TAIL[0, 14]}", "jdbc:postgresql://db1:5432/app?ssl=true"].each { |value| hits.call(value).should be_empty, value }
   end

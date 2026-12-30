@@ -302,10 +302,10 @@ module Gori
             {/The error occurred in (?:<b>)?[^<>\r\n]{1,300}\.cf[mc]: line \d/, "ColdFusion error", Shown::OnError},
             {/\.lua:\d+: (?:attempt to |bad argument #)/, "Lua error", Shown::OnError},
             {/\b(?:django\.db\.utils|psycopg\.errors|psycopg2\.errors|pymysql\.err|sqlalchemy\.exc|asyncpg\.exceptions|jinja2\.exceptions|requests\.exceptions|botocore\.exceptions|redis\.exceptions|cx_Oracle|oracledb\.exceptions)\.[A-Z]\w{2,60}: /, "Python exception", Shown::OnError},
-            {/\bTwig[\\]{1,2}Error[\\]{1,2}[A-Z]\w{1,30}Error/, "Twig error", Shown::OnError},
+            {/\bTwig[\\]{1,2}Error[\\]{1,2}[A-Z]\w{1,30}Error(?::| with message | in \\?["\'])/, "Twig error", Shown::OnError},
             {/FreeMarker template error(?: \(|:)/, "FreeMarker error", Shown::OnError},
-            {/\bSQLCODE[:=] ?-\d{1,5}, SQLSTATE[:=]/, "DB2 error", Shown::Inline},
-            {/\bQueryFailedError: |"driverError"\s*:\s*\{|"name"\s*:\s*"Sequelize(?:Database|UniqueConstraint|ForeignKeyConstraint)Error"/, "SQL error", Shown::OnError},
+            {/\bSQLCODE[:=] ?-\d{1,5}, SQLSTATE[:=]/, "DB2 error", Shown::OnError},
+            {/\bQueryFailedError: |"driverError"\s*:\s*\{\s*"(?:length"\s*:\s*\d|errno"|sqlState"|code"\s*:\s*"(?:ER_|SQLITE_|\d))|"name"\s*:\s*"Sequelize(?:Database|UniqueConstraint|ForeignKeyConstraint)Error"/, "SQL error", Shown::OnError},
             # CGI::Carp's `fatalsToBrowser`.
             {/<h1>Software error:<\/h1>/, "Perl error", Shown::OnError},
           ] of {Regex, String, Shown} | {Regex, String, Shown, Regex}).map do |entry|

@@ -702,7 +702,7 @@ describe Gori::Probe::Passive::PrototypePollution do
         }.each { |code| proto_sink_count(js_dets(store, code)).should eq(0), code }
         {
           "n.__proto__=e,m;", "n.__proto__=e,n.x=1;", "if ('__proto__' in T) {\n U.__proto__ = S;\n}", "_.set(o,k,{a:1});", "_.set(o,p.k,v);",
-          "x=$.extend(true,{},JSON.parse(y));", "x=$.extend(true,{},this.settings,y);",
+          "x=$.extend(true,{},JSON.parse(y));", "x=$.extend(true,{},this.settings,y);", "x=$.extend(true,{},this.regional[''],y);",
         }.each { |code| proto_sink_count(js_dets(store, code)).should eq(1), code }
       end
     end
