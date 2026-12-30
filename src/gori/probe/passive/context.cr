@@ -171,6 +171,14 @@ module Gori
           row.content_type
         end
 
+        # A finding hangs on more than this exchange: the time, or what was sent before. So the next one like it
+        # is scanned again (`Repeats`).
+        def once! : Nil
+          @once = true
+        end
+
+        getter? once = false
+
         # The response Content-Type, downcased ONCE per flow. html?/js? are each called from
         # several rules plus the body getters (~12 calls per flow between them), and every call
         # used to allocate its own throwaway downcased copy of the same header value. Rules that
@@ -197,6 +205,7 @@ module Gori
         # headers is judged by this and not by the clock, which has moved on when a HAR is imported or a
         # project scanned again. The clock is all there is for a saved Repeater tab (`dated?`).
         getter answered_at : Time do
+          once!
           response.try(&.headers.get?("Date")).try { |date| CookieDate.parse(date) } ||
             (row.created_at > 0 ? Time.unix_ms(row.created_at // 1000) : Time.utc)
         end

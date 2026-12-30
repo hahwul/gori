@@ -48,6 +48,10 @@ module Gori
 
         MAX_COOKIE_NAMES = 3
 
+        def each_time? : Bool
+          true
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
           parts = ctx.cache_control

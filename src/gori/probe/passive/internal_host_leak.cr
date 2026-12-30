@@ -75,6 +75,10 @@ module Gori
         # little-endian numbers, or the address in hex behind a route domain.
         class_getter bigip : Regex { /(?:=(\d{8,10})\.(\d{1,5})\.0000(?![\w.])|=rd\d{1,5}o0{20}ffff([0-9a-f]{8})o(\d{1,5})(?!\w))/i }
 
+        def each_time? : Bool
+          true
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response
           head = ctx.response_head_text

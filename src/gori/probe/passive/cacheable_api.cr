@@ -27,6 +27,10 @@ module Gori
             Category::HEADERS)
         end
 
+        def each_time? : Bool
+          true
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
           return unless json_api?(ctx)

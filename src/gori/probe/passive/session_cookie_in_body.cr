@@ -85,6 +85,7 @@ module Gori
         end
 
         private def script_has?(ctx : Context, resp : Proxy::Codec::RawResponse, name : String, value : String) : Bool
+          ctx.once! # the value may stand in the Referer
           return true if ctx.req.headers.any? { |h| h.name.compare("Cookie", case_insensitive: true) != 0 && AsciiBytes.index(h.value.to_slice, value.to_slice) }
           return true if AsciiBytes.index(ctx.req.target.to_slice, value.to_slice)
           return true if ctx.request_body_text.try { |body| AsciiBytes.index(body.to_slice, value.to_slice) }

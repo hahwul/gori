@@ -65,6 +65,7 @@ module Gori
           ctx.detail.response_head.try { |head| seen = collect(head, seen) }
           (ctx.client_body_text || ctx.body_text).try { |text| seen = collect(text.to_slice, seen) }
           return NONE unless found = seen
+          ctx.once!
           sent = request_tokens(ctx.detail)
           candidates = [] of String
           found.each do |token|

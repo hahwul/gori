@@ -25,6 +25,10 @@ module Gori
             Category::INFOLEAK)
         end
 
+        def each_time? : Bool
+          true
+        end
+
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.row.state.complete?
           return unless uri = referer(ctx.req.headers)
