@@ -48,7 +48,7 @@ module Gori
         class_getter host_name : Regex { /\A(?:(?:front(?:end)?|app|base|site|client|portal|web|reset|redirect|callback)(?:host(?:name)?|domain|origin)|host|origin)\z/ }
         # With an end that a host may have, which the name of an app (`com.acme.app`), of a step (`web.signup`) and
         # of a person have none of.
-        class_getter host : Regex { /\A(?!(?:com|org|io)\.)(?:[a-z0-9\-]{1,63}\.){1,8}(?:[a-z]{2}|com|net|org|info|biz|edu|gov|app|dev|cloud|site|online|shop|store|tech|xyz|page|link|live|life|world|email|agency|digital|studio|space|website|test|example|local|localhost|internal|lan|xn--[a-z0-9\-]{1,59})(?::\d{1,5})?\/?\z/i }
+        class_getter host : Regex { /\A(?!(?:com|org|io)\.)(?:[a-z0-9\-]{1,63}\.){1,8}(?:[a-z]{2}|com|net|org|info|biz|edu|gov|app|dev|cloud|site|online|shop|store|tech|xyz|page|link|live|life|world|email|agency|digital|studio|space|website|club|group|team|bank|pro|systems|services|solutions|network|company|center|run|top|corp|one|test|example|local|localhost|internal|lan|xn--[a-z0-9\-]{1,59})(?::\d{1,5})?\/?\z/i }
         class_getter gate : Regex { Utf8.tolerant(/https?(?::|%3a)(?:\\?\/|%2f){2}/i) }
         class_getter host_gate : Regex { Utf8.tolerant(/(?:host(?:_?name)?|domain|origin)["']?\s{0,4}[:=]\s{0,4}["']?[\w\-]{1,63}\.[\w\-]/i) }
 

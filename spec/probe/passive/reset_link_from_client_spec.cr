@@ -155,7 +155,7 @@ describe Gori::Probe::Passive::ResetLinkFromClient do
       {"com.acme.app", "web.signup", "v1.2", "Kim.Minsu", "storefront.web"}.each do |value|
         links(store, "/api/auth/forgot-password", %({"email":"ann@acme.test","origin":"#{value}"})).should be_empty, value
       end
-      {"app.acme.co.kr", "acme.shop:8443", "localhost.localdomain.local"}.each do |value|
+      {"app.acme.co.kr", "app.acme.team", "acme.shop:8443", "localhost.localdomain.local"}.each do |value|
         links(store, "/api/auth/forgot-password", %({"email":"ann@acme.test","origin":"#{value}"})).size.should eq(1), value
       end
     end

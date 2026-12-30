@@ -212,8 +212,11 @@ describe Gori::Probe::Passive::SessionNotRotated do
         probe_check(Gori::Probe::Passive::SessionNotRotated.new, detail).size
       end
       [%({"error":false,"msg":"비밀번호가 맞지 않습니다"}), %({"status":true,"msg":"아이디 또는 비밀번호를 다시 확인해 주세요"}), %({"result":"Y","loginYn":"N"}),
-       %({"status":true,"data":{"login":false}}), %({"user":{"id":1,"locked":true}}), %({"user":{"exists":true}}), %({"message":"Signed in users only"}), %({"error":false,"authCode":"x1"})]
+       %({"status":true,"data":{"login":false}}), %({"user":{"id":1,"locked":true}}), %({"user":{"exists":true}}), %({"message":"Signed in users only"}), %({"error":false,"authCode":"4f1c9a7be2d05836"})]
         .each { |answer| {answer, found.call(answer)}.should eq({answer, 0}) }
+      # A right that is called a code, a list with a locked entry and a notice beside the welcome.
+      [%({"result":"success","user":{"userId":"ann","authCode":"ROLE_USER"}}), %({"success":true,"boards":[{"id":1,"locked":true}]}),
+       %({"success":true,"message":"로그인되었습니다. 새 공지를 확인해 주세요."})].each { |answer| {answer, found.call(answer)}.should eq({answer, 1}) }
       [%({"error":false,"msg":"로그인되었습니다"}), %({"result":"Y","loginYn":"Y"}), %({"message":"Signed in as ann"})].each { |answer| {answer, found.call(answer)}.should eq({answer, 1}) }
     end
   end

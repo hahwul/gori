@@ -92,12 +92,19 @@ module Gori
             break if (budget -= 1) < 0
             next unless hit = judge(ctx, name, value, where)
             # A trace has the statements that ran, `db.statement`, and an address like `/analytics/query` takes them.
-            next if (hit.severity.low? || CredentialToThirdParty.outsider?(ctx.host)) && Sent.report?(app, named: false)
+            next if CredentialToThirdParty.outsider?(ctx.host) || (hit.severity.low? && Sent.report?(app, named: false) && !asked?(app, name))
             acc << Detection.new("sql_in_param", Category::INFOLEAK, ctx.host, ctx.url,
               "SQL statement in request parameter", hit.severity, "#{hit.label}: #{hit.keyword}", ctx.fid)
             break
           end
         end
+
+        # `{"query":"SELECT …"}` is a question, and a line of a log says when it was or how grave.
+        private def asked?(app : Context, name : String) : Bool
+          name == "query" && app.inputs.any?(&.path.==(name)) && app.inputs.none? { |input| SqlInParam.logged.matches?(input.path) }
+        end
+
+        class_getter logged : Regex { Utf8.tolerant(/(?:\A|\.)(?:level|severity|events?|type|message|msg|duration\w{0,8}|time\w{0,8}|ts|elapsed\w{0,8})(?:\z|[.\[])/i) }
 
         private def keyword?(bytes : Bytes) : Bool
           NEEDLES.any? { |n| AsciiBytes.contains_ci?(bytes, n) }

@@ -264,6 +264,9 @@ describe Gori::Probe::Passive::SqlInParam do
       body = %({"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[{"key":"db.statement","value":{"stringValue":"SELECT id, name FROM users WHERE id = 7"}}]}]}]}]})
       sql_hits(store, target: "/v1/traces", method: "POST", ct: "application/json", body: body).should be_empty
       sql_hits(store, target: "/api/report", method: "POST", ct: "application/json", body: %({"stringValue":"SELECT id, name FROM users WHERE id = 7"})).size.should eq(1)
+      question = %({"query":"SELECT id, name FROM users WHERE id = 7"})
+      sql_hits(store, target: "/analytics/query", method: "POST", ct: "application/json", body: question).should eq(["query (JSON; neutral name): SELECT"])
+      sql_hits(store, target: "/api/logs", method: "POST", ct: "application/json", body: question.sub("{", %({"level":"debug",))).should be_empty
       # An application's own console has such an address as well.
       {"/api/analytics/query", "/api/events", "/api/v1/metrics"}.each do |target|
         sql_hits(store, target: target, method: "POST", ct: "application/json", body: %({"sql":"SELECT id, name FROM users WHERE id = 7"})).should eq(["sql (JSON): SELECT"]), target
