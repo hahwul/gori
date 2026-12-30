@@ -1326,12 +1326,16 @@ describe "gori run — the root logger" do
   it "is pointed at STDERR before any subcommand runs" do
     src = File.read(File.join(__DIR__, "..", "..", "src", "gori", "cli", "run.cr"))
     body = src.lines.reject(&.lstrip.starts_with?('#')).join('\n')
-    dispatch = body[/^ *def self\.dispatch\(args.*?\n( *)end\n/m].not_nil!
+    %w[dispatch dispatch_listing].each do |name|
+      entry = body[/^ *def self\.#{name}\(args.*?\n( *)end\n/m].not_nil!
+      entry.should contain("with_run_args(args)")
+    end
+    dispatch = body[/^ *private def self\.with_run_args\(args.*?\n( *)end\n/m].not_nil!
     dispatch.should contain("route_logs_to_stderr")
     # BEFORE the work, not after it: a warning raised while resolving the project or opening the
     # store is exactly the one that was polluting stdout.
     dispatch.index("route_logs_to_stderr").not_nil!
-      .should be < dispatch.index("dispatch_subcommand(args)").not_nil!
+      .should be < dispatch.index("yield args").not_nil!
     # And it must be STDERR — the stream `gori mcp` and `App#run_capture` already use — through
     # `StderrLog`, which survives a closed one.
     setup = body[/^ *private def self\.route_logs_to_stderr.*?\n( *)end\n/m].not_nil!

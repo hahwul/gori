@@ -174,12 +174,31 @@ module Gori
       TARGET_FLAGS = {"--project", "--db"}
 
       def self.dispatch(args : Array(String)) : Nil
+        with_run_args(args) { |parsed| dispatch_subcommand(parsed) }
+      end
+
+      # Only reached for CLI.local_listing? invocations. Use the same
+      # per-command parsers and keep startup independent of other commands.
+      def self.dispatch_listing(args : Array(String)) : Nil
+        with_run_args(args) do |parsed|
+          case parsed.first?
+          when "history", "ls"             then cmd_history(parsed[1..])
+          when "notes"                     then cmd_notes(parsed[1..])
+          when "views"                     then cmd_views(parsed[1..])
+          when nil, "-h", "--help", "help" then print_help
+          else                                  raise Error.new("expected a local listing")
+          end
+        end
+      end
+
+      private def self.with_run_args(args : Array(String), & : Array(String) ->) : Nil
         route_logs_to_stderr
         self.json_stdout = json_requested?(args)
         self.answered = false
         args = hoist_target_flags(args)
         args = local_help_args(args)
-        dispatch_subcommand(args)
+        Settings.load # global env vars (and other persisted defaults) for all subcommands
+        yield args
       rescue ex : Gori::Error
         # `CLI.run` prints the same line for every surface; here it answers `--json` too. Coded as
         # MCP codes a raised one: it is about a value the caller gave, not a broken gori.
@@ -373,9 +392,13 @@ module Gori
       # flags in any order there. In the run nothing else takes a value, so `--project X`
       # takes `X` unambiguously.
       def self.hoist_target_flags(args : Array(String)) : Array(String)
-        words = [] of String
+        # Only a target in the first option position can change the order.
+        # Return a fresh array either way, as callers can parse it in place.
+        i = args.index(&.starts_with?('-'))
+        return args.dup unless i && target_flag_name(args[i])
+
+        words = args.first(i)
         flags = [] of String
-        i = 0
         while i < args.size
           arg = args[i]
           if name = target_flag_name(arg)
@@ -392,11 +415,13 @@ module Gori
             i += 1
           end
         end
-        words + flags + args[i..]
+        words.concat(flags).concat(args[i..])
       end
 
       private def self.target_flag_name(arg : String) : String?
-        TARGET_FLAGS.find { |f| arg == f || arg.starts_with?("#{f}=") }
+        TARGET_FLAGS.find do |f|
+          arg.starts_with?(f) && (arg.bytesize == f.bytesize || arg.byte_at(f.bytesize) == '='.ord)
+        end
       end
 
       # STDOUT on these commands is DATA — a flow listing, a sitemap tree, `--format json` being
@@ -450,7 +475,6 @@ module Gori
         {% end %}
 
         private def self.dispatch_subcommand(args : Array(String)) : Nil
-          Settings.load # global env vars (and other persisted defaults) for all subcommands
           # No args / -h / --help all print help. `args[1..]` is only reached in the named
           # branches, where args[0] matched a subcommand string (so args is non-empty and the
           # tail slice is safe).
@@ -478,14 +502,30 @@ module Gori
           {% end %}
         ] of String
 
+        # Collect the leading command words once, alongside the help
+        # table. Keep both the bare name and the full path, in declaration
+        # order. The first option, placeholder or alias ends the path.
+        {% paths = [] of String %}
+        {% lines = [] of String %}
         # `gori run -h` rows: {name column, description}, one or more per subcommand.
         SUBCOMMANDS = [
           {% for m in cmds %}
             {% for row in m.annotation(Subcommand)[:help] %}
+              {% words = [] of String %}
+              {% for word, i in row[0].split %}
+                {% if i == words.size && word =~ /\A[a-z][a-z-]*\z/ %}
+                  {% words << word %}
+                {% end %}
+              {% end %}
+              {% paths << words.first << words.join(" ") %}
+              {% gap = SUBCMD_COL_W - row[0].size %}
+              {% lines << ("  " + row[0] + " " * (gap > 1 ? gap : 1) + row[1]) %}
               {{ row }},
             {% end %}
           {% end %}
         ]
+        COMMAND_PATHS = {{ paths.uniq }}
+        HELP_ROWS     = {{ lines.join("\n") }}
       end
 
       # The refusal for a subcommand or verb nobody registered (#1389): one line naming the typo,
@@ -500,14 +540,6 @@ module Gori
         end
         "#{msg}\nRun '#{prefix} --help' for the list."
       end
-
-      # Every command path `gori run -h` lists — "history", "repeater race", "sitemap export" —
-      # read off its rows' name column (the leading lowercase words), plus each row's bare
-      # subcommand ("graphql" from "graphql schema <flow-id>").
-      COMMAND_PATHS = SUBCOMMANDS.flat_map do |name, _|
-        words = name.split.take_while(&.matches?(/\A[a-z][a-z-]*\z/))
-        [words.first, words.join(' ')]
-      end.uniq!
 
       # The MCP tool names derivation (`derive_cli_path`) cannot reach, or reaches wrongly.
       # Every value is checked against COMMAND_PATHS (spec/cli/run_spec.cr).
@@ -593,8 +625,7 @@ module Gori
         puts "Usage: gori run <subcommand> [options]"
         puts ""
         puts "Subcommands:"
-        # At least one space after an overlong name.
-        SUBCOMMANDS.each { |name, desc| puts "  #{name.ljust(SUBCMD_COL_W - 1)} #{desc}" }
+        puts HELP_ROWS
         puts ""
         puts "Most read subcommands accept --project NAME or --db PATH, before or after the"
         puts "subcommand; with neither they use $#{DEFAULT_PROJECT_ENV}, else the `project switch` pin,"
@@ -2946,7 +2977,7 @@ module Gori
       # A FOLDED diff (`--context`): the collapsed runs print as their own `@@ … @@` row, in
       # place, so the marker sits where the hidden lines were rather than being appended as a
       # summary the reader has to re-position by hand.
-      private def self.print_folded_diff(diff : Array(Repeater::Diff::Folded)) : Nil
+      private def self.print_folded_diff(diff : Repeater::Diff::Projection) : Nil
         diff.each do |f|
           if line = f.line
             puts "#{diff_prefix(line)}#{CLI::Output.term_safe(line.text)}"

@@ -28,7 +28,158 @@ module Gori
   # - `gori tutorial`               → guided TUI tour (navigation, menu, palette, edit, traffic)
   # - `gori update`                 → channel-aware self-update (binary / brew / snap / AUR)
   module CLI
+    # A trailing version flag can be global even after a surface name.
+    # Reuse the dispatcher's value and separator rules. Leave --config
+    # to the ordinary parser so a missing path still fails first.
+    def self.standalone_info(argv : Array(String)) : Symbol?
+      if argv.size == 1
+        arg = argv.first
+        return :version if VERSION_FLAGS.includes?(arg)
+        return :help if HELP_FLAGS.includes?(arg) || arg == "help"
+        return
+      end
+      return unless VERSION_FLAGS.includes?(argv.last?)
+      return if config_flag_present?(argv)
+      sub, subargs = split_subcommand(argv)
+      :version if global_version_flag?(sub, subargs)
+    end
+
+    private def self.config_flag_present?(argv : Array(String)) : Bool
+      argv.any? { |arg| arg == "--config" || arg.starts_with?("--config=") }
+    end
+
+    # Decide only when to enter the normal dispatcher. Ambiguous forms,
+    # overrides and other verbs wait for full application initialization.
+    # Hoisting matters: "views --db X rm" is a write.
+    def self.local_listing?(argv : Array(String)) : Bool
+      return false unless argv.first? == "run"
+      return true if argv.size == 1
+      case argv[1]
+      when "help", "-h", "--help"
+        argv.size == 2
+      when "history", "ls", "notes", "views"
+        return false if config_flag_present?(argv)
+        verb = Run.hoist_target_flags(argv[1..])[1]?
+        verb.nil? || verb == "list" || verb.starts_with?('-')
+      else
+        false
+      end
+    end
+
+    # Only complete help requests and the settings section listing can use
+    # this path. A help flag inside another command may be an option value.
+    def self.local_reference?(argv : Array(String)) : Bool
+      case argv.size
+      when 2
+        command, tail = argv
+        return tail.in?("run", "tui", "mcp", "settings") if command == "help"
+        direct_reference?(command, tail)
+      when 3, 4
+        topic_reference?(argv) || configured_reference?(argv)
+      else
+        false
+      end
+    end
+
+    private def self.direct_reference?(command : String, tail : String) : Bool
+      return true if command == "settings" && tail == "sections"
+      command.in?("run", "tui", "mcp", "settings") && HELP_FLAGS.includes?(tail)
+    end
+
+    private def self.topic_reference?(argv : Array(String)) : Bool
+      case {argv[0], argv[1]}
+      when {"settings", "sections"}
+        argv.size == 3 && HELP_FLAGS.includes?(argv[2])
+      when {"help", "settings"}
+        argv.size == 3 && argv[2] == "sections"
+      when {"run", "help"}, {"help", "run"}
+        return argv[2].in?("history", "notes", "views") if argv.size == 3
+        argv[2].in?("notes", "views") && argv[3] == "list"
+      else
+        false
+      end
+    end
+
+    # Only one complete --config option and two other words. The
+    # normal parser still owns the path override and all diagnostics.
+    private def self.configured_reference?(argv : Array(String)) : Bool
+      if argv.size == 3
+        i = argv.index { |arg| arg.starts_with?("--config=") && arg != "--config=" }
+        return false unless i
+      else
+        i = argv.index("--config")
+        return false unless i && (path = argv[i + 1]?) && !path.empty? && !path.starts_with?('-')
+      end
+      # The option starts before, between or after the two words.
+      command = i == 0 ? argv[-2] : argv[0]
+      tail = i == 2 ? argv[1] : argv[-1]
+      direct_reference?(command, tail)
+    end
+
+    def self.print_standalone_info(argv : Array(String)) : Bool
+      case standalone_info(argv)
+      when :version then print_version
+      when :help    then print_main_help
+      else               return false
+      end
+      true
+    rescue ex : IO::Error
+      handle_io_error(ex)
+    end
+
+    private def self.print_version : Nil
+      puts "gori #{VERSION}"
+    end
+
     def self.run(argv : Array(String) = ARGV) : Nil
+      with_command(argv) { |subcmd, subargs| dispatch_surface(subcmd, subargs) }
+    end
+
+    # Keep the full dispatcher out of the early call graph. Reaching every
+    # surface before its constants are initialized costs pages even on MCP.
+    def self.try_local_listing(argv : Array(String)) : Bool
+      return false unless local_listing?(argv)
+      OpenFiles.raise_limit
+      with_command(argv) { |_, args| Run.dispatch_listing(args) }
+      true
+    end
+
+    # Only a leading --usage is unambiguously a report. Keep option
+    # values, overrides and the separator on the normal route.
+    def self.local_usage?(argv : Array(String)) : Bool
+      argv[0]? == "mcp" && argv[1]? == "--usage" && !config_flag_present?(argv)
+    end
+
+    def self.try_local_usage(argv : Array(String)) : Bool
+      return false unless local_usage?(argv)
+      OpenFiles.raise_limit
+      with_command(argv) do |_, args|
+        # The shared parser runs the report or rejects conflicting options.
+        # No server or installer is reachable from this entry point.
+        parse_mcp_options(args)
+      end
+      true
+    end
+
+    # Keep app startup, the editor and the MCP server out of the early
+    # call graph. Use the same parsers, including their help callbacks.
+    def self.try_local_reference(argv : Array(String)) : Bool
+      return false unless local_reference?(argv)
+      OpenFiles.raise_limit
+      argv = argv[1..] << "--help" if argv.first == "help"
+      with_command(argv) do |command, args|
+        case command
+        when "mcp" then parse_mcp_options(args)
+        when "tui" then parse_tui_options(args)
+        when "run" then Run.dispatch_listing(args)
+        when "settings"
+          args.first? == "sections" ? run_settings_sections(args[1..]) : settings_edit_requested?(args)
+        end
+      end
+      true
+    end
+
+    private def self.with_command(argv : Array(String), & : String, Array(String) ->) : Nil
       # `--config PATH` is consumed HERE, before subcommand detection, rather than being added
       # to each subcommand's OptionParser. It must apply to every surface (tui, run, mcp,
       # settings) and take effect before anything reads Settings, so one central strip is both
@@ -41,7 +192,7 @@ module Gori
 
       # Global version (alone, or against a top-level subcommand) — see global_version_flag?.
       if global_version_flag?(sub, subargs)
-        puts "gori #{VERSION}"
+        print_version
         return
       end
 
@@ -58,28 +209,44 @@ module Gori
       Redact.mint = -> { Settings.arm_header_tags }
 
       case subcmd
-      when "tui"
-        FlowSource.surface = FlowSource::Surface::Tui
-        Proxy::Tls::KeyLog.configure # announced by the TUI once it is up
-        run_tui(subargs)
-      when "settings"
-        run_settings(subargs)
-      when "ca"
-        run_ca(subargs)
       when "run"
         # Which surface is acting, for anything that records WHO (the #864 feed). Set at the
         # dispatch and not inside each subcommand: `gori run` has dozens of leaves, and a leaf
         # that forgot would file its writes under whatever ran last.
         FlowSource.surface = FlowSource::Surface::Cli
         announce_key_log
+      when "mcp"
+        FlowSource.surface = FlowSource::Surface::Mcp
+        announce_key_log
+      end
+      yield subcmd, subargs
+    rescue ex : IO::Error
+      handle_io_error(ex)
+    rescue ex : Error
+      # Gori::Error is the project's EXPECTED-error type (see gori.cr) — something the
+      # operator can act on, raised with a message written for them. One reaching the top
+      # of the process printed a Crystal backtrace instead, which says the same thing in
+      # the least usable form there is: `gori --ca-dir notes.txt`, or a GORI_HOME that is a
+      # file, both landed that way. Deliberately narrow — an IO error, a nil, anything gori
+      # did not anticipate still backtraces, because those are bugs and want a trace.
+      abort "gori: #{ex.message.presence || ex.class}"
+    end
+
+    private def self.dispatch_surface(subcmd : String, subargs : Array(String)) : Nil
+      case subcmd
+      when "tui"
+        run_tui(subargs)
+      when "settings"
+        run_settings(subargs)
+      when "ca"
+        run_ca(subargs)
+      when "run"
         Run.dispatch(subargs)
       when "wizard"
         run_wizard(subargs)
       when "tutorial"
         run_tutorial(subargs)
       when "mcp"
-        FlowSource.surface = FlowSource::Surface::Mcp
-        announce_key_log
         run_mcp(subargs)
       when "update"
         run_update(subargs)
@@ -90,7 +257,9 @@ module Gori
         STDERR.puts unknown_command_message(subcmd)
         exit 1
       end
-    rescue ex : IO::Error
+    end
+
+    private def self.handle_io_error(ex : IO::Error) : NoReturn
       # `gori … | head` (or any reader that closes early) breaks the STDOUT pipe; a
       # well-behaved Unix filter exits quietly on EPIPE rather than dumping a backtrace. Here,
       # once, for every surface — it lived only in `gori run`, so `gori settings | true`,
@@ -101,14 +270,6 @@ module Gori
       # operator's to fix, not a bug: one line and a failure status, not a backtrace.
       abort "gori: could not write output: #{ex.os_error.try(&.message) || ex.message}" if disk_refused?(ex)
       raise ex
-    rescue ex : Error
-      # Gori::Error is the project's EXPECTED-error type (see gori.cr) — something the
-      # operator can act on, raised with a message written for them. One reaching the top
-      # of the process printed a Crystal backtrace instead, which says the same thing in
-      # the least usable form there is: `gori --ca-dir notes.txt`, or a GORI_HOME that is a
-      # file, both landed that way. Deliberately narrow — an IO error, a nil, anything gori
-      # did not anticipate still backtraces, because those are bugs and want a trace.
-      abort "gori: #{ex.message.presence || ex.class}"
     end
 
     COMMANDS = %w[tui settings ca run wizard tutorial mcp update]
@@ -202,6 +363,8 @@ module Gori
     # remaining args. Aborts on a missing value rather than silently ignoring the flag — a
     # config that quietly did not apply is the worst outcome for a reproducible run.
     private def self.extract_config_flag(argv : Array(String)) : Array(String)
+      # No possible override: skip classifying every option and its value.
+      return argv.dup unless config_flag_present?(argv)
       rest = [] of String
       i = 0
       while i < argv.size
@@ -227,17 +390,20 @@ module Gori
           next
         end
         rest << arg
-        # A required option owns its next token, even if it looks like --config or --.
-        first = rest.first
-        sub = first.starts_with?('-') ? nil : first
-        takes_value = sub == "run" ? Run.option_value_follows?(arg, rest, command_index: 1) : top_level_option_value_follows?(sub, arg)
-        if takes_value && (value = argv[i + 1]?)
+        if config_value_follows?(arg, rest) && (value = argv[i + 1]?)
           rest << value
           i += 1
         end
         i += 1
       end
       rest
+    end
+
+    # A required option owns its next token, even if it looks like --config or --.
+    private def self.config_value_follows?(arg : String, rest : Array(String)) : Bool
+      first = rest.first
+      sub = first.starts_with?('-') ? nil : first
+      sub == "run" ? Run.option_value_follows?(arg, rest, command_index: 1) : top_level_option_value_follows?(sub, arg)
     end
 
     private def self.print_main_help : Nil
@@ -260,9 +426,10 @@ module Gori
       puts "--config PATH (a settings file for this run only)."
     end
 
-    # Runs the TUI.
-    private def self.run_tui(args : Array(String)) : Nil
-      Settings.load # persisted bind/upstream are the defaults; CLI flags override below
+    private def self.parse_tui_options(args : Array(String))
+      FlowSource.surface = FlowSource::Surface::Tui
+      Proxy::Tls::KeyLog.configure # announced by the TUI once it is up
+      Settings.load                # persisted bind/upstream are the defaults; CLI flags override below
       listen = Settings.bind_host
       port = Settings.bind_port
       db_path = Paths.default_db
@@ -303,7 +470,14 @@ module Gori
         abort error
       end
       abort "gori tui: pass --project or --db, not both" if project_name && db_explicit
-      named = project_name.try { |name| tui_project(name) }
+      {listen: listen, port: port, db_path: db_path, db_explicit: db_explicit,
+       ca_dir: ca_dir, project_name: project_name, insecure: insecure,
+       listen_flag: listen_flag, port_flag: port_flag}
+    end
+
+    private def self.run_tui(args : Array(String)) : Nil
+      options = parse_tui_options(args)
+      named = options[:project_name].try { |name| tui_project(name) }
 
       Paths.ensure_dirs
       # Publish the bind override into its OWN runtime layer, NOT into Settings.bind_host /
@@ -311,18 +485,18 @@ module Gori
       # `Settings.save` in the session a one-run flag to write to disk — see
       # Settings.cli_bind_host for the whole story. `effective_bind_*` (what the proxy binds,
       # and what every surface displays) picks the override up from there.
-      Settings.cli_bind_host = listen_flag
-      Settings.cli_bind_port = port_flag
+      Settings.cli_bind_host = options[:listen_flag]
+      Settings.cli_bind_port = options[:port_flag]
       # --insecure-upstream stays a write into the PERSISTED property, deliberately unlike the
       # bind above: it carries no one-run promise to break (nothing documents it as temporary),
       # and the settings:network editor is expected to show verification as actually off so
       # toggling it back re-syncs the live proxy. Giving it an override layer too would be a
       # behaviour change, not a bug fix.
-      Settings.verify_upstream = false if insecure
-      config = Config.new(listen, port, db_path, ca_dir, !Settings.verify_upstream?)
+      Settings.verify_upstream = false if options[:insecure]
+      config = Config.new(options[:listen], options[:port], options[:db_path], options[:ca_dir], !Settings.verify_upstream?)
       # Settings.load already put any corrupt-file warning on STDERR, which the alt screen
       # is about to wipe — hand it to the TUI so it reaches the operator on the picker.
-      App.new(config).run_tui(open_db_path: db_explicit ? db_path : nil, open_project: named,
+      App.new(config).run_tui(open_db_path: options[:db_explicit] ? options[:db_path] : nil, open_project: named,
         settings_warning: Settings.load_warning)
     end
 

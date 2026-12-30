@@ -7,6 +7,16 @@ require "../tty_path"
 # the argv dispatch that reaches these lives in cli.cr. Export refuses to write over the
 # live settings file, and import is section-scoped.
 module Gori::CLI
+  private def self.settings_edit_requested?(args : Array(String)) : Bool
+    edit = false
+    parser = option_parser("gori settings") do |p|
+      p.banner = SETTINGS_USAGE
+      p.on("--edit", "Open the settings file in your editor (Settings: Editor / $VISUAL / $EDITOR / vi)") { edit = true }
+    end
+    reject_stray_args!("", parser, args)
+    edit
+  end
+
   private def self.run_settings(args : Array(String)) : Nil
     return if dispatch_settings_verb(args)
     if unknown_settings_verb?(args)
@@ -15,12 +25,7 @@ module Gori::CLI
       exit 1
     end
 
-    edit = false
-    parser = option_parser("gori settings") do |p|
-      p.banner = SETTINGS_USAGE
-      p.on("--edit", "Open the settings file in your editor (Settings: Editor / $VISUAL / $EDITOR / vi)") { edit = true }
-    end
-    reject_stray_args!("", parser, args)
+    edit = settings_edit_requested?(args)
 
     Paths.ensure_dirs
     Settings.load # pick up the persisted editor pref + existing values
@@ -130,18 +135,46 @@ module Gori::CLI
     end
     reject_stray_args!("sections", parser, args)
 
-    Settings.load
-    present = Settings.document_keys
-    Settings::SECTION_KEYS.each do |k|
-      notes = [] of String
-      notes << "holds secrets — excluded unless named" if Settings::SECRET_SECTIONS.includes?(k)
-      # The second axis (#842). Says "can", not "does": whether THIS install's section holds a
-      # command is a question about its contents, which the export/import ends answer per entry.
-      notes << "can carry commands" if Settings::COMMAND_SECTIONS.includes?(k)
-      notes << "gated on import (password_env)" if k == "upstream_rules"
-      notes << "not set — at its default" unless present.includes?(k)
-      puts notes.empty? ? k : "#{k}  (#{notes.join("; ")})"
+    print settings_section_list(Settings.load_document_keys)
+  end
+
+  # A row has two possible labels. Derive both from the section lists
+  # so that the CLI follows changes to the export and import warnings.
+  {% begin %}
+  private SECTION_ROWS = StaticArray[
+    {% for key in Settings::SECTION_KEYS %}
+      {% notes = [] of String %}
+      {% if Settings::SECRET_SECTIONS.includes?(key) %}
+        {% notes << "holds secrets — excluded unless named" %}
+      {% end %}
+      {% if Settings::COMMAND_SECTIONS.includes?(key) %}
+        {% notes << "can carry commands" %}
+      {% end %}
+      {% if key == "upstream_rules" %}
+        {% notes << "gated on import (password_env)" %}
+      {% end %}
+      {% active = notes.empty? ? key : key + "  (" + notes.join("; ") + ")" %}
+      {% notes << "not set — at its default" %}
+      { {{ key }}, {{ active + "\n" }}, {{ key + "  (" + notes.join("; ") + ")\n" }} },
+    {% end %}
+  ]
+  {% end %}
+
+  private def self.settings_section_list(present : Array(String)) : String
+    # Serialization usually follows the display order. A section out of
+    # order (e.g. user_agents) must still be found by name.
+    i = 0
+    rows = SECTION_ROWS.map do |key, active, missing|
+      if i == present.size
+        missing
+      elsif present[i] == key
+        i += 1
+        active
+      else
+        present.includes?(key) ? active : missing
+      end
     end
+    String.build(rows.sum(&.bytesize)) { |io| rows.each { |row| io << row } }
   end
 
   # `gori settings export` — write a shareable profile to stdout (or -o FILE).
