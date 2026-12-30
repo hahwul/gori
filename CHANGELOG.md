@@ -15,7 +15,7 @@
 
 ### Changes
 
-- A divider now separates the tab bar from horizontal sub-tabs and underlines the active tab without taking a row from the workspace.
+- A divider now separates the tab bar from horizontal sub-tabs and underlines the active tab without taking a row from the workspace (#2510)
 - The TUI skips unchanged cells during redraws and reuses character widths when clipping multilingual text. Tab lists, settings, project pickers and wallpaper previews also reuse more of their layout (#2502, #2504)
 - Help and version commands, local History, note and saved-view listings and MCP usage reports do less work at startup (#2504)
 - Comparing long documents and JSON bodies uses less working memory in the Comparer, `gori run compare` and MCP while preserving folded output and size limits (#2504)
