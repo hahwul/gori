@@ -255,7 +255,7 @@ module Gori
         private def check_claims(ctx : Context, acc : Array(Detection), location : String, token : String) : Nil
           return unless claims = payload_object(token)
           # Keycloak's own login state, which its cookie bounds. Adobe's tokens say how long they live.
-          unless expires?(claims) || JwtWeaknesses.short_use.matches?(location) || location.ends_with?(" KC_RESTART") || (claims.has_key?("created_at") && claims.has_key?("expires_in"))
+          unless expires?(claims) || JwtWeaknesses.short_use.matches?(Utf8.subject(location)) || location.ends_with?(" KC_RESTART") || (claims.has_key?("created_at") && claims.has_key?("expires_in"))
             acc << det(ctx, "jwt_no_expiry", Category::HEADERS,
               "JWT without an exp claim (never expires)", Store::Severity::Low, location)
           end
