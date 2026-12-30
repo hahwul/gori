@@ -52,7 +52,9 @@ require "./active/identity_header_bypass"
 require "./active/api_version_bypass"
 require "./active/signed_url_unchecked"
 require "./active/reflected_path"
+require "./active/reflected_navigation"
 require "./active/path_segment_traversal"
+require "./active/jsonp_active"
 require "./active/directory_listing_active"
 require "./active/cloud_bucket_listing_active"
 require "./active/coverage"
@@ -100,7 +102,8 @@ module Gori
                CsrfTokenUnchecked.new, ReflectedContext.new, ReflectedQuery.new, SsrfError.new,
                IdentityHeaderBypass.new, ApiVersionBypass.new, SignedUrlUnchecked.new,
                DirectoryListingActive.new, CloudBucketListingActive.new,
-               ReflectedPath.new, PathSegmentTraversal.new] of Rule
+               ReflectedPath.new, ReflectedNavigation.new, PathSegmentTraversal.new,
+               JsonpActive.new] of Rule
 
       # The WHOLE probe request, marked as bytes the session-binding pass must copy through
       # untouched (`Fuzz::Backend#send`'s `verbatim`). Not a convenience — the provenance of

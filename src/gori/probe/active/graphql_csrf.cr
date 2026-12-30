@@ -228,17 +228,14 @@ module Gori
             lines.clear
             lines << (way.get? ? "GET #{path}?#{encoded} #{version}" : "POST #{path} #{version}")
             lines.concat(kept)
-            lines.concat(way.get? ? NAVIGATION : FETCH)
+            lines.concat(way.get? ? CrossSite::NAVIGATION : FETCH)
             lines << "Content-Type: #{type}" if type
           end
           return bytes unless body
           Fuzz::ContentLength.sync(bytes + body.to_slice, true)
         end
 
-        # The headers of a link that is followed, which is what takes `SameSite=Lax` cookies along, and
-        # those of a `no-cors` fetch.
-        NAVIGATION = ["Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                      "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document"]
+        # The headers of a `no-cors` fetch.
         FETCH = [GraphqlIntrospection::ACCEPT, "Origin: #{CrossSite::ORIGIN}",
                  "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: no-cors", "Sec-Fetch-Dest: empty"]
 

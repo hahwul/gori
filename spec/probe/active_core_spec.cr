@@ -726,7 +726,9 @@ describe "Gori::Probe::Active (manual run estimate)" do
     by_id["directory_listing_active"].should eq(1..1)
     by_id["cloud_bucket_listing_active"].should eq(1..2)
     by_id["reflected_path"].should eq(1..2)
+    by_id["reflected_navigation"].should eq(1..7)
     by_id["path_segment_traversal"].should eq(3..12)
+    by_id["jsonp_active"].should eq(1..2)
   end
 
   it "estimate_label renders a fixed count and a range" do

@@ -59,6 +59,13 @@ module Gori
           Walk.new(page, offsets).run
         end
 
+        # `places`, each with the start tags of the elements it stands in, the outermost first, and for a value
+        # of an attribute that of its own tag. Without that of the raw text it is in.
+        def self.within(page : String, offsets : Array(Int32)) : Array({Place, Array(String)})
+          walk = Around.new(page, offsets)
+          walk.run.zip(walk.around)
+        end
+
         # `offsets` are bytes of `js` that are no white space, in ascending order.
         def self.script_places(js : String, offsets : Array(Int32)) : Array(Place)
           code, kept, literals = Passive::JsScan.literals(js)
@@ -247,6 +254,69 @@ module Gori
               pos += 1
             end
             pos
+          end
+        end
+
+        # A walk that keeps the elements which are open at each offset.
+        private class Around < Walk
+          # As deep as a browser nests them.
+          MAX_DEPTH = 512
+          VOID      = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+          getter around = [] of Array(String)
+          @open = [] of {String, String}
+          # How many of each name are open: a page may close many more than it opens.
+          @named = Hash(String, Int32).new(0)
+          # Where the start tag that was read last ends, which its text may follow in the same step.
+          @tag_end = 0
+
+          private def fill(stop : Int32, place : Place) : Nil
+            super
+            while @around.size < @found.size
+              @around << @open.map(&.[1])
+            end
+          end
+
+          private def markup(open : Int32) : Int32
+            first = @found.size
+            stop = super
+            own_tag(first, open)
+            if @page[open + 1]? == '/'.ord
+              close(name_at(open + 2))
+            elsif @page[open + 1]?.try(&.unsafe_chr.ascii_letter?)
+              name = name_at(open + 1)
+              unless VOID.includes?(name) || RAW_TEXT.includes?(name) || @open.size >= MAX_DEPTH
+                @open << {name, String.new(@page[open, stop - open])}
+                @named[name] += 1
+              end
+            end
+            stop
+          end
+
+          private def attributes(element : String, pos : Int32) : {Int32, Bool}
+            read = super
+            @tag_end = read[0]
+            read
+          end
+
+          private def own_tag(first : Int32, open : Int32) : Nil
+            inside = (first...@found.size).select { |i| @found[i].kind.attribute? || @found[i].kind.link? }
+            return if inside.empty?
+            tag = String.new(@page[open, @tag_end - open])
+            inside.each { |i| @around[i] << tag }
+          end
+
+          private def close(name : String) : Nil
+            return if @named[name] == 0
+            loop do
+              last = @open.pop[0]
+              @named[last] -= 1
+              break if last == name
+            end
+          end
+
+          private def name_at(from : Int32) : String
+            String.new(@page[from, name_end(from) - from]).downcase
           end
         end
       end

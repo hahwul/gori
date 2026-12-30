@@ -54,10 +54,16 @@ module Gori
           # also a common cache-buster and can precede the real `callback`.
           return unless param = params.find { |(_, v)| v.lchop("window.") == m[3] }
           name, value = param
-          return unless (m[1]? || value).lchop("window.") == m[3] && data_payload?(text.byte_slice(m.byte_end(0)))
+          return unless (m[1]? || value).lchop("window.") == m[3] && Jsonp.data_payload?(text.byte_slice(m.byte_end(0)))
           acc << Detection.new("jsonp_credentialed", Category::CORS, ctx.host, ctx.url,
             "JSONP response readable by any origin", Store::Severity::Low,
             "#{name} parameter, Cookie sent", ctx.fid)
+        end
+
+        # The data in `text` where that is a call of `name`, for the active twin.
+        def self.called(text : String, name : String) : JSON::Any?
+          m = call_head.match(text) || return nil
+          payload(text.byte_slice(m.byte_end(0))) if m[3] == name && (m[1]? || name) == name
         end
 
         # What a browser runs from a `<script>` tag: a successful answer in a JavaScript type, and
@@ -65,11 +71,14 @@ module Gori
         # `text/html` or JSON, or names no type). Chrome's response blocking withholds a JSON type only
         # with `nosniff`, or when the body reads as JSON, which a call does not.
         private def runs_as_script?(ctx : Context, resp) : Bool
-          return false unless (200..299).includes?(resp.status)
-          return true if ctx.js?
-          return false unless ctx.html? || ctx.content_type.nil? || Gori::MediaType.json_document?(ctx.content_type) ||
-                              Gori::MediaType.essence(ctx.ct_low || "") == "text/plain"
-          resp.headers.get?("X-Content-Type-Options").try(&.strip.downcase) != "nosniff"
+          (200..299).includes?(resp.status) && (ctx.js? || Jsonp.runs_as_script?(ctx.content_type, resp.headers))
+        end
+
+        # The same of a type that is no script's.
+        def self.runs_as_script?(type : String?, headers : Proxy::Codec::HeaderList) : Bool
+          return false unless type.nil? || Gori::MediaType.html_document?(type) || Gori::MediaType.json_document?(type) ||
+                              Gori::MediaType.essence(type.downcase) == "text/plain"
+          headers.get?("X-Content-Type-Options").try(&.strip.downcase) != "nosniff"
         end
 
         NO_CALLBACKS = [] of {String, String}
@@ -89,29 +98,34 @@ module Gori
           found
         end
 
+        def self.data_payload?(rest : String) : Bool
+          !payload(rest).nil?
+        end
+
         # The text after `cb(`: everything up to the closing `)` must be a JSON object or array
         # with content. A trailing `;` and whitespace are allowed after the call.
-        private def data_payload?(rest : String) : Bool
+        private def self.payload(rest : String) : JSON::Any?
           tail = rest.rstrip.rchop(';').rstrip
           if tail.ends_with?('}') && (m = Jsonp.catch_tail.match(tail.byte_slice({tail.bytesize - MAX_CATCH, 0}.max)))
             tail = tail.byte_slice(0, tail.bytesize - m[0].bytesize)
           end
-          return false unless tail.ends_with?(')')
+          return nil unless tail.ends_with?(')')
           inner = tail.rchop(')').strip
-          return false unless inner.starts_with?('{') || inner.starts_with?('[')
+          return nil unless inner.starts_with?('{') || inner.starts_with?('[')
           json = RawJson.parse(inner)
-          if h = json.as_h?
-            !h.empty? && !reports?(h["error"]?) && !reports?(h["errors"]?)
-          else
-            !json.as_a.empty?
-          end
+          data = if h = json.as_h?
+                   !h.empty? && !reports?(h["error"]?) && !reports?(h["errors"]?)
+                 else
+                   !json.as_a.empty?
+                 end
+          json if data
         rescue JSON::ParseException
-          false
+          nil
         end
 
         # An `error` member that says something went wrong. Many an API sends `"error":null`,
         # `"error":0` or `"errors":[]` next to the data.
-        private def reports?(error : JSON::Any?) : Bool
+        private def self.reports?(error : JSON::Any?) : Bool
           case value = error.try(&.raw)
           when Nil, false, 0, "" then false
           when Array, Hash       then !value.empty?
