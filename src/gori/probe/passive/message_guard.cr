@@ -70,6 +70,11 @@ module Gori
         class_getter called : Regex { Utf8.tolerant(/(?|(?<![\w$.])([\w$.]++)|\(\s*0\s*,\s*([\w$.]++)\s*\))\s*+\((?:[^()]*,)?\s*+\z/) }
         class_getter no_judge : Regex { /(?:\A|\.)(?:if|while|for|switch|URL|String|Boolean|RegExp|typeof|is(?:String|Object|PlainObject|Array|Function|Number|Nil|Null|Undefined|Defined|Empty)|is(?:Valid|Absolute|WellFormed|Secure)?(?:Ur[il]|Https?)|(?:starts|ends)With|includes|indexOf|lastIndexOf|search|match|test|has|concat|log|debug|info|warn|error|trace|\w*(?:decode|encode)\w*)\z/i }
 
+        # A function that is given the event itself, `isTrusted(e)`, `(0,r.isFromParent)(e)`, and is named for the
+        # sender. The groups are the function and what it is given.
+        class_getter event_given : Regex { Utf8.tolerant(/(?|(?<![\w$.])([\w$.]++)|\(\s*0\s*,\s*([\w$.]++)\s*\))\s*+\((?:[^()]*,)?\s*+([\w$]++)(?=\s*+[,)])/) }
+        class_getter judge_name : Regex { /origin|sender|source|trust|verif|allow|(?:from|is)_?parent|valid(?!\w*(?:message|event|type|payload|data|msg))/i }
+
         # What makes `known?` read a check the wrong way round: `ALLOWED[e.origin]===undefined`,
         # `A.filter(o=>o===e.origin).length===0`.
         class_getter turned : Regex { Utf8.tolerant(/\.\s*length\b|[!=]==?\s*(?:undefined|null|false|void)\b|(?<![\w$.])(?:undefined|null|false)\s*[!=]==?/) }
@@ -126,12 +131,15 @@ module Gori
         end
 
         private def add_name(body : String, name : String, what : String) : Nil
-          return if (@tried += 1) > MAX_NAMES || @names.has_key?(name)
-          word = Regex.escape(name)
-          return if body.scan(Utf8.tolerant(/(?<![\w$.])#{word}\s*=(?![=>])/)).size > 1
-          # A function in the handler that has a parameter of that name.
-          return if body.matches?(Utf8.tolerant(/(?<![\w$.])#{word}\s*=>|(?:\bfunction\b\s*[\w$]*\s*|(?<=[,(=]))\([^()]{0,200}(?<![\w$.])#{word}(?![\w$])[^()]{0,200}\)\s*(?:=>|\{)/))
+          return if (@tried += 1) > MAX_NAMES || @names.has_key?(name) || !MessageGuard.one_value?(body, name)
           @names[name] = what == "source"
+        end
+
+        # Is `name` given a value `times` over in `body`, and no function in there has a parameter of that name?
+        def self.one_value?(body : String, name : String, times : Int32 = 1) : Bool
+          word = Regex.escape(name)
+          return false if body.scan(Utf8.tolerant(/(?<![\w$.])#{word}\s*=(?![=>])/)).size > times
+          !body.matches?(Utf8.tolerant(/(?<![\w$.])#{word}\s*=>|(?:\bfunction\b\s*[\w$]*\s*|(?<=[,(=]))\([^()]{0,200}(?<![\w$.])#{word}(?![\w$])[^()]{0,200}\)\s*(?:=>|\{)/))
         end
 
         # Where `text` names the sender, in order, and whether it is the sender's window.
@@ -141,12 +149,24 @@ module Gori
             found << {m.byte_begin(0), m.byte_end(0), !m[2]?.nil?} if events?(m)
             break if found.size > MAX_CHECKS
           end
-          return found unless named = @named
-          text.scan(named) do |m|
-            found << {m.byte_begin(0), m.byte_end(0), @names[m[0]]}
-            break if found.size > 2 * MAX_CHECKS
+          known = found.size
+          @named.try do |named|
+            text.scan(named) do |m|
+              found << {m.byte_begin(0), m.byte_end(0), @names[m[0]]}
+              break if found.size > 2 * MAX_CHECKS
+            end
           end
-          found.sort_by!(&.[0])
+          add_events(text, found)
+          found.size > known ? found.sort_by!(&.[0]) : found
+        end
+
+        private def add_events(text : String, found : Array({Int32, Int32, Bool})) : Nil
+          return if (event = @param).nil? || event.empty?
+          text.scan(MessageGuard.event_given) do |m|
+            next unless m[2] == event && MessageGuard.judge_name.matches?(m[1])
+            found << {m.byte_begin(2), m.byte_end(2), false}
+            break if found.size > 3 * MAX_CHECKS
+          end
         end
 
         # The guarded spans, in the order of their checks, and how many checks were read.
@@ -342,7 +362,9 @@ module Gori
         end
 
         private def asks_sender?(from : Int32, to : Int32) : Bool
-          senders(text(from, to)).first(MAX_CHECKS).any? do |(first, last, window)|
+          term = text(from, to)
+          senders(term).first(MAX_CHECKS).any? do |(first, last, window)|
+            next true if term.byte_slice(first, last - first) == @param # `add_events` asked its name
             before = Utf8.text(@raw[from, first])
             after = Utf8.text(@raw[from + last, to - from - last])
             window ? known_window?(before, after) : known_origin?(before, after)

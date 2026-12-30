@@ -51,8 +51,9 @@ describe Gori::Probe::Passive::PostMessage do
         # One that never reads the message.
         %q(class A{init(){window.addEventListener("message",e=>this.on(e))}on(e){this.last=Date.now()}}),
       }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
-      # The log decides nothing.
-      js(store, %q(window.addEventListener("message",e=>{console.log(e)});)).should contain("postmessage_no_origin")
+      # The log decides nothing, and takes nothing on.
+      js(store, %q(window.addEventListener("message",e=>{console.log(e);run(e)});function run(e){el.innerHTML=e.data})).should contain("postmessage_no_origin")
+      js(store, %q(window.addEventListener("message",e=>{console.log(e)});)).should_not contain("postmessage_no_origin")
     end
   end
 
@@ -600,7 +601,7 @@ describe Gori::Probe::Passive::PostMessage do
       }.each { |handler| {handler, rate.call(listen % handler)}.should eq({handler, ["low"]}) }
       {
         %q(function(e){if(e.data.type==="go")location.href=e.data.url}), %q(e=>{e.data.type==="set"&&store.apply(e)}),
-        %q(function(e){var d=e.data;if(d.type==="close")hide()}), %q(e=>{e.data[k]===1&&run()}),
+        %q(e=>{e.data[k]===1&&run()}),
       }.each { |handler| {handler, rate.call(listen % handler)}.should eq({handler, ["medium"]}) }
       # One finding for a script that has both, the stronger.
       rate.call(listen % %q(e=>{e.data==="a"&&b()}) + listen % %q(e=>{run(e.data)})).should eq(["medium"])
@@ -736,6 +737,100 @@ describe Gori::Probe::Passive::PostMessage do
       end
       page.call(%({token:"k3j9x7q2m5v8b1n4c6z0"})).should eq(Gori::Store::Severity::Medium)
       page.call(%("pong")).should eq(Gori::Store::Severity::Low)
+    end
+  end
+
+  it "knows a signal and a size however the message is taken apart" do
+    with_store do |store|
+      severity = ->(code : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n", content_type: "application/javascript",
+          body: code).select(&.code.==("postmessage_no_origin")).map(&.severity.label)
+      end
+      listen = %q(window.addEventListener("message",%s);)
+      {
+        # Under a name, out of the event or its data, and through JSON.
+        %q(function(e){var t=e.data;"close"===t.type&&n()}), %q(({data:e})=>{"close"===e&&n()}),
+        %q(e=>{let{type:t}=e.data;switch(t){case"open":o();break;case"close":c()}}),
+        %q(function(t){try{var o=t&&""!=t.data&&JSON.parse(t.data);if(o&&"saved"==o.message){r(a())}}catch(t){}}),
+        # What compilers make of `?.`, a constant of another module, and a look at the event first.
+        %q(function(e){"success"===(null==e?void 0:e.data)?t(!0):"failure"===(null==e?void 0:e.data)&&t(!1)}),
+        %q(e=>{var t;(null==(t=e.data)?void 0:t.key)==="Escape"&&l()}), %q(e=>{e.data?.message===c.NX&&t(!0)}),
+        %q(e=>{e&&e.data&&"ready"==e.data&&hide()}), %q(e=>{e.preventDefault(),"theme"===e.data&&a(c())}),
+        # The height of a frame, which a page can be made ugly with.
+        %q(e=>{e.data.type==="resize"&&(document.getElementById("w").style.height=e.data.height+"px")}),
+        %q(e=>{e.data?.type==="size"&&(C.current.style.height=`${e.data.height}px`)}),
+      }.each { |handler| {handler, severity.call(listen % handler)}.should eq({handler, ["low"]}) }
+      {
+        %q(function(e){var t=e.data;"go"===t.type&&n(t.url)}), %q(({data:e})=>{"set"===e.type&&n(e)}),
+        %q(e=>{let{type:t,html:h}=e.data;"set"===t&&(b.innerHTML=h)}),
+        %q(e=>{e.data.type==="resize"&&(b.style.cssText=e.data.css)}),
+      }.each { |handler| {handler, severity.call(listen % handler)}.should eq({handler, ["medium"]}) }
+      # Nothing but the log.
+      {
+        %q(e=>{console.debug("Incoming: ",e)}), %q(e=>{console.log("message",e.data)}),
+        %q(e=>{if(e.data.type!=="bag")return;console.log(`received: ${JSON.stringify(e.data)}`)}),
+      }.each { |handler| {handler, severity.call(listen % handler)}.should eq({handler, [] of String}) }
+    end
+  end
+
+  it "takes an origin for a check only where it is asked about" do
+    with_store do |store|
+      {
+        %q(function(e){var o=e.origin||e.originalEvent.origin;localStorage.setItem("t",e.data.token)}),
+        %q(function(e){var o=e.origin;localStorage.setItem("t",e.data.token);e.source.postMessage("ok",o)}),
+        %q(({data:t,origin:n,source:r})=>{localStorage.setItem("t",t.token);r.postMessage("ok",n)}),
+        %q(e=>{const{data:t,origin:n}=e;localStorage.setItem("t",t.token);console.log(n)}),
+      }.each { |handler| js(store, %q(window.addEventListener("message",%s);) % handler).should contain("postmessage_no_origin"), handler }
+      {
+        %q(function(e){var o=e.origin;if(o!==HOST)return;localStorage.setItem("t",e.data.token)}),
+        %q(({data:t,origin:n})=>{n===HOST&&localStorage.setItem("t",t.token)}),
+        %q(e=>{const{data:t,origin:n}=e;if(!HOSTS.includes(n))return;localStorage.setItem("t",t.token)}),
+        %q(function(e){var o=e.origin;allowed(o)&&localStorage.setItem("t",e.data.token)}),
+        # The sender is looked up, and only one that was found is given the message.
+        %q(e=>{const t=frameOf(e);if(t===null)return;t.show(e.data)}), %q(e=>{const t=frameOf(e);t?.show(e.data)}),
+      }.each { |handler| js(store, %q(window.addEventListener("message",%s);) % handler).should_not contain("postmessage_no_origin"), handler }
+    end
+  end
+
+  it "passes over the answer to a question of the script's own" do
+    with_store do |store|
+      {
+        %q(const f=""+(1e9*Math.random()|0);window.addEventListener("message",function l(k){var m=JSON.parse(k.data);m.requestID===f&&t(m.reply.uuid)});),
+        %q(let n=crypto.randomUUID(),i=e=>{let{data:r}=e;r.$id===n&&t(r.$data)};window.addEventListener("message",i);),
+        %q(this.id=Math.random().toString(36).slice(2,8);window.addEventListener("message",({data:e})=>{e?.action==="OK"&&e.id===this.id&&run(e.payload)});),
+      }.each { |code| js(store, code).should_not contain("postmessage_no_origin"), code }
+      {
+        # An id that is no secret, and one that guards something else.
+        %q(const f="w1";window.addEventListener("message",function l(k){var m=JSON.parse(k.data);m.requestID===f&&t(m.reply.uuid)});),
+        %q(let n=crypto.randomUUID();window.addEventListener("message",e=>{e.data.id===n&&a();run(e.data)});),
+      }.each { |code| js(store, code).should contain("postmessage_no_origin"), code }
+    end
+  end
+
+  it "finds the method of a compiled class" do
+    with_store do |store|
+      {
+        %q((0,i.default)(this,"onMessage",e=>{localStorage.setItem("t",e.data.token)}),window.addEventListener("message",this.onMessage);),
+        %q(return(0,a.A)(t,[{key:"on",value:function(){window.addEventListener("message",this.onMessage)}},{key:"onMessage",value:function(e){localStorage.setItem("t",e.data.token)}}])),
+        %q((0,c.Z)(F,[{key:"init",value:function(){window.addEventListener("message",this.go.bind(this))}},{key:"go",value:function(e){localStorage.setItem("t",e.data.token)}}]);),
+        %q(n.go=function(e){localStorage.setItem("t",e.data.token)};n.init=function(){window.addEventListener("message",n.go)};),
+      }.each do |code|
+        js(store, code).should contain("postmessage_no_origin"), code
+        checked = code.sub("{localStorage", "{if(e.origin!==HOST)return;localStorage")
+        js(store, checked).should_not contain("postmessage_no_origin"), checked
+      end
+    end
+  end
+
+  it "passes over a post of the page's size, whatever carries it" do
+    with_store do |store|
+      {
+        %q(window.parent.postMessage(`resize:${document.body.scrollHeight}`,"*");),
+        %q(window.parent.postMessage({type:"resize",height:e[0].contentRect.height},"*");),
+        %q(window.parent.postMessage({type:"resize",payload:{height:h,width:w}},"*");), %q(window.parent.postMessage({type:c.READY},"*");),
+      }.each { |code| js(store, code).should_not contain("postmessage_wildcard"), code }
+      [%q(window.parent.postMessage(`token:${session.token}`,"*");), %q(window.parent.postMessage({type:c.READY,user:u},"*");)]
+        .each { |code| js(store, code).should contain("postmessage_wildcard"), code }
     end
   end
 end
