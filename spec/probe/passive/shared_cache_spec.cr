@@ -55,6 +55,8 @@ describe Gori::Probe::Passive::SharedCache do
          "Set-Cookie: sessionid=abc; Path=/\r\nX-NF-Request-ID: 01J\r\nCache-Status: \"Netlify Edge\"; hit\r\nAge: 812\r\n",
          "Set-Cookie: sessionid=abc; Path=/\r\nX-Served-By: cache-icn1450023-ICN\r\nX-Cache: HIT\r\nAge: 812\r\n",
          "Set-Cookie: sessionid=; Path=/; Max-Age=0\r\n" + hit,
+         # The cache asked the origin, which took two seconds.
+         "Set-Cookie: authSession=abc; Path=/\r\nX-Cache: cp5027 miss, cp5027 pass\r\nX-Cache-Status: pass\r\nAge: 2\r\n",
         }.each { |headers| {headers, dets(store, "cacheable_set_cookie", resp_headers: headers)}.should eq({headers, [] of Gori::Probe::Detection}) }
       end
     end
@@ -66,6 +68,19 @@ describe Gori::Probe::Passive::SharedCache do
         found.size.should eq(1)
         found[0].severity.should eq(Gori::Store::Severity::Medium)
         found[0].evidence.should eq("cart (s-maxage=60)")
+      end
+    end
+
+    it "is Low for a country or an experiment on what a cache just served" do
+      with_store do |store|
+        served = "Cache-Control: public, max-age=60\r\nX-Cache: HIT\r\nAge: 30\r\n"
+        {"countryCode=KR" => Gori::Store::Severity::Low, "ab-experiment=7" => Gori::Store::Severity::Low,
+         "cart=17" => Gori::Store::Severity::Medium, "visitor_id=17" => Gori::Store::Severity::Medium,
+         "SPGR-User=17" => Gori::Store::Severity::Medium, "sessionid=abc" => Gori::Store::Severity::High,
+        }.each do |cookie, severity|
+          found = dets(store, "cacheable_set_cookie", resp_headers: "#{served}Set-Cookie: #{cookie}; Path=/\r\n")
+          {cookie, found.map(&.severity)}.should eq({cookie, [severity]})
+        end
       end
     end
 
