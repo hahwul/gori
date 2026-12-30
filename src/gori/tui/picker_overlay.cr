@@ -164,6 +164,47 @@ module Gori::Tui
   # above a `tee_divider`, an in-memory substring match over precomputed haystacks, and
   # live IME composition on the query. Every printable key that isn't a nav key filters.
   abstract class FilterPickerOverlay < PickerOverlay
+    # A picker owns its rows for the lifetime of its card. Keep just
+    # positions in the filtered list, and build the folded strings only
+    # when there is a nonempty filter.
+    class SearchRows(T)
+      include Indexable(T)
+
+      @terms : Array(String)?
+      @positions = [] of Int32
+      @previous = ""
+
+      def initialize(@rows : Array(T), &@fold : T -> String)
+      end
+
+      def size : Int32
+        @previous.empty? ? @rows.size : @positions.size
+      end
+
+      def unsafe_fetch(index : Int) : T
+        @rows[@previous.empty? ? index : @positions[index]]
+      end
+
+      # Extending a folded substring query can only remove matches.
+      # Numeric chip shortcuts can add a different row (e.g. 2 → 21).
+      def filter(query : String, *, narrow = true, & : T, String -> Bool) : Nil
+        if query.empty?
+          @positions.clear
+        else
+          texts = @terms ||= @rows.map(&@fold)
+          if narrow && !@previous.empty? && query.starts_with?(@previous)
+            @positions.select! { |i| yield @rows[i], texts[i] }
+          else
+            @positions.clear
+            @rows.each_with_index do |row, i|
+              @positions << i if yield row, texts[i]
+            end
+          end
+        end
+        @previous = query
+      end
+    end
+
     # A literal term must start with its first byte. Avoid rolling a
     # string hash across every row when the character is absent.
     protected def contains_term?(text : String, term : String) : Bool

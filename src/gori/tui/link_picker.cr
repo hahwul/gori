@@ -48,7 +48,7 @@ module Gori::Tui
     # Floor on the label column once a detail is drawn beside it (see draw_row).
     MIN_LABEL_W = 20
 
-    @indexed : Array({Row, String})
+    @filtered : SearchRows(Row)
 
     # Does at least one of the refs being attached HAVE an exchange to copy (#1038)? There is
     # no longer a freeze verb beside Link — ↵ freezes by default whenever there are bytes and
@@ -69,8 +69,7 @@ module Gori::Tui
     # links its session, or the result under the cursor.
     def initialize(@rows : Array(Row), *, @freezable : Bool = false, @freeze_refusal : String? = nil,
                    @linked : Bool = true, @subject : String? = nil)
-      @indexed = @rows.map { |r| {r, haystack(r)} }
-      @filtered = @rows
+      @filtered = SearchRows.new(@rows) { |row| haystack(row) }
       # Prefer the first existing owner when there is one (create is always at the top), so a
       # reflexive ↵ links rather than opening a form — EXCEPT for a ref nobody has linked yet
       # (`linked: false`), where the common act is the first filing and the cursor opening two
@@ -154,8 +153,11 @@ module Gori::Tui
     end
 
     protected def refilter : Nil
-      terms = query.downcase.split
-      @filtered = terms.empty? ? @rows : @indexed.select { |(_, hay)| terms.all? { |t| hay.includes?(t) } }.map(&.first)
+      folded = query.downcase
+      terms = folded.split
+      @filtered.filter(terms.empty? ? "" : folded) do |_, hay|
+        terms.all? { |t| contains_term?(hay, t) }
+      end
       # Keep the create rows at the top; land on the first match when any, else on
       # `+ New issue…` — a query with no hits is the create case.
       @selected = @filtered.empty? ? 0 : create_rows

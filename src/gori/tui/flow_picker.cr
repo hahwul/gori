@@ -118,7 +118,15 @@ module Gori::Tui
         @search_at = Time.instant + SEARCH_DELAY
       else
         terms = query.downcase.split
-        @filtered = terms.empty? ? @rows : @indexed.select { |(_, hay)| terms.all? { |t| hay.includes?(t) } }.map(&.first)
+        # The index holds a full row and its search text. Only retain
+        # matching rows, without copying the index for every keystroke.
+        @filtered = if terms.empty?
+                      @rows
+                    else
+                      @indexed.compact_map do |(row, hay)|
+                        row if terms.all? { |t| hay.includes?(t) }
+                      end
+                    end
       end
       @selected = 0
       @scroll = 0

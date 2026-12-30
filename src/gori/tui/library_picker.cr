@@ -2,6 +2,8 @@ require "./screen"
 require "./theme"
 require "./frame"
 require "./picker_overlay"
+require "../ascii_bytes"
+require "../utf8"
 
 module Gori::Tui
   # The reading half of a named GLOBAL library — the Decoder's saved chain specs and the
@@ -136,7 +138,11 @@ module Gori::Tui
 
     protected def refilter : Nil
       terms = query.downcase.split
-      @filtered = terms.empty? ? @rows : @indexed.select { |(_, hay)| terms.all? { |t| hay.includes?(t) } }.map(&.first)
+      @filtered = if terms.empty?
+                    @rows
+                  else
+                    @indexed.compact_map { |(row, hay)| row if terms.all? { |term| hay.includes?(term) } }
+                  end
       # Land on the first LIBRARY entry, not on an action row that happens to match. A negative
       # `Row#index` is an open-site's sentinel (the view picker's hide-static toggle and
       # `+ Save current filter…`), and "type a name, press ↵" is how an entry is picked — so
@@ -180,7 +186,9 @@ module Gori::Tui
     # A saved spec can carry newlines (a short-circuit stub body); collapse so one entry is
     # always exactly one row and can never push the rows below it out of alignment.
     private def oneline(s : String) : String
-      s.scrub.gsub(/[\r\n\t]+/, " ")
+      text = Utf8.subject(s)
+      return text if AsciiBytes.index_any(text.to_slice, 0, 0x0d_u8, 0x0a_u8, 0x09_u8) == text.bytesize
+      text.gsub(/[\r\n\t]+/, " ")
     end
   end
 end

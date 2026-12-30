@@ -250,10 +250,15 @@ describe Gori::Tui::LibraryPicker do
       .lines.reject(&.lstrip.starts_with?('#')).join('\n')
     Runner::VIEW_ROW_STATIC.should be < 0
     Runner::VIEW_ROW_STATIC.should_not eq(Runner::VIEW_ROW_SAVE)
-    code.should contain("rows = [LibraryPicker::Row.new(VIEW_ROW_STATIC,")
+    build = code.split("private def view_rows(", 2)[1].split("\n  end", 2)[0]
+    # Check the order of the actions and entries independently of the array constructor.
+    build.index("LibraryPicker::Row.new(VIEW_ROW_STATIC,").not_nil!
+      .should be < build.index("LibraryPicker::Row.new(i, v.name, detail)").not_nil!
     code.should contain("when VIEW_ROW_STATIC then toggle_static_assets")
-    # The rows shift down by one, so the cursor's starting position must too.
-    code.should contain("|| 0) + 1)")
+    # Both the selected entry and the fallback start below the fixed toggle.
+    build.should contain("selected ||= i + 1")
+    build.should contain("{rows, selected || 1}")
+    code.should contain("lp.set_selected(selected)")
   end
 
   # A negative index is an ACTION row (the view picker's hide-static toggle is first on the
@@ -374,5 +379,31 @@ describe Gori::Tui::LibraryPicker, "filter caret" do
     lp.selected_index.should eq(2)
     h.press(Termisu::Input::Key::Left)
     lp.selected_index.should eq(2)
+  end
+end
+
+describe Gori::Tui::LibraryPicker do
+  it "filters across labels and details, retaining the first saved index after action rows" do
+    rows = [
+      LibraryPicker::Row.new(-1, "Night action", "project"),
+      LibraryPicker::Row.new(8, "Project", "NIGHT"),
+      LibraryPicker::Row.new(1, "Project", "day"),
+      LibraryPicker::Row.new(3, "night", "project"),
+    ]
+    picker = LibraryPicker.new("Saved", rows, "item")
+    OverlayHarness.new(picker).type("night project")
+    picker.entry_count.should eq(3)
+    picker.selected_index.should eq(8)
+    picker.set_rows(rows.first(1))
+    picker.selected_index.should eq(-1)
+  end
+end
+
+describe Gori::Tui::LibraryPicker do
+  it "repairs malformed details and collapses adjacent breaks before rendering" do
+    rows = [LibraryPicker::Row.new(0, "Demo", "A\xffB\r\n\tZ"), LibraryPicker::Row.new(1, "Next", "plain line")]
+    h = OverlayHarness.new(LibraryPicker.new("Saved", rows, "item"))
+    h.rendered?("A�B Z").should be_true
+    h.rendered?("plain line").should be_true
   end
 end
