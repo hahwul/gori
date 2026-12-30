@@ -13,7 +13,7 @@
 
 - The English and Korean docs have shorter titles, a compact search bar and distinct illustrations for the section overviews and Getting Started articles (#2475, #2476, #2480)
 - Probe's passive rules report fewer false findings on static files, consent scripts, library polyfills, visitor and analytics ids, refused cookies, signed links and values a script escapes itself. They find more unchecked message listeners, broken database constraints, exception messages, exposed IIS, Vite and Next.js pages and secrets that only their name gives away. They take about 40% less time and 30% less memory (#2463, #2467, #2493)
-- Active Probe rules find template injection in Mako and Smarty, SQL injection between double quotes, inside functions and in up to six parameters, traversal behind filters, redirects by page refresh and introspection on `POST`-only GraphQL servers. They report fewer false findings on file servers, rate limiters, catch-all pages and pages that change by themselves, and test two records of a route instead of all of them (#2466, #2494, #2497)
+- Active Probe rules find template injection in Mako and Smarty, SQL injection between double quotes, inside functions and in up to six parameters, traversal behind filters, redirects by page refresh and introspection on `POST`-only GraphQL servers. They report fewer false findings on file servers, rate limiters, catch-all pages and pages that change by themselves, and test two records of a route instead of all of them (#2466, #2494, #2498)
 - Probe no longer checks Next.js server actions for missing authorization. Authorize replays any request without its session, whatever the framework (#2468)
 
 ### Fixes
