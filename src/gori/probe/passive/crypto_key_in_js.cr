@@ -22,7 +22,12 @@ module Gori
             Category::INFOLEAK)
         end
 
-        class_getter gate : Regex { Utf8.tolerant(/HmacSHA|HmacMD5|HmacRIPEMD|\.AES\.|\.DES\.|\.RC4\.|TripleDES\.|Rabbit\.|HMAC\.create|createHmac|createCipheriv|createDecipheriv|importKey/) }
+        # One pattern each: they share no opening letters, so in one PCRE had nothing to skip ahead on, and the
+        # sieve let every long script through.
+        class_getter gates : Array(Regex) do
+          [/Hmac(?:SHA|MD5|RIPEMD)/, /\.AES\./, /\.DES\./, /\.RC4\./, /TripleDES\./, /Rabbit\./, /HMAC\.create/, /createHmac/,
+           /create(?:C|Dec)ipheriv/, /importKey/].map { |rx| Utf8.tolerant(rx) }
+        end
         # Each up to its opening parenthesis. Group 1 is what is called.
         class_getter call : Regex { Utf8.tolerant(/(?<![\w$])((?:Hmac(?:SHA(?:1|224|256|384|512|3)|MD5|RIPEMD160))|(?:AES|DES|TripleDES|RC4|Rabbit)\.(?:en|de)crypt|HMAC\.create|createHmac|create(?:C|Dec)ipheriv|importKey)\)?\s{0,4}\(/) }
 
@@ -56,10 +61,11 @@ module Gori
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.html? || ctx.js?
-          return unless ctx.sieve.may?(CryptoKeyInJs.gate) && ctx.client_body_text.try { |text| CryptoKeyInJs.gate.matches?(text) }
+          gates = CryptoKeyInJs.gates.select { |gate| ctx.sieve.may?(gate) }
+          return if gates.empty? || ctx.client_body_text.try { |text| gates.none?(&.matches?(text)) }
           found = [] of String
           ctx.client_scripts_nocomment.each_with_index do |kept, i|
-            next unless CryptoKeyInJs.gate.matches?(kept)
+            next if gates.none?(&.matches?(kept))
             calls(ctx.client_code[i], kept, found)
           end
           return if found.empty?
