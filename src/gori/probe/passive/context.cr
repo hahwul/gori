@@ -358,6 +358,11 @@ module Gori
           @decoded_body = decoded || @detail.response_body
         end
 
+        # The first `size` bytes of the body, or fewer.
+        def body_start(size : Int32) : Bytes?
+          decoded_body.try { |bytes| bytes[0, {bytes.size, size}.min] }
+        end
+
         # True when the shared decode filled its cap, i.e. `body_text` / `client_body_text` are a
         # TRUNCATED prefix of the real body. A rule whose signal can only sit at the END of a
         # large body (the source-map comment a bundler appends) uses this to decide whether it is

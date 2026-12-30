@@ -177,6 +177,30 @@ describe Gori::Probe::Passive::Tech do
     end
   end
 
+  it "does not name GraphQL by a path that has nothing there" do
+    with_store do |store|
+      named = ->(status : Int32, type : String, body : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 #{status} X\r\nContent-Type: #{type}\r\n\r\n", content_type: type,
+          target: "/graphql", status: status, body: body).any?(&.code.==("tech_graphql"))
+      end
+      named.call(404, "text/html", "<h1>404 Not Found</h1>").should be_false
+      named.call(200, "text/html", %(<div id="root"></div>)).should be_false
+      named.call(200, "text/html", "<title>GraphiQL</title>").should be_true
+      named.call(404, "application/json", %({"errors":[{"message":"x"}]})).should be_true
+      named.call(400, "text/html", "GET query missing").should be_true
+    end
+  end
+
+  it "does not name WordPress by a picture from another host" do
+    with_store do |store|
+      named = ->(body : String) { probe_analyze_html(store, body).any?(&.code.==("tech_wordpress")) }
+      named.call(%(<img src="https://cms.other.test/wp-content/uploads/a.jpg">)).should be_false
+      [%(<link href="/wp-content/themes/x/a.css">), %(<img src="https://i0.wp.com/acme.test/wp-content/uploads/a.jpg">),
+       %({"src":"https:\\/\\/www.acme.test\\/wp-content/uploads"}), %(<img src="https://o.test/wp-content/a.jpg"><script src=/wp-includes/a.js>)]
+        .each { |body| named.call(body).should be_true, body }
+    end
+  end
+
   it "names GraphQL by its endpoint and its documents, not by a page about it" do
     with_store do |store|
       named = ->(target : String, body : String?) do

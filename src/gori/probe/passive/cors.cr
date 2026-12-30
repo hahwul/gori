@@ -70,12 +70,20 @@ module Gori
         # or it is a file by its name, says nothing else (`max-age=31536000, must-revalidate`) and has
         # nothing to do with a session or a cookie.
         private def public_file?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          type = Gori::MediaType.essence(ctx.ct_low || "") || return false
-          return true if Cors.file_type.matches?(type)
+          type = Gori::MediaType.essence(ctx.ct_low || "") || return typeless_file?(ctx)
+          return true if Cors.file_type.matches?(type) || (type.ends_with?("octet-stream") && typeless_file?(ctx))
           return false unless ctx.js? || Cors.media_type.matches?(type)
           parts = ctx.cache_control
           return false unless CacheControl.shared_storeable?(parts) || plain_file?(ctx, resp, parts)
           (CacheControl.int(parts, "s-maxage") || CacheControl.int(parts, "max-age") || 0) >= PUBLIC_FILE_AGE
+        end
+
+        # S3 gives a font or a wasm module no type of its own. By its first bytes, since a name can be made up.
+        FILE_STARTS = {"wOFF".to_slice, "wOF2".to_slice, "OTTO".to_slice, Bytes[0, 1, 0, 0], Bytes[0, 0x61, 0x73, 0x6d]}
+
+        private def typeless_file?(ctx : Context) : Bool
+          body = ctx.body_start(4)
+          !body.nil? && body.in?(FILE_STARTS)
         end
 
         KEPT_BACK = {"private", "no-store", "no-cache"}
@@ -146,13 +154,20 @@ module Gori
         # An empty response exposes nothing unless it explicitly makes a custom response header
         # readable. Cookie headers remain forbidden to browser scripts even when listed here.
         private def readable_data?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
-          return true if ctx.detail.response_body.try { |body| !body.empty? }
+          return true if ctx.detail.response_body.try { |body| !body.empty? } && !pixel?(ctx)
           safe = Set{"cache-control", "content-language", "content-length", "content-type",
                      "expires", "last-modified", "pragma", "set-cookie", "set-cookie2"}
           resp.headers.get_all("Access-Control-Expose-Headers").any? do |value|
             value.split(',').any? { |name| n = name.strip.downcase; !n.empty? && n != "*" && !safe.includes?(n) }
           end
         end
+
+        # The transparent dot a beacon is answered with.
+        private def pixel?(ctx : Context) : Bool
+          (ctx.detail.response_body.try(&.size) || 0) <= PIXEL && !!ctx.ct_low.try(&.starts_with?("image/")) && !ctx.ct_low.try(&.includes?("svg"))
+        end
+
+        PIXEL = 100
 
         # The request Origin is a DIFFERENT origin (scheme, host, OR port) from the page.
         # CORS same-origin requires all three equal; comparing host alone (the old check)
