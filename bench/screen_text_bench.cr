@@ -142,3 +142,33 @@ measure("wallpaper thumbnail", 40) do
   PickerWallpaper.new(name: "aurora").draw(preview, 8, preview: area)
   canvas.grid[2][1].ord
 end
+
+# Keep document construction out of selection and layout samples.
+paragraph = "first paragraph here " * 768
+document = Array.new(5_000) { |i| "row #{i} in the collection" }
+reader = ReadCursor.new
+reader.select_range(1, 3, 4_998, 9)
+measure("multiline copy", 40) { reader.selection_text(document).try(&.bytesize) || 0 }
+measure("highlight spans", 90) { reader.highlight_spans(document).size }
+measure("wrap prose") { Wrap.layout(paragraph, 80, words: true).rows }
+measure("lowercase search") { Wrap::SearchLine.new(paragraph).includes?("word") ? 1 : 2 }
+measure("gutter numbers") do
+  20.times { |i| Gutter.draw(preview, 0, i, i, Gutter.width(document.size)) }
+  canvas.grid[2][3].ord
+end
+measure("empty artwork") do
+  EmptyArt.draw(preview, EmptyArt::NOTES, 1, 2)
+  canvas.grid[2][1].ord
+end
+fields = Array.new(220) do |i|
+  PreferencesSearch::Hit.new(i // 15, i, "Preview item #{i}", "General › Display", "display item #{i}",
+    description: "Appearance and colour options for the editor")
+end
+prefs = PreferencesSearch.new(fields)
+"display 1".each_char do |ch|
+  prefs.edit(Termisu::Event::Key.new(Termisu::Input::Key.from_char(ch), char: ch))
+end
+measure("settings redraw", 100) do
+  prefs.render(preview, area, false)
+  canvas.grid[4][5].ord
+end
