@@ -42,6 +42,14 @@
   }
 
   var codes = document.querySelectorAll('pre > code');
+  if (!codes.length) return;
+  var button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'code-copy';
+  button.setAttribute('aria-label', 'Copy code');
+  button.title = 'Copy code';
+  button.innerHTML = COPY_ICON + CHECK_ICON;
+
   for (var i = 0; i < codes.length; i++) {
     (function (code) {
       var pre = code.parentNode;
@@ -50,13 +58,7 @@
       pre.parentNode.insertBefore(wrap, pre);
       wrap.appendChild(pre);
 
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'code-copy';
-      btn.setAttribute('aria-label', 'Copy code');
-      btn.title = 'Copy code';
-      btn.innerHTML = COPY_ICON + CHECK_ICON;
-
+      var btn = button.cloneNode(true);
       var timer = null;
       btn.addEventListener('click', function () {
         copy(codeText(code)).then(function () {
