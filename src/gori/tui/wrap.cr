@@ -535,7 +535,11 @@ module Gori::Tui
       @extra : Array(Int32)?
 
       def initialize(line : String)
-        @lower = line.downcase
+        @lower = if line.each_byte.all? { |b| b < 0x80 && !(0x41 <= b <= 0x5a) }
+                   line
+                 else
+                   line.downcase
+                 end
         @expanded = @lower.size != line.size
         if @expanded
           extras = [] of Int32
