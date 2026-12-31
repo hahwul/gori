@@ -470,10 +470,14 @@ module Gori::Tui
         # this the loop still walked a match-dense line to its end to paint nothing.
         break if {col, x}.max >= max_x
         # Resume near this hit, keeping any progress made on the same row.
-        seek = (bytes ||= Offsets.new(src, scan.src_ascii?))
-        scan.seat(seek, k - 1)
-        ma_b = seek.byte_at(ma)
-        seg = src.byte_slice(ma_b, seek.byte_at(mb) - ma_b)
+        if scan.src_ascii?
+          seg = src.byte_slice(ma, mb - ma)
+        else
+          seek = (bytes ||= Offsets.new(src, false))
+          scan.seat(seek, k - 1)
+          ma_b = seek.byte_at(ma)
+          seg = src.byte_slice(ma_b, seek.byte_at(mb) - ma_b)
+        end
         # Concealed chars inside the match aren't on screen; drop them so the overdraw
         # reproduces exactly the cells the base draw painted.
         seg = strip_hidden(seg, conceal, ma) if conceal && !conceal.empty?
