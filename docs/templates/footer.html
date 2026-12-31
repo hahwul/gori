@@ -68,8 +68,6 @@
 {% set article = page.section != "" and page.section != "themes" and not (page.is_index and page.section == "playbooks") %}
 {% if article %}
 <script src="{{ base_url }}/js/toc.js" defer></script>
-{% endif %}
-{% if page.section != "" %}
 <script src="{{ base_url }}/js/docs.js" defer></script>
 {% if not page.is_index and ("tui-shot" in content or "tui-gallery" in content) %}
 {% include "partials/shot-viewer.html" %}
