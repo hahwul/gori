@@ -16,6 +16,7 @@
     }
   }
   if (!overlay) return;
+  var items = resultsEl.getElementsByClassName('search-result-item');
   var hint = overlay.querySelector('.search-hint');
   var error = document.getElementById('searchError');
 
@@ -258,7 +259,7 @@
   });
 
   function updateActive() {
-    var row = resultsEl.getElementsByClassName('search-result-item')[activeIndex];
+    var row = items[activeIndex];
     if (row === activeRow) return;
     if (activeRow) activeRow.classList.remove('active');
     activeRow = row;
@@ -276,7 +277,6 @@
     input.addEventListener('keydown', function (e) {
       if (e.isComposing) return;
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return;
-      var items = resultsEl.getElementsByClassName('search-result-item');
       var count = items.length;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
