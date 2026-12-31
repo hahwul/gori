@@ -1063,7 +1063,7 @@ module Gori::Tui
     # Resolve a (possibly unknown) name to a valid theme name: a real theme (built-in
     # OR custom) wins as-is; anything else falls back to the default.
     def self.canonical(name : String) : String
-      palette(name) ? name : DEFAULT_THEME
+      (@@custom.has_key?(name) || BUILTIN_THEMES.has_key?(name)) ? name : DEFAULT_THEME
     end
 
     # Bumped whenever the active palette changes; colour-baking render caches compare

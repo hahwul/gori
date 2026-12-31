@@ -31,3 +31,11 @@ describe Theme do
     Theme.available.first(2).should eq(["goridark", "goriday"])
   end
 end
+
+describe Theme do
+  it "falls back without altering the active theme" do
+    saved = Theme.active_name
+    Theme.canonical("missing theme").should eq(Theme::DEFAULT_THEME)
+    Theme.active_name.should eq(saved)
+  end
+end
