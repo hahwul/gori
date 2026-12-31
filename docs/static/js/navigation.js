@@ -62,12 +62,22 @@
 
   function hideMenu() {
     menu.hidden = true;
+    document.removeEventListener("click", closeOutside);
+    document.removeEventListener("keydown", closeOnEscape);
+    window.removeEventListener("scroll", hideMenu);
+    window.removeEventListener("resize", hideMenu);
   }
 
   function showMenu(event) {
     event.preventDefault();
     event.stopPropagation();
-    menu.hidden = false;
+    if (menu.hidden) {
+      menu.hidden = false;
+      document.addEventListener("click", closeOutside);
+      document.addEventListener("keydown", closeOnEscape);
+      window.addEventListener("scroll", hideMenu, { passive: true });
+      window.addEventListener("resize", hideMenu);
+    }
     /* Measure after unhiding so offsetWidth/Height are real. */
     var menuWidth = menu.offsetWidth;
     var menuHeight = menu.offsetHeight;
@@ -81,19 +91,17 @@
     logos[i].addEventListener("contextmenu", showMenu);
   }
 
-  document.addEventListener("click", function (event) {
+  function closeOutside(event) {
     if (!menu.contains(event.target)) hideMenu();
-  });
+  }
   /* Close after a download or a link choice so the menu does not linger over
      the page — including when the link lands on the page already open. */
   menu.addEventListener("click", function (event) {
     if (event.target.closest("a")) hideMenu();
   });
-  document.addEventListener("keydown", function (event) {
+  function closeOnEscape(event) {
     if (event.key === "Escape") hideMenu();
-  });
-  window.addEventListener("scroll", hideMenu, { passive: true });
-  window.addEventListener("resize", hideMenu);
+  }
 
   if (copyButton) {
     copyButton.addEventListener("click", function () {
