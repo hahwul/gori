@@ -566,9 +566,13 @@ module Gori
           after = '`'.ord.to_u8 if i > k && twin.text_at(k, 1) == "}" # `${q}`, whose brackets are blank here
           return unless goes_on?(bytes, i, after, hi)
           return value unless TEXTS.includes?(before) || TEXTS.includes?(after)
-          based = (first...start).any? { |at| ident_char?(bytes[at].unsafe_chr) }
+          # Not by the condition in `q?"/"+q:"/"`.
+          own = (first...start).reverse_each.find { |at| bytes[at].in?(CHOOSES) && bytes[at + 1]? != '.'.ord } || first
+          based = (own...start).any? { |at| ident_char?(bytes[at].unsafe_chr) }
           into_text(value, before, twin.strings_in({first, start - WINDOW}.max, start).strip.rchop("${"), based)
         end
+
+        CHOOSES = "?:|&".to_slice
 
         # What a text holds that the script puts `value` into, behind what it has `written` itself.
         # `based` when a name stands in front of that (`base+"/"+q`).

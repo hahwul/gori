@@ -48,12 +48,16 @@ describe Gori::Probe::Passive::JsScan do
         %(var l=document.createElement("a");l.href=q;return l.hostname===location.hostname;) => false,
         %(if(/^\\/[^\\/]/.test(q)){a.href=q};)                                               => false,
         # It leads nowhere else as long as its first sign stays, or without a `:`.
-        %(a.href=location.search.replace(/page=\\d+/,"page=2");) => false,
-        %(a.href=location.hash.split("?")[0];)                   => false,
-        %(a.href=location.href.match(/^[^#]+/)[0];)              => false,
-        %(a.href=location.pathname.split("/")[1];)               => false,
-        %(a.href=q.replace(/[^\\w\\/-]/g,"");)                   => false,
-        %(var u=location.origin+"/"+q;a.href=u;)                 => false,
+        %(a.href=location.search.replace(/page=\\d+/,"page=2");)   => false,
+        %(a.href=location.hash.split("?")[0];)                     => false,
+        %(a.href=location.href.match(/^[^#]+/)[0];)                => false,
+        %(a.href=location.pathname.split("/")[1];)                 => false,
+        %(a.href=q.replace(/[^\\w\\/-]/g,"");)                     => false,
+        %(var u=location.origin+"/"+q;a.href=u;)                   => false,
+        %(var u=ok?location.origin+"/"+q:"/";a.href=u;)            => false,
+        %(a.href=location.href.match(/^([^?]*)/)[1]+"?lang=en";)   => false,
+        %(a.href=location.href.substring(location.origin.length);) => false,
+        %(a.href=location.href.split(location.host)[1];)           => false,
         # A helper puts it into a path of the app, or gives the page's own address back.
         %(h("a",{href:paths.product(q)},"x");)                  => false,
         %(p.href=href||sanitizeAdParamsFromUrl(location.href);) => false,
@@ -159,6 +163,22 @@ describe Gori::Probe::Passive::JsScan do
     with_store do |store|
       sinks(store, %(var n;return n="/list?tab="+(parse(location.href.split("?")[1]).tab||""),location.href=n)).should be_empty
       sinks(store, %(var n;return n=parse(location.href.split("?")[1]).next,location.href=n)).should eq(["location.href → location assignment"])
+    end
+  end
+
+  it "keeps what a condition, a decoder or a cut makes of the address" do
+    with_store do |store|
+      {
+        # `?q=/evil.test`
+        %(#{Q}var u=q?"/"+q:"/";location.href=u;)                                     => "location.search → location assignment",
+        %(#{Q}const u=q&&"/"+q;if(u)location.replace(u);)                             => "location.search → location.replace/assign",
+        %(location.href=location.search.replace(/next=|\\?/g,"");)                    => "location.search → location assignment",
+        %(location.href=location.search.replace(/lang=\\w+/,"lang=en");)              => nil,
+        %(var u=decodeURIComponent(location.href);el.innerHTML="<b>"+u+"</b>";)       => "location.href → innerHTML",
+        %(el.innerHTML='<iframe src="'+location.href.split("url=")[1]+'"></iframe>';) => "location.href → innerHTML",
+        %(el.innerHTML='<iframe title="'+location.href.split("t=")[1]+'"></iframe>';) => "location.href (URI-encoded) → innerHTML",
+        %(el.innerHTML='<a href="'+location.href.split("?")[0]+'?page=2">x</a>';)     => "location.href (URI-encoded) → innerHTML",
+      }.each { |code, evidence| {code, sinks(store, code)}.should eq({code, [evidence].compact}) }
     end
   end
 

@@ -149,9 +149,29 @@ module Gori
           return reach if !WHOLE_URL.includes?(label) || !around.empty?
           # `.split("/").map(function(s){return decodeURIComponent(s)})` goes on behind the `{`, which ends a statement.
           window = JsScan.listed.matches?(twin.text_at(e, SIGN_WINDOW)) ? LINK_WINDOW : {hi - e, LINK_WINDOW}.min
-          return reach if JsScan.decodes_again.matches?(twin.text_at(e, window))
-          word_before?(bytes, b, e, PATHNAME) ? Reach::No : Reach::Encoded
+          return reach if JsScan.decodes_again.matches?(twin.text_at(e, window)) || decoded_before?(bytes, twin, b, e)
+          return Reach::No if word_before?(bytes, b, e, PATHNAME)
+          addresses?(bytes, twin, b, e, hi) ? reach : Reach::Encoded
         end
+
+        # Is the name at [b, e) one that the script keeps the decoded address in: `u=decodeURIComponent(location.href)`?
+        private def self.decoded_before?(bytes : Bytes, twin : Twin, b : Int32, e : Int32) : Bool
+          return false if bytes[b, e - b].includes?('.'.ord.to_u8)
+          value = given_last(bytes, {b - NAME_SPAN, 0}.max, b, Utf8.text(bytes[b, e - b])) || return false
+          JsScan.decoded.matches?(twin.text_at(value, MARKUP_WINDOW))
+        end
+
+        class_getter decoded : Regex { Utf8.tolerant(/\A\s*(?:[\w$.]+\(\s*)*(?:window\.)?(?:decodeURI(?:Component)?|unescape)\s*\(/) }
+
+        # Is a part of the address what a `src` or a `href` begins with? `javascript:…` needs no `"`:
+        # `'<iframe src="'+location.href.split("url=")[1]+'">'`.
+        private def self.addresses?(bytes : Bytes, twin : Twin, b : Int32, e : Int32, hi : Int32) : Bool
+          return false unless part_taken?(bytes, e, hi)
+          from = {b - MARKUP_WINDOW, 0}.max
+          JsScan.address_opens.matches?(twin.text_at(from, twin.kept_at(b) - twin.kept_at(from)))
+        end
+
+        class_getter address_opens : Regex { Utf8.tolerant(/(?<![\w\-])(?:src|href|action|data)\s*=\s*\\?"(?:["'`]\s*\+\s*|\$\{\s*)(?:[\w$]+\.)*\z/i) }
 
         class_getter listed : Regex { Utf8.tolerant(/\A\s*\.(?:split|match)\s*\([^()\n]{1,80}\)(?:\.\w+\([^(){}\n]{0,60}\))*\.(?:map|reduce|forEach)\s*\(/) }
 
@@ -759,8 +779,13 @@ module Gori
         OWN_HOST_WINDOW = 120
 
         # What takes an attacker-chosen part out of a whole URL. Not `.split(…)[0]` or `.slice(0,-1)`, nor
-        # the `.substring(location.protocol.length)` and `.slice(4)` of an http→https redirect.
-        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|at)\b|\.slice\s*\(\s*(?!0\s*,))|match\s*\((?!\s*\/\^[^\n]{0,60}\/\w*\s*\)\s*\[\s*0\s*\])|replace\s*\(\s*\/\^?\.[*+]|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|\d\s*\)|[\w.$]*\bprotocol\.length))/) }
+        # the `.substring(location.protocol.length)` and `.slice(4)` of an http→https redirect, nor what leaves the path.
+        class_getter url_part : Regex do
+          # `.match(/^([^?]*)/)[1]` is what it begins with, and behind the third `/` stands its path. The strings are
+          # blank here.
+          front = /\s*\/(?:(?:\^\((?!\?)|\((?:\.[*+]|https?))[^\n]{0,60}?\/\w*\s*\)\s*\[\s*[01]|\([^\n(\[]{0,3}\[\^[#?][^\n$]{0,60}?\/\w*\s*\)\s*\[\s*[01]|(?:\^|\.[*+]|\[\^[#?][^\n$]{0,60}?\/)[^\n]{0,60}?\)\s*\[\s*0)\s*\]/
+          Utf8.tolerant(/\A\s*\.(?:split\s*\((?!\s*[\w$.]*\b(?:host|hostname|origin)\s*\))[^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|at)\b|\.slice\s*\(\s*(?!0\s*,|[3-9]\s*\)))|match\s*\((?!#{front})|replace\s*\(\s*\/\^?\.[*+](?!\??\\\/\\\/\[\^\\?\/)|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|\d\s*\)|[\w.$]*\b(?:protocol|origin|host|hostname)\.length|[\w.$]*\bindexOf\s*\(\s*(["'`]) \1\s*,\s*[6-9]\s*\)))/)
+        end
 
         URL_PART_WINDOW = 120
 
@@ -821,7 +846,7 @@ module Gori
         class_getter keeps_sign : Regex do
           text = /(?:"[^"#?]*"|'[^'#?]*'|`[^`#?]*`)/
           # Begins with what is no sign, or takes all but one.
-          pattern = %r{/(?:\[\^[#?][^\]\n]*\][+*]?|(?:\\[/.()\[\]\-+*$|&=!:]|[\w\-&=:,]|\[(?!\^)[^\]#?\n]*\]|\((?!\?)[^()#?\n]*\))(?:[^/#\n\\]|\\.)*)/[a-z]*}
+          pattern = %r{/(?:\[\^[#?][^\]\n]*\][+*]?|(?:\\[/.()\[\]\-+*$|&=!:]|[\w\-&=:,]|\[(?!\^)[^\]#?\n]*\]|\((?!\?)[^()#?\n]*\))(?:[^/#\n\\\[|]|\\[^?#\n]|\|(?!\[?\^|\.)|\[[^\]#?\n]*\])*)/[a-z]*}
           Utf8.tolerant(%r{\A\.(?:(?:trim|toString|toLowerCase|toUpperCase|concat)\s*\(|(?:slice|substr|substring)\s*\(\s*0\s*,|split\s*\(\s*(?:"[^"#]*"|'[^'#]*'|`[^`#]*`)\s*(?:,\s*\d+\s*)?\)\s*(\[)\s*0\s*\]|match\s*\(\s*/\^?\\?[#?][^\n]{0,80}?/[a-z]*\s*\)\s*(\[)\s*0\s*\]|replace(?:All)?\s*\(\s*(?:#{text}\s*,|#{pattern}\s*,|(?:"[^"\n]*"|'[^'\n]*'|/(?:[^/\n\\]|\\.)+/[a-z]*)\s*,\s*["'`][#?]))})
         end
 
