@@ -11,9 +11,11 @@ function notify(key, persistent = false) {
   if (!persistent) timeout = setTimeout(() => { notice.hidden = true; }, 3500);
 }
 
-function paletteVars(element, colors) {
+function paletteVars(element, colors, previous) {
   for (const [key, value] of Object.entries(colors)) {
+    if (previous?.[key] === value) continue;
     element.style.setProperty("--t-" + key, value);
+    if (previous) previous[key] = value;
   }
 }
 
@@ -49,6 +51,7 @@ function codePoints(text) {
 function terminalPreview({ screens, styles, name }) {
   const terminal = byId("terminal");
   const body = terminal.querySelector(".terminal-body");
+  const applied = {};
   let screen, base, custom;
   let pane = "history";
 
@@ -94,7 +97,7 @@ function terminalPreview({ screens, styles, name }) {
   }).observe(terminal);
 
   return (theme, edited) => {
-    paletteVars(terminal, theme.colors);
+    paletteVars(terminal, theme.colors, applied);
     // Theme.ink_on uses Rec. 601 luma for the focused pane label.
     const [r, g, b] = theme.colors.focus_gold.slice(1).match(/../g).map(v => parseInt(v, 16));
     const light = .299 * r + .587 * g + .114 * b > .6 * 255;
