@@ -965,7 +965,11 @@ describe Gori::Probe::Passive::PostMessage do
        "if(i=L.includes(e.origin),!i&&!e.data)return;#{sink}" => true,
        "if(i=L.includes(e.origin),i)return;#{sink}" => true, "if(j=L.includes(e.origin),i){#{sink}}" => true, "if(i=e.origin!==A,i){#{sink}}" => true,
        "if(e.origin!==A||(i=!0),!i){#{sink}}" => true, "if(#{sink},e.origin===A){w.z()}" => true, "if(e.origin===A||(#{sink},1))w.z()" => true,
-       "if(e.origin!==A){#{sink};return}w.z()" => true}.each do |body, is|
+       "if(e.origin!==A){#{sink};return}w.z()" => true,
+       # The name lets a sender in for another reason too.
+       "if(cfg.dev&&(i=!0),e.origin===A&&(i=!0),i){#{sink}}" => true, "if(e.origin===A&&(i=!0),cfg.dev&&(i=!0),i){#{sink}}" => true,
+       "i=cfg.any;if(e.origin===A&&(i=!0),i){#{sink}}" => true, "if(i=L.includes(e.origin),i||(i=cfg.any),!i)return;#{sink}" => true,
+       "if(i=L.includes(e.origin),i||=cfg.any,!i)return;#{sink}" => true, "if(i=L.includes(e.origin),i){#{sink};i=e.data.type}" => false}.each do |body, is|
         code = "var A=\"https://acme.test\",L=[A];window.addEventListener(\"message\",function(e){var i=!1;#{body}});"
         {body, js(store, code).includes?("dom_xss")}.should eq({body, is})
       end

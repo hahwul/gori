@@ -95,7 +95,7 @@ module Gori
           undo_lowering
           @names = {} of String => Bool
           @named = nil.as(Regex?)
-          @tried = 0
+          @tried = @flags = 0
           @unended = 0
           read_names
         end
@@ -315,11 +315,20 @@ module Gori
           terms.each do |term|
             next unless flag = MessageGuard.flag.match(text(*term))
             known = kept_in?(flag[2], edge + 1, stop, at)
-            next if known.nil?
+            next if known.nil? || !given_once?(flag[2], close)
             known = known != (flag[1]? == "!")
             # One of two that both have to hold (`i&&e.data`), or of two that both must not (`!i||!e.data`).
             return side_of(open, close, known) if operator.nil? || known == (operator == '&')
           end
+        end
+
+        # Is the check all that `name` gets up to `stop`, but for a `false` to begin with? A script may let a sender in for
+        # another reason too: `if(cfg.dev&&(ok=!0),e.origin===A&&(ok=!0),ok)`.
+        private def given_once?(name : String, stop : Int32) : Bool
+          return false if (@flags += 1) > MAX_NAMES
+          given = Utf8.tolerant(/(?<![\w$.])#{Regex.escape(name)}\s*(?:\|\||&&|\?\?|[|&^+])?=(?![=>])(?!\s*(?:!1|false|null|void 0|0)\s*(?:[,;)}\n]|\z))/)
+          body = text(@from, stop)
+          body.scan(given).size == 1 && MessageGuard.one_value?(body, name, MAX_NAMES)
         end
 
         class_getter flag : Regex { /\A\s*(!!?)?\s*([\w$]{1,40})\s*\z/ }
