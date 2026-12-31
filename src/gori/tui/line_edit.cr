@@ -204,7 +204,7 @@ module Gori::Tui
         stop = byte_run_end(text, i, BYTE_KIND[text.byte_at(i)])
         return byte_run_end(text, stop, 0)
       end
-      run_end(reader_at(text, i), i, skip_spaces: true)
+      run_end(reader_at(text, i), i)
     end
 
     # Locate the caret once. Re-indexing text[i] at every step decodes a
@@ -223,7 +223,7 @@ module Gori::Tui
       i
     end
 
-    private def self.run_end(reader : Char::Reader, i : Int32, *, skip_spaces : Bool) : Int32
+    private def self.run_end(reader : Char::Reader, i : Int32) : Int32
       return i unless reader.has_next?
       word = word_char?(reader.current_char)
       while ch = reader.current_char?
@@ -231,11 +231,9 @@ module Gori::Tui
         i += 1
         reader.next_char
       end
-      if skip_spaces
-        while reader.has_next? && reader.current_char.whitespace?
-          i += 1
-          reader.next_char
-        end
+      while reader.has_next? && reader.current_char.whitespace?
+        i += 1
+        reader.next_char
       end
       i
     end
@@ -246,10 +244,10 @@ module Gori::Tui
     def self.word_span(line : String, cx : Int32) : {Int32, Int32}?
       c = cx.clamp(0, line.size)
       return nil if c >= line.size
-      return cluster_word_span(line, c) unless line.ascii_only?
-      reader = reader_at(line, c)
-      return nil if reader.current_char.whitespace?
-      {run_start(reader, c, word_char?(reader.current_char)), run_end(reader, c, skip_spaces: false)}
+      return cluster_word_span(line, c) unless line.single_byte_optimizable?
+      kind = BYTE_KIND[line.byte_at(c)]
+      return nil if kind.zero?
+      {byte_run_start(line, c, kind), byte_run_end(line, c, kind)}
     end
 
     # Classify the entire glyph by its leading character. A combining

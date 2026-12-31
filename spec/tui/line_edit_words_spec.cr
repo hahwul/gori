@@ -29,3 +29,12 @@ describe LineEdit do
     LineEdit.word_right(line, 99).should eq(15)
   end
 end
+
+describe LineEdit do
+  it "treats isolated invalid bytes as punctuation in a single-byte value" do
+    line = "abc\xff!\r\nword"
+    LineEdit.word_span(line, 3).should eq({3, 5})
+    LineEdit.word_span(line, 6).should be_nil
+    LineEdit.word_span(line, 7).should eq({7, 11})
+  end
+end
