@@ -1322,8 +1322,11 @@ module Gori::Tui
     # luminance (Rec. 601 luma, cheap + good enough for a fg/bg pick) so the label stays
     # legible whether the fill is a light gold (GORIDARK/ESPRESSO) or a darker one
     # (GORIDAY/LATTE) — and across custom palettes, which can set any focus_gold.
+    private DARK_INK  = Color.from_hex("#111111")
+    private LIGHT_INK = Color.from_hex("#fafafa")
+
     def self.ink_on(fill : Color) : Color
-      luma(fill) > 0.6 ? Color.from_hex("#111111") : Color.from_hex("#fafafa")
+      luma(fill) > 0.6 ? DARK_INK : LIGHT_INK
     end
 
     # Rec. 601 perceived luminance, 0..1. Shared by ink_on and the paper/soot poles
