@@ -132,7 +132,7 @@
     }
   }
 
-  function update(fromLink = false) {
+  function update(fromLink = false, drawing = parse(art.value)) {
     hasLocalDrawing = !fromLink;
     if (hasLocalDrawing) detachLink();
     ++copyRequest;
@@ -140,7 +140,6 @@
     link.value = "";
     displayedSample = sample.value;
     if (!displayedSample) draft = { name: name.value, art: art.value, size: size.value };
-    const drawing = parse(art.value);
     const error = drawing.error || (!validName(name.value) && "invalid");
     render(drawing);
     share.disabled = download.disabled = Boolean(error);
@@ -151,14 +150,14 @@
   // A rejected file must leave the current drawing and its filename intact.
   function openDrawing(stem, source, id = "", params = null) {
     const drawing = parse(source);
-    if (drawing.error) return message(drawing.error);
+    if (drawing.error) return message(params && !id ? "link" : drawing.error);
     sample.value = id;
     name.value = stem;
     art.value = source;
     const preferredSize = params?.get("size");
     size.value = Object.hasOwn(screens, preferredSize) ? preferredSize :
       Object.keys(screens).find(w => placement(drawing, Number(w))) || "160";
-    update(Boolean(params));
+    update(Boolean(params), drawing);
   }
 
   el("open").addEventListener("click", () => file.click());
@@ -210,7 +209,7 @@
     const params = new URLSearchParams(hash.slice(1));
     if (params.has("sample")) return loadSample(params.get("sample"), params);
     const stem = params.get("wallpaper"), source = params.get("art");
-    if (!stem || !validName(stem) || !source || parse(source).error) return message("link");
+    if (!stem || !validName(stem) || !source) return message("link");
     openDrawing(stem, source, "", params);
   }
 
