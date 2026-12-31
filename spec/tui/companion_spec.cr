@@ -1658,3 +1658,12 @@ describe Gori::Tui::Companion do
     end
   end
 end
+
+describe Gori::Tui::Companion do
+  it "matches the public glyphs when a face has an asymmetric wink" do
+    frame = Mascot::Frame.new(wink: :right, badge: '!')
+    grid = MemoryBackend.new(Mascot::W, Mascot::H)
+    Mascot.draw(Screen.new(grid), 0, 0, frame, Mascot.palette(frame.mood, Theme.bg))
+    (0...Mascot::H).map { |y| grid.row(y) }.should eq(mascot_rows(frame))
+  end
+end

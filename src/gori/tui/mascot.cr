@@ -244,6 +244,10 @@ module Gori::Tui
     # The glyph at (col, row) of the 8x3 grid. Allocation-free — this is what the draw
     # loop reads, so a frame costs no String building at all.
     def self.glyph(frame : Frame, col : Int32, row : Int32) : Char
+      glyph(frame, col, row, cavity(frame.pose, frame.wink))
+    end
+
+    private def self.glyph(frame, col, row, face)
       case row
       when 0 then col == W - 1 ? (frame.badge || ' ') : CROWN[col]
       when 2 then col == W - 1 ? ' ' : FLOOR[col]
@@ -252,7 +256,7 @@ module Gori::Tui
         when 0     then WALL_L
         when 6     then WALL_R
         when W - 1 then ' '
-        else            cavity(frame.pose, frame.wink)[col - 1]
+        else            face[col - 1]
         end
       end
     end
@@ -387,6 +391,7 @@ module Gori::Tui
     # beat the diff renderer forwards none of it.
     def self.draw(screen : Screen, x : Int32, y : Int32, frame : Frame, pal : Palette) : Nil
       gx, gy = frame.glint >= 0 ? (GLINT_PATH[frame.glint]? || {-1, -1}) : {-1, -1}
+      face = cavity(frame.pose, frame.wink)
       H.times do |ry|
         ink = INK[ry]
         W.times do |col|
@@ -396,7 +401,7 @@ module Gori::Tui
           # 'C' is in that set because GLINT_PATH crosses a corner (see the path's note);
           # only the hole and the plate are exempt, and neither is on the path.
           fg = pal.glint if col == gx && ry == gy && role.in?('H', 'R', 'S', 'C')
-          screen.cell(x + col, y + ry, glyph(frame, col, ry), fg, bg, attr)
+          screen.cell(x + col, y + ry, glyph(frame, col, ry, face), fg, bg, attr)
         end
       end
     end
