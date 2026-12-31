@@ -1140,21 +1140,13 @@ module Gori::Tui
       # Windows PowerShell 5.1 writes `-Encoding UTF8` with a BOM, which JSON.parse rejects.
       root = JSON.parse(File.read(file).lchop('\u{FEFF}'))
       return nil unless root.as_h?
-      base = BUILTIN_THEMES[canonical_builtin(root["base"]?.try(&.as_s?) || DEFAULT_THEME)]
+      name = root["base"]?.try(&.as_s?)
+      base = name ? BUILTIN_THEMES.fetch(name, GORIDARK) : GORIDARK
       merge_palette(base, root)
     rescue
       nil
     end
 
-    # A theme's `base` must be a BUILT-IN (custom themes can't chain off each other —
-    # load order would matter); unknown → the default.
-    private def self.canonical_builtin(name : String) : String
-      BUILTIN_THEMES.has_key?(name) ? name : DEFAULT_THEME
-    end
-
-    # Overlay the hex colours in `root` onto `base`, field by field. The {% begin %}
-    # wrapper forces the {% for %} to expand before the call args are parsed (a bare
-    # loop inside a call's parens doesn't compose).
     private def self.merge_palette(base : Palette, root : JSON::Any) : Palette
       {% begin %}
         Palette.new(
