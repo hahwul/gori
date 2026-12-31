@@ -74,9 +74,11 @@
   function ok(i) { return i.complete && i.naturalWidth > 0; }
 
   function rnd(s) { return function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+  var greys = [];
   function grey(l) {
     var v = Math.round(Math.max(0, Math.min(1, l)) * 255);
-    o.fillStyle = o.strokeStyle = "rgb(" + v + "," + v + "," + v + ")";
+    if (!greys[v]) greys[v] = "rgb(" + v + "," + v + "," + v + ")";
+    o.fillStyle = o.strokeStyle = greys[v];
   }
   function ease(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
   function drawStars(time, lum) {
