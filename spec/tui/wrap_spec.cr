@@ -384,6 +384,15 @@ describe Gori::Tui::Wrap do
     end
   end
 
+  it "folds ASCII at every position in a word and its trailing bytes" do
+    16.times do |position|
+      128.times do |code|
+        line = ("." * position) + code.chr + ("." * 7)
+        Wrap::SearchLine.new(line).includes?(line.downcase).should be_true
+      end
+    end
+  end
+
   it "lists each matching line once with the same lowercase semantics as occurrence search" do
     lines = ["İİi", "abc", "ABC" * 1000, "x\xff", "", "가나"]
     ["", "i", "\u0307", "bC", "가", "\xff", "missing"].each do |query|
