@@ -23,3 +23,11 @@ describe Theme do
     Theme.apply(saved) if saved
   end
 end
+
+describe Theme do
+  it "keeps the display order independent of returned choices" do
+    names = Theme.available
+    names.clear
+    Theme.available.first(2).should eq(["goridark", "goriday"])
+  end
+end

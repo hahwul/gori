@@ -1045,7 +1045,9 @@ module Gori::Tui
     # The names of the available themes (selectable in settings:theme), in display
     # order: the built-ins first, then user themes in filename order.
     def self.available : Array(String)
-      BUILTIN_THEMES.keys + @@custom_order
+      names = Array(String).new(BUILTIN_THEMES.size + @@custom_order.size)
+      BUILTIN_THEMES.each_key { |name| names << name }
+      names.concat(@@custom_order)
     end
 
     def self.active_name : String
