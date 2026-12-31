@@ -860,12 +860,8 @@ module Gori::Tui
               last_hold_tick = now
               dirty = true
             end
-            # Animate the bottom-bar background-job spinner: while any job runs, advance the
-            # frame on a fixed cadence and force a redraw. The any_active? guard keeps idle
-            # CPU at zero when nothing is running.
-            if background_work? && now - last_spin >= SPINNER_INTERVAL
+            if advance_spinner(now - last_spin)
               last_spin = now
-              @spinner_frame &+= 1
               dirty = true
             end
             # Statusline: drain a finished script result and (re-)launch on its interval.
@@ -3780,12 +3776,18 @@ module Gori::Tui
       @session.rules.active? ? "rules:#{@session.rules.enabled_count}" : ""
     end
 
+    private def advance_spinner(elapsed : Time::Span) : Bool
+      return false unless elapsed >= SPINNER_INTERVAL && background_work?
+      @spinner_frame &+= 1
+      true
+    end
+
     # Is anything running in the background? ONE spelling, because three readers now agree
     # on it: the spinner's own advance, the activity chip, and Miss Ring's work badge —
     # which is only in lockstep with the chip because it is the same question and the same
     # counter, not a second guess at both.
     private def background_work? : Bool
-      @jobs.any_working? || repeater_controller.any_inflight?
+      !@browser_launch.nil? || @jobs.any_working? || repeater_controller.any_inflight?
     end
 
     # The bottom-bar background-activity chip (spinner + label), or nil when no job runs.
@@ -8332,7 +8334,9 @@ module Gori::Tui
       end
     end
 
-    @browser_launch : Channel(Browser::Started)?
+    private record BrowserLaunch, result : Channel(Browser::Started), endpoint : Session::CaptureEndpoint, pin : String
+
+    @browser_launch : BrowserLaunch?
 
     # The other instance can stop or rebind while the picker is open.
     private def launch_browser(browser : Browser::Found?) : Nil
@@ -8354,21 +8358,19 @@ module Gori::Tui
       # Wait off the input path so slow launchers can report a refusal or
       # handoff and the user can still stop capture during NSS setup.
       result = Channel(Browser::Started).new(1)
-      @browser_launch = result
+      @browser_launch = BrowserLaunch.new(result, endpoint, spec.spki_sha256)
       status("launching #{browser.name}…", :busy)
       spawn(name: "gori-browser") do
         check = -> do
-          raise Gori::Error.new("project closed") unless @browser_launch == result && @outcome == :running
+          raise Gori::Error.new("project closed") unless @browser_launch.try(&.result) == result && @outcome == :running
           Runner.check_browser_target(endpoint, @session.capture_endpoint(refresh: true), spec.spki_sha256, @session.ca)
         end
         started = Browser.start(browser, spec, grace: 2.seconds, before_spawn: check)
-        # Capture may also have stopped while the launcher was running. Don't
-        # replace the stop notice with a stale success or close the user's window.
-        check.call if started.ok
-        result.send(started)
+        # A window can fail later even if capture has since stopped.
         if child = started.running
           Runner.watch_browser(child, browser.name, @browser_errors)
         end
+        result.send(started)
       rescue ex
         result.send(Browser::Started.new("browser: #{ex.message}", ok: false))
       end
@@ -8401,11 +8403,19 @@ module Gori::Tui
     end
 
     private def drain_browser_launch : Bool
-      return false unless result = @browser_launch
+      return false unless launch = @browser_launch
       select
-      when started = result.receive
+      when started = launch.result.receive
         @browser_launch = nil
         if started.ok
+          # A stop key can run after the verdict is queued but before
+          # this frame. Validate success when publishing it to the UI.
+          begin
+            Runner.check_browser_target(launch.endpoint, @session.capture_endpoint(refresh: true), launch.pin, @session.ca)
+          rescue ex
+            status("browser: #{ex.message}", :error)
+            return true
+          end
           # Keep warnings readable after the toast expires.
           @notifications.push(:warn, started.status, source: "browser") if started.warning
           status(started.status)

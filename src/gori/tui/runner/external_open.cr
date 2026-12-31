@@ -34,11 +34,22 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     v = repeater_controller.current_view
     return status("open in browser: no repeater tab open") unless v
     wire = v.response_wire
-    return status("open in browser: send the request first — there is no response yet") unless wire
+    unless wire
+      return status("open in browser: waiting for a response") if v.inflight?
+      return status("open in browser: stopped before a response arrived") if v.result_stopped?
+      if error = v.sent_result.try(&.error)
+        return status("open in browser: no response — #{ActivityView.act_one_line(error)}", :error)
+      end
+      return status("open in browser: no response received") if v.answered?
+      return status("open in browser: send the request first — there is no response yet")
+    end
     head, body, incomplete = wire
     # Named by the SUB-TAB index rather than a store id: a hand-authored tab has no row, and
     # the index is what the operator sees on the chip they invoked this from.
-    preview("repeater-#{repeater_controller.current_idx + 1}", head, body, incomplete)
+    # LiveBody marks every snapshot incomplete until the stream ends.
+    # The decoder and file size limit can still independently flag a cut.
+    live = v.showing_live_response?
+    preview("repeater-#{repeater_controller.current_idx + 1}", head, body, incomplete && !live, live: live)
   end
 
   # Write the preview and hand it to the desktop. Every refusal is a status line, never a

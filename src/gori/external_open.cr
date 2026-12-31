@@ -31,10 +31,9 @@ module Gori
   # ## The extension is ours, never the target's
   #
   # The suffix comes from a fixed allowlist keyed on the response's own media type, and an
-  # unrecognised type falls to `.txt`/`BINARY_SUFFIX`. The file NAME is built from the flow id and a
-  # timestamp. No byte of either comes from the response, so a hostile `Content-Type` (or a
-  # filename in a `Content-Disposition` this module never reads) cannot pick the extension the
-  # desktop will dispatch on.
+  # unrecognised type falls to `.txt`/`BINARY_SUFFIX`. The name combines a flow or tab number,
+  # a timestamp and a random suffix. No byte of the name comes from the response, so a hostile
+  # `Content-Type` or a filename in `Content-Disposition` cannot pick an arbitrary extension.
   #
   # Opening a target's HTML in a browser runs the target's JavaScript, from a `file://` origin
   # that cannot reach the target's cookies. That is the same bargain Burp's version makes and
@@ -195,18 +194,18 @@ module Gori
       path = ""
       begin
         Paths.ensure_dir(root)
-        # `bytes`, not `body` — the decoded slice is what lands in the file, so it is what
-        # the last-resort text/binary test has to read. See `suffix_for`.
-        path = File.join(root, "#{sanitize_stem(stem)}-#{stamp}#{suffix_for(head, bytes)}")
-        # 0600, like every other file gori writes that holds captured data (the store, the
-        # settings file, the project registry, the CA key). A preview holds a WHOLE response
-        # body — session tokens, PII, whatever the target returned — it lives under GORI_HOME
-        # rather than in a project directory, and deleting the project does not take it with
-        # it. The 0700 dir is not the whole guard: these outlive the session that made them.
-        File.write(path, bytes, perm: File::Permissions.new(0o600))
+        # The preview directory is shared across processes. File.tempfile
+        # creates exclusively (0600) and retries collisions even when two
+        # windows open the same tab in the same millisecond.
+        prefix = "#{sanitize_stem(stem)}-#{Time.utc.to_s("%Y%m%d-%H%M%S-%L")}-"
+        File.tempfile(prefix, suffix_for(head, bytes), dir: root) do |file|
+          path = file.path
+          file.write(bytes)
+        end
       rescue ex : Gori::Error
         raise ex # already phrased for an operator (the occupied-path case)
       rescue ex
+        (File.delete?(path) unless path.empty?) rescue nil
         raise Gori::Error.new("could not write the preview file: #{ex.message}")
       end
       # Clock rollback and coarse timestamps can make the new file look oldest.
@@ -270,7 +269,10 @@ module Gori
         nil
       end
       return if entries.size <= keep
-      entries.sort_by! { |(_, mtime)| mtime }
+      # On a write after clock rollback, files from the previous clock
+      # would otherwise evict each new preview on the very next open.
+      now = Time.utc
+      entries.sort_by! { |(path, mtime)| {except && mtime > now ? 0 : 1, mtime, path} }
       entries[0, entries.size - keep].each { |(p, _)| delete_entry(p) }
     rescue
       # An unreadable preview dir is not a reason to lose the preview just written.
@@ -307,20 +309,6 @@ module Gori
       # the substitution is the whole guard, not a first pass over one.
       cleaned = stem.gsub(/[^A-Za-z0-9_-]/, "_")
       cleaned.empty? ? "preview" : cleaned[0, 64]
-    end
-
-    # Monotonic tiebreaker for `stamp`. A wall clock at millisecond resolution is NOT enough
-    # on its own: two writes inside one millisecond produce the same name, and the second
-    # overwrites the first — which is precisely the stale-render failure the timestamp is
-    # there to prevent (open a repeater response, re-send, open again, and the viewer is
-    # handed a path it may still have cached). Rare from a keyboard, certain from a script or
-    # a spec, and a counter costs nothing.
-    @@seq = Atomic(UInt32).new(0_u32)
-
-    # Sortable, unique within a process, and readable in a file listing.
-    private def self.stamp : String
-      n = @@seq.add(1_u32)
-      "#{Time.utc.to_s("%Y%m%d-%H%M%S-%L")}-#{n}"
     end
   end
 end

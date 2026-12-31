@@ -30,8 +30,8 @@
 
 ### Fixes
 
-- Typing “Open browser” selects the launcher even with extra spaces. The TUI and `gori run browser` report late browser failures and Firefox setup warnings (#2509, #2512)
-- Opening a response keeps the TUI responsive and preserves the file after a clock change. Previews flag live snapshots, scripts and incomplete responses even if the viewer fails to start or a saved Repeater tab is reopened (#2509, #2512)
+- Typing “Open browser” selects the launcher even with extra spaces, and its progress indicator keeps moving until launch finishes. The TUI and `gori run browser` report late failures and Firefox setup warnings, and stopping capture during launch no longer leaves a stale success message (#2509, #2512)
+- Response previews keep the TUI responsive, use separate files across windows and survive clock changes. Repeater explains missing responses, and previews flag live snapshots, scripts and incomplete responses even when the viewer fails to start or a saved tab is reopened (#2509, #2512)
 - Wide characters reappear correctly after the terminal accepts only part of an update (#2502)
 - `gori tutorial` shows menus during navigation practice, uses the session’s command search and keeps the active tab and typed text visible on narrow screens (#2491)
 - `gori mcp --install-*` preserves JSON numbers, refuses ambiguous JSON settings and accepts dotted TOML server keys. Hermes reinstalls clear stale options and keep configuration values out of refusal messages (#2470)
