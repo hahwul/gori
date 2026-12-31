@@ -80,7 +80,7 @@
       element.before(hint);
     }
   }
-  if ('ResizeObserver' in window) {
+  if (scrollables.length && 'ResizeObserver' in window) {
     var observer = new ResizeObserver(function (entries) {
       var flags = entries.map(function (entry) { return overflowing(entry.target); });
       entries.forEach(function (entry, i) {
@@ -88,7 +88,7 @@
       });
     });
     scrollables.forEach(function (element) { observer.observe(element); });
-  } else {
+  } else if (scrollables.length) {
     var flags = Array.from(scrollables, overflowing);
     scrollables.forEach(function (element, i) { updateOverflow(element, flags[i]); });
   }
