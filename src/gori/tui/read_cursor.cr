@@ -321,10 +321,13 @@ module Gori::Tui
       top_x, bot_x = @cy < ay ? {@cx, ax} : {ax, @cx}
       String.build do |io|
         first = line_at[y0]
-        io << first[top_x.clamp(0, first.size)..]
+        start = Screen.byte_offset(first, top_x.clamp(0, first.size))
+        io.write(first.to_slice[start..])
         (y0 + 1...y1).each { |yi| io << '\n' << line_at[yi] }
         last = line_at[y1]
-        io << '\n' << last[0...bot_x.clamp(0, last.size)]
+        stop = Screen.byte_offset(last, bot_x.clamp(0, last.size))
+        io << '\n'
+        io.write(last.to_slice[0, stop])
       end
     end
 
