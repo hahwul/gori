@@ -8,6 +8,7 @@
   function codeText(code) {
     /* Strip line-number spans (.ln) so gutter digits never land in the
        clipboard; textContent of the highlighted spans is the raw source. */
+    if (!code.querySelector('.ln')) return code.textContent.replace(/\n$/, '');
     var clone = code.cloneNode(true);
     var lns = clone.querySelectorAll('.ln');
     for (var i = 0; i < lns.length; i++) lns[i].parentNode.removeChild(lns[i]);
