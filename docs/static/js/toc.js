@@ -4,6 +4,21 @@
   if (!rail || !main) return;
   var heads = main.querySelectorAll('h2[id], h3[id]');
   var placeholder = main.querySelector('.toc-placeholder');
+  function addAnchor(heading, href, label) {
+    var anchor = document.createElement('a');
+    anchor.className = 'h-anchor';
+    anchor.href = href;
+    anchor.setAttribute('aria-label', label);
+    anchor.textContent = '#';
+    heading.appendChild(anchor);
+  }
+  if (heads.length < 2) {
+    if (heads.length) addAnchor(heads[0], '#' + heads[0].id, heads[0].textContent);
+    rail.remove();
+    if (placeholder) placeholder.remove();
+    return;
+  }
+
   var title = rail.dataset.title || 'On this page';
   var links = Object.create(null);
   var disclosure = document.createElement('details');
@@ -40,14 +55,8 @@
       list.appendChild(item);
       sub = null;
     }
-    var anchor = document.createElement('a');
-    anchor.className = 'h-anchor';
-    anchor.href = href;
-    anchor.setAttribute('aria-label', label);
-    anchor.textContent = '#';
-    heading.appendChild(anchor);
+    addAnchor(heading, href, label);
   });
-  if (heads.length < 2) { rail.remove(); if (placeholder) placeholder.remove(); return; }
   // Keep short outlines flat. On long pages, leave the heading link and
   // the disclosure as separate keyboard targets.
   function setExpanded(group, open) {
