@@ -76,6 +76,9 @@ module Gori::Tui
         end
         offset += prefix.bytesize
       end
+      if rest.bytesize - offset == 1 && 0x20 <= rest.byte_at(offset) <= 0x7e
+        return Verb::Chord.new(Screen::ASCII_CELL[rest.byte_at(offset)], ctrl, alt, shift)
+      end
       rest = rest.byte_slice(offset) if offset > 0
       Verb::Chord.from_key(SEARCH_KEYS[rest]? || rest, ctrl, alt, shift)
     end
