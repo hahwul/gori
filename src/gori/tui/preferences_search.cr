@@ -155,7 +155,8 @@ module Gori::Tui
       return text if Screen.draw_width_upto(text, width + 1) <= width
       lead = (split = text.byte_index(" — ")) ? text.byte_slice(0, split) : text
       visible = Screen.fit(lead, width)
-      if word = @words.find { |term| !hit.terms.includes?(term) && !visible.downcase.includes?(term) }
+      lower = nil
+      if word = @words.find { |term| !hit.terms.includes?(term) && !(lower ||= visible.downcase).includes?(term) }
         if index = text.downcase.index(word)
           room = (width - Screen.draw_width(word) - 2).clamp(0, width // 4)
           start = Screen.input_start(text, index, "", room + 1)
