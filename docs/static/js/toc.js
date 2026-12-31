@@ -110,17 +110,21 @@
     var link = links[active];
     // A manually collapsed group still marks the parent heading.
     if (link && link.closest('ul[hidden]')) link = link.closest('.toc-group').firstElementChild;
-    if (!link || !link.offsetHeight) return;
-    list.style.setProperty('--toc-y', link.offsetTop + 'px');
-    list.style.setProperty('--toc-h', link.offsetHeight + 'px');
+    if (!link) return;
+    var height = link.offsetHeight;
+    if (!height) return;
+    var top = link.offsetTop;
+    // Read all positions before writing a style or scrolling the rail.
+    if (reveal !== false) {
+      var panel = compact.matches ? nav : rail;
+      var bounds = panel.getBoundingClientRect();
+      var rect = link.getBoundingClientRect();
+      if (rect.top < bounds.top) panel.scrollTop += rect.top - bounds.top - 12;
+      else if (rect.bottom > bounds.bottom) panel.scrollTop += rect.bottom - bounds.bottom + 12;
+    }
+    list.style.setProperty('--toc-y', top + 'px');
+    list.style.setProperty('--toc-h', height + 'px');
     list.classList.add('has-bar');
-    if (reveal === false) return;
-    // Scroll only the contents list, never the article behind it.
-    var panel = compact.matches ? nav : rail;
-    var bounds = panel.getBoundingClientRect();
-    var rect = link.getBoundingClientRect();
-    if (rect.top < bounds.top) panel.scrollTop += rect.top - bounds.top - 12;
-    else if (rect.bottom > bounds.bottom) panel.scrollTop += rect.bottom - bounds.bottom + 12;
   }
   function activate(id) {
     if (active === id) return;
