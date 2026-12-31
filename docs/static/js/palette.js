@@ -42,8 +42,7 @@ function luminance(hex) {
 
 export const isDark = bg => luminance(bg) < 0.179;
 
-function contrast(a, b) {
-  const x = luminance(a) + 0.05, y = luminance(b) + 0.05;
+function contrast(x, y) {
   return Math.max(x, y) / Math.min(x, y);
 }
 
@@ -74,8 +73,11 @@ for (const [key, back, min] of checks) {
 
 export function warnings(colors) {
   const messages = [];
+  const values = Object.create(null);
   for (const [key, background, min] of checks) {
-    const ratio = contrast(colors[key], colors[background]);
+    const ink = values[key] ??= luminance(colors[key]) + 0.05;
+    const paper = values[background] ??= luminance(colors[background]) + 0.05;
+    const ratio = contrast(ink, paper);
     if (ratio >= min) continue;
     // Rounding up could display an apparent contradiction like 4.50 < 4.5.
     const shown = (Math.floor(ratio * 100) / 100).toFixed(2);
@@ -110,7 +112,8 @@ export function generate(dark, locked, random = Math.random) {
   const accent = hue + 60 + random() * 240;
   const tint = 0.01 + random() * 0.031;
   const bg = locked.bg ?? hex(dark ? 0.14 + random() * 0.11 : 0.94 + random() * 0.05, tint, hue);
-  dark = isDark(bg);
+  const canvas = luminance(bg);
+  dark = canvas < 0.179;
   const colors = { bg };
   const direction = dark ? 1 : -1;
 
@@ -123,7 +126,7 @@ export function generate(dark, locked, random = Math.random) {
     }
     const rule = constraints.get(key);
     const canvasMin = rule?.canvasMin;
-    const onSurface = rule?.surfaces ?? [];
+    const onSurface = rule?.surfaces.map(([back, min]) => [luminance(colors[back]) + 0.05, min]) ?? [];
     // Light surfaces need less separation from white than dark ones need
     // from black. Keep chromatic text away from black to preserve its hue.
     const start = dark ? lightness : 1.2 - lightness;
@@ -137,10 +140,11 @@ export function generate(dark, locked, random = Math.random) {
         const l = start + sign * i / 100;
         if (l <= -0.01 || l >= 1.01) continue;
         const candidate = hex(Math.max(0, Math.min(1, l)), chroma, angle);
-        if (canvasMin && contrast(candidate, bg) < canvasMin) continue;
+        const ink = luminance(candidate) + 0.05;
+        if (canvasMin && contrast(ink, canvas + 0.05) < canvasMin) continue;
         let score = 1;
         for (const [back, min] of onSurface) {
-          score = Math.min(score, contrast(candidate, colors[back]) / min);
+          score = Math.min(score, contrast(ink, back) / min);
         }
         if (score > best) {
           colors[key] = candidate;
