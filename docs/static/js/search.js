@@ -107,10 +107,7 @@
     return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   }
 
-  function highlightMatch(text, query) {
-    var ts = terms(query);
-    if (!ts.length) return escapeHtml(text);
-    var re = new RegExp('(' + ts.map(escapeRegExp).join('|') + ')', 'gi');
+  function highlightMatch(text, re) {
     /* Split the raw text, not the escaped HTML, so a term like "amp" or "lt"
        never lands inside an entity and breaks it. Odd parts are the matches. */
     return text.split(re).map(function (part, i) {
@@ -201,14 +198,15 @@
       return;
     }
 
+    var pattern = new RegExp('(' + ts.map(escapeRegExp).join('|') + ')', 'gi');
     var html = '';
     for (var j = 0; j < results.length; j++) {
       var r = results[j].item;
       var snippet = getSnippet(r, ts);
       html += '<a class="search-result-item" href="' + escapeHtml(encodeURI(r.url)) + '" data-index="' + j + '">'
         + '<div class="search-path">' + escapeHtml(r.path) + '</div>'
-        + '<div class="search-result-title">' + highlightMatch(r.label, query) + '</div>'
-        + '<div class="search-result-snippet">' + highlightMatch(snippet, query) + '</div>'
+        + '<div class="search-result-title">' + highlightMatch(r.label, pattern) + '</div>'
+        + '<div class="search-result-snippet">' + highlightMatch(snippet, pattern) + '</div>'
         + '</a>';
     }
     hint.hidden = false;
