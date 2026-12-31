@@ -93,26 +93,33 @@ module Gori::Tui
       return "File exceeds 64 KiB" if raw.bytesize > MAX_BYTES
       # Keep slices into the input until the common margin is known.
       # Only the final, visible rows need their own strings.
-      rows = [] of Bytes
+      # Each span points into raw until the common indent is known.
+      rows = uninitialized Bytes[MAX_ROWS]
+      count = 0
       indent = MAX_COLS
       each_row(raw) do |line|
-        return "More than #{MAX_ROWS} lines" if rows.size == MAX_ROWS
+        return "More than #{MAX_ROWS} lines" if count == MAX_ROWS
         return "Line exceeds #{MAX_COLS} columns" if line.size > MAX_COLS
         unless Screen.printable_ascii?(line)
           return "Replace tabs with spaces" if line.includes?('\t'.ord.to_u8)
           return "Use printable ASCII only"
         end
         row, indent = trim_row(line, indent)
-        rows << row
+        rows[count] = row
+        count += 1
       end
-      while rows.last?.try(&.empty?)
-        rows.pop
+      while count > 0 && rows[count - 1].empty?
+        count -= 1
       end
-      return "Empty drawing" if rows.empty?
-      while rows.first.empty?
-        rows.shift
+      return "Empty drawing" if count.zero?
+      first = 0
+      while rows[first].empty?
+        first += 1
       end
-      new(rows.map { |row| row.empty? ? "" : String.new(row + indent) })
+      new(Array(String).new(count - first) do |i|
+        row = rows[first + i]
+        row.empty? ? "" : String.new(row + indent)
+      end)
     end
 
     private def self.each_row(raw : String, & : Bytes ->) : Nil

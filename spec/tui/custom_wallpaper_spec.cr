@@ -184,3 +184,11 @@ describe CustomWallpaper do
     end
   end
 end
+
+describe CustomWallpaper do
+  it "counts blank rows before trimming the outer margin" do
+    full = "\n" * 254 + "   x\n\n"
+    CustomWallpaper.parse(full).as(CustomWallpaper).lines.should eq(["x"])
+    CustomWallpaper.parse(full + "\n").should eq("More than 256 lines")
+  end
+end
