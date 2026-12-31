@@ -148,10 +148,14 @@ module Gori::Tui
         cached = @preview = {width, preview(hit, width)}
       end
       draw_match(screen, rows.x + 2, rows.bottom + 1, cached[1], width, Theme.text, Theme.panel)
+      preview_hints.draw(screen, rows.x + 2, rows.bottom + 2, width)
+    end
+
+    private getter preview_hints : HintRow do
       hints = HintRow.new
       hints.arrows("Select")
       hints.add("Enter", "Go to setting", :essential, compact: "↵", compact_action: "Go")
-      hints.draw(screen, rows.x + 2, rows.bottom + 2, width)
+      hints
     end
 
     # A description-only hit can be well past the first line. Keep the matching
