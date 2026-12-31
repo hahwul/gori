@@ -175,7 +175,7 @@ function playground(themes) {
 
   function renderFields() {
     hexError.hidden = true;
-    fields.replaceChildren();
+    const rows = document.createDocumentFragment();
     for (const key of groups[group]) {
       const row = document.createElement("div");
       row.className = "pg-field";
@@ -222,8 +222,9 @@ function playground(themes) {
         syncLanguages();
       };
       row.append(picker, label, value, lock);
-      fields.append(row);
+      rows.append(row);
     }
+    fields.replaceChildren(rows);
   }
 
   function select(next, params = null) {
