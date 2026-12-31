@@ -79,9 +79,10 @@
     var pre = code.parentNode;
     var wrap = document.createElement('div');
     wrap.className = 'code-block';
-    pre.parentNode.insertBefore(wrap, pre);
     var btn = button.cloneNode(true);
     btn.addEventListener('click', copyBlock);
-    wrap.append(pre, btn);
+    wrap.appendChild(btn);
+    pre.replaceWith(wrap);
+    wrap.prepend(pre);
   }
 })();
