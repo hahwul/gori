@@ -800,6 +800,10 @@ module Gori::Tui
     # UNTRUNCATED — the column clamp happens in .draw, so a resize is not an animation
     # change.
     private def condense(msg : String) : String
+      if Screen.printable_ascii?(msg) && !msg.starts_with?(' ') &&
+         !msg.ends_with?(' ') && !msg.includes?("  ")
+        return msg
+      end
       String.build do |io|
         space = false
         msg.each_char do |ch|
