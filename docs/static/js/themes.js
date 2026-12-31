@@ -97,11 +97,13 @@ function terminalPreview({ screens, styles, name }) {
   }).observe(terminal);
 
   return (theme, edited) => {
-    paletteVars(terminal, theme.colors, applied);
     // Theme.ink_on uses Rec. 601 luma for the focused pane label.
-    const [r, g, b] = theme.colors.focus_gold.slice(1).match(/../g).map(v => parseInt(v, 16));
-    const light = .299 * r + .587 * g + .114 * b > .6 * 255;
-    terminal.style.setProperty("--t-focus_ink", light ? "#111111" : "#fafafa");
+    if (theme.colors.focus_gold !== applied.focus_gold) {
+      const rgb = parseInt(theme.colors.focus_gold.slice(1), 16);
+      const light = .299 * (rgb >> 16) + .587 * ((rgb >> 8) & 255) + .114 * (rgb & 255) > .6 * 255;
+      terminal.style.setProperty("--t-focus_ink", light ? "#111111" : "#fafafa");
+    }
+    paletteVars(terminal, theme.colors, applied);
     byId("sample-base").textContent = theme.base + (edited ? " *" : "");
     if (base === theme.base && custom === edited) return;
     base = theme.base;
