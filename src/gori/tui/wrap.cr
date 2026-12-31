@@ -339,9 +339,8 @@ module Gori::Tui
       n = 0
       at = li
       while at <= cy
-        lay = layout_at.call(at)
         from = at == li ? sub : 0
-        to = at == cy ? csub : lay.rows - 1
+        to = at == cy ? csub : layout_at.call(at).rows - 1
         n += to - from + 1
         break if n > h
         return {li, sub} if at == cy # the caret's row is inside the window
