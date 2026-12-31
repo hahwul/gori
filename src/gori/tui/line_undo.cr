@@ -40,17 +40,15 @@ module Gori::Tui
     end
 
     def undo(text : String, caret : Int32) : {String, Int32}?
-      return nil if @undo.empty? && current?(text)
-      travel(@undo, @redo ||= [] of Step, text, caret)
+      clear unless current?(text)
+      return nil if @undo.empty?
+      destination = @redo ||= [] of Step
+      travel(@undo, destination, text, caret)
     end
 
     def redo(text : String, caret : Int32) : {String, Int32}?
-      if stack = @redo
-        travel(stack, @undo, text, caret)
-      else
-        clear unless current?(text)
-        nil
-      end
+      clear unless current?(text)
+      travel(stack, @undo, text, caret) if stack = @redo
     end
 
     # The input now holds something else, or was opened again.
@@ -62,7 +60,6 @@ module Gori::Tui
     end
 
     private def travel(from : Array(Step), to : Array(Step), text : String, caret : Int32) : {String, Int32}?
-      clear unless current?(text)
       return nil unless step = from.pop?
       push(to, Step.new(text, caret))
       @run = nil
