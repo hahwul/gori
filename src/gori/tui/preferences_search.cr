@@ -23,6 +23,7 @@ module Gori::Tui
     @descriptions = [] of Int32
     @aliases = [] of Int32
     @count : String?
+    @preview : {Int32, String}?
     @selected = 0
     @scroll = 0
 
@@ -39,6 +40,7 @@ module Gori::Tui
       return if index == @selected
       @selected = index
       @count = nil
+      @preview = nil
     end
 
     def edit(ev : Termisu::Event::Key) : Nil
@@ -47,6 +49,7 @@ module Gori::Tui
       return if before == @query.value
       @scroll = @selected = 0
       @count = nil
+      @preview = nil
       words = @query.value.downcase.split
       return if words == @words
       @words = words
@@ -140,7 +143,11 @@ module Gori::Tui
     private def render_preview(screen : Screen, rows : Rect, hit : Hit) : Nil
       screen.hline(rows.x + 1, rows.bottom, rows.w - 2, bg: Theme.panel)
       width = rows.w - 4
-      draw_match(screen, rows.x + 2, rows.bottom + 1, preview(hit, width), width, Theme.text, Theme.panel)
+      cached = @preview
+      unless cached && cached[0] == width
+        cached = @preview = {width, preview(hit, width)}
+      end
+      draw_match(screen, rows.x + 2, rows.bottom + 1, cached[1], width, Theme.text, Theme.panel)
       hints = HintRow.new
       hints.arrows("Select")
       hints.add("Enter", "Go to setting", :essential, compact: "↵", compact_action: "Go")
