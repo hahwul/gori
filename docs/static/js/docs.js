@@ -60,8 +60,11 @@
     return element.scrollWidth > element.clientWidth;
   }
   function updateOverflow(element, overflow) {
-    if (overflow) element.tabIndex = 0;
-    else element.removeAttribute('tabindex');
+    if (overflow) {
+      if (element.getAttribute('tabindex') !== '0') element.tabIndex = 0;
+    } else if (element.hasAttribute('tabindex')) {
+      element.removeAttribute('tabindex');
+    }
     if (element.tagName !== 'TABLE') return;
     var hint = element.previousElementSibling;
     if (hint && hint.classList.contains('table-scroll-hint')) {
