@@ -532,10 +532,12 @@ module Gori::Tui
     # the extra lowercase character's position. Both halves belong to the same glyph.
     struct SearchLine
       getter? expanded : Bool
+      getter? ascii : Bool
       @extra : Array(Int32)?
 
       def initialize(line : String)
-        @lower = if line.each_byte.all? { |b| b < 0x80 && !(0x41 <= b <= 0x5a) }
+        @ascii = line.single_byte_optimizable? && AsciiBytes.ascii_only?(line.to_slice)
+        @lower = if @ascii && line.each_byte.none? { |b| 0x41 <= b <= 0x5a }
                    line
                  else
                    line.downcase
@@ -562,7 +564,7 @@ module Gori::Tui
         return if needle.empty?
         at = @lower.byte_index(needle)
         return unless at
-        chars = @lower.ascii_only? ? nil : Offsets.new(@lower, false)
+        chars = @ascii ? nil : Offsets.new(@lower, false)
         passed = 0
         while at
           start = chars ? chars.char_at(at) : at
@@ -633,7 +635,7 @@ module Gori::Tui
 
       def initialize(@line : String)
         @search_line = SearchLine.new(@line)
-        @src_ascii = @line.ascii_only?
+        @src_ascii = @search_line.ascii?
       end
 
       def for?(line : String) : Bool
