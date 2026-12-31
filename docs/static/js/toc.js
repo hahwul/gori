@@ -129,8 +129,14 @@
     barTop = top;
     barHeight = height;
   }
+  var resized = false;
   function activate(id) {
-    if (active === id) return;
+    if (active === id) {
+      if (resized) placeBar();
+      resized = false;
+      return;
+    }
+    resized = false;
     var previous = links[active] && links[active].closest('.toc-group');
     var group = links[id] && links[id].closest('.toc-group');
     if (previous && previous !== group && !previous.contains(document.activeElement)) {
@@ -172,7 +178,11 @@
     requestAnimationFrame(updateSection);
   }
   window.addEventListener('scroll', scheduleUpdate, { passive: true });
-  window.addEventListener('resize', function () { scheduleUpdate(); placeBar(); });
+  function resize() {
+    resized = true;
+    scheduleUpdate();
+  }
+  window.addEventListener('resize', resize);
   if ('ResizeObserver' in window) new ResizeObserver(scheduleUpdate).observe(main);
   disclosure.addEventListener('toggle', placeBar);
   rail.addEventListener('click', function (event) {
