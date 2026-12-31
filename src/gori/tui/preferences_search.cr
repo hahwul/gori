@@ -63,7 +63,7 @@ module Gori::Tui
         others.each do |i|
           hit = @all[i]
           next if paths.includes?(hit.path)
-          direct << hit if @words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
+          direct << hit if @words.size == 1 || @words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
         end
       end
       @matches = direct
