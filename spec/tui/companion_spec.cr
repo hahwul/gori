@@ -1636,3 +1636,11 @@ describe Gori::Tui::Companion do
     Companion.bubble_lines("가나다라마바", 6, 2).should eq(["가나다", "라마바"])
   end
 end
+
+describe Gori::Tui::Companion do
+  it "keeps a one-row message intact at the width boundary" do
+    message = "ab한글"
+    Companion.bubble_lines(message, 6, 1).should eq([message])
+    Companion.bubble_lines("", 2, 1).should eq([""])
+  end
+end
