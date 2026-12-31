@@ -721,7 +721,7 @@ module Gori::Tui
       # expands to whole glyphs so it cannot replace a cluster with a fragment.
       # Matches arrive in order, so walk the source once and paint overlapping
       # bands (e.g. repeated combining marks on one base) just once.
-      private def paint_bands(needle : String, query_length : Int32) : Nil
+      private def paint_bands(needle : String, query_length : Int32, source : String = line) : Nil
         clusters = nil
         left = right = 0
         @text.search_line.each_match(needle, query_length) do |start, stop|
@@ -730,7 +730,18 @@ module Gori::Tui
           while right < stop
             left = right
             first = left if left <= start
-            right += (clusters ||= line.each_grapheme).next.as(String::Grapheme).size
+            cluster = (clusters ||= source.each_grapheme).next
+            if cluster.is_a?(Iterator::Stop)
+              # A prepend character and an invalid byte can masquerade
+              # as a single replacement glyph. Recount on decoded text,
+              # keeping byte offsets on the original line.
+              decoded = source.scrub
+              return if decoded.same?(source)
+              @hit_chars.clear
+              @ends = nil
+              return paint_bands(needle, query_length, decoded)
+            end
+            right += cluster.size
           end
           if first < previous_end
             next if right == previous_end
