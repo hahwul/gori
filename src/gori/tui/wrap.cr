@@ -1021,6 +1021,7 @@ module Gori::Tui
       hi = cx.clamp(lo, line.size)
       return 0 if lo >= hi
       if conceal.nil? || conceal.empty?
+        return draw_width(line, reveal) if lo.zero? && hi == line.size
         return hi - lo if printable_row_prefix?(line, lo, hi, hi - lo)
         return draw_width(Offsets.at(line, lo).slice(line, lo, hi), reveal) if lo > line.size - lo
         return draw_width(line[lo...hi], reveal)
