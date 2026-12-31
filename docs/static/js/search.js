@@ -127,10 +127,6 @@
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
-  function terms(query) {
-    return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  }
-
   function highlightMatch(text, re) {
     // Match before escaping, so terms cannot split HTML entities.
     var html = '', from = 0, match;
@@ -191,12 +187,13 @@
   function search(query) {
     activeRow = null;
     hint.hidden = true;
-    var ts = terms(query);
-    if (!searchData || !ts.length) {
+    var trimmed = searchData && query.trim();
+    if (!trimmed) {
       resultsEl.innerHTML = '';
       activeIndex = -1;
       return;
     }
+    var ts = trimmed.toLowerCase().split(/\s+/);
     var direct = new Set();
     var matches = [];
     for (var i = 0; i < searchData.length; i++) {
