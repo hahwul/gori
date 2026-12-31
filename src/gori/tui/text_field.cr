@@ -259,7 +259,7 @@ module Gori::Tui
       return false if @caret == 0
       as_undo_step do
         @sel.clear_selection
-        self.value = @value[@caret..]
+        self.value = LineEdit.cut(@value, 0, @caret)
         @caret = 0
       end
       true

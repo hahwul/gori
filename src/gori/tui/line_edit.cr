@@ -145,7 +145,7 @@ module Gori::Tui
       when :delete_word
         erase(text, Screen.cluster_start(text, word_left(text, caret)), caret)
       when :delete_to_start
-        {text[caret..], 0}
+        {cut(text, 0, caret), 0}
       else
         {text, caret}
       end

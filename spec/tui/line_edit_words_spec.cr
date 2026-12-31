@@ -66,3 +66,9 @@ describe LineEdit do
     edited.size.should eq(before.size + 2)
   end
 end
+
+describe LineEdit do
+  it "deletes through a composed prefix in one command" do
+    LineEdit.apply(:delete_to_start, "e\u0301x", 1).should eq({"x", 0})
+  end
+end
