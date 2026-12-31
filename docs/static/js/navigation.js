@@ -4,16 +4,17 @@
   /* Point every TUI screenshot at its light or dark capture. The light set
      lives under images/tui/light/; the theme gallery (theme-*.svg) is left
      alone, and any shot without a light twin falls back to the dark one. */
+  var imgs;
   function syncTuiShots() {
     var light = document.documentElement.getAttribute("data-theme") === "light";
-    var imgs = document.querySelectorAll('img[src*="/images/tui/"]');
+    // The article is static. Keep the original nodes when the viewer wraps them.
+    imgs ||= document.querySelectorAll('img[src*="/images/tui/"]:not([src*="/images/tui/light/"], [src*="/images/tui/theme-"])');
     for (var i = 0; i < imgs.length; i++) {
       var img = imgs[i];
       if (img.dataset.noLight === "1") continue;
       /* Decide from the ORIGINAL dark src, not the live one (which may already
          be swapped to the light path from a previous toggle). */
       var orig = img.dataset.darkSrc || img.getAttribute("src");
-      if (orig.indexOf("/images/tui/light/") !== -1 || /\/images\/tui\/theme-/.test(orig)) continue;
       if (!img.dataset.darkSrc) img.dataset.darkSrc = orig;
       var want = light ? orig.replace("/images/tui/", "/images/tui/light/") : orig;
       if (img.getAttribute("src") === want) continue;
