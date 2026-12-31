@@ -472,7 +472,7 @@ module Gori::Tui
         break if {col, x}.max >= max_x
         # Resume near this hit, keeping any progress made on the same row.
         if scan.src_ascii?
-          seg = src.byte_slice(ma, mb - ma)
+          seg = plain && mb == ma + 1 ? Screen::ASCII_CELL[src.byte_at(ma)] : src.byte_slice(ma, mb - ma)
         else
           seek = (bytes ||= Offsets.new(src, false))
           scan.seat(seek, k - 1)
