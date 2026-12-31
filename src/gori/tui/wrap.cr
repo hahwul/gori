@@ -245,8 +245,11 @@ module Gori::Tui
       while li < size && built.size < h
         lay = layout_at.call(li)
         sub = 0 if sub >= lay.rows # an edit shrank the anchor line under us
+        first = lay.start_of(sub)
         while sub < lay.rows && built.size < h
-          built << Row.new(li, sub, lay.start_of(sub), lay.end_of(sub))
+          last = lay.end_of(sub)
+          built << Row.new(li, sub, first, last)
+          first = last
           sub += 1
         end
         li += 1
