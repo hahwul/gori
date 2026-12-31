@@ -50,28 +50,29 @@
   button.title = 'Copy code';
   button.innerHTML = COPY_ICON + CHECK_ICON;
 
-  for (var i = 0; i < codes.length; i++) {
-    (function (code) {
-      var pre = code.parentNode;
-      var wrap = document.createElement('div');
-      wrap.className = 'code-block';
-      pre.parentNode.insertBefore(wrap, pre);
-      wrap.appendChild(pre);
+  var timers = new WeakMap();
+  function copyBlock(event) {
+    var btn = event.currentTarget;
+    var code = btn.previousElementSibling.querySelector('code');
+    copy(codeText(code)).then(function () {
+      btn.classList.add('copied');
+      btn.setAttribute('aria-label', 'Copied');
+      clearTimeout(timers.get(btn));
+      timers.set(btn, setTimeout(function () {
+        btn.classList.remove('copied');
+        btn.setAttribute('aria-label', 'Copy code');
+        timers.delete(btn);
+      }, 1600));
+    }, function () {});
+  }
 
-      var btn = button.cloneNode(true);
-      var timer = null;
-      btn.addEventListener('click', function () {
-        copy(codeText(code)).then(function () {
-          btn.classList.add('copied');
-          btn.setAttribute('aria-label', 'Copied');
-          if (timer) clearTimeout(timer);
-          timer = setTimeout(function () {
-            btn.classList.remove('copied');
-            btn.setAttribute('aria-label', 'Copy code');
-          }, 1600);
-        }, function () {});
-      });
-      wrap.appendChild(btn);
-    })(codes[i]);
+  for (var code of codes) {
+    var pre = code.parentNode;
+    var wrap = document.createElement('div');
+    wrap.className = 'code-block';
+    pre.parentNode.insertBefore(wrap, pre);
+    var btn = button.cloneNode(true);
+    btn.addEventListener('click', copyBlock);
+    wrap.append(pre, btn);
   }
 })();
