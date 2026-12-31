@@ -25,6 +25,8 @@ module Gori::Tui
     # Each label or path is drawn repeatedly until the query changes.
     # Cache only strings still needed by the current viewport.
     @folded = {} of String => String
+    private record PathLabel, width : Int32, group : String, group_width : Int32
+    @paths = {} of String => PathLabel
     @match_colors : Array(Color)?
     @count : String?
     @preview : {Int32, String}?
@@ -218,10 +220,11 @@ module Gori::Tui
       room = width - Screen.draw_width(hit.label) - 2
       if room > 0
         path = hit.path
-        size = Screen.draw_width(path)
-        if size > room && (split = path.byte_index(" › "))
-          path = path.byte_slice(0, split)
-          size = Screen.draw_width(path)
+        label = @paths[path] ||= path_label(path)
+        size = label.width
+        if size > room
+          path = label.group
+          size = label.group_width
         end
         draw_match(screen, rows.right - 2 - size, y, path, size, Theme.muted, bg) if size <= room
       end
@@ -229,6 +232,13 @@ module Gori::Tui
     end
 
     # Reserve room for each side, even if a path is longer than the card.
+    private def path_label(path : String) : PathLabel
+      size = Screen.draw_width(path)
+      return PathLabel.new(size, path, size) unless split = path.byte_index(" › ")
+      group = path.byte_slice(0, split)
+      PathLabel.new(size, group, Screen.draw_width(group))
+    end
+
     private def draw_change(screen, rect, change, bg) : Nil
       before, after = change
       if before == after
