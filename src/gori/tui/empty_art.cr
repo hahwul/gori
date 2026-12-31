@@ -378,11 +378,19 @@ module Gori::Tui
       dim, scaffold = dim_ink, scaffold_ink
       block.lines.each_with_index do |line, i|
         next unless 0 <= y + i < screen.height
+        first = 0
+        previous = ' '
         line.each_char_with_index do |ch, col|
-          next if ch == ' '
-          glyph, colour, attr = ink(ch, dim, scaffold)
-          screen.cell(origin_x + col, y + i, glyph, colour, Theme.bg, attr: attr)
+          next if previous == ch
+          if previous != ' '
+            glyph, colour, attr = ink(previous, dim, scaffold)
+            screen.hline(origin_x + first, y + i, col - first, glyph, colour, Theme.bg, attr: attr)
+          end
+          previous, first = ch, col
         end
+        next if previous == ' '
+        glyph, colour, attr = ink(previous, dim, scaffold)
+        screen.hline(origin_x + first, y + i, line.size - first, glyph, colour, Theme.bg, attr: attr)
       end
     end
   end
