@@ -88,12 +88,16 @@ export function warnings(colors) {
 
 // OKLCH to sRGB, using the CSS Color 4 OKLab matrices. Clamp after converting
 // to linear RGB so the editor, terminal and exported hex share the same gamut.
-function hex(l, c, hue) {
+function hueVector(hue) {
+  const angle = hue * Math.PI / 180;
+  return [Math.cos(angle), Math.sin(angle)];
+}
+
+function hex(l, c, [cos, sin]) {
   // At the limits, only neutral black and white are in gamut. Fade
   // chroma toward both ends so mid-tone locked backgrounds stay legible.
   c = Math.min(c, l, 1 - l);
-  const angle = hue * Math.PI / 180;
-  const a = c * Math.cos(angle), b = c * Math.sin(angle);
+  const a = c * cos, b = c * sin;
   const x = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const y = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const z = (l - 0.0894841775 * a - 1.2914855480 * b) ** 3;
@@ -111,7 +115,8 @@ export function generate(dark, locked, random = Math.random) {
   const hue = random() * 360;
   const accent = hue + 60 + random() * 240;
   const tint = 0.01 + random() * 0.031;
-  const bg = locked.bg ?? hex(dark ? 0.14 + random() * 0.11 : 0.94 + random() * 0.05, tint, hue);
+  const primary = hueVector(hue);
+  const bg = locked.bg ?? hex(dark ? 0.14 + random() * 0.11 : 0.94 + random() * 0.05, tint, primary);
   const canvas = luminance(bg);
   dark = canvas < 0.179;
   const colors = { bg };
@@ -124,12 +129,13 @@ export function generate(dark, locked, random = Math.random) {
       colors[key] = locked[key];
       return;
     }
+    const vector = angle === hue ? primary : hueVector(angle);
     const rule = constraints.get(key);
     // Light surfaces need less separation from white than dark ones need
     // from black. Keep chromatic text away from black to preserve its hue.
     const start = dark ? lightness : 1.2 - lightness;
     if (!rule) {
-      colors[key] = hex(start, chroma, angle);
+      colors[key] = hex(start, chroma, vector);
       return;
     }
     const { canvasMin } = rule;
@@ -143,7 +149,7 @@ export function generate(dark, locked, random = Math.random) {
       for (const sign of i ? [direction, -direction] : [direction]) {
         const l = start + sign * i / 100;
         if (l <= -0.01 || l >= 1.01) continue;
-        const candidate = hex(Math.max(0, Math.min(1, l)), chroma, angle);
+        const candidate = hex(Math.max(0, Math.min(1, l)), chroma, vector);
         const ink = luminance(candidate) + 0.05;
         if (canvasMin && contrast(ink, canvas + 0.05) < canvasMin) continue;
         let score = 1;
