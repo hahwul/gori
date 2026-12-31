@@ -116,17 +116,26 @@ module Gori::Tui
         return {fg, bg, attr} unless code = number(params)
         return apply_codes(StaticArray[code], fg, bg, attr)
       end
-      codes = [] of Int32
+      # Eight slots cover bold plus a truecolour and two attributes.
+      # An unusual longer run can still use the complete parameter list.
+      local = uninitialized Int32[8]
+      count = 0
+      overflow = nil.as(Array(Int32)?)
       start = 0
       loop do
         stop = params.index(59_u8, start) || params.size
         if code = number(params[start...stop])
-          codes << code
+          if count < local.size
+            local[count] = code
+            count += 1
+          else
+            (overflow ||= local.to_a) << code
+          end
         end
         break if stop == params.size
         start = stop + 1
       end
-      apply_codes(codes, fg, bg, attr)
+      apply_codes(overflow || local.to_slice[0, count], fg, bg, attr)
     end
 
     # CSI fields contain only bytes 0x30..0x3f. Empty fields mean

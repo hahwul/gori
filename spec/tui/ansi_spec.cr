@@ -239,3 +239,11 @@ describe Gori::Tui::Ansi do
     segs.last.fg.should be_nil
   end
 end
+
+describe Gori::Tui::Ansi do
+  it "handles a colour split across the stack buffer boundary" do
+    seg = Ansi.parse("\e[1;3;4;5;7;8;9;38;2;11;22;33mx").first
+    seg.fg.should eq(Color.rgb(11, 22, 33))
+    seg.attr.strikethrough?.should be_true
+  end
+end
