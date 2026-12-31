@@ -72,7 +72,9 @@
 <script src="{{ base_url }}/js/shot-viewer.js" defer></script>
 {% endif %}
 {% endif %}
+{% if "<pre" in content %}
 <script src="{{ base_url }}/js/codecopy.js" defer></script>
+{% endif %}
 <script src="{{ base_url }}/js/logo-menu.js" defer></script>
 {{ auto_includes_js }}
 </body>
