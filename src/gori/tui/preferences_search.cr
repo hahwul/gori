@@ -165,9 +165,13 @@ module Gori::Tui
     end
 
     private def draw_match(screen, x, y, text, width, fg, bg) : Nil
+      if @words.empty?
+        screen.text(x, y, text, fg, bg, width: width)
+        return
+      end
       visible = Screen.fit(text, width)
       colors = nil
-      unless @words.empty?
+      unless visible.empty?
         lower = visible.downcase
         @words.each do |word|
           start = 0
