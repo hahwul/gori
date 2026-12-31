@@ -189,10 +189,14 @@ module Gori::Tui
     private def draw_result(screen, rows, y, hit, fg, bg) : Nil
       width = rows.w - 4
       room = width - Screen.draw_width(hit.label) - 2
-      path = hit.path
-      path = path.partition(" › ").first if Screen.draw_width(path) > room
-      if (size = Screen.draw_width(path)) <= room
-        draw_match(screen, rows.right - 2 - size, y, path, size, Theme.muted, bg)
+      if room > 0
+        path = hit.path
+        size = Screen.draw_width(path)
+        if size > room && (split = path.byte_index(" › "))
+          path = path.byte_slice(0, split)
+          size = Screen.draw_width(path)
+        end
+        draw_match(screen, rows.right - 2 - size, y, path, size, Theme.muted, bg) if size <= room
       end
       draw_match(screen, rows.x + 2, y, hit.label, width, fg, bg)
     end
