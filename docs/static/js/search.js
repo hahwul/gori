@@ -21,19 +21,26 @@
       if (!response.ok) throw new Error(response.status);
       var data = await response.json();
       if (!Array.isArray(data)) throw new Error('Invalid search index');
-      searchData = data.filter(function (item) {
-        return (!item.lang || item.lang === document.documentElement.lang) &&
-          typeof item.title === 'string' && typeof item.content === 'string' &&
-          typeof item.url === 'string' && item.url.startsWith('/') && !item.url.startsWith('//');
-      }).map(function (item) {
+      var lang = document.documentElement.lang;
+      var entries = [];
+      for (var item of data) {
+        if (!item || (item.lang && item.lang !== lang) ||
+            typeof item.title !== 'string' || typeof item.content !== 'string' ||
+            typeof item.url !== 'string' || !item.url.startsWith('/') || item.url.startsWith('//')) continue;
         var section = resultsEl.getAttribute('data-' + item.section) || 'gori';
-        item.path = item.heading ? section + ' / ' + item.title : section;
-        item.label = item.heading || item.title;
-        item.name = item.label.toLowerCase();
-        item.parent = item.heading ? item.title.toLowerCase() : '';
-        item.text = item.content.toLowerCase();
-        return item;
-      });
+        var label = item.heading || item.title;
+        entries.push({
+          url: item.url,
+          heading: Boolean(item.heading),
+          content: item.content,
+          path: item.heading ? section + ' / ' + item.title : section,
+          label: label,
+          name: label.toLowerCase(),
+          parent: item.heading ? item.title.toLowerCase() : '',
+          text: item.content.toLowerCase()
+        });
+      }
+      searchData = entries;
     } catch (err) {
       error.hidden = false;
     } finally {
