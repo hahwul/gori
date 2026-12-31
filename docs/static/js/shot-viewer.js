@@ -13,9 +13,11 @@
   // Keep the same area in view when zooming. The scrollable stage also
   // supports arrow keys and touch panning without custom gesture handlers.
   function zoom(delta) {
+    var next = level + delta;
+    if (next < 0 || next >= steps.length) return;
     var x = (stage.scrollLeft + stage.clientWidth / 2) / stage.scrollWidth;
     var y = (stage.scrollTop + stage.clientHeight / 2) / stage.scrollHeight;
-    level = Math.max(0, Math.min(steps.length - 1, level + delta));
+    level = next;
     output.value = steps[level] + '%';
     image.style.width = output.value;
     smaller.disabled = level === 0;
