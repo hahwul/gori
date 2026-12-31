@@ -192,7 +192,8 @@ module Gori::Tui
     # never substitute a default after a binding has been explicitly cleared.
     def self.reference(registry : Verb::Registry, id : String) : String
       if key = Hotkeys.binding_for(registry, id)
-        return chord(key, false).compact
+        return key.key if key.key.bytesize == 1 && !key.ctrl && !key.alt && !key.shift
+        return compact_name(key)
       end
       Hotkeys.route(registry, id) || "(unbound)"
     end
