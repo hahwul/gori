@@ -109,7 +109,7 @@ module Gori::Tui
       # `to_i? || 0` then read it as code 0: a truecolor sequence written the ITU way
       # SILENTLY RESET the style instead of setting a colour. Handled before the loop, so
       # the `;` reader below stays the plain-integer reader it has always been.
-      return apply_sgr_subparams(String.new(params), fg, bg, attr) if params.includes?(':'.ord)
+      return apply_sgr_subparams(params, fg, bg, attr) if params.includes?(':'.ord)
       # A parameter that is not an integer at all is malformed, and ignoring one is always
       # safer than obeying it: `0` here is the RESET code, so a typo would wipe the style.
       unless params.includes?(';'.ord)
@@ -209,21 +209,23 @@ module Gori::Tui
     # into RUNS and handed back to the `;` reader intact, because a sequence may mix the two
     # (`4:3;38;5;196`) and `38;5;196` only means a colour while its three parameters are read
     # together — split apart, the `5` would be Blink.
-    private def self.apply_sgr_subparams(params : String, fg : Color?, bg : Color?,
+    private def self.apply_sgr_subparams(params : Bytes, fg : Color?, bg : Color?,
                                          attr : Attribute) : {Color?, Color?, Attribute}
-      run = [] of String
-      params.split(';').each do |group|
-        unless group.includes?(':')
-          run << group
-          next
+      start = run = 0
+      loop do
+        stop = params.index(59_u8, start) || params.size
+        group = params[start...stop]
+        if group.includes?(':'.ord)
+          if start > run
+            fg, bg, attr = apply_sgr(params[run, start - run - 1], fg, bg, attr)
+          end
+          fg, bg, attr = apply_subparam_group(String.new(group), fg, bg, attr)
+          run = stop + 1
         end
-        unless run.empty?
-          fg, bg, attr = apply_sgr(run.join(';').to_slice, fg, bg, attr)
-          run.clear
-        end
-        fg, bg, attr = apply_subparam_group(group, fg, bg, attr)
+        break if stop == params.size
+        start = stop + 1
       end
-      run.empty? ? {fg, bg, attr} : apply_sgr(run.join(';').to_slice, fg, bg, attr)
+      run > params.size ? {fg, bg, attr} : apply_sgr(params[run..], fg, bg, attr)
     end
 
     # One `:`-joined parameter group. An extended-colour group sets the colour from its own

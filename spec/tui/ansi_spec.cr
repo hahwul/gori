@@ -247,3 +247,13 @@ describe Gori::Tui::Ansi do
     seg.attr.strikethrough?.should be_true
   end
 end
+
+describe Gori::Tui::Ansi do
+  it "keeps empty fields on either side of colon groups" do
+    segs = Ansi.parse("\e[1mA\e[;4:3;38;5;9mB\e[4:0;mC")
+    segs[1].attr.should eq(Attribute::Underline)
+    segs[1].fg.should eq(Color.ansi256(9))
+    segs[2].attr.should eq(Attribute::None)
+    segs[2].fg.should be_nil
+  end
+end
