@@ -190,8 +190,20 @@ module Gori::Tui
       i
     end
 
+    private def self.byte_run_end(text, i, kind) : Int32
+      while i < text.bytesize && BYTE_KIND[text.byte_at(i)] == kind
+        i += 1
+      end
+      i
+    end
+
     def self.word_right(text : String, caret : Int32) : Int32
       i = caret.clamp(0, text.size)
+      if text.single_byte_optimizable?
+        return i if i == text.bytesize
+        stop = byte_run_end(text, i, BYTE_KIND[text.byte_at(i)])
+        return byte_run_end(text, stop, 0)
+      end
       run_end(reader_at(text, i), i, skip_spaces: true)
     end
 

@@ -19,3 +19,13 @@ describe LineEdit do
     LineEdit.word_left(" \n ", 3).should eq(0)
   end
 end
+
+describe LineEdit do
+  it "stops word movement before a different class" do
+    line = "abc-xy_9!?\t\r\n A"
+    LineEdit.word_right(line, -1).should eq(8)
+    LineEdit.word_right(line, 8).should eq(14)
+    LineEdit.word_right(line, 10).should eq(14)
+    LineEdit.word_right(line, 99).should eq(15)
+  end
+end
