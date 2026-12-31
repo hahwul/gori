@@ -499,7 +499,7 @@ module Gori
     # not optional: stop reading and a chatty browser fills the pipe and blocks on its own
     # logging, so this runs for the browser's whole life on the success path.
     private def self.drain_stderr(reader : IO::FileDescriptor, tail : StderrTail, eof : Channel(Nil)) : Nil
-      buf = Bytes.new(1024)
+      buf = Bytes.new(StderrTail::HALF)
       while (n = reader.read(buf)) > 0
         tail << buf[0, n]
       end
@@ -514,24 +514,42 @@ module Gori
     # only at EOF: on the failure path EOF may never arrive, and what has been read by
     # then is the whole explanation the operator is ever going to get.
     private class StderrTail
-      def initialize
-        @buf = IO::Memory.new
-        @mutex = Mutex.new
-      end
+      HALF = STDERR_CAP // 2
 
-      # Past the cap we keep reading and discard — a LIVE Chromium narrates crashpad
-      # warnings for as long as it runs, and this buffer outlives the grace window.
+      @buf = Bytes.new(STDERR_CAP)
+      @size = 0
+      @skipped = false
+      @mutex = Mutex.new
+
+      # Preserve startup context and the most recent output. The error
+      # explaining a late exit can follow pages of routine startup logs.
       def <<(bytes : Bytes) : Nil
-        @mutex.synchronize { @buf.write(bytes) if @buf.bytesize < STDERR_CAP }
+        @mutex.synchronize do
+          # drain_stderr reads at most HALF at a time.
+          overflow = @size + bytes.size - STDERR_CAP
+          if overflow > 0
+            @skipped = true
+            @size -= overflow
+            @buf[HALF..].move_from(@buf[HALF + overflow, @size - HALF])
+          end
+          @buf[@size..].copy_from(bytes)
+          @size += bytes.size
+        end
       end
 
       def text : String
-        @mutex.synchronize { @buf.to_s }
+        @mutex.synchronize do
+          # Do not join two unrelated fragments into a single diagnostic.
+          if @skipped
+            String.new(@buf[0, HALF]) + "\n" + String.new(@buf[HALF..])
+          else
+            String.new(@buf[0, @size])
+          end
+        end
       end
     end
 
-    # The toast for a browser that quit on the spot: its own first words if it left any,
-    # and always how it died — which is what a bug report needs when stderr was silent.
+    # Put the final diagnostic and the exit status first on narrow screens.
     private def self.failure_reason(stderr : String, status : Process::Status) : String
       # `exit_code` RAISES on an abnormal exit, and this is exactly where those happen:
       # Chromium's sandbox refusal is a LOG(FATAL), i.e. an abort, so the browser dies on
@@ -545,8 +563,16 @@ module Gori
         else
           status.exit_reason.to_s
         end
-      line = stderr.each_line.map { |l| toast_safe(l) }.find { |l| !l.empty? }
-      line ? "#{line} (#{how})" : how
+      first = last = nil
+      stderr.each_line do |line|
+        clean = toast_safe(line)
+        next if clean.empty?
+        first ||= clean
+        last = clean
+      end
+      return how unless last
+      message = "#{last} (#{how})"
+      first == last ? message : "#{message} · first: #{first}"
     end
 
     # Whole escape sequences, not just their ESC: dropping the ESC alone leaves a

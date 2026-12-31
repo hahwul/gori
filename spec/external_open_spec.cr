@@ -275,6 +275,25 @@ describe Gori::ExternalOpen do
     end
   end
 
+  it "orders previews by creation time across tabs when file timestamps tie" do
+    with_preview_home do
+      dir = Gori::ExternalOpen.dir
+      Dir.mkdir_p(dir)
+      same_time = Time.utc - 1.minute
+      (Gori::ExternalOpen::KEEP - 1).times do |i|
+        older = File.join(dir, "repeater-#{i}-20250101-000000-000-abcdef12.txt")
+        File.write(older, "older")
+        File.touch(older, same_time)
+      end
+      first = Gori::ExternalOpen.write("flow-1", nil, "first".to_slice)
+      File.touch(first.path, same_time)
+      second = Gori::ExternalOpen.write("flow-2", nil, "second".to_slice)
+      File.read(first.path).should eq("first")
+      File.read(second.path).should eq("second")
+      Dir.children(dir).size.should eq(Gori::ExternalOpen::KEEP)
+    end
+  end
+
   describe ".prune" do
     it "keeps the newest N and deletes the rest" do
       with_preview_home do |root|

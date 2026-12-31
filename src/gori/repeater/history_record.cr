@@ -78,9 +78,12 @@ module Gori
           # A bound gori chose to stop an event stream at is not a failed response (#1631).
           error ||= "upstream response body was incomplete" if result.incomplete? && !result.bounded
           state = error ? Store::FlowState::Error : Store::FlowState::Complete
+          # A bounded stream can finish successfully and still contain only
+          # a prefix. Keep that separate from the flow's completion state.
           captured_resp = FlowMapper.response(resp,
             flow_id: id,
             body: result.body,
+            body_truncated: result.incomplete?,
             duration_us: result.duration_us,
             state: state,
             error: error)

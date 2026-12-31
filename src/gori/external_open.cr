@@ -197,7 +197,7 @@ module Gori
         # The preview directory is shared across processes. File.tempfile
         # creates exclusively (0600) and retries collisions even when two
         # windows open the same tab in the same millisecond.
-        prefix = "#{sanitize_stem(stem)}-#{Time.utc.to_s("%Y%m%d-%H%M%S-%L")}-"
+        prefix = "#{sanitize_stem(stem)}-#{Time.utc.to_s("%Y%m%d-%H%M%S-%9N")}-"
         File.tempfile(prefix, suffix_for(head, bytes), dir: root) do |file|
           path = file.path
           file.write(bytes)
@@ -272,7 +272,12 @@ module Gori
       # On a write after clock rollback, files from the previous clock
       # would otherwise evict each new preview on the very next open.
       now = Time.utc
-      entries.sort_by! { |(path, mtime)| {except && mtime > now ? 0 : 1, mtime, path} }
+      entries.sort_by! do |(path, mtime)|
+        # On coarse filesystems, break ties by the creation stamp before
+        # the random suffix, regardless of the originating tab or flow.
+        stamp = File.basename(path)[/-(\d{8}-\d{6}-\d{3,9})-[a-z0-9]+\.[^.]+\z/, 1]? || ""
+        {except && mtime > now ? 0 : 1, mtime, stamp, path}
+      end
       entries[0, entries.size - keep].each { |(p, _)| delete_entry(p) }
     rescue
       # An unreadable preview dir is not a reason to lose the preview just written.

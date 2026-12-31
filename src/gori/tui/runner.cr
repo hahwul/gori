@@ -8380,12 +8380,22 @@ module Gori::Tui
 
     # Long-lived children must not retain the Runner or its project. Only
     # the UI fiber updates status. Closing the channel retires this window.
-    @browser_errors = Channel(String).new(16)
+    private record BrowserError, message : String, preview_path : String? = nil do
+      def display : String
+        path = preview_path
+        return message unless path
+        # The file may age out while a viewer is open or its error is queued.
+        return "#{message} — the file is at #{path}" if File.file?(path)
+        "#{message} — preview no longer available, open the response again"
+      end
+    end
 
-    def self.watch_browser(child : Browser::Running, name : String, errors : Channel(String)) : Nil
+    @browser_errors = Channel(BrowserError).new(16)
+
+    def self.watch_browser(child : Browser::Running, name : String, errors : Channel(BrowserError)) : Nil
       spawn(name: "gori-browser-exit") do
         if reason = child.wait_result.last
-          errors.send("#{name} exited — #{reason}")
+          errors.send(BrowserError.new("#{name} exited — #{reason}"))
         end
       rescue Channel::ClosedError
         # The project closed before the browser.
@@ -8394,8 +8404,8 @@ module Gori::Tui
 
     private def drain_browser_errors : Bool
       select
-      when message = @browser_errors.receive
-        status(message, :error)
+      when error = @browser_errors.receive
+        status(error.display, :error)
         true
       else
         false

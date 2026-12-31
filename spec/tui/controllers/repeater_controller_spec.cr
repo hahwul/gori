@@ -532,6 +532,46 @@ end
 # A duplicate's "<name> copy" chip and copied response lived only on screen: `insert_repeater`
 # takes neither, so `repeater list`/MCP read `Untitled`/`unsent` and a restart lost both.
 describe "RepeaterController duplicate persistence" do
+  it "restores the copy's partial body or failure even without a successful response" do
+    [false, true].each do |partial|
+      head = partial ? "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n".to_slice : Bytes.empty
+      body = partial ? "hello".to_slice : nil
+      seed = ->(store : Gori::Store) do
+        id = store.insert_repeater("http://h.test/", HTTP_REQ.to_slice, false, true, nil, 0)
+        store.update_repeater_response(id, head, body, "timed out", 30_i64, request_sha256: "abc", incomplete: partial)
+        nil
+      end
+      with_repeater_controller(seed) do |ctl, host|
+        ctl.repeater_duplicate
+        id = ctl.db_id_at(ctl.current_idx).not_nil!
+        reopened = RepeaterController.new(host)
+        reopened.jump_subtab((0...reopened.subtab_count).find! { |idx| reopened.db_id_at(idx) == id })
+        result = reopened.current_view.not_nil!.sent_result.not_nil!
+        result.error.should eq("timed out")
+        result.body.should eq(body)
+        result.incomplete?.should eq(partial)
+        host.session.store.get_repeater_full(id).not_nil!.response_request_sha256.should eq("abc")
+      end
+    end
+  end
+
+  it "does not pair a copied failure with an older successful response's request digest" do
+    seed = ->(store : Gori::Store) do
+      id = store.insert_repeater("http://h.test/", HTTP_REQ.to_slice, false, true, nil, 0)
+      store.update_repeater_response(id, "HTTP/1.1 200 OK\r\n\r\n".to_slice, "ok".to_slice, nil, 30_i64, request_sha256: "old")
+      nil
+    end
+    with_repeater_controller(seed) do |ctl, host|
+      original = ctl.db_id_at(ctl.current_idx).not_nil!
+      ctl.current_view.not_nil!.apply(Gori::Repeater::Result.new(Bytes.empty, nil, nil, 30_i64, "timed out"), remember: false)
+      ctl.repeater_duplicate
+      copy = host.session.store.get_repeater_full(ctl.db_id_at(ctl.current_idx).not_nil!).not_nil!
+      copy.response_error.should eq("timed out")
+      copy.response_request_sha256.should be_nil
+      host.session.store.get_repeater_full(original).not_nil!.response_body.should eq("ok".to_slice)
+    end
+  end
+
   it "saves the clone's name and response on its own row" do
     seed = ->(store : Gori::Store) do
       id = store.insert_repeater("http://h.test/", HTTP_REQ.to_slice, false, true, nil, 0)

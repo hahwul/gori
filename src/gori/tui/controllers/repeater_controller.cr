@@ -2311,7 +2311,7 @@ module Gori::Tui
     # What the row behind `src` says its stored response answered.
     private def stored_digest(src : RepeaterView) : String?
       return unless id = @repeaters.find(&.view.same?(src)).try(&.db_id)
-      @host.session.store.get_repeater_full(id).try(&.response_request_sha256)
+      shown_answer_digest(src, id)
     end
 
     # Hold the tab ^W is about to close for Reopen closed tab, and answer what records it once
@@ -2360,7 +2360,9 @@ module Gori::Tui
     private def persist_clone_extras(id : Int64, view : RepeaterView, digest : String?) : Nil
       store = @host.session.store
       view.name.try { |n| store.set_repeater_name(id, n) }
-      return unless (res = view.sent_result) && res.ok?
+      # This is a new row. A partial response or failure is the only
+      # answer the copy has, even when the source kept an older success.
+      return unless res = view.sent_result
       store.update_repeater_response(id, res.head, res.body, res.error, res.duration_us, request_sha256: digest, incomplete: res.incomplete?)
     end
 
@@ -3987,7 +3989,11 @@ module Gori::Tui
     # digest belongs to a peer's answer once they have sent it too.
     private def shown_answer_digest(view : RepeaterView, id : Int64) : String?
       return unless (shown = view.sent_result) && (stored = @host.session.store.get_repeater_full(id))
-      stored.response_request_sha256 if stored.response_head == shown.head && stored.response_duration_us == shown.duration_us
+      # Match stored_result's representation of a failure without a head.
+      return unless (stored.response_head || Bytes.empty) == shown.head && stored.response_duration_us == shown.duration_us
+      return unless stored.response_error == shown.error && stored.response_body == shown.body
+      return unless !!stored.response_incomplete == shown.incomplete?
+      stored.response_request_sha256
     end
 
     # A tab a cross-session reload must NOT overwrite/remove: actively edited, mid
