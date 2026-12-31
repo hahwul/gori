@@ -33,6 +33,7 @@ module Gori::Tui
 
     @items = [] of Item
     @order : Array(Int32)?
+    @plain : String?
     getter width = 0
     @exit_width = 0
     @instruction_width = 0
@@ -80,6 +81,7 @@ module Gori::Tui
         if index
           @width -= @items.delete_at(index).width + 2
           @order = nil
+          @plain = nil
         end
         return
       end
@@ -104,6 +106,7 @@ module Gori::Tui
         remove
       end
       @order = nil
+      @plain = nil
     end
 
     # A decision row must show all exit choices together or just the warning.
@@ -272,6 +275,7 @@ module Gori::Tui
       end
       @items << item
       @order = nil
+      @plain = nil
     end
 
     def arrows(action : String, priority : Priority = :secondary, *, horizontal : Bool = false) : Nil
@@ -344,6 +348,10 @@ module Gori::Tui
     # Plain projection for status consumers that don't paint a row.
     def plain : String
       return "" if @items.empty?
+      @plain ||= build_plain
+    end
+
+    private def build_plain : String
       # Count UTF-8 bytes here. Display widths include a separate warning
       # and can undercount multibyte labels even when they are short.
       bytes = (@items.size - 1) * 2
