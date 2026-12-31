@@ -251,6 +251,10 @@
     for (var y = 0, i = 0; y < H; y++) {
       var by = (y & 7) << 3;
       for (var x = 0; x < W; x++, i += 4) {
+        if ((pixels[i] | pixels[i + 1] | pixels[i + 2]) === 0) {
+          rgba[i >> 2] = PAL[0];
+          continue;
+        }
         var L = (pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722) / 255;
         var q = Math.round(L * 3 + BAYER[by | (x & 7)]);
         q = q < 0 ? 0 : q > 3 ? 3 : q;
