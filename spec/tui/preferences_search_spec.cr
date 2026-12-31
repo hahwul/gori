@@ -97,3 +97,42 @@ describe PreferencesSearch do
     search.selected.should eq(hits.first)
   end
 end
+
+describe PreferencesSearch do
+  it "refreshes hints and the counter on movement, resizing and equivalent edits" do
+    items = Array.new(3) do |i|
+      PreferencesSearch::Hit.new(0, i, "Setting #{i}", "Display › Editor", "setting #{i}", description: "Preview #{i}")
+    end
+    search = PreferencesSearch.new(items)
+    backend = MemoryBackend.new(60, 12)
+    screen = Screen.new(backend)
+    wide = Rect.new(0, 0, 60, 12)
+    type = ->(c : Char) { search.edit(Termisu::Event::Key.new(Termisu::Input::Key.from_char(c), char: c)) }
+    type.call('s')
+    search.render(screen, wide, false)
+    backend.row(9).should contain("Preview 0")
+    search.move(1)
+    search.render(screen, wide, false)
+    backend.row(9).should contain("Preview 1")
+    backend.row(2).should contain("2 / 3")
+    type.call(' ')
+    search.render(screen, Rect.new(0, 0, 28, 12), false)
+    backend.row(9).should contain("Preview 0")
+    backend.row(2).should contain("1 / 3")
+    type.call('2')
+    search.render(screen, wide, false)
+    backend.row(9).should contain("Preview 2")
+  end
+
+  it "requires every missing term before adding a section alias" do
+    items = [
+      PreferencesSearch::Hit.new(0, 0, "Editor", "A", "editor", aliases: "blue purple"),
+      PreferencesSearch::Hit.new(1, 0, "Other", "B", "other", aliases: "blue"),
+    ]
+    search = PreferencesSearch.new(items)
+    "blue purple".each_char do |c|
+      search.edit(Termisu::Event::Key.new(Termisu::Input::Key.from_char(c), char: c))
+    end
+    search.matches.should eq([items.first])
+  end
+end
