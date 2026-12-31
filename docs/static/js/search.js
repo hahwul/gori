@@ -174,21 +174,26 @@
       return;
     }
     var direct = new Set();
-    var results = [];
+    var matches = [];
     for (var i = 0; i < searchData.length; i++) {
       var item = searchData[i];
       var score = scoreItem(item, ts);
       if (score < 0) continue;
       if (item.heading) direct.add(item.page);
-      results.push({ item: item, score: score });
+      matches.push({ item: item, score: score });
     }
     // The full page contains the section text too. Prefer a direct link
     // for a body hit, but retain matches on the page title itself.
-    results = results.filter(function (result) {
-      return !direct.has(result.item.url) || ts.some(function (term) { return result.item.name.includes(term); });
-    });
-    results.sort(function (a, b) { return b.score - a.score; });
-    results = results.slice(0, 10);
+    var results = [];
+    for (var hit of matches) {
+      if (results.length === 10 && hit.score <= results[9].score) continue;
+      if (direct.has(hit.item.url) && !ts.some(function (term) { return hit.item.name.includes(term); })) continue;
+      // Insert after ties to keep the index order of equally ranked hits.
+      var at = results.length;
+      while (at > 0 && results[at - 1].score < hit.score) at--;
+      results.splice(at, 0, hit);
+      if (results.length > 10) results.pop();
+    }
 
     if (results.length === 0) {
       var empty = document.createElement('div');
