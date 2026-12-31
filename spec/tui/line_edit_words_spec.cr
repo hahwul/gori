@@ -38,3 +38,12 @@ describe LineEdit do
     LineEdit.word_span(line, 7).should eq({7, 11})
   end
 end
+
+describe LineEdit do
+  it "selects a whole joined cluster and keeps the base letter of an accent" do
+    line = "e\u0301👩‍💻🍎 가나다"
+    LineEdit.word_span(line, 1).should eq({0, 2})
+    LineEdit.word_span(line, 3).should eq({2, 6})
+    LineEdit.word_span(line, 7).should eq({7, 10})
+  end
+end

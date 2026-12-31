@@ -259,7 +259,7 @@ module Gori::Tui
       # Keep a reader in step for the leading character without allocating
       # a new string for every single-codepoint glyph in a long prefix.
       reader = Char::Reader.new(line)
-      line.each_grapheme do |glyph|
+      Screen.each_cluster_boundary(line, 0, 0) do |stop|
         ch = reader.current_char
         kind = ch.whitespace? ? nil : word_char?(ch)
         if kind != previous
@@ -267,9 +267,8 @@ module Gori::Tui
           start = pos
           previous = kind
         end
-        count = glyph.size
-        count.times { reader.next_char }
-        pos += count
+        (stop - pos).times { reader.next_char }
+        pos = stop
       end
       {start, pos} unless previous.nil?
     end
