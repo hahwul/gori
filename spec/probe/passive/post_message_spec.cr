@@ -950,4 +950,25 @@ describe Gori::Probe::Passive::PostMessage do
       end
     end
   end
+
+  it "reads a check that a name keeps, and what stands behind one in the condition" do
+    with_store do |store|
+      sink = "el.innerHTML=e.data.html"
+      {"if(i=L.includes(e.origin),i){#{sink}}" => false, "if(i=L.includes(e.origin),!i)return;#{sink}" => false, "if(w.n++,i=L.some(function(t){return t===e.origin}),!!i){#{sink}}" => false,
+       "if(e.origin===A&&(i=!0),i){#{sink}}" => false, "if(i=e.origin!==A,i)return;#{sink}" => false,
+       "if(w.n++,e.origin===A&&(#{sink},e.data.close)){w.close();return}" => false, "if(w.n++,e.origin!==A||(#{sink},!e.data.l))for(const t of e.data.l)w.z(t)" => false,
+       # As a formatter breaks the lines, with an object in front, and with more behind the name.
+       "if (\n e.origin !== A &&\n e.origin !== B\n) {\n return;\n}\n#{sink}" => false, "if (\n !L.includes(\n e.origin\n )\n) return;\n#{sink}" => false,
+       "if(t={a:1},e.origin===A){#{sink}}" => false, "if(i=L.includes(e.origin),i&&e.data){#{sink}}" => false,
+       "if(i=L.includes(e.origin),!i||!e.data)return;#{sink}" => false, "if(e.origin===A&&a||e.origin===B&&b){#{sink}}" => false,
+       "if(e.origin===A&&a||b){#{sink}}" => true, "if(i=L.includes(e.origin),i||e.data){#{sink}}" => true,
+       "if(i=L.includes(e.origin),!i&&!e.data)return;#{sink}" => true,
+       "if(i=L.includes(e.origin),i)return;#{sink}" => true, "if(j=L.includes(e.origin),i){#{sink}}" => true, "if(i=e.origin!==A,i){#{sink}}" => true,
+       "if(e.origin!==A||(i=!0),!i){#{sink}}" => true, "if(#{sink},e.origin===A){w.z()}" => true, "if(e.origin===A||(#{sink},1))w.z()" => true,
+       "if(e.origin!==A){#{sink};return}w.z()" => true}.each do |body, is|
+        code = "var A=\"https://acme.test\",L=[A];window.addEventListener(\"message\",function(e){var i=!1;#{body}});"
+        {body, js(store, code).includes?("dom_xss")}.should eq({body, is})
+      end
+    end
+  end
 end
