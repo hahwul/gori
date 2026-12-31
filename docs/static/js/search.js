@@ -75,8 +75,11 @@
     closeSearch();
   });
   document.addEventListener('keydown', function (e) {
-    if (e.isComposing || document.querySelector('.shot-viewer[open]')) return;
-    if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+    if (e.isComposing) return;
+    var shortcut = (e.metaKey || e.ctrlKey) && e.key === 'k';
+    if (!shortcut && !overlay.open) return;
+    if (document.querySelector('.shot-viewer[open]')) return;
+    if (shortcut) {
       e.preventDefault();
       if (overlay.open) closeSearch();
       else openSearch();
@@ -86,7 +89,10 @@
     } else if (overlay.open && e.key === 'Tab') {
       // Keep Tab in the dialog even at the boundary with browser chrome.
       var controls = overlay.querySelectorAll('input, button, a[href]');
-      var last = Array.from(controls).filter(function (el) { return el.offsetHeight; }).pop();
+      var last;
+      for (var i = controls.length - 1; i >= 0; i--) {
+        if (controls[i].offsetHeight) { last = controls[i]; break; }
+      }
       if ((e.shiftKey && e.target === input) || (!e.shiftKey && e.target === last)) {
         e.preventDefault();
         (e.shiftKey ? last : input).focus();
