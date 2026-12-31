@@ -33,12 +33,18 @@
       var lang = document.documentElement.lang;
       var entries = [];
       var sections = Object.create(null);
+      var titles = new Map();
       for (var item of data) {
         if (!item || (item.lang && item.lang !== lang) ||
             typeof item.title !== 'string' || typeof item.content !== 'string' ||
             typeof item.url !== 'string' || !item.url.startsWith('/') || item.url.startsWith('//')) continue;
         var section = sections[item.section] ||= resultsEl.getAttribute('data-' + item.section) || 'gori';
         var label = item.heading || item.title;
+        var title = titles.get(item.title);
+        if (title === undefined) {
+          title = item.title.toLowerCase();
+          titles.set(item.title, title);
+        }
         entries.push({
           url: item.url,
           page: item.heading ? item.url.split('#', 1)[0] : item.url,
@@ -46,8 +52,8 @@
           content: item.content,
           path: item.heading ? section + ' / ' + item.title : section,
           label: label,
-          name: label.toLowerCase(),
-          parent: item.heading ? item.title.toLowerCase() : '',
+          name: item.heading ? label.toLowerCase() : title,
+          parent: item.heading ? title : '',
           text: item.content.toLowerCase()
         });
       }
