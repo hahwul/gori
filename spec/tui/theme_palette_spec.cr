@@ -10,3 +10,16 @@ describe Theme do
     Theme.ink_on(Color.rgb(152, 152, 152)).should eq(Color.from_hex("#fafafa"))
   end
 end
+
+describe Theme do
+  it "cycles marker hues in both directions across palette changes" do
+    saved = Theme.active_name
+    %w[goriday goridark].each do |name|
+      Theme.apply(name)
+      Theme.marker_hue(-7).should eq(Theme.syn_string)
+      Theme.marker_hue(12).should eq(Theme.syn_header)
+    end
+  ensure
+    Theme.apply(saved) if saved
+  end
+end

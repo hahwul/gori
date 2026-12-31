@@ -1193,7 +1193,7 @@ module Gori::Tui
     # 6 maximally-separated hues that exist in every palette (built-in + custom, which
     # inherit a base). Cycles past 6, mirroring the generator's set_for() wrap.
     def self.marker_hue(index : Int32) : Color
-      hues = [syn_header, syn_string, orange, syn_literal, yellow, red]
+      hues = {syn_header, syn_string, orange, syn_literal, yellow, red}
       hues[index.abs % hues.size]
     end
 
