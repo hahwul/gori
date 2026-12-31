@@ -45,9 +45,10 @@
           title = item.title.toLowerCase();
           titles.set(item.title, title);
         }
+        var hash = item.heading ? item.url.indexOf('#') : -1;
         entries.push({
           url: item.url,
-          page: item.heading ? item.url.split('#', 1)[0] : item.url,
+          page: hash < 0 ? item.url : item.url.slice(0, hash),
           heading: Boolean(item.heading),
           content: item.content,
           path: item.heading ? section + ' / ' + item.title : section,
