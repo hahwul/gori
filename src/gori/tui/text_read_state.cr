@@ -104,13 +104,17 @@ module Gori::Tui
         # The caret belongs to exactly one row: the one whose slice contains it, with the end
         # of a wrapped row losing to the row it starts (`Wrap::Layout#row_of`'s rule, spelled
         # out here because `ReadCursor` holds no layout of its own).
-        next unless vr.li == cy && cx >= vr.a && (cx < vr.b || vr.b >= line.size)
+        next unless caret_on_row?(vr, cy, cx, line.size)
         col, ch = editor.read_caret_cell(vr.li, cx, vr.a, cw)
         next unless (0...cw).covers?(col)
         px = rect.x + gw + col
         screen.cell(px, y, ch, Theme.bg, Theme.accent_bg)
         screen.cursor(px, y)
       end
+    end
+
+    private def caret_on_row?(row, cy, cx, length) : Bool
+      row.li == cy && cx >= row.a && (cx < row.b || row.b >= length)
     end
 
     def clear_selection : Nil
