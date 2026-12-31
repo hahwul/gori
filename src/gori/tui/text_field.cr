@@ -19,14 +19,23 @@ module Gori::Tui
     # Keeping the clicked String here could outlive even the undo stack.
     def value=(value : String) : String
       @word_press = nil
+      @snapped = nil
       @untouched = false
       @value = value
     end
 
     # Successive chars keep their exact insertion offset, even if they join the suffix.
     # Painting and discrete edit keys resolve that offset to the whole glyph's far edge.
+    @snapped : {Int32, Int32}?
+
     def caret : Int32
-      Screen.cluster_end(@value, @caret)
+      return Screen.cluster_end(@value, @caret) if @value.single_byte_optimizable?
+      if cached = @snapped
+        return cached[1] if cached[0] == @caret
+      end
+      edge = Screen.cluster_end(@value, @caret)
+      @snapped = {@caret, edge}
+      edge
     end
 
     getter preedit : String = ""

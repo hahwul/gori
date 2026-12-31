@@ -410,3 +410,17 @@ describe Gori::Tui::TextField do
     field.value.should eq("new")
   end
 end
+
+describe Gori::Tui::TextField do
+  it "resnaps the same caret after the field value changes" do
+    field = TextField.new("한글")
+    field.home
+    field.move(1)
+    field.caret.should eq(1)
+    field.value = "e\u0301x"
+    field.caret.should eq(2)
+    field.caret.should eq(2)
+    field.value = "가나"
+    field.caret.should eq(1)
+  end
+end
