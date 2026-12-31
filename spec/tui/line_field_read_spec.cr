@@ -12,3 +12,12 @@ describe LineFieldRead do
     field.selection_text(line, caret).should eq("e\u0301cole")
   end
 end
+
+describe LineFieldRead do
+  it "clips old anchors to the shorter replacement line" do
+    field = LineFieldRead.new
+    field.move_cx(6, -5, 6, selecting: true)
+    field.selection_text("가나다", 1).should eq("나다")
+    field.selection_text("가", 1).should be_nil
+  end
+end

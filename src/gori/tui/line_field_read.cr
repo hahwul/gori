@@ -77,8 +77,11 @@ module Gori::Tui
     def selection_text(line : String, cx : Int32) : String?
       span = selection_span(cx)
       return nil unless span
-      text = line[span[0]...span[1]]?
-      text unless text.nil? || text.empty?
+      first, last = span
+      return unless first < line.size
+      start = Screen.byte_offset(line, first)
+      stop = Screen.byte_offset(line, {last, line.size}.min)
+      line.byte_slice(start, stop - start)
     end
 
     def copy_text(line : String, cx : Int32) : String
