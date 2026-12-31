@@ -77,7 +77,7 @@ module Gori::Tui
       span = selection_span(cx)
       return nil unless span
       first, last = span
-      return unless first < line.size
+      return unless 0 <= first < line.size
       start = Screen.byte_offset(line, first)
       stop = Screen.byte_offset(line, {last, line.size}.min)
       line.byte_slice(start, stop - start)

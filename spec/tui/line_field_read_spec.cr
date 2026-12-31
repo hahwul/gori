@@ -17,5 +17,6 @@ describe LineFieldRead do
     field.move_cx(6, -5, 6, selecting: true)
     field.selection_text("가나다", 1).should eq("나다")
     field.selection_text("가", 1).should be_nil
+    field.selection_text("가나다", -1).should be_nil
   end
 end
