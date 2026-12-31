@@ -79,14 +79,22 @@
     return { left, y, label: "below" };
   }
 
+  let artwork;
   function render(drawing) {
     const w = Number(size.value), [h, top] = screens[w], x = (w - 50) / 2;
-    preview.setAttribute("viewBox", "0 0 " + w + " " + 2 * h);
-    preview.replaceChildren();
+    const resized = renderedSize !== size.value;
+    if (resized) {
+      preview.setAttribute("viewBox", "0 0 " + w + " " + 2 * h);
+      artwork = document.createElementNS(preview.namespaceURI, "g");
+      preview.replaceChildren(artwork);
+    } else {
+      artwork.replaceChildren();
+    }
+    let layer = artwork;
     function node(tag, attrs) {
       const element = document.createElementNS(preview.namespaceURI, tag);
       for (const key in attrs) element.setAttribute(key, attrs[key]);
-      preview.append(element);
+      layer.append(element);
       return element;
     }
     function line(text, col, row, color = "muted") {
@@ -105,6 +113,8 @@
       fit.textContent = "";
     }
 
+    if (!resized) return;
+    layer = preview;
     if (w > 80) node("image", { href: preview.dataset.mark, x: w / 2 - 10, y: 2 * top - 28, width: 20, height: 20 });
     line("gori", w / 2 - 2, top - 3, "heading");
     line("Hack from the terminal.", w / 2 - 11, top - 2);
