@@ -32,9 +32,12 @@ function linear(byte) {
   return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
 }
 
+// Preview contrast and colour generation both start with 8-bit sRGB.
+const intensity = Float64Array.from({ length: 256 }, (_, byte) => linear(byte));
+
 function luminance(hex) {
   const rgb = parseInt(hex.slice(1), 16);
-  return 0.2126 * linear(rgb >> 16) + 0.7152 * linear((rgb >> 8) & 255) + 0.0722 * linear(rgb & 255);
+  return 0.2126 * intensity[rgb >> 16] + 0.7152 * intensity[(rgb >> 8) & 255] + 0.0722 * intensity[rgb & 255];
 }
 
 export const isDark = bg => luminance(bg) < 0.179;
