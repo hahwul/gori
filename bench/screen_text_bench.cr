@@ -124,7 +124,7 @@ measure("statusline colours", 2000) { Ansi.parse(sgr).size }
 measure("statusline RGB", 2000) { Ansi.parse(rgb).size }
 measure("new text field", 2000) { TextField.new("abc").caret }
 ascii_word = "alphabetical-" * 8192
-measure("ASCII selection", 80) { LineEdit.word_span(ascii_word, 10).not_nil![1] }
+measure("ASCII selection", 80) { LineEdit.word_span(ascii_word, 10).try(&.[1]) || 0 }
 korean = "한글" * 8192
 measure("repeated caret", 100) do
   field.set(korean, caret: 12000)
