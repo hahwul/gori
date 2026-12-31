@@ -160,7 +160,8 @@
       var fh = sw * 0.46, gap = fh * 0.22, period = fh + gap;
       var y0 = reduced ? 0 : -((time * period * 0.22) % period);
       grey(narrow ? 0.12 : 0.2); o.fillRect(sx, 0, sw, H);
-      for (var y = y0 - period; y < H + period; y += period) {
+      for (var y = y0; y < H; y += period) {
+        if (y + fh <= 0) continue;
         var idx = ((Math.round((y - y0) / period) % shots.length) + shots.length) % shots.length, im = shots[idx];
         grey(0.05); o.fillRect(sx + sw * 0.08, y, sw * 0.84, fh);
         if (ok(im)) {
