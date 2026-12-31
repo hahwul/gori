@@ -1022,8 +1022,9 @@ module Gori::Tui
       syn_keyword: Color.from_hex("#f29ee0"),
     )
 
-    BUILTIN_THEMES = {"goridark" => GORIDARK, "goriday" => GORIDAY, "dancheong" => DANCHEONG, "hanji" => HANJI, "latte" => LATTE, "espresso" => ESPRESSO, "tokyonight" => TOKYONIGHT, "gruvbox" => GRUVBOX, "nord" => NORD, "dracula" => DRACULA, "solarized_light" => SOLARIZED_LIGHT, "rosepine_dawn" => ROSEPINE_DAWN, "catppuccin_mocha" => CATPPUCCIN_MOCHA, "monokai" => MONOKAI, "everforest" => EVERFOREST, "onedark" => ONEDARK, "kanagawa" => KANAGAWA, "github_dark" => GITHUB_DARK, "zenburn" => ZENBURN, "synthwave84" => SYNTHWAVE84, "cyberpunk" => CYBERPUNK, "matrix" => MATRIX, "cobalt2" => COBALT2, "high_contrast" => HIGH_CONTRAST, "github_light" => GITHUB_LIGHT, "gruvbox_light" => GRUVBOX_LIGHT, "one_light" => ONE_LIGHT, "ayu_light" => AYU_LIGHT, "rosepine" => ROSEPINE, "tokyonight_day" => TOKYONIGHT_DAY, "solarized_dark" => SOLARIZED_DARK, "everforest_light" => EVERFOREST_LIGHT, "cheongja" => CHEONGJA, "najeon" => NAJEON}
-    DEFAULT_THEME  = "goridark"
+    BUILTIN_THEMES  = {"goridark" => GORIDARK, "goriday" => GORIDAY, "dancheong" => DANCHEONG, "hanji" => HANJI, "latte" => LATTE, "espresso" => ESPRESSO, "tokyonight" => TOKYONIGHT, "gruvbox" => GRUVBOX, "nord" => NORD, "dracula" => DRACULA, "solarized_light" => SOLARIZED_LIGHT, "rosepine_dawn" => ROSEPINE_DAWN, "catppuccin_mocha" => CATPPUCCIN_MOCHA, "monokai" => MONOKAI, "everforest" => EVERFOREST, "onedark" => ONEDARK, "kanagawa" => KANAGAWA, "github_dark" => GITHUB_DARK, "zenburn" => ZENBURN, "synthwave84" => SYNTHWAVE84, "cyberpunk" => CYBERPUNK, "matrix" => MATRIX, "cobalt2" => COBALT2, "high_contrast" => HIGH_CONTRAST, "github_light" => GITHUB_LIGHT, "gruvbox_light" => GRUVBOX_LIGHT, "one_light" => ONE_LIGHT, "ayu_light" => AYU_LIGHT, "rosepine" => ROSEPINE, "tokyonight_day" => TOKYONIGHT_DAY, "solarized_dark" => SOLARIZED_DARK, "everforest_light" => EVERFOREST_LIGHT, "cheongja" => CHEONGJA, "najeon" => NAJEON}
+    DEFAULT_THEME   = "goridark"
+    private DEFAULT_PALETTE = BUILTIN_THEMES[DEFAULT_THEME]
 
     # User themes loaded from <GORI_HOME>/themes/*.json (filename stem = name), merged
     # AFTER the built-ins. Empty until load_custom runs (startup + on opening
@@ -1032,7 +1033,7 @@ module Gori::Tui
     @@custom : Hash(String, Palette) = {} of String => Palette
     @@custom_order : Array(String) = [] of String
 
-    @@active : Palette = GORIDARK
+    @@active : Palette = DEFAULT_PALETTE
     @@active_name : String = DEFAULT_THEME
     @@revision : UInt32 = 0_u32
 
@@ -1081,7 +1082,7 @@ module Gori::Tui
       key = name
       unless pal = palette(name)
         key = DEFAULT_THEME
-        pal = GORIDARK
+        pal = DEFAULT_PALETTE
       end
       return false if key == @@active_name && pal == @@active
       @@active = pal
@@ -1131,7 +1132,7 @@ module Gori::Tui
     # Theme names are used as JSON keys, display labels, and the persisted setting, so
     # constrain them to a safe slug (lower-case alnum + - _); other characters are dropped.
     private def self.sanitize_name(raw : String) : String
-      return raw if raw.to_slice.all? { |byte| byte.chr.ascii_lowercase? || byte.chr.ascii_number? || byte == 45 || byte == 95 }
+      return raw if raw.to_slice.all? { |b| b.chr.ascii_lowercase? || b.chr.ascii_number? || b == '-'.ord || b == '_'.ord }
       raw.downcase.gsub(/[^a-z0-9_-]/, "")
     end
 
@@ -1140,13 +1141,15 @@ module Gori::Tui
       # Windows PowerShell 5.1 writes `-Encoding UTF8` with a BOM, which JSON.parse rejects.
       root = JSON.parse(File.read(file).lchop('\u{FEFF}'))
       return nil unless root.as_h?
+      # User themes can only extend built-ins, so load order never matters.
       name = root["base"]?.try(&.as_s?)
-      base = name ? BUILTIN_THEMES.fetch(name, GORIDARK) : GORIDARK
+      base = name ? BUILTIN_THEMES.fetch(name, DEFAULT_PALETTE) : DEFAULT_PALETTE
       merge_palette(base, root)
     rescue
       nil
     end
 
+    # Expand all fields before Crystal parses the constructor arguments.
     private def self.merge_palette(base : Palette, root : JSON::Any) : Palette
       {% begin %}
         Palette.new(
@@ -1319,14 +1322,14 @@ module Gori::Tui
       )
     end
 
+    private DARK_INK  = Color.from_hex("#111111")
+    private LIGHT_INK = Color.from_hex("#fafafa")
+
     # A readable ink for text drawn directly ON a saturated fill — e.g. the focused
     # sub-tab's focus_gold pill. Picks near-black or near-white by the fill's perceived
     # luminance (Rec. 601 luma, cheap + good enough for a fg/bg pick) so the label stays
     # legible whether the fill is a light gold (GORIDARK/ESPRESSO) or a darker one
     # (GORIDAY/LATTE) — and across custom palettes, which can set any focus_gold.
-    private DARK_INK  = Color.from_hex("#111111")
-    private LIGHT_INK = Color.from_hex("#fafafa")
-
     def self.ink_on(fill : Color) : Color
       luma(fill) > 0.6 ? DARK_INK : LIGHT_INK
     end
