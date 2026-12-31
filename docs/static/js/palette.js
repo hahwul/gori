@@ -27,12 +27,14 @@ export function writeTheme({ base, colors }, themes) {
   return data;
 }
 
+function linear(byte) {
+  const v = byte / 255;
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+}
+
 function luminance(hex) {
-  const [r, g, b] = hex.slice(1).match(/../g).map(s => {
-    const v = parseInt(s, 16) / 255;
-    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const rgb = parseInt(hex.slice(1), 16);
+  return 0.2126 * linear(rgb >> 16) + 0.7152 * linear((rgb >> 8) & 255) + 0.0722 * linear(rgb & 255);
 }
 
 export const isDark = bg => luminance(bg) < 0.179;
