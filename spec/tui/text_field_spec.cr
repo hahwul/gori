@@ -393,9 +393,7 @@ describe Gori::Tui::TextField do
     field.select_word_at(1, 0).should be_true
     field.selection_text.should eq("e\u0301cho")
   end
-end
 
-describe Gori::Tui::TextField do
   it "ignores history commands until the current value has been edited" do
     field = TextField.new("original")
     field.undo
@@ -409,9 +407,7 @@ describe Gori::Tui::TextField do
     field.undo
     field.value.should eq("new")
   end
-end
 
-describe Gori::Tui::TextField do
   it "resnaps the same caret after the field value changes" do
     field = TextField.new("한글")
     field.home

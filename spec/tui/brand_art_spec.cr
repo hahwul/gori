@@ -119,9 +119,7 @@ describe Brand do
       end
     end
   end
-end
 
-describe Brand do
   it "paints every far stroke with the caller tint" do
     grid = MemoryBackend.new(Brand::ART_MIN_W, Brand::ART_H)
     Brand.draw_art(Screen.new(grid), 0, 0, fg: Theme.green)

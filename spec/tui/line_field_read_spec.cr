@@ -11,9 +11,7 @@ describe LineFieldRead do
     caret = field.select_word_at_press(line).not_nil!
     field.selection_text(line, caret).should eq("e\u0301cole")
   end
-end
 
-describe LineFieldRead do
   it "clips old anchors to the shorter replacement line" do
     field = LineFieldRead.new
     field.move_cx(6, -5, 6, selecting: true)

@@ -163,9 +163,7 @@ describe Gori::Tui::PickerWallpaper do
     left.grid.should eq(right.grid)
     left.fg_grid.should eq(right.fg_grid)
   end
-end
 
-describe Gori::Tui::PickerWallpaper do
   it "moves a cached thumbnail without recomputing its origin" do
     art = PickerWallpaper.new(name: "plum")
     first = MemoryBackend.new(32, 13)

@@ -205,9 +205,7 @@ describe Gori::Tui::Ansi do
     segs[1].fg.should be_nil
     segs[1].attr.bold?.should be_false
   end
-end
 
-describe Gori::Tui::Ansi do
   it "keeps replacement characters and consumes whole Unicode characters after malformed escapes" do
     Ansi.parse("a\xff한").first.text.should eq("a�한")
     text = "a한\e문b\e[3가c\e]title\e\\d\e[31m\xffe\e["
@@ -215,22 +213,16 @@ describe Gori::Tui::Ansi do
     runs.map(&.text).should eq(["a한bcd", "�e"])
     runs.last.fg.should eq(Color.ansi8(1))
   end
-end
 
-describe Gori::Tui::Ansi do
   it "keeps invalid bytes visible even on the plain path" do
     Ansi.parse("A\xffB").map(&.text).should eq(["A�B"])
   end
-end
 
-describe Gori::Tui::Ansi do
   it "joins runs around ignored controls until a style boundary" do
     segs = Ansi.parse("a\e[Hb\e]t\ac\e[31m\e[md\e")
     segs.map(&.text).should eq(["abc", "d"])
   end
-end
 
-describe Gori::Tui::Ansi do
   it "skips malformed parameters and preserves empty resets" do
     segs = Ansi.parse("\e[1;2147483648;?5;00031mA\e[;4mB")
     segs.first.attr.should eq(Attribute::Bold)
@@ -238,17 +230,13 @@ describe Gori::Tui::Ansi do
     segs.last.attr.should eq(Attribute::Underline)
     segs.last.fg.should be_nil
   end
-end
 
-describe Gori::Tui::Ansi do
   it "handles a colour split across the stack buffer boundary" do
     seg = Ansi.parse("\e[1;3;4;5;7;8;9;38;2;11;22;33mx").first
     seg.fg.should eq(Color.rgb(11, 22, 33))
     seg.attr.strikethrough?.should be_true
   end
-end
 
-describe Gori::Tui::Ansi do
   it "keeps empty fields on either side of colon groups" do
     segs = Ansi.parse("\e[1mA\e[;4:3;38;5;9mB\e[4:0;mC")
     segs[1].attr.should eq(Attribute::Underline)
@@ -256,9 +244,7 @@ describe Gori::Tui::Ansi do
     segs[2].attr.should eq(Attribute::None)
     segs[2].fg.should be_nil
   end
-end
 
-describe Gori::Tui::Ansi do
   it "ignores tolerance fields without losing omitted colour slots" do
     seg = Ansi.parse("\e[38:2::1:2:3#{":7" * 2048};48:5:12mX").first
     seg.fg.should eq(Color.rgb(1, 2, 3))

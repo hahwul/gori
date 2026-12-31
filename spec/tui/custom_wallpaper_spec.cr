@@ -183,25 +183,19 @@ describe CustomWallpaper do
       CustomWallpaper.load("custom:full").should eq("File exceeds 64 KiB")
     end
   end
-end
 
-describe CustomWallpaper do
   it "counts blank rows before trimming the outer margin" do
     full = "\n" * 254 + "   x\n\n"
     CustomWallpaper.parse(full).as(CustomWallpaper).lines.should eq(["x"])
     CustomWallpaper.parse(full + "\n").should eq("More than 256 lines")
   end
-end
 
-describe CustomWallpaper do
   it "measures the longest row after the final indent is known" do
     art = CustomWallpaper.parse("    x    \n  xx\n").as(CustomWallpaper)
     art.width.should eq(3)
     art.lines.should eq(["  x", "xx"])
   end
-end
 
-describe CustomWallpaper do
   it "clips negative origins while preserving transparent spaces" do
     art = CustomWallpaper.parse("01234\nabcd\nA\nX  YZ").as(CustomWallpaper)
     grid = MemoryBackend.new(2, 3)

@@ -126,9 +126,7 @@ describe WallpaperBrowser do
       grid.row(box.bottom - 2).should_not contain("Extra")
     end
   end
-end
 
-describe WallpaperBrowser do
   it "keeps a missing choice private and selects the first duplicate" do
     names = ["gold", "stars", "gold"]
     browser = WallpaperBrowser.new(names, "gold")
@@ -137,9 +135,7 @@ describe WallpaperBrowser do
     WallpaperBrowser.new(names, "custom:missing")
     names.size.should eq(3)
   end
-end
 
-describe WallpaperBrowser do
   it "updates the heading after in-place list edits and resize" do
     names = ["gold", "stars"]
     browser = WallpaperBrowser.new(names, "gold")
