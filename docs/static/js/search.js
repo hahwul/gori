@@ -93,10 +93,11 @@
     }
   });
 
+  // Match the browser's text-node serialization. URLs pass through
+  // encodeURI before being placed in a double-quoted attribute.
+  var entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '\u00a0': '&nbsp;' };
   function escapeHtml(s) {
-    var d = document.createElement('div');
-    d.textContent = s;
-    return d.innerHTML;
+    return s.replace(/[&<>\u00a0]/g, function (ch) { return entities[ch]; });
   }
 
   function escapeRegExp(s) {
