@@ -62,7 +62,8 @@
     }
   })();
 </script>
-{% if not page.is_index and page.section != "" %}{{ highlight_js }}{% endif %}
+{% set has_code = "<pre" in content %}
+{% if has_code and not page.is_index and page.section != "" %}{{ highlight_js }}{% endif %}
 <script src="{{ base_url }}/js/search.js" defer></script>
 <script src="{{ base_url }}/js/toc.js" defer></script>
 {% if page.section != "" %}
@@ -72,7 +73,7 @@
 <script src="{{ base_url }}/js/shot-viewer.js" defer></script>
 {% endif %}
 {% endif %}
-{% if "<pre" in content %}
+{% if has_code %}
 <script src="{{ base_url }}/js/codecopy.js" defer></script>
 {% endif %}
 <script src="{{ base_url }}/js/logo-menu.js" defer></script>
