@@ -62,7 +62,11 @@ module Gori::Tui
       # Keep the last character literal, including +, - and ^.
       offset = 0
       while rest.bytesize - offset > 1
-        prefix, modifier = SEARCH_MODIFIERS.find { |(p, _)| rest.to_slice[offset..].starts_with?(p.to_slice) } || break
+        pair = SEARCH_MODIFIERS.find do |p, _|
+          p.bytesize <= rest.bytesize - offset && rest.to_slice[offset, p.bytesize] == p.to_slice
+        end
+        break unless pair
+        prefix, modifier = pair
         case modifier
         when :ctrl
           return if ctrl
