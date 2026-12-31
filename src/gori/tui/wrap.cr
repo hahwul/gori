@@ -715,7 +715,7 @@ module Gori::Tui
       # Matches arrive in order, so walk the source once and paint overlapping
       # bands (e.g. repeated combining marks on one base) just once.
       private def paint_bands(needle : String, query_length : Int32) : Nil
-        clusters = line.each_grapheme
+        clusters = nil
         left = right = 0
         @text.search_line.each_match(needle, query_length) do |start, stop|
           previous_end = right
@@ -723,7 +723,7 @@ module Gori::Tui
           while right < stop
             left = right
             first = left if left <= start
-            right += clusters.next.as(String::Grapheme).size
+            right += (clusters ||= line.each_grapheme).next.as(String::Grapheme).size
           end
           if first < previous_end
             next if right == previous_end
