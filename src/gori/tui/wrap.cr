@@ -127,11 +127,16 @@ module Gori::Tui
       Layout.new(len, width, wrap_starts(line, width, conceal, reveal, words, limit))
     end
 
+    # Estimate a single column per character. Cap the initial reserve
+    # because a long line can consist of just one compound glyph.
+    private def self.row_capacity(length, width, limit)
+      (limit || 2048).clamp(0, {length // width, 2048}.min) + 1
+    end
+
     # The char index each row of `line` starts at — `layout`'s cluster walk.
     private def self.wrap_starts(line : String, width : Int32, conceal : Array({Int32, Int32})?,
                                  reveal : Bool, words : Bool, limit : Int32? = nil) : Array(Int32)
-      estimate = (limit || 2048).clamp(0, {line.size // width, 2048}.min)
-      starts = Array(Int32).new(estimate + 1) << 0
+      starts = Array(Int32).new(row_capacity(line.size, width, limit)) << 0
       col = 0
       i = 0
       brk = 0     # `words`: char index just past the last space on this row (0 = none yet)
