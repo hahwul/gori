@@ -39,10 +39,9 @@
 
   var off = document.createElement("canvas");
   var mix = off.getContext("2d", { willReadFrequently: true });
-  /* Two scene layers so a veil one scene draws cannot bleed into the other. */
-  var layers = [document.createElement("canvas"), document.createElement("canvas")];
-  var lctx = layers.map(function (c) { return c.getContext("2d"); });
-  var o = lctx[0];
+  /* Each scene starts opaque and is copied to mix before the next paint. */
+  var layer = document.createElement("canvas");
+  var o = layer.getContext("2d");
   var W = 0, H = 0, out = null, stars = null;
 
   function resize() {
@@ -52,8 +51,8 @@
     var width = Math.ceil(innerWidth / CELL), height = Math.ceil(innerHeight / CELL);
     if (width === W && height === H) return;
     W = width; H = height;
-    cv.width = off.width = layers[0].width = layers[1].width = W;
-    cv.height = off.height = layers[0].height = layers[1].height = H;
+    cv.width = off.width = layer.width = W;
+    cv.height = off.height = layer.height = H;
     out = g.createImageData(W, H);
     stars = null;
   }
@@ -232,17 +231,17 @@
   var p = 0, target = 0, last = 0, t0 = performance.now();
   function scenePos() { return Math.max(0, Math.min(scenes.length - 1, scrollY / innerHeight)); }
 
-  function paint(layer, idx, time) {
-    o = lctx[layer]; o.globalAlpha = 1; o.filter = "none"; o.fillStyle = "#000"; o.fillRect(0, 0, W, H);
+  function paint(idx, time) {
+    o.globalAlpha = 1; o.filter = "none"; o.fillStyle = "#000"; o.fillRect(0, 0, W, H);
     scenes[idx](Math.max(0, 1 - Math.abs(p - idx)), time);
     o.globalAlpha = 1;
   }
   function render(time) {
     var a = Math.floor(p), f = p - a, b = Math.min(a + 1, scenes.length - 1);
     mix.globalAlpha = 1; mix.fillStyle = "#000"; mix.fillRect(0, 0, W, H);
-    paint(0, a, time);
-    mix.globalAlpha = 1 - f; mix.drawImage(layers[0], 0, 0);
-    if (f > 0.001 && b !== a) { paint(1, b, time); mix.globalAlpha = f; mix.drawImage(layers[1], 0, 0); }
+    paint(a, time);
+    mix.globalAlpha = 1 - f; mix.drawImage(layer, 0, 0);
+    if (f > 0.001 && b !== a) { paint(b, time); mix.globalAlpha = f; mix.drawImage(layer, 0, 0); }
     mix.globalAlpha = 1;
     var src = mix.getImageData(0, 0, W, H).data, dst = out.data;
     for (var y = 0, i = 0; y < H; y++) {
