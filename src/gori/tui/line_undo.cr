@@ -48,7 +48,8 @@ module Gori::Tui
 
     def redo(text : String, caret : Int32) : {String, Int32}?
       clear unless current?(text)
-      travel(stack, @undo, text, caret) if stack = @redo
+      return unless stack = @redo
+      travel(stack, @undo, text, caret)
     end
 
     # The input now holds something else, or was opened again.
