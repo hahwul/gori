@@ -23,7 +23,25 @@ module Gori::Tui
     # Draw the 1-based number for 0-based `line` right-justified in a `w`-wide gutter
     # at (x, y); the current line is brightened. Returns the content start x.
     def self.draw(screen : Screen, x : Int32, y : Int32, line : Int32, w : Int32, current : Bool = false) : Int32
-      screen.text(x, y, (line + 1).to_s.rjust(w - 1), current ? Theme.text : Theme.muted, width: w)
+      return x + w if w <= 0 || y < 0 || y >= screen.height
+      fg = current ? Theme.text : Theme.muted
+      number = line + 1
+      # Preserve Screen#text clipping and ellipsis on narrow gutters.
+      if number < 0 || w < width(number) || x + w > screen.width
+        screen.text(x, y, number.to_s.rjust(w - 1), fg, width: w)
+        return x + w
+      end
+      digits = uninitialized Char[10]
+      count = 0
+      loop do
+        digits[count] = ('0'.ord + number % 10).chr
+        count += 1
+        number //= 10
+        break if number.zero?
+      end
+      pad = w - 1 - count
+      pad.times { |i| screen.cell(x + i, y, ' ', fg) }
+      count.times { |i| screen.cell(x + pad + i, y, digits[count - 1 - i], fg) }
       x + w
     end
   end
