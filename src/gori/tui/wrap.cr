@@ -112,7 +112,7 @@ module Gori::Tui
                     *, reveal : Bool = false, words : Bool = false, limit : Int32? = nil) : Layout
       len = line.size
       # A degenerate width can't be divided into; one row, clipped by the drawer as before.
-      return Layout.new(len, 1, [0]) if width <= 0
+      return Layout.new(len, {len, 1}.max, nil) if width <= 0
       ascii = Screen.printable_ascii?(line)
       if ascii && (conceal.nil? || conceal.empty?)
         # A `words` line with no space has nowhere to break but the grid, and one with spaces
