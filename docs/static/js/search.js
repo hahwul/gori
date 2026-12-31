@@ -23,11 +23,12 @@
       if (!Array.isArray(data)) throw new Error('Invalid search index');
       var lang = document.documentElement.lang;
       var entries = [];
+      var sections = Object.create(null);
       for (var item of data) {
         if (!item || (item.lang && item.lang !== lang) ||
             typeof item.title !== 'string' || typeof item.content !== 'string' ||
             typeof item.url !== 'string' || !item.url.startsWith('/') || item.url.startsWith('//')) continue;
-        var section = resultsEl.getAttribute('data-' + item.section) || 'gori';
+        var section = sections[item.section] ||= resultsEl.getAttribute('data-' + item.section) || 'gori';
         var label = item.heading || item.title;
         entries.push({
           url: item.url,
