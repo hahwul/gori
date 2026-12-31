@@ -132,7 +132,9 @@
     }
   }
 
+  let currentDrawing;
   function update(fromLink = false, drawing = parse(art.value)) {
+    currentDrawing = drawing;
     hasLocalDrawing = !fromLink;
     if (hasLocalDrawing) detachLink();
     ++copyRequest;
@@ -227,7 +229,7 @@
     sample.value = "";
     update();
   });
-  size.addEventListener("change", () => update());
+  size.addEventListener("change", () => update(false, currentDrawing));
   download.addEventListener("click", () => {
     const a = document.createElement("a");
     a.download = name.value + ".txt";
