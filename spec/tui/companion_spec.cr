@@ -1644,3 +1644,17 @@ describe Gori::Tui::Companion do
     Companion.bubble_lines("", 2, 1).should eq([""])
   end
 end
+
+describe Gori::Tui::Companion do
+  it "squeezes controls and Unicode whitespace in speech" do
+    with_companion(true) do
+      notes = Notifications.new
+      companion = Companion.new(notes)
+      now = Time.instant
+      companion.tick(now)
+      notes.push(:info, "   안녕\u0000\t 세상\u3000 ! \r\nnext")
+      companion.tick(now + Companion::BEAT)
+      companion.frame.not_nil!.bubble.should eq("안녕 세상 !")
+    end
+  end
+end
