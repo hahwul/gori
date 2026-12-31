@@ -16,7 +16,7 @@ module Gori::Tui
     end
 
     @undo = [] of Step
-    @redo = [] of Step
+    @redo : Array(Step)?
     # The text the newest step led to. An owner that loads another value over it (a session
     # restored, a filter picked) made the steps below about a text that is gone.
     @now : String? = nil
@@ -34,23 +34,29 @@ module Gori::Tui
         push(@undo, Step.new(text, caret))
         @run_len = 1
       end
-      @redo.clear
+      @redo.try &.clear
       @run = typed && !typed.whitespace? ? now_caret : nil
       @now = now
     end
 
     def undo(text : String, caret : Int32) : {String, Int32}?
-      travel(@undo, @redo, text, caret)
+      return nil if @undo.empty? && current?(text)
+      travel(@undo, @redo ||= [] of Step, text, caret)
     end
 
     def redo(text : String, caret : Int32) : {String, Int32}?
-      travel(@redo, @undo, text, caret)
+      if stack = @redo
+        travel(stack, @undo, text, caret)
+      else
+        clear unless current?(text)
+        nil
+      end
     end
 
     # The input now holds something else, or was opened again.
     def clear : Nil
       @undo.clear
-      @redo.clear
+      @redo.try &.clear
       @now = nil
       @run = nil
     end
