@@ -319,16 +319,13 @@ module Gori::Tui
       # vertical select parks the caret at EOL, which can exceed a shorter neighbour.
       # A clean full-line selection (top col 0, bottom col ≥ EOL) falls out as whole lines.
       top_x, bot_x = @cy < ay ? {@cx, ax} : {ax, @cx}
-      parts = Array(String).new(y1 - y0 + 1)
-      (y0..y1).each do |yi|
-        line = line_at[yi]
-        parts << case yi
-        when y0 then line[top_x.clamp(0, line.size)..]
-        when y1 then line[0...bot_x.clamp(0, line.size)]
-        else         line
-        end
+      String.build do |io|
+        first = line_at[y0]
+        io << first[top_x.clamp(0, first.size)..]
+        (y0 + 1...y1).each { |yi| io << '\n' << line_at[yi] }
+        last = line_at[y1]
+        io << '\n' << last[0...bot_x.clamp(0, last.size)]
       end
-      parts.join("\n")
     end
 
     def current_line(size : Int32, line_at : Lines) : String
