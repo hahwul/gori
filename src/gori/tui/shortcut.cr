@@ -199,7 +199,7 @@ module Gori::Tui
     end
 
     def self.expand(registry : Verb::Registry, template : String, *, compact : Bool = true) : String
-      return template unless template.valid_encoding? && template.includes?('{')
+      return template unless template.byte_index('{') && template.valid_encoding?
       Hotkeys.expand_menu_paths(registry, template).gsub(Hotkeys::VERB_TOKEN_RE) do |token|
         id = $1
         next token unless registry[id]?
