@@ -112,7 +112,15 @@ module Gori::Tui
       return apply_sgr_subparams(params, fg, bg, attr) if params.includes?(':')
       # A parameter that is not an integer at all is malformed, and ignoring one is always
       # safer than obeying it: `0` here is the RESET code, so a typo would wipe the style.
+      unless params.includes?(';')
+        return {fg, bg, attr} unless code = params.to_i?
+        return apply_codes(StaticArray[code], fg, bg, attr)
+      end
       codes = params.split(';').compact_map { |p| p.empty? ? 0 : p.to_i? }
+      apply_codes(codes, fg, bg, attr)
+    end
+
+    private def self.apply_codes(codes, fg, bg, attr)
       i = 0
       while i < codes.size
         code = codes[i]
@@ -202,7 +210,7 @@ module Gori::Tui
         end
         {fg, bg, attr}
       elsif code >= 0
-        apply_sgr(code.to_s, fg, bg, attr)
+        apply_codes(StaticArray[code], fg, bg, attr)
       else
         {fg, bg, attr}
       end
