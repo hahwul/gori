@@ -2,6 +2,7 @@
   var searchData = null;
   var pending = false;
   var activeIndex = -1;
+  var activeRow = null;
   var overlay = document.getElementById('searchOverlay');
   var input = document.getElementById('searchInput');
   var resultsEl = document.getElementById('searchResults');
@@ -166,6 +167,7 @@
   }
 
   function search(query) {
+    activeRow = null;
     hint.hidden = true;
     var ts = terms(query);
     if (!searchData || !ts.length) {
@@ -235,12 +237,13 @@
   });
 
   function updateActive() {
-    var items = resultsEl.querySelectorAll('.search-result-item');
-    for (var i = 0; i < items.length; i++) {
-      items[i].classList.toggle('active', i === activeIndex);
-    }
-    if (activeIndex >= 0 && items[activeIndex]) {
-      items[activeIndex].scrollIntoView({ block: 'nearest' });
+    var row = resultsEl.getElementsByClassName('search-result-item')[activeIndex];
+    if (row === activeRow) return;
+    if (activeRow) activeRow.classList.remove('active');
+    activeRow = row;
+    if (row) {
+      row.classList.add('active');
+      row.scrollIntoView({ block: 'nearest' });
     }
   }
 
