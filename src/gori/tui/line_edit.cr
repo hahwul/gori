@@ -162,8 +162,26 @@ module Gori::Tui
 
     # The word rule `TextField` and `TextArea` use: a run of word characters, or a run of
     # punctuation, with whitespace skipped first.
+    # In a one-byte-per-character string, high bytes are malformed
+    # UTF-8. Like the reader, classify each as a replacement character.
+    private BYTE_KIND = Slice(UInt8).new(256) do |i|
+      ch = i < 128 ? i.chr : '�'
+      ch.whitespace? ? 0_u8 : (word_char?(ch) ? 1_u8 : 2_u8)
+    end
+
+    private def self.byte_run_start(text, i, kind) : Int32
+      while i > 0 && BYTE_KIND[text.byte_at(i - 1)] == kind
+        i -= 1
+      end
+      i
+    end
+
     def self.word_left(text : String, caret : Int32) : Int32
       i = caret.clamp(0, text.size)
+      if text.single_byte_optimizable?
+        i = byte_run_start(text, i, 0)
+        return i.zero? ? 0 : byte_run_start(text, i, BYTE_KIND[text.byte_at(i - 1)])
+      end
       reader = reader_at(text, i)
       while ch = reader.previous_char?
         i -= 1
