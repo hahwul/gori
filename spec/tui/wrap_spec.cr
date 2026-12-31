@@ -387,8 +387,10 @@ describe Gori::Tui::Wrap do
   it "folds ASCII at every position in a word and its trailing bytes" do
     16.times do |position|
       128.times do |code|
-        line = ("." * position) + code.chr + ("." * 7)
-        Wrap::SearchLine.new(line).includes?(line.downcase).should be_true
+        prefix = ("." * position) + code.chr
+        [prefix, prefix + "......."].each do |line|
+          Wrap::SearchLine.new(line).includes?(line.downcase).should be_true
+        end
       end
     end
   end
