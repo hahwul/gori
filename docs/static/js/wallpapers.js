@@ -132,8 +132,9 @@
     }
   }
 
-  let currentDrawing;
+  let currentDrawing, renderedSize;
   function update(fromLink = false, drawing = parse(art.value)) {
+    const redraw = drawing !== currentDrawing || size.value !== renderedSize;
     currentDrawing = drawing;
     hasLocalDrawing = !fromLink;
     if (hasLocalDrawing) detachLink();
@@ -143,7 +144,10 @@
     displayedSample = sample.value;
     if (!displayedSample) draft = { name: name.value, art: art.value, size: size.value };
     const error = drawing.error || (!validName(name.value) && "invalid");
-    render(drawing);
+    if (redraw) {
+      render(drawing);
+      renderedSize = size.value;
+    }
     share.disabled = download.disabled = Boolean(error);
     message(error || "privacy");
   }
@@ -227,7 +231,7 @@
   for (const input of [art, name]) input.addEventListener("input", () => {
     ++request;
     sample.value = "";
-    update();
+    update(false, input === name ? currentDrawing : undefined);
   });
   size.addEventListener("change", () => update(false, currentDrawing));
   download.addEventListener("click", () => {
