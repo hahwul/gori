@@ -52,6 +52,16 @@ def check_header(page, prefix):
     page.goto(prefix + "getting-started/")
     expect(page.locator("h1")).to_have_text("시작하기" if prefix == "/ko/" else "Getting Started")
     check_cover(page, "horizon")
+    logo = page.locator(".logo-mark").first
+    menu = page.locator("#logo-menu")
+    logo.click(button="right")
+    expect(menu).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+    logo.click(button="right")
+    expect(menu).to_be_visible()
+    page.locator("h1").click()
+    expect(menu).to_be_hidden()
     controls = page.locator(".header-right > *")
     expect(controls).to_have_count(4)
     boxes = [control.bounding_box() for control in controls.all()]
