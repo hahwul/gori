@@ -323,20 +323,22 @@ module Gori::Tui
       # vertical select parks the caret at EOL, which can exceed a shorter neighbour.
       # A clean full-line selection (top col 0, bottom col ≥ EOL) falls out as whole lines.
       top_x, bot_x = @cy < ay ? {@cx, ax} : {ax, @cx}
-      # Count only complete rows already in memory. A lazy source
-      # should be read once, in order, even for a large selection.
-      capacity = 64
+      first = line_at[y0]
+      start = Screen.byte_offset(first, top_x.clamp(0, first.size))
+      # Size resident selections exactly. For a lazy source stream each
+      # line once in document order, including the final boundary.
+      capacity = first.bytesize - start + (y1 - y0)
       if line_at.is_a?(Array(String))
-        capacity = y1 - y0
         (y0 + 1...y1).each { |i| capacity += line_at[i].bytesize }
-      end
-      String.build(capacity) do |io|
-        first = line_at[y0]
-        start = Screen.byte_offset(first, top_x.clamp(0, first.size))
-        io.write(first.to_slice[start..])
-        (y0 + 1...y1).each { |yi| io << '\n' << line_at[yi] }
         last = line_at[y1]
         stop = Screen.byte_offset(last, bot_x.clamp(0, last.size))
+        capacity += stop
+      end
+      String.build(capacity) do |io|
+        io.write(first.to_slice[start..])
+        (y0 + 1...y1).each { |yi| io << '\n' << line_at[yi] }
+        last ||= line_at[y1]
+        stop ||= Screen.byte_offset(last, bot_x.clamp(0, last.size))
         io << '\n'
         io.write(last.to_slice[0, stop])
       end
