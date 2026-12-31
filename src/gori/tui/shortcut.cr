@@ -80,6 +80,10 @@ module Gori::Tui
         end
         offset += prefix.bytesize
       end
+      search_key(rest, offset, ctrl, alt, shift)
+    end
+
+    private def self.search_key(rest, offset, ctrl, alt, shift) : Verb::Chord?
       if rest.bytesize - offset == 1 && 0x20 <= rest.byte_at(offset) <= 0x7e
         return Verb::Chord.new(Screen::ASCII_CELL[rest.byte_at(offset)], ctrl, alt, shift)
       end
@@ -98,18 +102,25 @@ module Gori::Tui
       "↑" => "up", "↓" => "down", "←" => "left", "→" => "right",
     }
 
+    private def self.named_key(key : String) : String?
+      case key
+      when "escape"    then "Esc"
+      when "enter"     then "Enter"
+      when "tab"       then "Tab"
+      when "space"     then "Space"
+      when "backspace" then "Backspace"
+      when "up"        then "Up"
+      when "down"      then "Down"
+      when "left"      then "Left"
+      when "right"     then "Right"
+      end
+    end
+
     private def self.key_name(key : Verb::Chord, os : Verb::OsProfile::Os) : String
-      unless key.ctrl || key.alt || key.shift
-        case key.key
-        when "escape"    then return "Esc"
-        when "enter"     then return "Enter"
-        when "tab"       then return "Tab"
-        when "space"     then return "Space"
-        when "backspace" then return "Backspace"
-        when "up"        then return "Up"
-        when "down"      then return "Down"
-        when "left"      then return "Left"
-        when "right"     then return "Right"
+      modified = key.ctrl || key.alt || key.shift
+      unless modified
+        if name = named_key(key.key)
+          return name
         end
       end
       String.build(key.key.bytesize + "Ctrl+Option+Shift+".bytesize) do |io|
@@ -122,7 +133,7 @@ module Gori::Tui
           else
             key.key.capitalize(io)
           end
-        elsif key.ctrl || key.alt || key.shift
+        elsif modified
           key.key.upcase(io)
         else
           io << key.key
