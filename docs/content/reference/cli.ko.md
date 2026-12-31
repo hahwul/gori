@@ -55,6 +55,7 @@ gori run <subcommand> [verb] [options]
 |------------|-------------|
 | `capture` | 프록시를 실행하고 캡처한 플로우를 STDOUT으로 스트리밍 |
 | `shell` · `shell --print` | 실행 중인 gori를 프록시로 쓰고 그 CA를 신뢰하는 `$SHELL`을 열거나(`-- CMD`로 명령 실행), export 줄을 출력 |
+| `browser` | 라이브 gori 프록시와 CA 설정으로 브라우저 열기 |
 | `android devices` · `setup` · `undo` | adb로 Android 에뮬레이터나 루팅된 기기를 실행 중인 gori로 라우팅하고 CA를 신뢰시키거나, 되돌림 |
 | `history` (`ls`) | 캡처한 플로우 목록 / 쿼리 |
 | `history delete <id>…` · `delete -q QL` · `clear` | id로 플로우를 완전 삭제(모든 id가 존재해야 하며, 아니면 아무것도 삭제하지 않음), 쿼리에 매칭되는 플로우 전부 삭제 (`--yes`), 또는 프로젝트 History 전체 비우기 (`--yes`) |
