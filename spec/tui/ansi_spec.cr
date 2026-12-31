@@ -216,3 +216,9 @@ describe Gori::Tui::Ansi do
     runs.last.fg.should eq(Color.ansi8(1))
   end
 end
+
+describe Gori::Tui::Ansi do
+  it "keeps invalid bytes visible even on the plain path" do
+    Ansi.parse("A\xffB").map(&.text).should eq(["A�B"])
+  end
+end

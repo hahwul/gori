@@ -18,13 +18,13 @@ module Gori::Tui
     # Split `line` into styled runs. `line` is expected to be a single row already
     # (the statusline keeps only the first line of a command's output).
     def self.parse(line : String) : Array(Segment)
-      segments = [] of Segment
-      return segments if line.empty?
+      return [] of Segment if line.empty?
       begin
         # ESC and the CSI parameters are ASCII. Copy runs directly, keeping
         # the replacement characters that the old character walk produced.
         line = line.scrub unless line.valid_encoding?
         return [Segment.new(line, nil, nil, Attribute::None)] unless line.includes?(ESC)
+        segments = [] of Segment
         bytes = line.to_slice
         n = bytes.size
         buf = String::Builder.new
