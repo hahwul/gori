@@ -105,6 +105,7 @@
   // The gold marker on the rail is the list's own ::before, placed from here
   // through two custom properties so it glides between entries instead of
   // jumping; the stylesheet owns the look and the transition.
+  var barTop, barHeight;
   function placeBar(reveal) {
     if (!disclosure.open) return;
     var link = links[active];
@@ -122,9 +123,11 @@
       if (rect.top < bounds.top) panel.scrollTop += rect.top - bounds.top - 12;
       else if (rect.bottom > bounds.bottom) panel.scrollTop += rect.bottom - bounds.bottom + 12;
     }
-    list.style.setProperty('--toc-y', top + 'px');
-    list.style.setProperty('--toc-h', height + 'px');
-    list.classList.add('has-bar');
+    if (barTop === undefined) list.classList.add('has-bar');
+    if (barTop !== top) list.style.setProperty('--toc-y', top + 'px');
+    if (barHeight !== height) list.style.setProperty('--toc-h', height + 'px');
+    barTop = top;
+    barHeight = height;
   }
   function activate(id) {
     if (active === id) return;
