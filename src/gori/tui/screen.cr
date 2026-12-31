@@ -52,6 +52,11 @@ module Gori::Tui
     def flush(sync : Bool = false) : Nil
     end
 
+    # An optional hint about the next frame. The caller still paints
+    # every cell, so recording backends need no scrolling support.
+    def hint_scroll(top : Int32, height : Int32, lines : Int32) : Nil
+    end
+
     # Re-fit to new terminal dimensions, driven by the `Resize` event so the backend
     # tracks the SAME dims termisu resized its own buffer to (never a racing live
     # ioctl). No-op for recording backends, which size themselves at construction.
@@ -519,6 +524,55 @@ module Gori::Tui
       end
     end
 
+    @scroll_hint : {Int32, Int32, Int32}?
+
+    def hint_scroll(top : Int32, height : Int32, lines : Int32) : Nil
+      return unless 0 <= top < @h && 1 <= height <= @h - top
+      # A scroll redraws the entire exposed strip. Only small shifts
+      # of a substantial region can beat an ordinary diff.
+      return unless height >= 6 && 0 < lines.to_i64.abs <= height // 3
+      @scroll_hint = {top, height, lines}
+    end
+
+    # Compare the ordinary diff with the proposed scroll in small runs.
+    # Charge full width for exposed rows. If another pane, a popup or a
+    # new filter replaced the list, a plain diff can be much cheaper.
+    private def scroll_worthwhile?(top : Int32, height : Int32, lines : Int32) : Bool
+      shift = lines * @w
+      first = (top + {-lines, 0}.max) * @w
+      stop = first + (height - lines.abs) * @w
+      saved = -shift.abs
+      i = first
+      while i < stop
+        n = {16, stop - i}.min
+        saved += n unless same_run?(i, n)
+        saved -= n unless same_run?(i, n, i + shift)
+        i += n
+      end
+      saved > 0
+    end
+
+    # Termisu moves its retained rows and either scrolls the terminal
+    # or falls back to its normal diff. Mirror those rows in the last
+    # forwarded grid, never in the new frame. Reconcile every column,
+    # including the frame, scrollbar and any overlays drawn after the list.
+    private def scroll_front(top : Int32, height : Int32, lines : Int32) : Nil
+      term = @term
+      return unless term.responds_to?(:scroll_rows)
+      return unless term.size == {@w, @h} && scroll_worthwhile?(top, height, lines)
+      term.scroll_rows(top: top, bottom: top + height - 1, lines: lines)
+      gap = lines.abs * @w
+      kept = height * @w - gap
+      first = top * @w
+      cells = Slice.new(@front.to_unsafe, @front.size)
+      source, destination = lines > 0 ? {first + gap, first} : {first, first + gap}
+      cells[destination, kept].move_from(cells[source, kept])
+      @front.fill(GridCell::BLANK, lines > 0 ? first + kept : first, gap)
+      @spans.fill({0, @w}, top, height)
+      @dirty_top = {top, @dirty_top}.min
+      @dirty_bottom = {top + height, @dirty_bottom}.max
+    end
+
     # Forward the net-changed cells to termisu, then render (diff) or sync (full repaint).
     # A continuation cell is never forwarded — termisu materialises it from its lead cell.
     # The left-to-right scan order matters: termisu's `set_cell` clears the overlap of a
@@ -533,6 +587,8 @@ module Gori::Tui
       # Keep their strings for its equality check. Converting ASCII to
       # Char pays off on the changed cells in an incremental update.
       full = @full || sync
+      hint, @scroll_hint = @scroll_hint, nil
+      scroll_front(*hint) if hint && !full
       flush_rows(full) do |x, y, b|
         unless b.same_colours?(previous)
           previous = b
@@ -590,8 +646,8 @@ module Gori::Tui
     # The expanded run is within the tracked row in both grids.
     # Identical bytes prove that styles and glyph references match.
     # Different references may still have equal text, so fall back to ==.
-    private def same_run?(i : Int32, count : Int32) : Bool
-      (@back.to_unsafe + i).memcmp(@front.to_unsafe + i, count.to_i64) == 0
+    private def same_run?(i : Int32, count : Int32, previous : Int32 = i) : Bool
+      (@back.to_unsafe + i).memcmp(@front.to_unsafe + previous, count.to_i64) == 0
     end
 
     # A single dirty span per row covers writes and retryable cells.
@@ -730,6 +786,10 @@ module Gori::Tui
 
     def initialize(@backend : Backend)
       @width, @height = @backend.size
+    end
+
+    def hint_scroll(rect : Rect, lines : Int32) : Nil
+      @backend.hint_scroll(rect.y, rect.h, lines) if rect.w >= @width - 4
     end
 
     # Display width in terminal columns for `str`, using full Unicode East-Asian

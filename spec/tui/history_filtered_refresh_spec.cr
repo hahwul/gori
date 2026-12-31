@@ -336,3 +336,27 @@ describe "HistoryView filtered refresh" do
     end
   end
 end
+
+describe "HistoryView chronological insert batches" do
+  it "prepends disjoint ids in both display orders and preserves the held selection" do
+    previous = Gori::Settings.history_list_order
+    begin
+      %w[newest oldest].each do |order|
+        Gori::Settings.history_list_order = order
+        with_store do |store|
+          selected = fr_flow(store, "/hit/first")
+          fr_flow(store, "/hit/next")
+          view = fr_view(store, "path:/hit")
+          view.select_row(view.row_index(selected).not_nil!)
+          ids = Array.new(4) { |i| fr_flow(store, "/hit/new#{i}") }
+          fr_flush(view, store, ids.map { |id| {id, :inserted} })
+          view.fetches.should eq(1)
+          view.rows.map(&.id).should eq(fr_full(store, "path:/hit"))
+          view.selected_id.should eq(selected)
+        end
+      end
+    ensure
+      Gori::Settings.history_list_order = previous
+    end
+  end
+end

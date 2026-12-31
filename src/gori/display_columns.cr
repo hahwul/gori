@@ -159,6 +159,16 @@ module Gori
       # `mask` withholds the sensitive ones, and does it HERE because the cell is cut below: two
       # long tokens that differ past the cut would otherwise get one tag.
       def values(detail : Store::FlowDetail, count : Int32 = @columns.size, *, mask : Bool = false) : Array(String)
+        message_values(detail.request_head, detail.request_body, detail.response_head, detail.response_body, count, mask)
+      end
+
+      # History can read only the headers needed by the visible prefix.
+      def head_values(request : Bytes?, response : Bytes?, count : Int32) : Array(String)
+        raise ArgumentError.new("columns require bodies") if body_scoped?(count)
+        message_values(request, nil, response, nil, count, false)
+      end
+
+      private def message_values(request_head, request_body, response_head, response_body, count, mask)
         n = count.clamp(0, @columns.size)
         return [] of String if n == 0
         req = nil.as(ExtractSubject?)
@@ -167,9 +177,9 @@ module Gori
           c = @columns[i]
           subject =
             if c.side.request?
-              req ||= ExtractSubject.request(detail.request_head, detail.request_body, BODY_CAP)
+              req ||= ExtractSubject.request(request_head, request_body, BODY_CAP)
             else
-              res ||= ExtractSubject.response(detail.response_head, detail.response_body, BODY_CAP)
+              res ||= ExtractSubject.response(response_head, response_body, BODY_CAP)
             end
           value = TokenExtract.extract(subject, c.token_loc, @regexes[i])
           value = DisplayColumns.redacted(c, value) if mask && value && !value.empty? && DisplayColumns.sensitive?(c)

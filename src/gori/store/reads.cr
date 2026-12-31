@@ -61,6 +61,36 @@ module Gori
     private HISTORY_BATCH      = 64
     private HISTORY_HEAD_BYTES = 16 * 1024
 
+    # Optional list cells live outside the covering index. Read them only
+    # for visible ids, keeping the capture identity with the values so a
+    # replaced row cannot populate an earlier row's memo.
+    @[Flags]
+    enum HistoryField
+      Ttfb
+      RequestHead
+      ResponseHead
+    end
+
+    record HistoryFields, id : Int64, created_at : Int64, state : FlowState, status : Int32?,
+      ttfb_us : Int64?, request_head : Bytes?, response_head : Bytes?
+
+    def each_history_fields(ids : Array(Int64), fields : HistoryField, & : HistoryFields ->) : Nil
+      return if ids.empty? || fields.none?
+      timing = fields.ttfb? ? "ttfb_us" : "NULL"
+      request = fields.request_head? ? "request_head" : "NULL"
+      response = fields.response_head? ? "response_head" : "NULL"
+      ids.each_slice({ids.size, HISTORY_BATCH}.min, reuse: true) do |batch|
+        sql = "SELECT id, created_at, state, status, #{timing}, #{request}, #{response} " \
+              "FROM flows WHERE id IN (#{placeholders(batch.size)})"
+        @db.query(sql, args: batch) do |rs|
+          rs.each do
+            yield HistoryFields.new(rs.read(Int64), rs.read(Int64), FlowState.new(rs.read(Int32)),
+              rs.read(Int32?), rs.read(Int64?), rs.read(Bytes?), rs.read(Bytes?))
+          end
+        end
+      end
+    end
+
     # JSON History needs the same late columns plus the request head. Release
     # the query before yielding so custom columns can do their own store reads.
     def each_history_row(rows : Array(FlowRow), &) : Nil
@@ -158,10 +188,11 @@ module Gori
     # `idx_flows_list` (V37); sorting by TTFB reads the flow table.
     # A flow with no response yet ranks last by duration,
     # and by its request bytes by size, as `size:` counts it. Raises on a failed query.
-    def ranked(filter : QL::Filter?, by : Rank, limit : Int32, control : QueryControl? = nil) : Array(FlowRow)
+    def ranked(filter : QL::Filter?, by : Rank, limit : Int32, control : QueryControl? = nil, *,
+               expected_rows : Int32 = 0) : Array(FlowRow)
       args = filter ? filter.args.dup : [] of DB::Any
       args << limit
-      rows = [] of FlowRow
+      rows = Array(FlowRow).new(expected_rows)
       controlled_query(Store.ranked_sql(filter, by), args, control) do |rs|
         rs.each { rows << read_row(rs) }
       end
@@ -208,8 +239,8 @@ module Gori
     # into cooperative execution; QueryCancelled always propagates, even when
     # raise_on_error is false, because cancellation is never an empty result.
     def search(filter : QL::Filter, limit : Int32, before_id : Int64? = nil, since_id : Int64? = nil, *,
-               raise_on_error : Bool = false, control : QueryControl? = nil) : Array(FlowRow)
-      rows = [] of FlowRow
+               raise_on_error : Bool = false, control : QueryControl? = nil, expected_rows : Int32 = 0) : Array(FlowRow)
+      rows = Array(FlowRow).new(expected_rows)
       sql, args = search_sql(filter, limit, before_id, since_id)
       controlled_query(sql, args, control) do |rs|
         rs.each { rows << read_row(rs) }
@@ -1113,6 +1144,12 @@ module Gori
       h2_conns.each do |cid|
         conn.exec("DELETE FROM h2_frames WHERE conn_id = ? AND NOT EXISTS (SELECT 1 FROM flows WHERE h2_conn_id = ?)", cid, cid)
       end
+    end
+
+    # The empty History screen only needs to distinguish an empty project
+    # from a filter without matches. Keep read errors visible to the caller.
+    def flows_empty? : Bool
+      @db.query_one("SELECT NOT EXISTS(SELECT 1 FROM flows)", as: Int64) != 0
     end
 
     # The newest flow id, or nil in an empty project. A rightmost-leaf seek on the primary

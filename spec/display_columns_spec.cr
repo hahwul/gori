@@ -330,3 +330,16 @@ describe Gori::DisplayColumns do
     ])
   end
 end
+
+describe Gori::DisplayColumns::Prepared do
+  it "extracts the granted header prefix exactly like a full detail and refuses missing bodies" do
+    d = detail("GET / HTTP/1.1\r\nHost: h.test\r\n\r\n", "HTTP/1.1 200 OK\r\nX-Row: example\r\n\r\n")
+    columns = Gori::DisplayColumns::Prepared.new([
+      column(Gori::ExtractKind::Header, "host", side: Gori::MessageSide::Request),
+      column(Gori::ExtractKind::Header, "x-row"),
+      column(Gori::ExtractKind::JsonPath, "id"),
+    ])
+    columns.head_values(d.request_head, d.response_head, 2).should eq(columns.values(d, 2))
+    expect_raises(ArgumentError) { columns.head_values(d.request_head, d.response_head, 3) }
+  end
+end
