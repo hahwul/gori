@@ -18,6 +18,10 @@ module Gori::Tui
     getter query = TextField.new
     getter matches : Array(Hit)
     @words = [] of String
+    # Only the result list escapes the search. Reuse the staging indices.
+    @direct = [] of Int32
+    @descriptions = [] of Int32
+    @aliases = [] of Int32
     @selected = 0
     @scroll = 0
 
@@ -46,21 +50,23 @@ module Gori::Tui
         return
       end
       # Prefer names and choices, then descriptions, then broad section aliases.
-      direct = [] of Hit
-      descriptions = [] of Hit
-      others = [] of Int32
+      @direct.clear
+      @descriptions.clear
+      @aliases.clear
       @all.each_with_index do |hit, i|
         case match_kind(hit, i)
-        when :direct      then direct << hit
-        when :description then descriptions << hit
-        when :alias       then others << i
+        when :direct      then @direct << i
+        when :description then @descriptions << i
+        when :alias       then @aliases << i
         end
       end
-      direct.concat(descriptions)
-      unless others.empty?
+      direct = Array(Hit).new(@direct.size + @descriptions.size + @aliases.size)
+      @direct.each { |i| direct << @all[i] }
+      @descriptions.each { |i| direct << @all[i] }
+      unless @aliases.empty?
         paths = Set(String).new
         direct.each { |hit| paths << hit.path }
-        others.each do |i|
+        @aliases.each do |i|
           hit = @all[i]
           next if paths.includes?(hit.path)
           direct << hit if @words.size == 1 || @words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
