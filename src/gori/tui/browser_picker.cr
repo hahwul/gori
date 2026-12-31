@@ -28,21 +28,14 @@ module Gori::Tui
       picker_hints("Open")
     end
 
-    # ↑/↓ (or k/j) pick, ↵ launches the highlighted browser, esc cancels. Any other key
-    # is swallowed — the list stays up.
+    # Use the common picker navigation, plus k/j for single steps.
     def handle_key(ev : Termisu::Event::Key) : Symbol
-      key = ev.key
-      case
-      when key.escape? then :cancel
-      when key.up?, key.lower_k?
-        move(-1)
-        :stay
-      when key.down?, key.lower_j?
-        move(1)
-        :stay
-      when key.enter? then :commit
-      else                 :stay
+      if action = nav_key(ev)
+        return action
       end
+      move(-1) if ev.key.lower_k?
+      move(1) if ev.key.lower_j?
+      :stay
     end
 
     def entry_count : Int32

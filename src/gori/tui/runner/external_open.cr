@@ -34,14 +34,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     v = repeater_controller.current_view
     return status("open in browser: no repeater tab open") unless v
     wire = v.response_wire
-    unless wire
-      return status("open in browser: waiting for a response") if v.inflight?
-      return status("open in browser: stopped before a response arrived") if v.result_stopped?
-      if error = v.sent_result.try(&.error)
-        return status("open in browser: no response — #{ActivityView.act_one_line(error)}", :error)
-      end
-      return status("open in browser: no response received") if v.answered?
-      return status("open in browser: send the request first — there is no response yet")
+    unless wire && wire[1].try { |bytes| !bytes.empty? }
+      return missing_repeater_preview(v, !wire.nil?)
     end
     head, body, incomplete = wire
     # Named by the SUB-TAB index rather than a store id: a hand-authored tab has no row, and
@@ -50,6 +44,21 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     # The decoder and file size limit can still independently flag a cut.
     live = v.showing_live_response?
     preview("repeater-#{repeater_controller.current_idx + 1}", head, body, incomplete && !live, live: live)
+  end
+
+  private def missing_repeater_preview(view : RepeaterView, has_head : Bool) : Nil
+    return status("open in browser: waiting for the first stream data") if view.showing_live_response?
+    return status("open in browser: waiting for a response") if view.inflight?
+    if view.result_stopped?
+      return status(has_head ? "open in browser: stopped before the body arrived" : "open in browser: stopped before a response arrived")
+    end
+    if error = view.sent_result.try(&.error)
+      missing = has_head ? "no response body" : "no response"
+      return status("open in browser: #{missing} — #{ActivityView.act_one_line(error)}", :error)
+    end
+    return status("open in browser: no response body to open") if has_head
+    return status("open in browser: no response received") if view.answered?
+    status("open in browser: send the request first — there is no response yet")
   end
 
   # Write the preview and hand it to the desktop. Every refusal is a status line, never a
@@ -84,7 +93,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       return status("#{warning}open in browser: #{program} failed: #{ex.message} — the file is at #{result.path}", :error)
     end
 
-    Runner.watch_opener(process, program, result.path, @browser_errors)
+    Runner.watch_opener(process, program, result.path, @browser_errors, warning)
     message = "#{warning}opening #{File.basename(result.path)} · #{result.media || "unknown type"} · #{Fmt.size(result.bytes.to_i64)}"
     unless warning.empty?
       @notifications.push(:warn, message, source: "browser")
@@ -92,7 +101,7 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     status(message)
   end
 
-  def self.watch_opener(process : Process, program : String, path : String, errors : Channel(String)) : Nil
+  def self.watch_opener(process : Process, program : String, path : String, errors : Channel(BrowserError), warning : String) : Nil
     spawn(name: "gori-preview-exit") do
       failure = begin
         st = process.wait
@@ -104,7 +113,9 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
       rescue ex
         "#{program} failed: #{ex.message}"
       end
-      errors.send("open in browser: #{failure} — the file is at #{path}") if failure
+      if failure
+        errors.send(BrowserError.new("#{warning}open in browser: #{failure}", path))
+      end
     rescue Channel::ClosedError
       # This project's window has closed.
     end

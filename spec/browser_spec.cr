@@ -283,6 +283,20 @@ describe Gori::Browser do
       status.should_not contain("[0m")
     end
 
+    it "keeps the final error and startup context across a long diagnostic stream" do
+      script = <<-SHELL
+        echo 'starting window' >&2
+        i=0
+        while [ "$i" -lt 500 ]; do echo 'routine startup message' >&2; i=$((i+1)); done
+        echo 'window creation failed' >&2
+        exit 17
+        SHELL
+      status = Gori::Browser.launch(bin.call("long-output", script), spec, grace: 10.seconds)
+      status.should contain("window creation failed (exit 17)")
+      status.should contain("starting window")
+      status.should_not contain("routine startup message")
+    end
+
     it "still reports the exit code when the browser dies silently" do
       status = Gori::Browser.launch(bin.call("mute", "exit 3"), spec, grace: 10.seconds)
       status.should contain("quit right after starting")

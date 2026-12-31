@@ -99,6 +99,15 @@ private class RunnerSpecShell < Gori::Tui::Runner
     end
   end
 
+  def await_browser_error : Nil
+    select
+    when error = @browser_errors.receive
+      @browser_errors.send(error)
+    when timeout(6.seconds)
+      raise "missing queued browser error"
+    end
+  end
+
   def browser_error : String?
     deadline = Time.instant + 6.seconds
     until drain_browser_errors
@@ -225,6 +234,7 @@ describe Gori::Tui::Runner do
         path = File.join(root, "browser-stub")
         File.write(path, <<-SHELL)
           #!/bin/sh
+          echo 'starting window' >&2
           touch "$0.ready"
           i=0
           while [ ! -f "$0.release" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
@@ -253,7 +263,9 @@ describe Gori::Tui::Runner do
         runner.browser_result.to_s.should contain(expected)
         runner.spin.should be_false
         File.write("#{path}.release", "")
-        runner.browser_error.to_s.should contain("window failed (exit 17)")
+        error = runner.browser_error.to_s
+        error.should contain("window failed (exit 17)")
+        error.should contain("starting window")
         runner.notifications.latest.try(&.level).should eq(:error)
       ensure
         File.write("#{path}.release", "") if path
@@ -276,6 +288,10 @@ describe Gori::Tui::Runner do
       view.apply(failure, remember: false)
       runner.repeater_open_response_external
       runner.toast.to_s.should contain("no response — operation timed out")
+      head = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n".to_slice
+      view.apply(Gori::Repeater::Result.new(head, nil, nil, 111_i64, "operation timed out", incomplete: true), remember: false)
+      runner.repeater_open_response_external
+      runner.toast.to_s.should contain("no response body — operation timed out")
       live = Gori::Repeater::LiveBody.new
       view.live_begin(live)
       live.stop
@@ -306,8 +322,11 @@ describe Gori::Tui::Runner do
         runner.repeater_open_response_external
         runner.toast.to_s.should_not contain("live stream snapshot")
         live.open(head)
-        live.append(body)
         view.live_tick
+        runner.repeater_open_response_external
+        runner.toast.to_s.should contain("waiting for the first stream data")
+        live.append(body)
+        view.live_tick(Time.instant + 1.second)
         runner.repeater_open_response_external
         runner.toast.to_s.should contain("live stream snapshot")
         runner.toast.to_s.should_not contain("truncated")
@@ -378,6 +397,7 @@ describe Gori::Tui::Runner do
     TuiContract.with_session("viewer") do |session, root|
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
       result = Gori::ExternalOpen::Result.new(File.join(root, "flow-123-20261230-102000-123-0.html"), "text/html", 512, true)
+      File.write(result.path, "sample")
       # Only a nonblocking caller can release the viewer before its fallback exit.
       release = File.join(root, "release")
       script = %q(i=0; while [ "$i" -lt 100 ]; do [ -f "$1" ] && exit 4; sleep 0.03; i=$((i+1)); done; exit 99)
@@ -394,6 +414,25 @@ describe Gori::Tui::Runner do
       error = runner.browser_error.to_s
       error.should contain("exit 4")
       error.should contain(result.path)
+      error.should contain("scripts may run")
+      error.should contain("truncated")
+    end
+  end
+
+  it "does not offer a preview removed while its viewer error was queued" do
+    posix_only!("a shell stand-in for the desktop opener")
+    TuiContract.with_session("expired-preview") do |session, root|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      result = Gori::ExternalOpen::Result.new(File.join(root, "flow-1.txt"), "text/plain", 6, true)
+      File.write(result.path, "sample")
+      runner.preview_file(result, "/bin/sh", ["-c", "exit 5"])
+      runner.await_browser_error
+      File.delete(result.path)
+      error = runner.browser_error.to_s
+      error.should contain("truncated")
+      error.should contain("exit 5")
+      error.should contain("preview no longer available")
+      error.should_not contain(result.path)
     end
   end
 

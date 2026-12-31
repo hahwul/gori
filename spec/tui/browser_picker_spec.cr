@@ -81,6 +81,22 @@ describe "BrowserPicker — Overlay contract" do
     h.overlay.on_close.should be_nil
   end
 
+  it "pages by the visible rows and jumps to either end without launching" do
+    picker = BrowserPicker.new(BROWSERS * 3)
+    h = OverlayHarness.new(picker, area: Rect.new(0, 0, 40, 8))
+    h.render
+    h.press(Termisu::Input::Key::PageDown)
+    picker.selected.should eq(2)
+    h.press(Termisu::Input::Key::End)
+    picker.selected.should eq(5)
+    h.render.contains?("Firefox").should be_true
+    h.press(Termisu::Input::Key::PageUp)
+    picker.selected.should eq(3)
+    h.press(Termisu::Input::Key::Home)
+    picker.selected.should eq(0)
+    h.commits.should eq(0)
+  end
+
   it "navigates with ↑/↓ and with k/j" do
     h = OverlayHarness.new(BrowserPicker.new(BROWSERS))
     picker = h.overlay.as(BrowserPicker)

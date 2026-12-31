@@ -28,6 +28,7 @@ describe Gori::Repeater::HistoryRecord do
       detail.row.target.should eq("/login")
       detail.row.host.should eq("t.test")
       detail.row.status.should eq(201)
+      detail.response_body_truncated?.should be_false
       # The row says gori sent it, through which surface, and from which repeater session —
       # without which it is indistinguishable from traffic the target's client produced.
       detail.row.source.should eq(Gori::FlowSource::Kind::Repeater)
@@ -147,7 +148,9 @@ describe Gori::Repeater::HistoryRecord do
           incomplete: true, bounded: bounded)
         id = Gori::Repeater::HistoryRecord.record(store, plan, result, created_at: 1_i64,
           wire: plan.wire_bytes, surface: Gori::FlowSource::Surface::Cli)
-        store.get_flow(id).not_nil!.row.state.complete?.should eq(complete)
+        detail = store.get_flow(id).not_nil!
+        detail.row.state.complete?.should eq(complete)
+        detail.response_body_truncated?.should be_true
       end
     end
   end
