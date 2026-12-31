@@ -15,6 +15,7 @@
 
 ### Changes
 
+- The proxy allocates less memory when processing HTTP/1 and HTTP/2 headers. Checking chunk boundaries no longer copies the entire body (#2523)
 - A divider now separates the tab bar from horizontal sub-tabs and underlines the active tab without taking a row from the workspace (#2510)
 - The TUI skips unchanged cells and reuses text widths and layouts across tabs, settings, project pickers and wallpaper previews. Text selection, search, previews and coloured statuslines allocate less memory, and long selections redraw only visible rows (#2502, #2504, #2513, #2515)
 - Help and version commands, local History, note and saved-view listings and MCP usage reports do less work at startup (#2504)
