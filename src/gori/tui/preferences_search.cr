@@ -151,8 +151,9 @@ module Gori::Tui
     # word in view, with a little context and room for the ellipses.
     private def preview(hit : Hit, width : Int32) : String
       text = hit.description
-      return text if Screen.draw_width(text) <= width
-      lead = text.partition(" — ").first
+      return "" if width <= 0
+      return text if Screen.draw_width_upto(text, width + 1) <= width
+      lead = (split = text.byte_index(" — ")) ? text.byte_slice(0, split) : text
       visible = Screen.fit(lead, width)
       if word = @words.find { |term| !hit.terms.includes?(term) && !visible.downcase.includes?(term) }
         if index = text.downcase.index(word)
