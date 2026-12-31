@@ -32,7 +32,11 @@
   }
 
   function parse(value) {
-    if (value.length > 65536 || new TextEncoder().encode(value).length > 65536) return { error: "large" };
+    // A UTF-16 code unit encodes to at most three bytes. Keep the raw
+    // byte limit ahead of BOM removal, newline conversion and validation.
+    const limit = 65536;
+    if (value.length > limit || (value.length * 3 > limit && /[^\x00-\x7f]/.test(value) &&
+        new TextEncoder().encode(value).length > limit)) return { error: "large" };
     const text = value.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
     if (/[^\n\x20-\x7e]/.test(text)) return { error: "ascii" };
     const rows = text.replace(/\n$/, "").split("\n");
