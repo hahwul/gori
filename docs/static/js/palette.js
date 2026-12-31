@@ -93,6 +93,11 @@ function hueVector(hue) {
   return [Math.cos(angle), Math.sin(angle)];
 }
 
+function channel(v) {
+  const s = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+  return Math.round(255 * Math.max(0, Math.min(1, s))).toString(16).padStart(2, "0");
+}
+
 function hex(l, c, [cos, sin]) {
   // At the limits, only neutral black and white are in gamut. Fade
   // chroma toward both ends so mid-tone locked backgrounds stay legible.
@@ -101,14 +106,9 @@ function hex(l, c, [cos, sin]) {
   const x = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const y = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const z = (l - 0.0894841775 * a - 1.2914855480 * b) ** 3;
-  return "#" + [
-    4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z,
-    -1.2684380046 * x + 2.6097574011 * y - 0.3413193965 * z,
-    -0.0041960863 * x - 0.7034186147 * y + 1.7076147010 * z
-  ].map(v => {
-    const s = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
-    return Math.round(255 * Math.max(0, Math.min(1, s))).toString(16).padStart(2, "0");
-  }).join("");
+  return "#" + channel(4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z)
+    + channel(-1.2684380046 * x + 2.6097574011 * y - 0.3413193965 * z)
+    + channel(-0.0041960863 * x - 0.7034186147 * y + 1.7076147010 * z);
 }
 
 export function generate(dark, locked, random = Math.random) {
