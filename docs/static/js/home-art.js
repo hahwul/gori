@@ -49,7 +49,9 @@
     CELL = 3;
     /* Cap the per-frame work on very wide screens by coarsening the cell. */
     while ((innerWidth / CELL) * (innerHeight / CELL) > 520000) CELL++;
-    W = Math.ceil(innerWidth / CELL); H = Math.ceil(innerHeight / CELL);
+    var width = Math.ceil(innerWidth / CELL), height = Math.ceil(innerHeight / CELL);
+    if (width === W && height === H) return;
+    W = width; H = height;
     cv.width = off.width = layers[0].width = layers[1].width = W;
     cv.height = off.height = layers[0].height = layers[1].height = H;
     out = g.createImageData(W, H);
