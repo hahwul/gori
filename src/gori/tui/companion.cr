@@ -885,7 +885,7 @@ module Gori::Tui
     # and the draw both call it, so they can never disagree about the line count.
     def self.bubble_lines(msg : String, width : Int32, max : Int32) : Array(String)
       return [] of String if width <= 0 || max < 1
-      lay = Wrap.layout(msg, width)
+      lay = Wrap.layout(msg, width, limit: max)
       n = {lay.rows, max}.min
       lines = Array(String).new(n) { |r| msg[lay.start_of(r)...lay.end_of(r)] }
       if lay.rows > max && !lines.empty?

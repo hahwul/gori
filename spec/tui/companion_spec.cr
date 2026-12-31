@@ -1628,3 +1628,11 @@ describe "Miss Ring yields a corner the tab drew on" do
     end
   end
 end
+
+describe Gori::Tui::Companion do
+  it "keeps whole clusters and the overflow indicator on long speech" do
+    text = "가나다라마바" * 4096
+    Companion.bubble_lines(text, 6, 2).should eq(["가나다", "라마…"])
+    Companion.bubble_lines("가나다라마바", 6, 2).should eq(["가나다", "라마바"])
+  end
+end
