@@ -27,6 +27,8 @@ module Gori
 
         # What only the page itself, or somebody already on its site, has written. A link sets none of it.
         OWN_STORES = {"document.cookie", "web storage", "history.state"}
+        # Those, and a value that the page only seems to have from the request.
+        UNSURE = OWN_STORES.to_a << JsScan::ASKED
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           scripts = ctx.client_code
@@ -42,7 +44,7 @@ module Gori
               next unless seen.add?("#{src} #{sink}")
               acc << Detection.new("dom_xss", Category::CLIENT, ctx.host, ctx.url,
                 "Possible DOM-based XSS (#{sink} sink)",
-                src.ends_with?(JsScan::ENCODED) || OWN_STORES.includes?(src) ? Store::Severity::Low : Store::Severity::Medium,
+                src.ends_with?(JsScan::ENCODED) || UNSURE.includes?(src) ? Store::Severity::Low : Store::Severity::Medium,
                 "#{src} → #{sink}", ctx.fid)
             end
           end

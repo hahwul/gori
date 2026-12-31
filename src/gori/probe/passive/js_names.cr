@@ -363,8 +363,12 @@ module Gori
             if bytes[i] == '.'.ord
               k, value = member(bytes, twin, i, hi, value) || return
             else
-              return unless value.held.part? || value.held.table?
-              k, value = close_of(bytes, i, hi), value.piece
+              close = close_of(bytes, i, hi)
+              signed = signed?(value)
+              return unless value.held.part? || value.held.table? || signed
+              # Of `location.hash.split("/")` the first still has the `#`.
+              value = value.piece unless signed && JsScan.first.matches?(twin.text_at(i, INDEX_SPAN))
+              k = close
             end
           end
           {k, value}
@@ -387,8 +391,30 @@ module Gori
           return queried(name, close, value) if value.held.query?
           return unless value.text?
           return {close, value} if COPIES.includes?(name)
+          if whole = with_sign(twin, dot, value)
+            return {close, whole}
+          end
           {close, value.piece} if gives_piece?(bytes, twin, name, open, value) && (!whole_link?(value) || part_taken?(bytes, dot, hi))
         end
+
+        # The `location.hash` or the `location.search` that the call at `dot` leaves its first sign, or nil.
+        private def self.with_sign(twin : Twin, dot : Int32, value : Value) : Value?
+          if whole_link?(value)
+            Value.new(Held::Whole, "location.hash") if JsScan.hash_of.matches?(twin.text_at(dot, SIGN_WINDOW))
+          elsif signed?(value)
+            value if JsScan.whole_kept.matches?(twin.text_at(dot, SIGN_WINDOW))
+          end
+        end
+
+        # Is it a `location.hash` or a `location.search` with its first sign?
+        private def self.signed?(value : Value) : Bool
+          value.held.whole? && SIGNED.includes?(value.label)
+        end
+
+        INDEX_SPAN = 12
+        class_getter first : Regex { /\A\[\s*0\s*\]/ }
+        # What leaves it in place, and the list that its first part is taken from.
+        class_getter whole_kept : Regex { Utf8.tolerant(%r{#{JsScan.keeps_sign}|\A\.split\s*\(\s*(?:"[^"#]*"|'[^'#]*')\s*\)(?!\s*[\[.])}) }
 
         # `params.get("next")`, and `params.entries()`, which is as good as the parameters themselves.
         private def self.queried(name : Bytes, close : Int32, value : Value) : {Int32, Value}?
@@ -429,7 +455,7 @@ module Gori
         SEARCH            = "search".to_slice
 
         # What a split of the page's own URL leaves is its own, without the scheme, or the host alone.
-        class_getter own_piece : Regex { Utf8.tolerant(%r{\A\(\s*["'`](?:(?:(?:https?)?:(?://)?|//)["'`]\s*\)|/["'`]\s*\)\s*\[\s*[0-2]\s*\])}) }
+        class_getter own_piece : Regex { Utf8.tolerant(%r{\A\(\s*["'`](?:(?:(?:https?)?:(?://)?|//)["'`]\s*\)|/["'`]\s*\)\s*\[\s*[0-2]\s*\]|\s*[\w$.]{1,40}\.length\s*\))}) }
 
         # The pattern of `.match(/…/)`, and of `/…/.exec(`.
         class_getter asked_for : Regex { Utf8.tolerant(%r{\A\(\s*/((?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++)/}) }
@@ -540,15 +566,17 @@ module Gori
           after = '`'.ord.to_u8 if i > k && twin.text_at(k, 1) == "}" # `${q}`, whose brackets are blank here
           return unless goes_on?(bytes, i, after, hi)
           return value unless TEXTS.includes?(before) || TEXTS.includes?(after)
-          into_text(value, before, twin.strings_in({first, start - WINDOW}.max, start).strip.rchop("${"))
+          based = (first...start).any? { |at| ident_char?(bytes[at].unsafe_chr) }
+          into_text(value, before, twin.strings_in({first, start - WINDOW}.max, start).strip.rchop("${"), based)
         end
 
         # What a text holds that the script puts `value` into, behind what it has `written` itself.
-        private def self.into_text(value : Value, before : UInt8, written : String) : Value?
+        # `based` when a name stands in front of that (`base+"/"+q`).
+        private def self.into_text(value : Value, before : UInt8, written : String, based : Bool) : Value?
           return unless value.text?
           return if whole_link?(value) && written.includes?('?')
           # It opens with the value, or with a scheme alone.
-          return value if !TEXTS.includes?(before) || (written.empty? ? before == '`'.ord : value.held.part? && JsScan.scheme_only.matches?(written))
+          return value if !TEXTS.includes?(before) || (written.empty? ? before == '`'.ord : value.held.part? && JsScan.scheme_only.matches?(written) && !(based && written == "/"))
           value.copy_with(held: ends_path?(value, written) ? Held::Path : Held::Mixed)
         end
 

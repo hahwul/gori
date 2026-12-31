@@ -904,19 +904,23 @@ module Gori
           code, kept = client_code[i], client_scripts_nocomment[i]
           spans = JsScan.answered_spans(code, kept, asked_values)
           return index if spans.empty?
-          index + JsScan.with_names(code, kept, [{spans, JsScan::ANSWERED}])
+          index + JsScan.with_names(code, kept, [{spans, JsScan::ANSWERED}], asked_budget)
         end
 
+        private getter asked_budget : JsScan::Budget { JsScan::Budget.new }
+
         MAX_ASKED = 24
-        # Not a number, a word, a short code or the address of a site, which a page has in its scripts on its own.
-        class_getter telling_value : Regex { /\A(?!(?:https?:)?\/\/[^\/?#]*+\/?\z)(?=.*[^\w.\-]|(?=.*[A-Za-z])(?=.*\d).{8}|[A-Za-z]{16}).{6,2000}\z/ }
+        # Not a number, a date, a word, a short code, a media type, a time zone, a path or a selector, which a page has in
+        # its scripts on its own.
+        class_getter telling_value : Regex { /\A(?![\/#.\\]|(?:https?:)?\/\/[^\/?#]*+\/?\z|[\w.+\-]++\/[\w.+\-]++\z|javascript:(?:void|;))(?=.*[A-Za-z\x{80}-\x{10ffff}])(?=.*[^\w.\-]|(?=.*\d).{8}|[A-Za-z]{16}).{6,2000}\z/ }
 
         private getter asked_values : Array(String) do
+          own = @detail.row.host.downcase.lchop("www.")
           query_pairs.first(MAX_ASKED).flat_map do |(_, raw)|
             next [] of String if raw.size < 6
             value = Utf8.text(URI.decode(raw, plus_to_space: true).to_slice)
-            next [] of String unless Context.telling_value.matches?(value)
-            [value, value.gsub('/', "\\/"), raw].uniq!
+            next [] of String if !Context.telling_value.matches?(value) || (value.starts_with?("http") && value.downcase.includes?(own))
+            [value, value.gsub('/', "\\/")].uniq!
           end
         end
 

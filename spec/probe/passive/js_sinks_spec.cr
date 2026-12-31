@@ -47,6 +47,20 @@ describe Gori::Probe::Passive::JsScan do
         %(a.href="/login"+location.search;)                                                  => false,
         %(var l=document.createElement("a");l.href=q;return l.hostname===location.hostname;) => false,
         %(if(/^\\/[^\\/]/.test(q)){a.href=q};)                                               => false,
+        # It leads nowhere else as long as its first sign stays, or without a `:`.
+        %(a.href=location.search.replace(/page=\\d+/,"page=2");) => false,
+        %(a.href=location.hash.split("?")[0];)                   => false,
+        %(a.href=location.href.match(/^[^#]+/)[0];)              => false,
+        %(a.href=location.pathname.split("/")[1];)               => false,
+        %(a.href=q.replace(/[^\\w\\/-]/g,"");)                   => false,
+        %(var u=location.origin+"/"+q;a.href=u;)                 => false,
+        # A helper puts it into a path of the app, or gives the page's own address back.
+        %(h("a",{href:paths.product(q)},"x");)                  => false,
+        %(p.href=href||sanitizeAdParamsFromUrl(location.href);) => false,
+        # No link and no form.
+        %(this.action=q;)                  => false,
+        %(data.action=q;)                  => false,
+        %(gtag("event","click",{href:q});) => false,
       }.each { |code, is| {code, sinks(store, Q + code).includes?("location.search → link or form address") || sinks(store, Q + code).includes?("location.hash → link or form address")}.should eq({code, is}) }
       # A renderer calls what it walks through `e.data` as well.
       sinks(store, %(onmessage=function(e){return h("a",{href:e.data.uri})};)).should be_empty
@@ -67,6 +81,8 @@ describe Gori::Probe::Passive::JsScan do
         %(import("./lang/"+q+".js");)                                                     => nil,
         %(var s=document.createElement("script");s.src="/lang/"+q+".js";)                 => nil,
         %(var s=document.createElement("iframe");s.src="https://w.acme.test/embed?u="+q;) => nil,
+        %(keyframe.src=q;)                                                                => nil,
+        %(imgFrame.src=q;)                                                                => nil,
       }.each { |code, evidence| {code, sinks(store, Q + code)}.should eq({code, [evidence].compact}) }
     end
   end
@@ -83,6 +99,10 @@ describe Gori::Probe::Passive::JsScan do
         %(var d=new FormData();d.append("q",q);)       => nil,
         %($("#x").append(document.createTextNode(q));) => nil,
         %($("#x").append($("<b>").text(q));)           => nil,
+        # Nor does an element that only holds it.
+        %($("#x").append($("<option>").val(q));) => nil,
+        %($("#x").append(new Option(q,q));)      => nil,
+        %($("#x").get(0).append(q);)             => nil,
       }.each { |code, evidence| {code, sinks(store, Q + code)}.should eq({code, [evidence].compact}) }
     end
   end
@@ -97,10 +117,16 @@ describe Gori::Probe::Passive::JsScan do
         %($(location.hash).show())                                      => false,
         %($("#"+location.hash.slice(1)).show())                         => false,
         # The `#` stays.
-        %($(location.hash.replace("r","n")).show())         => false,
-        %($(location.hash.replace("#!","#")).show())        => false,
-        %($(location.hash.replace("/","")).show())          => false,
-        %($(location.hash.replace("/","").slice(1)).show()) => true,
+        %($(location.hash.replace("r","n")).show())                              => false,
+        %($(location.hash.replace("#!","#")).show())                             => false,
+        %($(location.hash.replace("/","")).show())                               => false,
+        %($(location.hash.replace("/","").slice(1)).show())                      => true,
+        %($(location.hash.split("?")[0]).show())                                 => false,
+        %($(location.hash.replace(/-tab$/,"")).show())                           => false,
+        %($(decodeURIComponent(location.hash)).show())                           => false,
+        %(var p=location.hash.split("/");$(p[0]).show())                         => false,
+        %(var p=location.hash.split("/");$(p[1]).show())                         => true,
+        %(var h=location.href.substring(location.href.indexOf("#"));$(h).show()) => false,
       }.each { |code, is| {code, sinks(store, READY + code + "});") == ["location.hash → jQuery()"]}.should eq({code, is}) }
       # `$` is what a minifier called something else.
       sinks(store, %(function $(a){return a+1}var h=location.hash.slice(1);$(h);)).should be_empty
@@ -121,6 +147,10 @@ describe Gori::Probe::Passive::JsScan do
         %(el.innerHTML="<a href='"+location.pathname+"'>x</a>";)              => "location.href → innerHTML",
         %(el.innerHTML='<a onclick="go(\\''+location.pathname+'\\')">x</a>';) => "location.href → innerHTML",
         %(el.innerHTML=location.href;)                                        => "location.href → innerHTML",
+        # Whatever takes it may decode it, and some attributes run what they have.
+        %(el.innerHTML="<b>"+getParam(location.href,"q")+"</b>";)                                                                     => "location.href → innerHTML",
+        %(el.innerHTML="<li>"+location.pathname.split("/").map(function(s){return decodeURIComponent(s)}).join("</li><li>")+"</li>";) => "location.href → innerHTML",
+        %(el.innerHTML='<a href="javascript:view('+encodeURIComponent(location.hash)+')">x</a>';)                                     => "location.hash (URI-encoded) → innerHTML",
       }.each { |code, evidence| {code, sinks(store, code)}.should eq({code, [evidence].compact}) }
     end
   end
@@ -142,10 +172,13 @@ describe Gori::Probe::Passive::JsScan do
         %(var q="zk7 note/42xq";el.textContent=q;)           => nil,
         %(var q="zk7 note/42xq";track(q);el.innerHTML="Hi";) => nil,
         # Only a part of a string: what the page says itself.
-        %(el.innerHTML="All of zk7 note/42xq";) => nil,
+        %(el.innerHTML="All of zk7 note/42xq";)              => nil,
+        %(el.innerHTML='<a title="zk7 note/42xq">x</a>';)    => nil,
+        %(switch(s){case "zk7 note/42xq":el.innerHTML="a"};) => nil,
       }.each { |code, evidence| {code, on_page(store, code, asked)}.should eq({code, [evidence].compact}) }
       # What a page has in its scripts on its own.
-      {"/a?tab=settings" => "settings", "/a?id=1234567890" => "1234567890", "/a?u=https%3A%2F%2Facme.test%2F" => "https://acme.test/", "/a?l=en-US" => "en-US"}.each do |target, value|
+      {"/a?tab=settings" => "settings", "/a?id=1234567890" => "1234567890", "/a?u=https%3A%2F%2Facme.test%2F" => "https://acme.test/", "/a?l=en-US" => "en-US",
+       "/a?next=%2Fmain%2Findex.do" => "/main/index.do", "/a?d=2026%2F12%2F31" => "2026/12/31", "/a?tz=Asia%2FSeoul" => "Asia/Seoul", "/a?t=%23pjax-container" => "#pjax-container"}.each do |target, value|
         {target, on_page(store, %(el.innerHTML="#{value}";), target)}.should eq({target, [] of String?})
       end
     end

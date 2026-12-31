@@ -55,7 +55,7 @@ module Gori
           handed_in(bytes, lo, from, hi, stop).try { |(a, z)| given << {a, z, calls_in(bytes, a, z), z} }
           encoded = nil
           sources.each do |(spans, label)|
-            each_span_in(spans, lo, front_of(sink, lo, from)) do |b, e|
+            each_span_in(spans, lo, front_of(sink, label, lo, from)) do |b, e|
               next unless hands_on?(bytes, twin, before, use, label, lo, b, e, from, hi, fixed)
               reach = reach(bytes, twin, before, use, label, lo, b, e, from, carried: true)
               return label if reach.yes?
@@ -63,7 +63,7 @@ module Gori
             end
             given.each do |(a, z, calls, limit)|
               each_span_in(spans, a, z) do |b, e|
-                next if b >= limit || !heads?(bytes, sink, label, to, b)
+                next if b >= limit || !heads?(bytes, twin, sink, label, a, b, e, z)
                 reach = reach(bytes, twin, calls, use, label, a, b, e, z)
                 return label if reach.yes?
                 encoded ||= label if reach.encoded?
@@ -73,13 +73,14 @@ module Gori
           encoded.try { |label| "#{label}#{ENCODED}" }
         end
 
-        # Where the sources in front of the sink end: none count where the value has to begin with one.
-        private def self.front_of(sink : String, lo : Int32, from : Int32) : Int32
-          heads_only?(sink) ? lo : from
+        # Where the sources in front of the sink end: none count where the value has to begin with one, nor a string
+        # there that only reads like a parameter (`case "price asc":el.innerHTML=low`).
+        private def self.front_of(sink : String, label : String, lo : Int32, from : Int32) : Int32
+          heads_only?(sink) || label == ANSWERED ? lo : from
         end
 
         private def self.sources_for(sink : String, sources : SourceIndex) : SourceIndex
-          NO_MESSAGE.includes?(sink) ? sources.reject { |(_, label)| label == MESSAGE_DATA } : sources
+          LINKED_ONLY.includes?(sink) ? sources.reject { |(_, label)| NOT_LINKED.includes?(label) } : sources
         end
 
         # What the URL of a navigation starts with, "" for any other sink.
@@ -108,7 +109,7 @@ module Gori
         private def self.in_markup(reach : Reach, bytes : Bytes, twin : Twin?, calls : Array(Call), label : String,
                                    lo : Int32, b : Int32, e : Int32, hi : Int32, carried : Bool) : Reach
           return Reach::No if no_markup?(bytes, twin, calls, label, lo, b, e, hi, carried)
-          twin && shut_in?(twin, lo, b) ? kept_in(reach, bytes, calls, label, b, e) : reach
+          twin && shut_in?(twin, lo, b) ? kept_in(reach, bytes, twin, calls, label, b, e, hi) : reach
         end
 
         # Is what comes of the variable at `b` the answer of a server that was only asked about it:
@@ -141,11 +142,18 @@ module Gori
 
         # What is left of a source that stands where only a `"` or a `<` gets out of (`shut_in?`). `encodeURIComponent`
         # leaves neither, and a browser writes both as `%22` and `%3C` in the path, and in the rest of an address too.
-        private def self.kept_in(reach : Reach, bytes : Bytes, calls : Array(Call), label : String, b : Int32, e : Int32) : Reach
-          return Reach::No if reach.encoded?
-          return reach if calls.any? { |call| call.holds?(b) && call.kind.decoder? } || !WHOLE_URL.includes?(label)
+        # Whatever else takes the value may decode it: `getParam(location.href,"q")`, `.map(decodeURIComponent)`.
+        private def self.kept_in(reach : Reach, bytes : Bytes, twin : Twin, calls : Array(Call), label : String, b : Int32, e : Int32, hi : Int32) : Reach
+          around = calls.select(&.holds?(b))
+          return around.last?.try(&.kind.encoder?) ? Reach::No : reach if reach.encoded?
+          return reach if !WHOLE_URL.includes?(label) || !around.empty?
+          # `.split("/").map(function(s){return decodeURIComponent(s)})` goes on behind the `{`, which ends a statement.
+          window = JsScan.listed.matches?(twin.text_at(e, SIGN_WINDOW)) ? LINK_WINDOW : {hi - e, LINK_WINDOW}.min
+          return reach if JsScan.decodes_again.matches?(twin.text_at(e, window))
           word_before?(bytes, b, e, PATHNAME) ? Reach::No : Reach::Encoded
         end
+
+        class_getter listed : Regex { Utf8.tolerant(/\A\s*\.(?:split|match)\s*\([^()\n]{1,80}\)(?:\.\w+\([^(){}\n]{0,60}\))*\.(?:map|reduce|forEach)\s*\(/) }
 
         # Is the value at `b` put into the text of a page or an attribute in double quotes (`'<a href="'+u`), and not
         # one that runs?
@@ -156,7 +164,8 @@ module Gori
 
         SHUT_IN_WINDOW = 400
         class_getter shut_in : Regex do
-          attribute = /(?<![\w\-])(?!on|srcdoc|style)[\w:\-]{1,40}\s*=\s*/i
+          # Not one that runs, by itself or for a framework (`ng-click`, `@click`), nor a `javascript:` address.
+          attribute = /(?<![\w\-:@])(?!on|srcdoc|style|ng-|v-|x-)[\w:\-]{1,40}\s*=\s*(?!\\?"\s*javascript:)/i
           rest = /(?:[^"'`<>\\$]|\$(?!\{)|\$\{[^{}"'`<>]*+\})*+/
           taken = /(?:[\w$]++(?:\.[\w$]++)*+(?:\(\s*+|\s*+\+\s*+))*+(?:[\w$]++\.)*+/
           Utf8.tolerant(/(?:#{attribute}(?:\\"#{rest}"\s*+\+\s*+|"#{rest}(?:['`]\s*+\+\s*+|\$\{\s*+))|<\/?+(?!script|style)\w[^<>"'`]*+>#{rest}(?:["'`]\s*+\+\s*+|\$\{\s*+))#{taken}\z/)
@@ -453,6 +462,9 @@ module Gori
             @settled = false
           end
 
+          # Is `$` jQuery in this script? Asked once: a hostile one has hundreds of `$(location.hash)`.
+          getter? dollar : Bool { JsScan.dollar_used.matches?(@code) && !JsScan.dollar_made.matches?(@code) }
+
           # The source the block finds in the index, asked again when it was such an `e.data`.
           def find(& : SourceIndex -> String?) : String?
             found = nil
@@ -748,7 +760,7 @@ module Gori
 
         # What takes an attacker-chosen part out of a whole URL. Not `.split(…)[0]` or `.slice(0,-1)`, nor
         # the `.substring(location.protocol.length)` and `.slice(4)` of an http→https redirect.
-        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|at)\b|\.slice\s*\(\s*(?!0\s*,))|match\s*\(|replace\s*\(\s*\/\^?\.[*+]|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|\d\s*\)|[\w.$]*\bprotocol\.length))/) }
+        class_getter url_part : Regex { Utf8.tolerant(/\A\s*\.(?:split\s*\([^)]*\)\s*(?:\[\s*(?!0\s*\])|\.(?:pop|at)\b|\.slice\s*\(\s*(?!0\s*,))|match\s*\((?!\s*\/\^[^\n]{0,60}\/\w*\s*\)\s*\[\s*0\s*\])|replace\s*\(\s*\/\^?\.[*+]|(?:slice|substr|substring)\s*\(\s*(?!0\s*,|\d\s*\)|[\w.$]*\bprotocol\.length))/) }
 
         URL_PART_WINDOW = 120
 
@@ -762,28 +774,55 @@ module Gori
         # referrer is a whole URL as well, never a `javascript:` one, and leads back where the visitor was.
         # A variable holds what was taken out already, which is only judged by where it stands.
         private def self.steers?(bytes : Bytes, twin : Twin?, calls : Array(Call), label : String, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+          return false if twin && JsScan.no_scheme.matches?(twin.text_at(e, SIGN_WINDOW))
           return opens_url?(bytes, twin, label, lo, b) if read_from_name?(label)
           whole_url = WHOLE_LINK.includes?(label)
-          return true unless whole_url || label.in?("location.search", "location.hash")
+          return true unless whole_url || SIGNED.includes?(label)
+          part_steers?(bytes, twin, calls, label, lo, b, e, hi, whole_url)
+        end
+
+        # What begins with a sign of its own, and leads to a place of the page as long as it does.
+        SIGNED = {"location.hash", "location.search"}
+
+        # Does a whole URL, or a query or a hash with its first sign, lose what keeps it on the page?
+        private def self.part_steers?(bytes : Bytes, twin : Twin?, calls : Array(Call), label : String, lo : Int32, b : Int32, e : Int32, hi : Int32, whole_url : Bool) : Bool
           # `go("/list"+location.search)`
           kept = whole_url || put_behind?(bytes, lo, b)
           return true if calls.any? { |call| reads_url?(bytes, lo, b, call) && (!kept || takes_out?(bytes, lo, b, call, hi)) }
           k = skip_space(bytes, e, hi)
-          k = skip_space(bytes, hash_kept(twin, calls, label, k), hi)
+          k = sign_kept(bytes, twin, k, hi) if twin && !whole_url
           return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
           !whole_url || own_part_taken?(bytes, lo, b, e, k, hi)
         end
 
-        # Behind the `.replace(…)` at `k` that leaves a hash its `#`, or `k`: `location.hash.replace("/","")` still only
-        # leads to a place on the page, or to an element of it.
-        private def self.hash_kept(twin : Twin?, calls : Array(Call), label : String, k : Int32) : Int32
-          return k unless twin && label == "location.hash" && (found = JsScan.keeps_hash.match(twin.text_at(k, ARGUMENT)))
-          open = k + found.byte_end(1) - 1
-          calls.find { |call| call.open == open }.try { |call| call.close + 1 } || k
+        # `.replace(/[^\w\/-]/g,"")` leaves no `:`, and no host either without a `/` or a `.`.
+        class_getter no_scheme : Regex do
+          left = %r{\\[wd\-]|[a-zA-Z]-[a-zA-Z]|0-9|[\w?=&%#+,]|-(?=\])}
+          Utf8.tolerant(%r{\A\s*\.replace(?:All)?\s*\(\s*/\[\^(?:(?:#{left}|\\?/)++|(?:#{left}|\\?\.)++)\]\+?/[a-z]*g[a-z]*\s*,\s*(["'`])[\w\-]*\1\s*\)})
         end
 
-        class_getter keeps_hash : Regex do
-          Utf8.tolerant(%r{\A(\.replace(?:All)?\s*\()\s*(?:(["'`])[^"'`\\\#]+\2|/(?:\\/|[\w\-!?=&,])+/[gi]*|(["'`])\#[^"'`\\]*\3\s*,\s*["'`]\#)})
+        # Behind the calls at `k` that leave a `location.hash` its `#` and a `location.search` its `?`, or `k`:
+        # `location.hash.split("?")[0]` still only leads to a place on the page, or to an element of it.
+        private def self.sign_kept(bytes : Bytes, twin : Twin, k : Int32, hi : Int32) : Int32
+          MAX_KEPT.times do
+            k = skip_space(bytes, k, hi)
+            return k unless k < hi && (found = JsScan.keeps_sign.match(twin.text_at(k, SIGN_WINDOW)))
+            open = bytes.index('('.ord.to_u8, k) || return k
+            close = close_of(bytes, open, hi)
+            # `[0]`
+            close = close_of(bytes, bytes.index('['.ord.to_u8, close) || return(k), hi) if found[1]? || found[2]?
+            return k if close <= k
+            k = close
+          end
+          k
+        end
+
+        MAX_KEPT = 6
+        class_getter keeps_sign : Regex do
+          text = /(?:"[^"#?]*"|'[^'#?]*'|`[^`#?]*`)/
+          # Begins with what is no sign, or takes all but one.
+          pattern = %r{/(?:\[\^[#?][^\]\n]*\][+*]?|(?:\\[/.()\[\]\-+*$|&=!:]|[\w\-&=:,]|\[(?!\^)[^\]#?\n]*\]|\((?!\?)[^()#?\n]*\))(?:[^/#\n\\]|\\.)*)/[a-z]*}
+          Utf8.tolerant(%r{\A\.(?:(?:trim|toString|toLowerCase|toUpperCase|concat)\s*\(|(?:slice|substr|substring)\s*\(\s*0\s*,|split\s*\(\s*(?:"[^"#]*"|'[^'#]*'|`[^`#]*`)\s*(?:,\s*\d+\s*)?\)\s*(\[)\s*0\s*\]|match\s*\(\s*/\^?\\?[#?][^\n]{0,80}?/[a-z]*\s*\)\s*(\[)\s*0\s*\]|replace(?:All)?\s*\(\s*(?:#{text}\s*,|#{pattern}\s*,|(?:"[^"\n]*"|'[^'\n]*'|/(?:[^/\n\\]|\\.)+/[a-z]*)\s*,\s*["'`][#?]))})
         end
 
         # Is the source at `b` put behind a text that is not empty?

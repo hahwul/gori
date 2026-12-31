@@ -855,7 +855,7 @@ module Gori
         # The source that the sink matched at [from, to) takes, when it does anything with it, and what the sink is.
         private def self.source_taken(code : String, twin : Twin?, live : LiveSources, from : Int32, to : Int32,
                                       label : String, text : String) : {String, String}?
-          return unless sink = named_sink(code, twin, label, from, to, text)
+          return unless sink = named_sink(live, code.to_slice, twin, label, from, to, text)
           live.find { |index| source_reaching(code, twin, index, from, to, sink) }.try { |source| {source_name(source), sink} }
         end
 
