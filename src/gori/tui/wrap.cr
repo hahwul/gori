@@ -130,8 +130,7 @@ module Gori::Tui
     # The char index each row of `line` starts at — `layout`'s cluster walk.
     private def self.wrap_starts(line : String, width : Int32, conceal : Array({Int32, Int32})?,
                                  reveal : Bool, words : Bool, limit : Int32? = nil) : Array(Int32)
-      estimate = {line.size // width, 2048}.min
-      estimate = limit.clamp(0, estimate) if limit
+      estimate = (limit || 2048).clamp(0, {line.size // width, 2048}.min)
       starts = Array(Int32).new(estimate + 1) << 0
       col = 0
       i = 0
@@ -1103,10 +1102,10 @@ module Gori::Tui
       hi = b.clamp(lo, line.size)
       return Screen::PointerHit.new(lo, nil) if target < 0
       return Screen::PointerHit.new(lo, nil) if hi == lo
-      if !reveal && lo.zero? && hi == line.size && (conceal.nil? || conceal.empty?) && (nearest || width.nil?)
+      if direct_hit?(lo, hi, line.size, reveal, conceal, nearest, width)
         hit = Screen.pointer_hit(line, target, left: left, width: width)
-        return hit if nearest || hit.character.nil?
-        return Screen::PointerHit.new(hit.character.not_nil!, hit.character)
+        return hit if nearest
+        return Screen::PointerHit.new(hit.character || hit.caret, hit.character)
       end
       if (conceal.nil? || conceal.empty?) && printable_row_prefix?(line, lo, hi, target)
         if target >= hi - lo
@@ -1129,6 +1128,12 @@ module Gori::Tui
         space = glyph.byte_at(0) == 0x20
       end
       Screen::PointerHit.new(target == 0 ? lo : past_row_end(line, hi, last, space), nil)
+    end
+
+    # Whole unmodified lines already have a measured pointer path. A
+    # floor hit needs the character even when clipping would hide it.
+    private def self.direct_hit?(lo, hi, size, reveal, conceal, nearest, width) : Bool
+      !reveal && lo.zero? && hi == size && (conceal.nil? || conceal.empty?) && (nearest || width.nil?)
     end
 
     # Where byte offsets equal character offsets, check only the part up
