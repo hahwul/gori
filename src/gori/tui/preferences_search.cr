@@ -53,7 +53,7 @@ module Gori::Tui
         case match_kind(hit, i)
         when :direct      then direct << hit
         when :description then descriptions << hit
-        else                   others << i unless hit.aliases.empty?
+        when :alias       then others << i
         end
       end
       direct.concat(descriptions)
@@ -75,7 +75,9 @@ module Gori::Tui
       kind = :direct
       @words.each do |word|
         next if hit.terms.includes?(word)
-        return :other unless folded_descriptions[i].includes?(word)
+        unless folded_descriptions[i].includes?(word)
+          return hit.aliases.includes?(word) ? :alias : :none
+        end
         kind = :description
       end
       kind
