@@ -50,9 +50,10 @@
     });
     for (row of rows) {
       row.setAttribute('role', 'row');
+      var column = 0;
       for (var cell of row.cells) {
         cell.setAttribute('role', 'cell');
-        cell.dataset.label = labels[cell.cellIndex];
+        cell.dataset.label = labels[column++];
       }
     }
   });
