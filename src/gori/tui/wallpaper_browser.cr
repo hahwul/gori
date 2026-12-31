@@ -183,15 +183,26 @@ module Gori::Tui
       else
         gold = current == "gold"
         lines = gold ? GOLD : STARS
-        draw_lines(screen, canvas, lines, lines.max_of(&.size))
-        title = gold ? "Five Peaks in Gold" : "Twinkling stars"
-        {"#{title} · add lowercase .txt files in #{CustomWallpaper.folder_label}", Theme.muted}
+        draw_lines(screen, canvas, lines, gold ? GOLD_WIDTH : STARS_WIDTH)
+        folder = CustomWallpaper.folder_label
+        key = {gold, folder}
+        if @caption_key != key
+          title = gold ? "Five Peaks in Gold" : "Twinkling stars"
+          @caption = "#{title} · add lowercase .txt files in #{folder}"
+          @caption_key = key
+        end
+        {@caption, Theme.muted}
       end
     end
 
     # Small icons for the animated and procedural backgrounds.
     STARS = ["  .         *    .", "      +          ", " *        .   +", "    .            *", "         *   ."]
     GOLD  = [" o        /\\      O", "    /\\   /  \\  /\\", " /\\/  \\_/    \\/  \\/\\", "~~~~~~~~~~~~~~~~~~~~"]
+
+    private STARS_WIDTH = STARS.max_of(&.bytesize)
+    private GOLD_WIDTH  = GOLD.max_of(&.bytesize)
+    @caption_key : {Bool, String}?
+    @caption = ""
 
     # Clip only the thumbnail. Every line keeps its offset from the same origin.
     private def draw_lines(screen, canvas, lines, width) : Bool
