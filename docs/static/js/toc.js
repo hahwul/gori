@@ -97,7 +97,6 @@
     }
     if (placeholder) placeholder.hidden = true;
     disclosure.open = !compact.matches;
-    placeBar();
   }
   placeContents();
   compact.addEventListener('change', placeContents);
@@ -107,6 +106,7 @@
   // through two custom properties so it glides between entries instead of
   // jumping; the stylesheet owns the look and the transition.
   function placeBar(reveal) {
+    if (!disclosure.open) return;
     var link = links[active];
     // A manually collapsed group still marks the parent heading.
     if (link && link.closest('ul[hidden]')) link = link.closest('.toc-group').firstElementChild;
