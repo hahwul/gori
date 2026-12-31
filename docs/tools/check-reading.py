@@ -170,6 +170,8 @@ def check_viewer(page, prefix):
     stage = dialog.locator(".shot-stage")
     page.wait_for_function("document.querySelector('.shot-stage img').naturalWidth > 0")
     assert stage.evaluate("s => s.scrollHeight <= s.clientHeight + 1")
+    page.keyboard.press("-")
+    expect(dialog.locator('[data-zoom="-1"]')).to_be_disabled()
     page.keyboard.press("=")
     expect(dialog.locator("output")).to_have_text("125%")
     assert stage.evaluate("s => s.scrollWidth > s.clientWidth && s.scrollLeft > 0")
@@ -178,6 +180,18 @@ def check_viewer(page, prefix):
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
     expect(opener).to_be_focused()
+    opener.press("Enter")
+    for _ in range(6):
+        page.keyboard.press("+")
+    expect(dialog.locator("output")).to_have_text("400%")
+    expect(dialog.locator('[data-zoom="1"]')).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(opener).to_be_focused()
+    opener.press("Enter")
+    expect(dialog.locator("output")).to_have_text("100%")
+    assert stage.evaluate("s => s.scrollLeft === 0 && s.scrollTop === 0")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
 
 
 def check_tables(page, prefix):
