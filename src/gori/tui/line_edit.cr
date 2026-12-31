@@ -91,7 +91,14 @@ module Gori::Tui
       elsif to == text.size
         text.byte_slice(0, Screen.byte_offset(text, from))
       else
-        text.sub(from...to, "")
+        first = Screen.byte_offset(text, from)
+        last = Screen.byte_offset(text, to)
+        # A cut can repair malformed UTF-8. Leave the new character
+        # count to String rather than subtracting the deleted length.
+        String.build(text.bytesize - (last - first)) do |io|
+          io.write(text.to_slice[0, first])
+          io.write(text.to_slice[last..])
+        end
       end
     end
 

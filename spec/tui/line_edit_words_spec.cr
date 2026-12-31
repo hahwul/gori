@@ -56,3 +56,13 @@ describe LineEdit do
     LineEdit.cut(text, 0, text.size).should be_empty
   end
 end
+
+describe LineEdit do
+  it "recounts joined bytes in a multibyte line after deletion" do
+    before = "한글" * 4000
+    line = before + "\xc3-\xa9!"
+    edited = LineEdit.cut(line, before.size + 1, before.size + 2)
+    edited.should eq(before + "é!")
+    edited.size.should eq(before.size + 2)
+  end
+end
