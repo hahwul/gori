@@ -88,6 +88,13 @@ module Gori::Tui
     end
 
     private def self.osc_end(bytes : Bytes, i : Int32) : Int32
+      # Skip long title spans in fixed windows. Stop at the first
+      # possible terminator and resolve BEL or ST, even across a window.
+      while bytes.size - i >= 256
+        chunk = bytes[i, 256]
+        break if chunk.index(0x1b_u8) || chunk.index(0x07_u8)
+        i += 256
+      end
       while i < bytes.size
         return i + 1 if bytes[i] == 0x07
         return i + 2 if bytes[i] == 0x1b && bytes[i + 1]? == '\\'.ord

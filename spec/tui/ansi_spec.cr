@@ -250,4 +250,13 @@ describe Gori::Tui::Ansi do
     seg.fg.should eq(Color.rgb(1, 2, 3))
     seg.bg.should eq(Color.ansi256(12))
   end
+
+  it "recognizes either OSC terminator across scan windows" do
+    [255, 256, 257, 4096].each do |width|
+      title = "x" * width
+      Ansi.parse("a\e]#{title}\e\\b").map(&.text).join.should eq("ab")
+      Ansi.parse("a\e]#{title}\ab").map(&.text).join.should eq("ab")
+      Ansi.parse("a\e]#{title}\e").map(&.text).join.should eq("a")
+    end
+  end
 end
