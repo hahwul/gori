@@ -213,9 +213,11 @@
       if (direct.has(hit.url) && !ts.some(function (term) { return hit.name.includes(term); })) continue;
       // Insert after ties to keep the index order of equally ranked hits.
       var at = results.length;
-      while (at > 0 && results[at - 1].score < hit.score) at--;
-      results.splice(at, 0, hit);
-      if (results.length > 10) results.pop();
+      while (at > 0 && results[at - 1].score < hit.score) {
+        if (at < 10) results[at] = results[at - 1];
+        at--;
+      }
+      results[at] = hit;
     }
 
     if (results.length === 0) {
