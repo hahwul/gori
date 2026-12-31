@@ -62,8 +62,10 @@
   // Keep short outlines flat. On long pages, leave the heading link and
   // the disclosure as separate keyboard targets.
   function setExpanded(group, open) {
-    group.lastElementChild.hidden = !open;
-    group.querySelector('button').setAttribute('aria-expanded', String(open));
+    var children = group.lastElementChild;
+    if (children.hidden === !open) return;
+    children.hidden = !open;
+    children.previousElementSibling.setAttribute('aria-expanded', String(open));
   }
   function addToggle(children) {
     var group = children.parentElement;
