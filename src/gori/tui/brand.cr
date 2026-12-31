@@ -108,8 +108,9 @@ module Gori::Tui
     # (includes the art's leading spaces).
     def self.draw_art(screen : Screen, origin_x : Int32, y : Int32,
                       *, fg : Color = Theme.focus_gold) : Nil
+      far = ink(FAR_RING, fg)
       STROKES.each do |col, row, width, ch|
-        glyph, colour = ink(ch, fg)
+        glyph, colour = ch == FAR_RING ? far : {ch, fg}
         screen.hline(origin_x + col, y + row, width, glyph, colour, Theme.bg, attr: Attribute::Bold)
       end
     end
