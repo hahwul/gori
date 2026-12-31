@@ -55,6 +55,7 @@ gori run <subcommand> [verb] [options]
 | ------------ | ------------- |
 | `capture` | Run the proxy and stream captured flows to STDOUT |
 | `shell` · `shell --print` | Open `$SHELL` (or run `-- CMD`) proxied through a live gori and trusting its CA, or print the export lines |
+| `browser` | Open a browser through a live gori proxy with its CA configured |
 | `android devices` · `setup` · `undo` | Route an Android emulator or rooted device through a live gori over adb and trust its CA, or undo it |
 | `history` (`ls`) | List / query captured flows |
 | `history delete <id>…` · `delete -q QL` · `clear` | Hard-delete flows by id (every id must exist, or nothing is deleted), every flow a query matches (`--yes`), or wipe the project's History (`--yes`) |
