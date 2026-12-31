@@ -1,5 +1,6 @@
 require "weak_ref"
 require "../utf8"
+require "../ascii_bytes"
 
 module Gori::Tui
   # The byte offset of a character index in a LONG non-ASCII string, without walking to it.
@@ -42,7 +43,7 @@ module Gori::Tui
         at = checkpoint(string, table.marks, slot)
         count = index % STEP
       end
-      count.times { at += width(string, at) }
+      at = advance(string, at, count)
       table.index = index
       table.offset = at
     end
@@ -63,9 +64,19 @@ module Gori::Tui
       # byte_offset has checked that this checkpoint is inside the string.
       at = marks.last
       while marks.size <= slot
-        STEP.times { at += width(string, at) }
+        at = advance(string, at, STEP)
         marks << at
       end
+      at
+    end
+
+    # Each remaining character occupies at least one byte. Check only
+    # that many bytes so a short step never reads beyond the string.
+    private def self.advance(string : String, at : Int32, count : Int32) : Int32
+      if count >= 16 && AsciiBytes.ascii_only?(string.to_slice[at, count])
+        return at + count
+      end
+      count.times { at += width(string, at) }
       at
     end
 
