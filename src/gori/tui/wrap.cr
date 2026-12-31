@@ -746,6 +746,8 @@ module Gori::Tui
       end
 
       def first_ending_after(pos : Int32) : Int32?
+        return nil if @hit_chars.empty? || hit_end(@hit_chars.size - 1) <= pos
+        return 0 if hit_end(0) > pos
         (0...@hit_chars.size).bsearch { |index| hit_end(index) > pos }
       end
 
