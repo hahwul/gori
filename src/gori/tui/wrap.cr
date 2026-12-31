@@ -336,6 +336,9 @@ module Gori::Tui
                             layout_at : Int32 -> Layout) : {Int32, Int32}
       return {li, sub} if h <= 0
       return {cy, csub} if cy < li || (cy == li && csub < sub)
+      # Starting at a logical line boundary, even the shortest possible
+      # intervening lines already put the caret below the viewport.
+      return step_back(cy, csub, h - 1, layout_at) if sub.zero? && cy - li >= h
       n = 0
       at = li
       while at <= cy
