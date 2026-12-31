@@ -25,7 +25,9 @@
 
   // Stack simple tables with a prose column. Short lookup tables and
   // wider comparison matrices keep their horizontal layout.
-  article.querySelectorAll('table').forEach(function (table) {
+  var scrollables = article.querySelectorAll('pre, table');
+  scrollables.forEach(function (table) {
+    if (table.tagName !== 'TABLE') return;
     if (!table.tHead || table.tHead.rows.length !== 1 || table.tBodies.length !== 1) return;
     var headers = table.tHead.rows[0].cells;
     if (headers.length < 2 || headers.length > 4) return;
@@ -57,7 +59,6 @@
 
   // Only overflowing tables/code join the tab order, so keyboard readers can
   // scroll them without adding dozens of stops to a wide reference page.
-  var scrollables = article.querySelectorAll('pre, table');
   function overflowing(element) {
     return element.scrollWidth > element.clientWidth;
   }
