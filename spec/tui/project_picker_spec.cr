@@ -43,6 +43,10 @@ private class ResizedProjectPicker < ProjectPicker
     @backend.as(MemoryBackend).grid.map(&.join).join('\n')
   end
 
+  def toggle_search : Nil
+    @search ? close_global_search : open_global_search
+  end
+
   def browse_and_close : Nil
     @preferences.open_default
     "/picker wallpaper".each_char { |c| handle_preferences(Termisu::Event::Key.new(Termisu::Input::Key.from_char(c), char: c)) }
@@ -52,6 +56,27 @@ private class ResizedProjectPicker < ProjectPicker
   end
 
   private def start_update_check : Nil
+  end
+end
+
+describe "ProjectPicker behind Search All Projects" do
+  it "skips covered project probes and resumes them when the list is visible" do
+    root = File.tempname("gori-picker-covered")
+    begin
+      registry = Gori::ProjectRegistry.new(root)
+      project = registry.create("sample")
+      picker = ResizedProjectPicker.new(registry, 80, 24)
+      picker.toggle_search
+      picker.settled_frame.contains?("SEARCH ALL PROJECTS").should be_true
+      picker.resize(160, 48)
+      picker.settled_frame.contains?("SEARCH ALL PROJECTS").should be_true
+      picker.@running_cache.should be_empty
+      picker.toggle_search
+      picker.settled_frame.contains?("sample").should be_true
+      picker.@running_cache.has_key?(project.dir).should be_true
+    ensure
+      FileUtils.rm_rf(root)
+    end
   end
 end
 

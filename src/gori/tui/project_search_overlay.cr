@@ -27,8 +27,8 @@ module Gori::Tui
   # a GENERATION and cancels the run in flight; a result from an older generation is dropped
   # on arrival, so a slow project finishing late can never land under a newer needle.
   class ProjectSearchOverlay
-    # How long typing has to pause before a search starts. A search reopens every project's
-    # database, so starting one per keystroke would mostly be cancelling the last.
+    # How long typing has to pause before a search starts. Even a refinement visits
+    # every project, so starting one per keystroke would mostly be cancelling the last.
     DEBOUNCE = 250.milliseconds
 
     # What the picker should do after a key or a click. `:open` carries the pick.
@@ -45,8 +45,12 @@ module Gori::Tui
     @field = TextField.new
     # Append-only per generation, in two parts so a streaming append never moves a row the
     # cursor is on: hit groups arrive in project order and always sit above the skipped list.
-    @hit_rows = [] of Row
-    @skip_rows = [] of Row
+    # Keep each result once. A group occupies one header plus its hits up to (but
+    # excluding) end_row. Only the rows on screen or under the cursor need a Row.
+    private record Group, end_row : Int32, result : ProjectSearch::Result
+
+    @groups = [] of Group
+    @skip_rows = [] of ProjectSearch::Result
     # The cursor, as {part, index within that part}. Not a combined row index: a hit group
     # arriving while the cursor sits on a skipped row is inserted ABOVE it, and a combined index
     # would silently re-point at a different row.
@@ -55,6 +59,7 @@ module Gori::Tui
     @scroll = 0
     @list_h = 1
     @generation = 0
+    @misses = ProjectSearch::MissCache.new
     @control : Store::QueryControl? = nil
     @running = false
     @edited_at : Time::Instant? = nil
@@ -113,7 +118,7 @@ module Gori::Tui
       projects = @projects
       @scan_total = projects.size
       spawn(name: "gori-project-search") do
-        ProjectSearch.run(projects, needle, control: control) { |result| absorb(result, gen) }
+        ProjectSearch.run(projects, needle, control: control, cache: @misses) { |result| absorb(result, gen) }
       rescue ex
         # `run` reports every database it cannot read as a skipped result, so a raise here is
         # one it does not know about. Logged, never printed onto the picker's alternate screen.
@@ -134,6 +139,7 @@ module Gori::Tui
     # Called on every way out of the mode, so no search outlives the overlay.
     def close : Nil
       @edited_at = nil
+      @misses = ProjectSearch::MissCache.new
       @field.set_preedit("")
       stop
     end
@@ -194,8 +200,8 @@ module Gori::Tui
     end
 
     private def reset_results : Nil
-      @hit_rows = [] of Row
-      @skip_rows = [] of Row
+      @groups = [] of Group
+      @skip_rows = [] of ProjectSearch::Result
       @sel = nil
       @user_moved = false
       @scroll = 0
@@ -210,15 +216,14 @@ module Gori::Tui
       @scanned += 1
       if result.skipped?
         @skipped += 1
-        @skip_rows << Row.new(:skipped, result)
+        @skip_rows << result
         @sel ||= {:skip, @skip_rows.size - 1}
         return
       end
       return if result.hits.empty?
+      first = hit_row_count + 1
+      @groups << Group.new(first + result.hits.size, result)
       @hits += result.hits.size
-      @hit_rows << Row.new(:header, result)
-      first = @hit_rows.size
-      result.hits.each { |hit| @hit_rows << Row.new(:hit, result, hit) }
       # The first hit to arrive takes the cursor — from a skipped row too, unless the operator
       # put it there.
       @sel = {:hit, first} if @sel.nil? || (!@user_moved && @sel.try(&.[0]) == :skip)
@@ -227,20 +232,30 @@ module Gori::Tui
     private def selected_index : Int32?
       return nil unless sel = @sel
       part, idx = sel
-      part == :hit ? idx : @hit_rows.size + idx
+      part == :hit ? idx : hit_row_count + idx
     end
 
     private def select_index(i : Int32) : Nil
-      @sel = i < @hit_rows.size ? {:hit, i} : {:skip, i - @hit_rows.size}
+      @sel = i < hit_row_count ? {:hit, i} : {:skip, i - hit_row_count}
+    end
+
+    private def hit_row_count : Int32
+      @groups.size + @hits
     end
 
     private def row_count : Int32
-      @hit_rows.size + @skip_rows.size
+      hit_row_count + @skip_rows.size
     end
 
     private def row?(i : Int32) : Row?
       return nil if i < 0
-      i < @hit_rows.size ? @hit_rows[i] : @skip_rows[i - @hit_rows.size]?
+      if i >= hit_row_count
+        return @skip_rows[i - hit_row_count]?.try { |result| Row.new(:skipped, result) }
+      end
+      return unless group = @groups.bsearch { |g| g.end_row > i }
+      result = group.result
+      index = i - (group.end_row - result.hits.size)
+      index < 0 ? Row.new(:header, result) : Row.new(:hit, result, result.hits[index])
     end
 
     # Step the cursor `delta` rows, over group headers, stopping at either end.

@@ -92,9 +92,9 @@ private def user_version_on_disk(path : String) : Int32
 end
 
 private def search_all(projects : Array(Gori::Project), needle : String,
-                       cap = PS::DEFAULT_CAP) : Array(PS::Result)
+                       cap = PS::DEFAULT_CAP, cache : PS::MissCache? = nil) : Array(PS::Result)
   out = [] of PS::Result
-  PS.run(projects, needle, cap: cap) { |r| out << r }
+  PS.run(projects, needle, cap: cap, cache: cache) { |r| out << r }
   out
 end
 
@@ -104,6 +104,84 @@ private def open_fds : Int32
 end
 
 describe Gori::ProjectSearch do
+  it "uses the right query for each schema even when they alternate in one pass" do
+    with_dir do |dir|
+      projects = [64, 2, 62, 63, 64, 62, 2].map_with_index do |version, i|
+        proj = project_in(dir, "p#{i}")
+        conn = build_db(proj.db_path, version)
+        add_flow(conn, "docs.test", "/article", resp: "example text", indexed: version != 62)
+        add_flow(conn, "docs.test", "/example")
+        conn.close
+        proj
+      end
+      search_all(projects, "example").each do |result|
+        result.skipped.should be_nil
+        result.hits.map(&.match).should eq([PS::Match::Url, PS::Match::Body])
+      end
+    end
+  end
+
+  it "only reuses complete misses when a plain body search narrows" do
+    with_dir do |dir|
+      proj = project_in(dir, "clean")
+      conn = build_db(proj.db_path)
+      id = add_flow(conn, "docs.test", "/item", resp: "abcde")
+      conn.close
+      delete_sidecars(proj.db_path)
+      backdate(proj.db_path)
+      cache = PS::MissCache.new
+      search_all([proj], "ab", cache: cache).first.hits.should be_empty
+      search_all([proj], "abc", cap: 0, cache: cache).first.truncated.should be_true
+      search_all([proj], "abcd", cache: cache).first.hits.map(&.flow_id).should eq([id])
+      search_all([proj], "abcdx", cache: cache).first.hits.should be_empty
+      cache.@files.keys.should eq([proj.db_path])
+      search_all([proj], "abcdxy", cache: cache).first.hits.should be_empty
+      search_all([proj], "abcdxyz", cap: -1, cache: cache).first.skipped?.should be_true
+      search_all([proj], "abcde", cache: cache).first.hits.map(&.flow_id).should eq([id])
+      cache.@files.should be_empty
+      search_all([proj], "abcdx", cache: cache)
+      cache.for_query("abcdx" + "_" * 25_000).should be_nil
+      cache.@files.should be_empty
+      search_all([proj], "없는항목", cache: cache)
+      cache.@files.should be_empty
+    end
+  end
+
+  it "checks for a live WAL, replacement or missing file before reusing a miss" do
+    with_dir do |dir|
+      projects = %w[live replaced removed].map do |name|
+        proj = project_in(dir, name)
+        conn = build_db(proj.db_path)
+        add_flow(conn, "docs.test", "/other")
+        conn.close
+        delete_sidecars(proj.db_path)
+        backdate(proj.db_path)
+        proj
+      end
+      cache = PS::MissCache.new
+      search_all(projects, "item", cache: cache).each(&.hits.should(be_empty))
+      cache.@files.size.should eq(3)
+
+      writer = DB.connect("sqlite3:#{projects[0].db_path}?journal_mode=wal&wal_autocheckpoint=0")
+      begin
+        add_flow(writer, "docs.test", "/items")
+        other = project_in(dir, "other")
+        conn = build_db(other.db_path)
+        add_flow(conn, "docs.test", "/items")
+        conn.close
+        backdate(other.db_path)
+        File.rename(other.db_path, projects[1].db_path)
+        File.delete(projects[2].db_path)
+        results = search_all(projects, "items", cache: cache)
+        results.map(&.project).should eq(projects)
+        results.map(&.hits.map(&.target)).should eq([["/items"], ["/items"], [] of String])
+        results.last.skipped.should eq("no database file")
+      ensure
+        writer.close
+      end
+    end
+  end
+
   it "never writes, migrates or locks the databases it reads, in every on-disk shape" do
     with_dir do |dir|
       # A crashed session: frames in the -wal nobody checkpointed, and no connection left.

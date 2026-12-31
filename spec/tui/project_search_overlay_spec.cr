@@ -82,6 +82,28 @@ private def search_footer(ov : ProjectSearchOverlay, area : Rect = SEARCH_AREA) 
 end
 
 describe ProjectSearchOverlay do
+  it "pages across uneven groups and skips headers in both directions" do
+    with_dir do |dir|
+      alpha, a = project_with(dir, "alpha", [{"docs.test", "/1", nil}, {"docs.test", "/2", nil}])
+      beta, b = project_with(dir, "beta", [{"docs.test", "/3", nil}])
+      gamma, c = project_with(dir, "gamma", [{"docs.test", "/4", nil}, {"docs.test", "/5", nil}])
+      ov = ProjectSearchOverlay.new([alpha, beta, gamma])
+      type(ov, "docs")
+      search_now(ov)
+      screen_rows(ov, h: 12) # three visible rows
+      ov.selected_pick.should eq({alpha, a.last})
+      press(ov, key(Key::PageDown))
+      ov.selected_pick.should eq({gamma, c.last})
+      screen_rows(ov, h: 12).join("\n").should contain("gamma")
+      press(ov, key(Key::Up))
+      ov.selected_pick.should eq({beta, b.first})
+      press(ov, key(Key::Up))
+      ov.selected_pick.should eq({alpha, a.first})
+      press(ov, key(Key::PageUp))
+      ov.selected_pick.should eq({alpha, a.last})
+    end
+  end
+
   it "ignores Enter while the card is hidden and preserves the selected hit" do
     with_dir do |dir|
       proj, ids = project_with(dir, "p", [{"resize.test", "/one", nil}, {"resize.test", "/two", nil}])

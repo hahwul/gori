@@ -89,15 +89,42 @@ module Gori
       needle.size >= BODY_MIN_CHARS
     end
 
+    # The picker keeps this for one open overlay. A longer plain literal can only
+    # narrow a search that already included bodies. Don't infer that for changed
+    # folding, encoded spellings, or a transition from URL-only to body search.
+    # Only file metadata for misses survives. No hits, statements or open files.
+    class MissCache
+      @prefix : String?
+      @files = {} of String => File::Info
+
+      def for_query(needle : String) : Hash(String, File::Info)?
+        prefix = @prefix
+        @prefix = eligible?(needle) ? needle : nil
+        unless @prefix && prefix && needle.bytesize > prefix.bytesize && needle.starts_with?(prefix)
+          @files = {} of String => File::Info
+        end
+        @files if @prefix
+      end
+
+      private def eligible?(needle : String) : Bool
+        # A pasted term can exceed SQLite's 50,000-byte LIKE limit. Preserve
+        # its error even if every byte needs escaping between the two % signs.
+        needle.bytesize <= (50_000 - 2) // 2 && ProjectSearch.body_searchable?(needle) &&
+          needle.each_char.none? { |c| Spelling.encoded?(c) }
+      end
+    end
+
     # Search `projects` in order, yielding one Result each. Returns true when every project
     # was searched, false when `control` cancelled the run first — a cancelled project yields
     # nothing, not a "skipped" result, since nothing is wrong with it.
     def self.run(projects : Array(Project), raw_needle : String, *, cap : Int32 = DEFAULT_CAP,
-                 control : Store::QueryControl = Store::QueryControl.new, & : Result ->) : Bool
+                 control : Store::QueryControl = Store::QueryControl.new, cache : MissCache? = nil,
+                 & : Result ->) : Bool
       return true unless needle = needle(raw_needle)
+      return false if control.cancelled?
+      query = Query.new(needle, cap, cache.try(&.for_query(needle)))
       projects.each do |project|
-        return false if control.cancelled?
-        result = search(project, needle, cap, control)
+        result = search(project, query, control)
         return false unless result
         yield result
         # Between projects, not only inside a query: opening a database is most of what this
@@ -113,10 +140,15 @@ module Gori
     # `-wal` the writer created.
     def self.search(project : Project, needle : String, cap : Int32 = DEFAULT_CAP,
                     control : Store::QueryControl = Store::QueryControl.new) : Result?
+      search(project, Query.new(needle, cap), control)
+    end
+
+    private def self.search(project : Project, query : Query, control : Store::QueryControl) : Result?
       attempt = 0
       loop do
+        return nil if control.cancelled?
         attempt += 1
-        outcome = search_once(project, needle, cap, control)
+        outcome = search_once(project, query, control)
         return outcome unless outcome.is_a?(Retry)
         return Result.new(project, [] of Hit, skipped: outcome.reason) if attempt >= 2
       end
@@ -125,27 +157,35 @@ module Gori
     # A read the caller should repeat once, and why to report it if the repeat fails too.
     private record Retry, reason : String
 
-    private def self.search_once(project : Project, needle : String, cap : Int32,
+    private def self.search_once(project : Project, query : Query,
                                  control : Store::QueryControl) : (Result | Retry)?
       path = project.db_path
-      mode = open_mode(path)
-      return skipped(project, mode) if mode.is_a?(String)
-      before = FileStamp.of(path) if mode == :immutable
-      return nil unless outcome = read(project, mode, needle, cap, control)
+      source = inspect_file(path)
+      return skipped(project, source) if source.is_a?(String)
+      return skipped(project, "negative hit limit") if query.cap < 0
+      outcome = if source.unchanged?(query.misses.try(&.delete(path)))
+                  Result.new(project, [] of Hit)
+                else
+                  read(project, source.mode, query, control)
+                end
+      return nil unless outcome
+      return nil if control.cancelled?
       # `immutable` promised SQLite the file would not change, and a checkpoint that landed
       # mid-read breaks that promise: the rows may be torn, or the read may have FAILED on a
       # page it tore (`database is corrupt`). Nothing on disk is harmed (this connection cannot
       # write), so either answer is thrown away and the read done again.
-      return Retry.new(outcome.is_a?(String) ? outcome : "changed while it was being searched") if before && changed?(before, path)
-      outcome.is_a?(String) ? skipped(project, outcome) : outcome
+      return Retry.new(outcome.is_a?(String) ? outcome : "changed while it was being searched") if source.changed?(path)
+      return skipped(project, outcome) if outcome.is_a?(String)
+      source.stamp.try { |info| query.remember_miss(path, info, outcome) }
+      outcome
     end
 
     # One open, query and close: the Result, why the database could not be read, or nil when the
     # search was cancelled.
-    private def self.read(project : Project, mode : Symbol, needle : String, cap : Int32,
+    private def self.read(project : Project, mode : Symbol, query : Query,
                           control : Store::QueryControl) : (Result | String)?
       handle, rc = Handle.open(project.db_path, immutable: mode == :immutable)
-      handle && rc == 0 ? query(project, handle, needle, cap, control) : Handle.describe(rc, handle)
+      handle && rc == 0 ? execute(project, handle, query, control) : Handle.describe(rc, handle)
     rescue Cancelled
       nil
     rescue ex
@@ -160,10 +200,20 @@ module Gori
       Result.new(project, [] of Hit, skipped: reason || "cannot be searched")
     end
 
-    # Whether an `immutable` read's file moved under it: a checkpoint rewrote it, or a writer
-    # opened it and created the `-wal` it was read without.
-    private def self.changed?(before : FileStamp, path : String) : Bool
-      before != FileStamp.of(path) || File.exists?(wal_path(path))
+    # Only a closed WAL database has a stamp. Check it on both sides of a
+    # cached read too, including replacement by an equally sized, dated file.
+    private record Source, mode : Symbol, stamp : File::Info? = nil do
+      def unchanged?(other : File::Info?) : Bool
+        return false unless (info = stamp) && other
+        info.same_file?(other) && info.size == other.size && info.modification_time == other.modification_time
+      end
+
+      def changed?(path : String) : Bool
+        return false unless stamp
+        !unchanged?(File.info?(path)) || File.exists?("#{path}-wal")
+      rescue File::Error
+        true
+      end
     end
 
     # How to open `path` without writing anything, or why it cannot be searched.
@@ -185,28 +235,25 @@ module Gori
     # The header is read here anyway, which is also what keeps a FIFO from ever reaching
     # `open(2)`: it would block this fiber, and the picker with it, waiting for a writer.
     def self.open_mode(path : String) : Symbol | String
-      header = read_header(path)
-      return header if header.is_a?(String)
-      return NOT_A_DATABASE unless header[0, Store::SQLITE_MAGIC.size] == Store::SQLITE_MAGIC
-      # Bytes 18/19: the file format's write/read versions, 2 = WAL. Either one counts — the
-      # conservative direction, since treating a rollback-journal file as immutable only
-      # ignores a hot journal, and gori never writes one.
-      wal_mode = header[18] == 2 || header[19] == 2
-      return :read_only if !wal_mode || File.exists?(wal_path(path))
-      :immutable
+      source = inspect_file(path)
+      source.is_a?(String) ? source : source.mode
     end
 
-    # The file's first HEADER_SIZE bytes, or why there are none — judged from `stat` BEFORE
-    # the open, which is what keeps a FIFO out of `open(2)`.
-    private def self.read_header(path : String) : Bytes | String
+    private def self.inspect_file(path : String) : Source | String
       return "no database file" unless info = File.info?(path)
       return "not a regular file" unless info.file?
       return "empty database file" if info.size.zero?
-      header = Bytes.new(HEADER_SIZE)
+      # A single small read. Avoid a 32 KiB input buffer for every project.
+      header = uninitialized UInt8[HEADER_SIZE]
       File.open(path, "rb") do |file|
-        return NOT_A_DATABASE unless file.read_fully?(header)
+        file.read_buffering = false
+        return NOT_A_DATABASE unless file.read_fully?(header.to_slice)
       end
-      header
+      return NOT_A_DATABASE unless header.to_slice[0, Store::SQLITE_MAGIC.size] == Store::SQLITE_MAGIC
+      # Bytes 18/19: write/read versions, 2 = WAL. Either one counts.
+      wal_mode = header[18] == 2 || header[19] == 2
+      return Source.new(:read_only) if !wal_mode || File.exists?(wal_path(path))
+      Source.new(:immutable, info)
     rescue ex : IO::Error # File::Error included: an unstatable path is an unreadable one
       "unreadable (#{ex.os_error.try(&.message) || ex.message})"
     end
@@ -222,16 +269,6 @@ module Gori
       "#{path}-wal"
     end
 
-    # What a file looked like, to the resolution a checkpoint would disturb.
-    private record FileStamp, size : Int64, mtime : Time do
-      def self.of(path : String) : FileStamp?
-        info = File.info?(path)
-        info ? new(info.size, info.modification_time) : nil
-      rescue File::Error
-        nil
-      end
-    end
-
     # The columns the queries read. Every one of them is in V1's `flows`, which no migration
     # has dropped, so a database missing one is not a gori project at all. (`fts_dirty`, V4, is
     # read only where it exists.)
@@ -245,30 +282,71 @@ module Gori
     # What every query selects first, in the order `hit_at` reads it.
     HIT_COLUMNS = "id, created_at, method, host, target, status, state"
 
-    private def self.query(project : Project, handle : Handle, needle : String, cap : Int32,
-                           control : Store::QueryControl) : Result
-      handle.guard(control)
-      dirty = check_schema(handle)
-      body = body_cond(handle, needle, dirty) if body_searchable?(needle)
-      # One past the cap, so a project with exactly `cap` matches is not reported as having more.
-      hits = search_flows(handle, needle, body, cap + 1, control)
-      Result.new(project, hits.first(cap), truncated: hits.size > cap)
-    end
+    # One needle can visit hundreds of identical schemas. Build its patterns, signature
+    # lookup, SQL and bindings once per variant. Statements and handles stay local to
+    # the database, including on a retry.
+    private class Query
+      getter cap : Int32
+      getter misses : Hash(String, File::Info)?
+      @stable_before = Time.utc - 2.seconds
+      @statements = {} of Symbol => QL::SqlTerm
 
-    # `body:needle` over whichever index this database has. One from before V63 has the trigram
-    # table, which holds the first 8 KiB of each uncompressed text body and is what keeps a search
-    # over hundreds of old projects from reading every body in them; the flows it had not reached
-    # (`fts_dirty`) are read.
-    private def self.body_cond(handle : Handle, needle : String, dirty : Bool) : QL::SqlTerm?
-      if handle.table?("body_signatures")
-        return QL.body_text_cond(needle, indexed: handle.user_version >= SIGNATURES_SINCE)
+      def initialize(@needle : String, @cap : Int32, @misses : Hash(String, File::Info)? = nil)
+        @bodies = ProjectSearch.body_searchable?(@needle)
       end
-      return nil unless read = QL.body_text_cond(needle, indexed: false)
-      return read unless handle.table?("flows_fts")
-      phrase = %("#{needle.gsub('"', %(""))}")
-      found = "id IN (SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?)"
-      return {found, [phrase] of DB::Any} unless dirty
-      {"(CASE WHEN fts_dirty = 0 THEN #{found} ELSE #{read[0]} END)", [phrase] of DB::Any + read[1]}
+
+      # A coarse filesystem clock can stamp two successive writes alike. Wait
+      # for the timestamp to age before trusting it, as Settings does on reload.
+      def remember_miss(path : String, info : File::Info, result : Result) : Nil
+        return unless files = @misses
+        return unless result.hits.empty? && !result.truncated
+        files[path] = info if info.modification_time < @stable_before
+      end
+
+      def statement(handle : Handle, dirty : Bool) : QL::SqlTerm
+        kind = variant(handle, dirty)
+        @statements[kind] ||= build(kind)
+      end
+
+      private def variant(handle : Handle, dirty : Bool) : Symbol
+        return :url unless @bodies
+        if handle.table?("body_signatures")
+          return handle.user_version >= SIGNATURES_SINCE ? :indexed : :scan
+        end
+        return :scan unless handle.table?("flows_fts")
+        dirty ? :fts_dirty : :fts
+      end
+
+      # A legacy trigram table covers the first 8 KiB of uncompressed text.
+      # Rows it had not reached (fts_dirty) still need a direct read.
+      private def body_cond(kind : Symbol) : QL::SqlTerm?
+        return nil if kind == :url
+        return QL.body_text_cond(@needle, indexed: kind == :indexed) if kind.in?(:indexed, :scan)
+        phrase = %("#{@needle.gsub('"', %(""))}")
+        found = "id IN (SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?)"
+        return {found, [phrase] of DB::Any} if kind == :fts
+        return nil unless read = QL.body_text_cond(@needle, indexed: false)
+        {"(CASE WHEN fts_dirty = 0 THEN #{found} ELSE #{read[0]} END)", [phrase] of DB::Any + read[1]}
+      end
+
+      # Use History's folding and spelling rules. Walk the primary key backwards,
+      # one past the cap so exactly cap matches never reports a truncated list.
+      private def build(kind : Symbol) : QL::SqlTerm
+        host, args = QL.contains_cond("host", @needle)
+        target, target_args = QL.url_text_cond("target", @needle)
+        url = "(#{host} OR #{target})"
+        args.concat(target_args)
+        where = url
+        tag = "1"
+        if body = body_cond(kind)
+          tag = url
+          where = "#{url} OR #{body[0]}"
+          args = args + args
+          args.concat(body[1])
+        end
+        args << @cap.to_i64 + 1
+        {"SELECT #{HIT_COLUMNS}, #{tag} FROM flows WHERE #{where} ORDER BY id DESC LIMIT ?", args}
+      end
     end
 
     # Refuses a database that is not a gori project; answers whether it has `fts_dirty` (V4+).
@@ -281,30 +359,20 @@ module Gori
       columns.includes?("fts_dirty")
     end
 
-    # Host, path and body, newest first by id: `id` is capture order and the primary
-    # key, so the scan walks it backwards and stops at `limit` hits.
-    #
-    # The same host/path predicate History's free text and `host:`/`path:` compile to, so a
-    # needle means here what it means there: ASCII through native LIKE, anything else through
-    # `gori_ci_contains` (registered on this handle by `Handle#guard`).
-    private def self.search_flows(handle : Handle, needle : String, body : QL::SqlTerm?,
-                                  limit : Int32, control : Store::QueryControl) : Array(Hit)
-      host_sql, host_args = QL.contains_cond("host", needle)
-      target_sql, target_args = QL.url_text_cond("target", needle)
-      url_sql = "(#{host_sql} OR #{target_sql})"
-      url_args = host_args + target_args
-      where = url_sql
-      args = url_args.dup
-      if body
-        where = "#{url_sql} OR #{body[0]}"
-        args.concat(body[1])
-      end
-      sql = "SELECT #{HIT_COLUMNS}, (#{url_sql}) FROM flows WHERE #{where} ORDER BY id DESC LIMIT ?"
+    private def self.execute(project : Project, handle : Handle, query : Query,
+                             control : Store::QueryControl) : Result
+      handle.guard(control)
+      sql, args = query.statement(handle, check_schema(handle))
       hits = [] of Hit
-      handle.each_row(sql, url_args + args + [limit.to_i64] of DB::Any, control) do |row|
+      truncated = false
+      handle.each_row(sql, args, control) do |row|
+        if hits.size == query.cap
+          truncated = true
+          break
+        end
         hits << hit_at(row, row.int64(7) != 0 ? Match::Url : Match::Body)
       end
-      hits
+      Result.new(project, hits, truncated: truncated)
     end
 
     private def self.hit_at(row : Row, match : Match) : Hit
