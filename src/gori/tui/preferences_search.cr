@@ -22,6 +22,9 @@ module Gori::Tui
     @direct = [] of Int32
     @descriptions = [] of Int32
     @aliases = [] of Int32
+    # Each label or path is drawn repeatedly until the query changes.
+    # Cache only strings still needed by the current viewport.
+    @folded = {} of String => String
     @match_colors : Array(Color)?
     @count : String?
     @preview : {Int32, String}?
@@ -51,6 +54,7 @@ module Gori::Tui
       @scroll = @selected = 0
       @count = nil
       @preview = nil
+      @folded.clear
       words = @query.value.downcase.split
       return if words == @words
       @words = words
@@ -186,7 +190,8 @@ module Gori::Tui
       visible = Screen.fit(text, width)
       colors = nil
       unless visible.empty?
-        lower = visible.downcase
+        @folded.clear if @folded.size >= 128
+        lower = @folded[visible] ||= visible.downcase
         @words.each do |word|
           start = 0
           while index = lower.index(word, start)
