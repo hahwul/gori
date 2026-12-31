@@ -27,7 +27,7 @@ module Gori::Tui
       return if area.empty?
       key = {area.w, area.h, Theme.revision, !preview.nil?}
       if @key != key
-        reset_cells(area)
+        reset_cells(area, !preview.nil?)
         if scene = @scene
           compose_scene(scene, area.w, area.h, !preview.nil?)
         else
@@ -45,9 +45,13 @@ module Gori::Tui
     # Array#clear keeps its buffer. If the previous drawing held over
     # a full native scene and even twice the new canvas would be smaller,
     # reserve just one new canvas instead of retaining the oversized grid.
-    private def reset_cells(area) : Nil
+    private def reset_cells(area, preview) : Nil
       slots = area.w.to_i64 * area.h
-      if @cells.size > COLS * ROWS && @cells.size // 2 > slots
+      # Dot pooling can fill most cells of a thumbnail. Bound the
+      # initial reservation even if the caller supplies a huge canvas.
+      if @key.nil? && @scene && preview
+        @cells = Array(Cell).new({slots, 2048}.min.to_i)
+      elsif @cells.size > COLS * ROWS && @cells.size // 2 > slots
         @cells = Array(Cell).new(slots.to_i)
       else
         @cells.clear

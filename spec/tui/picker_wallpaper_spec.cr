@@ -164,3 +164,17 @@ describe Gori::Tui::PickerWallpaper do
     left.fg_grid.should eq(right.fg_grid)
   end
 end
+
+describe Gori::Tui::PickerWallpaper do
+  it "moves a cached thumbnail without recomputing its origin" do
+    art = PickerWallpaper.new(name: "plum")
+    first = MemoryBackend.new(32, 13)
+    last = MemoryBackend.new(36, 16)
+    art.draw(Screen.new(first), 8, preview: Rect.new(0, 0, 32, 13))
+    art.draw(Screen.new(last), 8, preview: Rect.new(3, 2, 32, 13))
+    13.times do |y|
+      last.grid[y + 2][3, 32].should eq(first.grid[y])
+      last.fg_grid[y + 2][3, 32].should eq(first.fg_grid[y])
+    end
+  end
+end
