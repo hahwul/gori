@@ -376,11 +376,16 @@ module Gori::Tui
     end
 
     def draw(screen : Screen, x : Int32, y : Int32, room : Int32) : Nil
-      draw(screen, x, y, fit(room))
+      draw_items(screen, x, y, room >= @width ? nil : fit(room), Theme.panel)
     end
 
     def draw(screen : Screen, x : Int32, y : Int32, fitted : Fitted, *, bg : Color = Theme.panel) : Nil
-      if warning = fitted.warning
+      draw_items(screen, x, y, fitted, bg)
+    end
+
+    # A nil fit means all items keep their original labels and spacing.
+    private def draw_items(screen, x, y, fitted : Fitted?, bg) : Nil
+      if warning = fitted ? fitted.warning : @warning
         screen.text(x, y, warning, Theme.text_bright, bg, Attribute::Bold)
       end
       each_visible(fitted) do |item, key, offset, _, action|
@@ -406,18 +411,20 @@ module Gori::Tui
       nil
     end
 
-    private def each_visible(fitted : Fitted, &) : Nil
-      start = fitted.warning.try do |warning|
+    private def each_visible(fitted : Fitted?, &) : Nil
+      gap = fitted ? fitted.gap : 2
+      message = fitted ? fitted.warning : @warning
+      start = message.try do |warning|
         warning == @warning ? @warning_width : Screen.draw_width(warning) + 2
       end || 0
       @items.each_with_index do |item, i|
-        form = fitted.forms[i]
+        form = fitted ? fitted.forms[i] : Form::Full
         next if form.hidden?
         key = form.compact? ? item.short : item.key
         action = form.full? ? item.action : item.compact_action || item.action
         item_width = width_for(item, form)
         yield item, key, start, item_width, action
-        start += item_width + fitted.gap
+        start += item_width + gap
       end
     end
 
