@@ -261,9 +261,9 @@ module Gori::Tui
     # consumer of a `Row` (the click inverse, the caret, the band, the search overdraw) stays
     # on one model in both modes instead of growing a second one for the flat case.
     def self.plain_rows(li : Int32, h : Int32, size : Int32, line_at : Int32 -> String) : Array(Row)
-      built = Array(Row).new({h, 0}.max)
-      return built if h <= 0 || size <= 0
+      return [] of Row if h <= 0 || size <= 0
       i = li.clamp(0, size - 1)
+      built = Array(Row).new({h, size - i}.min)
       while i < size && built.size < h
         built << Row.new(i, 0, 0, line_at.call(i).size)
         i += 1
