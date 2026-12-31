@@ -179,8 +179,15 @@ module Gori::Tui
       fade = {frame / PickerWallpaper::FADE, 1.0}.min
       bg = Theme.bg
       ink = Theme.blend(Theme.focus_gold, bg, 0.65 * fade)
-      @lines.each_with_index do |line, y|
-        line.to_slice.each_with_index do |byte, x|
+      top = {0, -rect.y.to_i64}.max
+      bottom = {height, screen.height.to_i64 - rect.y}.min
+      left = {0, -rect.x.to_i64}.max
+      right = {width, screen.width.to_i64 - rect.x}.min
+      return if top >= bottom || left >= right
+      (top.to_i...bottom.to_i).each do |y|
+        line = @lines[y]
+        (left.to_i...{right.to_i, line.bytesize}.min).each do |x|
+          byte = line.byte_at(x)
           screen.cell(rect.x + x, rect.y + y, byte.chr, ink, bg) unless byte == 32
         end
       end

@@ -200,3 +200,14 @@ describe CustomWallpaper do
     art.lines.should eq(["  x", "xx"])
   end
 end
+
+describe CustomWallpaper do
+  it "clips negative origins while preserving transparent spaces" do
+    art = CustomWallpaper.parse("01234\nabcd\nA\nX  YZ").as(CustomWallpaper)
+    grid = MemoryBackend.new(2, 3)
+    screen = Screen.new(grid)
+    screen.text(0, 2, "!!", Theme.text)
+    art.draw(screen, Rect.new(-2, -1, 5, 4), 8)
+    (0...3).map { |i| grid.row(i) }.should eq(["cd", "  ", "!Y"])
+  end
+end
