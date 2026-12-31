@@ -152,9 +152,11 @@ module Gori::Tui
         xs = columns[x * 2 + i % 2]
         ys = rows[i // 2]
         ys.each do |sy|
+          base = (sy // 4) * (COLS * 4)
+          pair = (sy % 4) * 2
           xs.each do |sx|
-            pos = ((sy // 4) * COLS + sx // 2) * 4
-            next if (scene.byte_at(pos) & DOTS[(sy % 4) * 2 + sx % 2]) == 0
+            pos = base + (sx // 2) * 4
+            next if (scene.byte_at(pos) & DOTS[pair + sx % 2]) == 0
             mask |= bit
             strength = {scene.byte_at(pos + 1), scene.byte_at(pos + 2), scene.byte_at(pos + 3)}.max
             if strength > best
