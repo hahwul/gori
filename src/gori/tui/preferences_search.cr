@@ -38,7 +38,9 @@ module Gori::Tui
       @query.handle_edit_key(ev)
       return if before == @query.value
       @scroll = @selected = 0
-      @words = @query.value.downcase.split
+      words = @query.value.downcase.split
+      return if words == @words
+      @words = words
       if @words.empty?
         @matches = @all
         return
