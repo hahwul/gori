@@ -257,3 +257,11 @@ describe Gori::Tui::Ansi do
     segs[2].fg.should be_nil
   end
 end
+
+describe Gori::Tui::Ansi do
+  it "ignores tolerance fields without losing omitted colour slots" do
+    seg = Ansi.parse("\e[38:2::1:2:3#{":7" * 2048};48:5:12mX").first
+    seg.fg.should eq(Color.rgb(1, 2, 3))
+    seg.bg.should eq(Color.ansi256(12))
+  end
+end

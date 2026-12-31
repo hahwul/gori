@@ -219,7 +219,7 @@ module Gori::Tui
           if start > run
             fg, bg, attr = apply_sgr(params[run, start - run - 1], fg, bg, attr)
           end
-          fg, bg, attr = apply_subparam_group(String.new(group), fg, bg, attr)
+          fg, bg, attr = apply_subparam_group(group, fg, bg, attr)
           run = stop + 1
         end
         break if stop == params.size
@@ -231,14 +231,24 @@ module Gori::Tui
     # One `:`-joined parameter group. An extended-colour group sets the colour from its own
     # arguments; anything else applies its LEADING code (so `4:3` still underlines) and drops
     # the styling detail gori has no cell for.
-    private def self.apply_subparam_group(group : String, fg : Color?, bg : Color?,
+    private def self.apply_subparam_group(group : Bytes, fg : Color?, bg : Color?,
                                           attr : Attribute) : {Color?, Color?, Attribute}
-      sub = group.split(':')
-      code = sub[0].empty? ? 0 : (sub[0].to_i? || -1)
+      # Only the first six fields can affect the result. An empty
+      # leading code is a reset, but missing colour channels stay nil.
+      sub = StaticArray(Int32?, 6).new(nil)
+      count = start = 0
+      while count < sub.size
+        stop = group.index(58_u8, start) || group.size
+        sub[count] = number(group[start...stop]) if stop > start || count.zero?
+        count += 1
+        break if stop == group.size
+        start = stop + 1
+      end
+      return {fg, bg, attr} unless code = sub[0]
       if code == 38 || code == 48
         # nil ⇒ the group carried no readable colour; leave the running style ALONE rather
         # than guess, which is the whole point of handling this form separately.
-        if col = subparam_color(sub)
+        if col = subparam_color(sub, count)
           code == 38 ? (fg = col) : (bg = col)
         end
         {fg, bg, attr}
@@ -250,11 +260,10 @@ module Gori::Tui
     end
 
     # The colour a `38:…` / `48:…` sub-parameter group carries, or nil when it carries none.
-    private def self.subparam_color(sub : Array(String)) : Color?
-      args = sub[1..]
-      case args[0]?.try(&.to_i?)
-      when 5 then (n = args[1]?.try(&.to_i?)) ? Color.ansi256(clamp255(n)) : nil
-      when 2 then truecolor_subparam(args)
+    private def self.subparam_color(sub, count) : Color?
+      case sub[1]
+      when 5 then sub[2].try { |n| Color.ansi256(clamp255(n)) }
+      when 2 then truecolor_subparam(sub, count)
       end
     end
 
@@ -264,14 +273,13 @@ module Gori::Tui
     # obvious shortcut — take the last three — reads `38:2::255:0:0:1` (red, plus a tolerance)
     # as rgb(0, 0, 1), a confident black. Fewer than four arguments carries no colour at all:
     # `38:2:1:2` would otherwise read its own mode digit as red.
-    private def self.truecolor_subparam(args : Array(String)) : Color?
-      rgb = case args.size
-            when 0, 1, 2, 3 then return nil
-            when 4          then args[1..3] # [2, r, g, b] — colour-space slot omitted
-            else                 args[2..4] # [2, cs, r, g, b, (tolerance…)]
-            end.map(&.to_i?)
-      return nil unless rgb.all? { |v| v }
-      Color.rgb(clamp255(rgb[0].as(Int32)), clamp255(rgb[1].as(Int32)), clamp255(rgb[2].as(Int32)))
+    private def self.truecolor_subparam(sub, count) : Color?
+      return if count < 5
+      start = count == 5 ? 2 : 3
+      return unless r = sub[start]
+      return unless g = sub[start + 1]
+      return unless b = sub[start + 2]
+      Color.rgb(clamp255(r), clamp255(g), clamp255(b))
     end
 
     private def self.clamp255(v : Int32) : Int32
