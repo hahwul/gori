@@ -222,7 +222,9 @@ module Gori::Tui
         return
       end
       room = rect.w - 3
-      left = {Screen.draw_width(before), room - {room // 2, Screen.draw_width(after)}.min}.min
+      half = room // 2
+      budget = room - {half, Screen.draw_width_upto(after, half)}.min
+      left = {Screen.draw_width_upto(before, budget), budget}.min
       screen.text(rect.x, rect.y, before, Theme.muted, bg, width: left)
       screen.text(rect.x + left, rect.y, " → ", Theme.text, bg)
       screen.text(rect.x + left + 3, rect.y, after, Theme.focus_gold, bg, width: room - left)
