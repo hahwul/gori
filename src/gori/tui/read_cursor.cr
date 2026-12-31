@@ -347,10 +347,13 @@ module Gori::Tui
     end
 
     def highlight_spans(size : Int32, line_at : Lines) : Array({Int32, Int32, Int32})
-      spans = [] of {Int32, Int32, Int32}
       range = selected_line_range
-      return spans unless range && size > 0
-      (range[0].clamp(0, size - 1)..range[1].clamp(0, size - 1)).each do |li|
+      return [] of {Int32, Int32, Int32} unless range && size > 0
+      first = range[0].clamp(0, size - 1)
+      last = range[1].clamp(0, size - 1)
+      # Lazy sources can contain huge stretches of empty lines.
+      spans = Array({Int32, Int32, Int32}).new({last - first + 1, 4096}.min)
+      (first..last).each do |li|
         if span = highlight_span(li, line_at[li].size, size)
           spans << {li, span[0], span[1]}
         end
