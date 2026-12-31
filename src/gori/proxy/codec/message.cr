@@ -10,6 +10,17 @@ module Gori::Proxy::Codec
 
     def initialize(@name : String, @value : String)
     end
+
+    # Reject unequal lengths only when String#compare itself uses one byte
+    # per character. Unicode case folds can match across different widths.
+    def named?(name : String) : Bool
+      if @name.bytesize != name.bytesize
+        return false if @name.bytesize == @name.size && name.bytesize == name.size
+      elsif @name == name
+        return true
+      end
+      @name.compare(name, case_insensitive: true) == 0
+    end
   end
 
   # Ordered, case-preserving header collection with case-insensitive lookup.
@@ -41,14 +52,14 @@ module Gori::Proxy::Codec
     # these per request/response; `name.downcase`/`h.name.downcase` otherwise
     # allocated a String per header per lookup — see codec_bench).
     def get?(name : String) : String?
-      @entries.reverse_each { |h| return h.value if h.name.compare(name, case_insensitive: true) == 0 }
+      @entries.reverse_each { |h| return h.value if h.named?(name) }
       nil
     end
 
     # All values for a header name (case-insensitive), in wire order.
     def get_all(name : String) : Array(String)
       result = [] of String
-      @entries.each { |h| result << h.value if h.name.compare(name, case_insensitive: true) == 0 }
+      @entries.each { |h| result << h.value if h.named?(name) }
       result
     end
 
@@ -56,7 +67,24 @@ module Gori::Proxy::Codec
     # framing hot path skip `get_all` — which always allocates an Array even when the
     # header is absent — for the common no-Transfer-Encoding / no-Content-Length message.
     def has?(name : String) : Bool
-      @entries.any? { |h| h.name.compare(name, case_insensitive: true) == 0 }
+      @entries.any?(&.named?(name))
+    end
+
+    # Content and transfer codings use String#strip and Unicode downcase.
+    # Keep the single-token case free of split arrays and substring copies.
+    def self.each_coding(value : String, & : String ->) : Nil
+      if value == "chunked"
+        # The common Transfer-Encoding is already a single lowercase token.
+        yield value
+      elsif value.includes?(',')
+        value.split(',') do |part|
+          token = part.strip.downcase
+          yield token unless token.empty?
+        end
+      else
+        token = value.strip.downcase
+        yield token unless token.empty?
+      end
     end
 
     # Does the LIST-valued field `name` carry `token` as one of its members? Case-insensitive
@@ -76,7 +104,7 @@ module Gori::Proxy::Codec
     # `Connection` per message is that most messages carry no such token.
     def lists?(name : String, token : String) : Bool
       @entries.any? do |h|
-        h.name.compare(name, case_insensitive: true) == 0 && HeaderList.list_member?(h.value, token)
+        h.named?(name) && HeaderList.list_member?(h.value, token)
       end
     end
 

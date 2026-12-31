@@ -8,6 +8,31 @@ private def hexb(s : String) : Bytes
 end
 
 describe Gori::Proxy::H2::HPACK do
+  it "finds every exact static pair including repeated names" do
+    enc = HPACK::Encoder.new
+    HPACK::STATIC.each_with_index do |pair, i|
+      enc.encode([pair]).should eq(Bytes[(0x81 + i).to_u8])
+    end
+    enc.dynamic_entries.should be_empty
+  end
+
+  it "writes literals at Huffman padding and length boundaries without disturbing adjacent fields" do
+    enc = HPACK::Encoder.new
+    dec = HPACK::Decoder.new
+    [0, 1, 2, 3, 7, 8, 9, 126, 127, 128, 202, 203, 204, 255, 256].each do |length|
+      {"a", "\xff", "w"}.each do |byte|
+        value = byte * length
+        huff = HPACK.huffman_encode(value)
+        # :path has a one-byte static name and no empty static value,
+        # so even length zero must be a literal with its length at byte 1.
+        fields = [{":path", value}, {":method", "GET"}]
+        block = enc.encode(fields)
+        block[1].bits_set?(0x80_u8).should eq(huff.size < length)
+        dec.decode(block).should eq(fields)
+      end
+    end
+  end
+
   it "has the 61-entry static table" do
     HPACK::STATIC.size.should eq(61)
     HPACK::STATIC[1].should eq({":method", "GET"})

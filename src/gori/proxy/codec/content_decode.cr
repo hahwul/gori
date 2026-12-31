@@ -4,7 +4,7 @@ require "compress/zlib"
 require "./brotli"
 require "./gunzip"
 require "./zstd"
-require "./http1" # Http1.obfuscated_header? — see content_encoded?
+require "./body"
 require "../../ascii_bytes"
 require "../../dictionary_transport"
 
@@ -66,19 +66,11 @@ module Gori::Proxy::Codec
     def self.decode_full(head : Bytes?, body : Bytes?, max_out : Int32 = MAX_OUT) : {Bytes?, String?, Bool}
       max_out = 0 if max_out < 0
       return {nil, nil, true} if body.nil? || body.empty? || head.nil?
-      # Zero-alloc gate before the head String: `encoding_headers` only ever populates its
-      # lists from a `content-encoding` / `transfer-encoding` header, and BOTH names contain
-      # the ASCII substring "-encoding". If the head bytes don't contain it (the dominant
-      # uncompressed, unchunked response), the full parse below would return {nil, nil}
-      # anyway — so skip building `String.new(head)` + its per-line substrings entirely.
-      # A rare false positive (a header VALUE literally containing "content-encoding", e.g.
-      # `Vary: Content-Encoding`) simply falls through to the correct parse; only a true
-      # absence is short-circuited. Byte-identical result either way.
+      # An occurrence in a value can open this gate, but only the field
+      # parser below can actually declare a coding.
       return {nil, nil, true} unless head_has_encoding?(head)
       te_values, ce_values = encoding_headers(head)
-      te_chunked = transfer_encoding_chunked?(te_values)
-      # ONE decode chain for both header families, ordered outermost-LAST so the shared
-      # `reverse_each` below undoes it outermost-in. Transfer-Encoding sits OUTSIDE
+      # One decode chain, ordered outermost last. Transfer-Encoding sits OUTSIDE
       # Content-Encoding: RFC 9110 §8.4.1 makes a content coding a property of the
       # REPRESENTATION (part of what the sender has to encode before it can send anything),
       # while RFC 9112 §6.1 defines the transfer codings as "applied to the content in order
@@ -86,16 +78,17 @@ module Gori::Proxy::Codec
       # undo. `Transfer-Encoding: gzip` used to be consulted for `chunked` alone: the gzip
       # layer was never inflated and no note said why, which is worse than an unknown
       # Content-Encoding (labelled honestly by `inflate`).
-      encodings = content_layers(ce_values) + transfer_layers(te_values, te_chunked)
+      encodings, te_chunked = coding_layers(te_values, ce_values)
       return {nil, nil, true} if !te_chunked && encodings.empty?
 
       # A chunked wire form that never reached its terminating 0-chunk is cut, exactly like a
       # compressed stream that never ended — same fact, same report. `chunked` is the FINAL
       # transfer coding (the outermost layer), so undoing it first keeps the chain in order.
       entity, complete, notes = te_chunked ? dechunk_step(body, max_out) : {body, true, [] of String}
-      # Both header families list their codings in the order they were APPLIED; decode from
-      # the outermost (last-listed) inward.
-      encodings.reverse.first(MAX_LAYERS).each do |enc|
+      # Visit at most the last MAX_LAYERS entries in place. Reversing
+      # the entire list would still copy thousands of unused entries.
+      Math.min(encodings.size, MAX_LAYERS).times do |i|
+        enc = encodings[-1 - i]
         decoded, note, clean = inflate(entity, enc, max_out)
         complete = false unless clean
         notes << note if note
@@ -106,7 +99,7 @@ module Gori::Proxy::Codec
         notes << "stopped after #{MAX_LAYERS} of #{encodings.size} codings"
         complete = false
       end
-      {entity, notes.empty? ? nil : notes.join(" · "), complete}
+      {entity, notes.size > 1 ? notes.join(" · ") : notes.first?, complete}
     end
 
     # The de-chunk step as {bounded entity, reached the 0-chunk without hitting the output
@@ -201,7 +194,7 @@ module Gori::Proxy::Codec
     #
     # A final `chunked` does NOT count. It is framing, not compression (RFC 9112 §6.1), and
     # `apply_body_rewrite` de-chunks to the entity itself before the rule runs — counting it
-    # would refuse the rewrite on most of the web. `transfer_layers` is the same split
+    # would refuse the rewrite on most of the web. `coding_layers` is the same split
     # `decode_full` uses, so the gate and the decoder can never disagree about which layer is
     # framing. A NON-final `chunked` (`chunked, gzip`) is malformed: framing did not read it as
     # chunked framing either, so it stays in the layer list and refuses here — correctly, since
@@ -224,8 +217,7 @@ module Gori::Proxy::Codec
     def self.content_encoded?(head : Bytes) : Bool
       return false unless head_has_encoding?(head)
       te_values, ce_values = encoding_headers(head)
-      return true unless content_layers(ce_values).empty?
-      return true unless transfer_layers(te_values, transfer_encoding_chunked?(te_values)).empty?
+      return true unless coding_layers(te_values, ce_values)[0].empty?
       # A field-name from one of the two families IS present (a bare `Vary: Content-Encoding`
       # yields no entry here at all, so it still returns false) but no readable compression token
       # came back: refuse only when the head is folded/obfuscated, which is the shape that hides
@@ -249,41 +241,38 @@ module Gori::Proxy::Codec
     def self.declared_codings(head : Bytes) : Array(String)
       return [] of String unless head_has_encoding?(head)
       te_values, ce_values = encoding_headers(head)
-      content_layers(ce_values) + transfer_layers(te_values, transfer_encoding_chunked?(te_values))
+      coding_layers(te_values, ce_values)[0]
     end
 
     # `chunked` frames the body only when it's the FINAL transfer-coding (RFC 7230
-    # §3.3.1) — mirror the strict wire codec (Body.chunked?) rather than a loose
+    # §3.3.1) — mirror the strict wire codec (Body.transfer_coding) rather than a loose
     # substring scan, which would wrongly de-chunk a body whose TE merely contains
     # the word (e.g. a non-final coding, or a token like "xchunked").
     private def self.transfer_encoding_chunked?(values : Array(String)) : Bool
-      codings(values).last? == "chunked"
+      chunked = false
+      values.each do |value|
+        HeaderList.each_coding(value) { |coding| chunked = coding == "chunked" }
+      end
+      chunked
     end
 
-    # The Content-Encoding layers to undo, in the order they were applied. `identity` means
-    # "no transformation" (RFC 9110 §8.4.1), so it is dropped rather than reported.
-    private def self.content_layers(values : Array(String)) : Array(String)
-      codings(values).reject { |e| e == "identity" }
-    end
-
-    # The Transfer-Encoding layers this projection still has to undo. Everything the header
-    # lists EXCEPT the final `chunked`, which is framing, not compression: the wire codec
-    # framed on it (Body.chunked?, same last-token rule) and `dechunk_step` has already removed
-    # it, so leaving it here would decode it twice and then report it as an unknown coding.
-    # `identity` is dropped exactly as it is for Content-Encoding.
-    #
-    # A NON-final `chunked` is deliberately kept: framing did not read it as chunked framing
-    # either (it is malformed per RFC 9112 §6.1), so it stays in the chain and is named as an
-    # undecodable layer instead of pretending the bytes beneath it are plain.
-    private def self.transfer_layers(values : Array(String), chunked : Bool) : Array(String)
-      layers = content_layers(values)
-      layers.pop if chunked # the last token IS that `chunked` — rejecting `identity` cannot displace it
-      layers
-    end
-
-    # Split a header family's values into lowercase codings, in wire order.
-    private def self.codings(values : Array(String)) : Array(String)
-      values.flat_map(&.split(',')).map(&.strip.downcase).reject(&.empty?)
+    # Build a single list in application order. Only a final transfer
+    # coding of "chunked" is framing. Track the last token before dropping
+    # identity, so "chunked, identity" still names a non-final chunked.
+    private def self.coding_layers(te : Array(String), ce : Array(String)) : {Array(String), Bool}
+      layers = [] of String
+      ce.each do |value|
+        HeaderList.each_coding(value) { |coding| layers << coding unless coding == "identity" }
+      end
+      chunked = false
+      te.each do |value|
+        HeaderList.each_coding(value) do |coding|
+          chunked = coding == "chunked"
+          layers << coding unless coding == "identity"
+        end
+      end
+      layers.pop if chunked
+      {layers, chunked}
     end
 
     # {decoded | nil, note | nil, clean end-of-stream}. nil decoded => stop (unsupported or
@@ -511,22 +500,20 @@ module Gori::Proxy::Codec
     #
     # One scanner for `dechunk` and `trailers` so the two can never disagree about where the
     # chunk data ends and the trailer section starts.
-    private def self.scan_chunks(body : Bytes, & : Bytes -> Bool) : Int32?
+    private def self.scan_chunks(body : Bytes, *, plain : Bool = false, & : Bytes -> Bool) : Int32?
       pos = 0
       while pos < body.size
         eol = body.index(0x0a_u8, pos)
         return nil unless eol
-        line = String.new(body[pos, eol - pos]).strip
+        size = display_chunk_size(body[pos, eol - pos], plain)
+        return nil unless size
         pos = eol + 1
-        semi = line.index(';')
-        hex = (semi ? line[0...semi] : line).strip
-        size = hex.each_char.all?(&.to_i?(16)) ? hex.to_i?(base: 16) : nil # pure hex only (reject +/garbage)
-        return nil if size.nil? || size < 0                                # malformed size line
-        return pos if size == 0                                            # terminating chunk — the trailer section starts here
+        return pos if size == 0
         avail = {size, body.size - pos}.min
         return nil unless yield body[pos, avail]
         return nil if avail < size # truncated mid-chunk
         pos += size
+        return nil if plain && body[pos, 2]? != "\r\n".to_slice
         # Skip the chunk-data terminator byte-accurately: an OPTIONAL CR then the LF.
         # A blind 2-byte skip eats the first byte of the next chunk-size line when the
         # wire form uses a bare LF (non-conformant but seen), misaligning every later
@@ -537,20 +524,30 @@ module Gori::Proxy::Codec
       nil
     end
 
+    # Share the wire reader's allocation-free common case. The display
+    # scanner historically stopped at sizes outside the Int32 range.
+    private def self.display_chunk_size(line : Bytes, plain : Bool) : Int32?
+      return nil if plain && !plain_size_line?(line)
+      length = Body.parse_chunk_size(line)
+      length.to_i if length && length <= Int32::MAX
+    end
+
     # Is `body` chunked in the plain form a re-chunk can stand in for: bare hex sizes (either
     # case), no extensions, CRLF, no trailer and nothing after the 0-chunk? Anything else is the
     # operator's own framing (a smuggling probe's tail, a trailer), which a re-chunk would drop.
     def self.plain_chunked?(body : Bytes) : Bool
-      canon = IO::Memory.new(body.size)
-      done = scan_chunks(body) do |chunk|
-        canon << chunk.size.to_s(16) << "\r\n"
-        canon.write(chunk)
-        canon << "\r\n"
-        true
-      end
-      return false unless done
-      canon << "0\r\n\r\n"
-      canon.bytesize == body.size && String.new(canon.to_slice).compare(String.new(body), case_insensitive: true) == 0
+      # Data bytes are copied verbatim by construction. Only the framing
+      # needs checking, so do not rebuild and case-fold two whole bodies.
+      tail = scan_chunks(body, plain: true) { true }
+      !!tail && body[tail..] == "\r\n".to_slice
+    end
+
+    # The scanner already found LF and will parse the size. Require its
+    # shortest hex spelling (either case), no extensions, and the CR.
+    private def self.plain_size_line?(line : Bytes) : Bool
+      return false unless line.size >= 2 && line.last == 0x0d_u8
+      return false if line.size > 2 && line.first == 0x30_u8
+      line[0...-1].all?(&.unsafe_chr.to_i?(16))
     end
 
     # Ceiling on trailer fields lifted into the projection. The wire reader already bounds
@@ -617,16 +614,22 @@ module Gori::Proxy::Codec
       scan_chunks(body) { true }
     end
 
-    # Collect the transfer-encoding AND content-encoding header values in ONE pass over the
-    # head — previously two separate `String.new(head).each_line` walks (two full head-String
-    # copies + iterations), even in the dominant no-encoding case that returns {nil, nil}.
-    # Same case-insensitive name match, same value extraction (strip after the colon), same
-    # blank-line head terminator, same wire-order append: the returned lists are byte-identical
-    # to two `header_values` calls. The first line (request/status line) has no colon-name that
-    # matches, so it's skipped; we stop at the blank line that ends the head.
+    # AsciiBytes.each_head_field mirrors the each_line/chomp boundaries
+    # below. Only copy the two values we use. Keep Unicode trimming and
+    # case conversion for non-ASCII heads.
     private def self.encoding_headers(head : Bytes) : {Array(String), Array(String)}
       te = [] of String
       ce = [] of String
+      if AsciiBytes.ascii_only?(head)
+        AsciiBytes.each_head_field(head) do |a, z, from, to|
+          if AsciiBytes.range_eq_ci?(head, a, z, TE_NEEDLE)
+            te << String.new(head[from...to])
+          elsif AsciiBytes.range_eq_ci?(head, a, z, CE_NEEDLE)
+            ce << String.new(head[from...to])
+          end
+        end
+        return {te, ce}
+      end
       String.new(head).each_line do |raw|
         line = raw.chomp
         break if line.empty?
