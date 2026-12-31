@@ -79,10 +79,17 @@
     return { left, y, label: "below" };
   }
 
-  let artwork;
+  let artwork, showingStars = false;
   function render(drawing) {
     const w = Number(size.value), [h, top] = screens[w], x = (w - 50) / 2;
     const resized = renderedSize !== size.value;
+    const place = drawing.lines && placement(drawing, w);
+    const stars = !!drawing.lines && !place;
+    fit.textContent = drawing.lines
+      ? drawing.width + " × " + drawing.height + " · " + fit.dataset[place?.label || "stars"]
+      : "";
+    if (!resized && stars && showingStars) return;
+    showingStars = stars;
     if (resized) {
       preview.setAttribute("viewBox", "0 0 " + w + " " + 2 * h);
       artwork = document.createElementNS(preview.namespaceURI, "g");
@@ -103,14 +110,9 @@
         lengthAdjust: "spacingAndGlyphs", fill: "var(--" + color + ")" }).textContent = text;
     }
 
-    if (drawing.lines) {
-      const {width, height, lines} = drawing;
-      const place = placement(drawing, w);
-      if (place) lines.forEach((text, i) => line(text, place.left, place.y + i, "accent"));
-      else for (let i = 0; i < w; i++) line(i % 6 ? "." : "*", i * 29 % w, i * 11 % (h - 3));
-      fit.textContent = width + " × " + height + " · " + fit.dataset[place?.label || "stars"];
-    } else {
-      fit.textContent = "";
+    if (place) drawing.lines.forEach((text, i) => line(text, place.left, place.y + i, "accent"));
+    else if (stars) {
+      for (let i = 0; i < w; i++) line(i % 6 ? "." : "*", i * 29 % w, i * 11 % (h - 3));
     }
 
     if (!resized) return;
