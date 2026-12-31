@@ -156,21 +156,34 @@
   // it in the current layout, including after images load or tables reflow.
   var pending = false;
   var offset;
+  var section = 0;
   function updateSection() {
     pending = false;
     var last = heads.length - 1;
     var root = document.scrollingElement;
     if (root.scrollTop > 0 && root.scrollTop + root.clientHeight >= root.scrollHeight - 1) {
+      section = last;
       activate(heads[last].id);
       return;
     }
     if (offset === undefined) offset = parseFloat(getComputedStyle(heads[0]).scrollMarginTop) + 4;
-    var first = 0;
+    // A normal scroll stays between the same two headings. Check both
+    // boundaries in the current layout before searching after a jump.
+    var first = section;
+    if (first > 0 && heads[first].getBoundingClientRect().top > offset) {
+      last = first - 1;
+      first = 0;
+    } else if (first < last && heads[first + 1].getBoundingClientRect().top <= offset) {
+      first++;
+    } else {
+      last = first;
+    }
     while (first < last) {
       var mid = Math.ceil((first + last) / 2);
       if (heads[mid].getBoundingClientRect().top <= offset) first = mid;
       else last = mid - 1;
     }
+    section = first;
     activate(heads[first].id);
   }
   function scheduleUpdate() {
