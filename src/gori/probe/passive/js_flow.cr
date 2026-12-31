@@ -41,6 +41,7 @@ module Gori
         private def self.source_reaching(code : String, twin : Twin?, sources : SourceIndex,
                                          from : Int32, to : Int32, sink : String) : String?
           bytes = code.to_slice
+          sources = sources_for(sink, sources)
           lo, stop = statement_bounds(bytes, from, to)
           hi = value_end(bytes, to, stop, EVERY_ARGUMENT.includes?(sink))
           use = sink_use(sink)
@@ -54,9 +55,7 @@ module Gori
           handed_in(bytes, lo, from, hi, stop).try { |(a, z)| given << {a, z, calls_in(bytes, a, z), z} }
           encoded = nil
           sources.each do |(spans, label)|
-            next if label == MESSAGE_DATA && NO_MESSAGE.includes?(sink)
-            each_span_in(spans, lo, from) do |b, e|
-              next if heads_only?(sink)
+            each_span_in(spans, lo, front_of(sink, lo, from)) do |b, e|
               next unless hands_on?(bytes, twin, before, use, label, lo, b, e, from, hi, fixed)
               reach = reach(bytes, twin, before, use, label, lo, b, e, from, carried: true)
               return label if reach.yes?
@@ -72,6 +71,15 @@ module Gori
             end
           end
           encoded.try { |label| "#{label}#{ENCODED}" }
+        end
+
+        # Where the sources in front of the sink end: none count where the value has to begin with one.
+        private def self.front_of(sink : String, lo : Int32, from : Int32) : Int32
+          heads_only?(sink) ? lo : from
+        end
+
+        private def self.sources_for(sink : String, sources : SourceIndex) : SourceIndex
+          NO_MESSAGE.includes?(sink) ? sources.reject { |(_, label)| label == MESSAGE_DATA } : sources
         end
 
         # What the URL of a navigation starts with, "" for any other sink.
@@ -91,10 +99,16 @@ module Gori
           return Reach::No if judged?(bytes, calls, lo, b, e, hi) || lookup_key?(bytes, lo, b) || numbered?(bytes, twin, lo, b)
           return Reach::No if read_from_name?(label) && goes_elsewhere?(bytes, calls, use, label, lo, b)
           reach = cleaned(bytes, twin, calls, use, lo, b)
-          return Reach::No if use.markup? && !reach.no? && no_markup?(bytes, twin, calls, label, lo, b, e, hi, carried)
-          return kept_in(reach, bytes, calls, label, b, e) if use.markup? && twin && !reach.no? && shut_in?(twin, lo, b)
+          return reach if reach.no?
+          return in_markup(reach, bytes, twin, calls, label, lo, b, e, hi, carried) if use.markup?
           return reach unless use.navigation? && reach.yes?
           steers?(bytes, twin, calls, label, lo, b, e, hi) ? reach : Reach::No
+        end
+
+        private def self.in_markup(reach : Reach, bytes : Bytes, twin : Twin?, calls : Array(Call), label : String,
+                                   lo : Int32, b : Int32, e : Int32, hi : Int32, carried : Bool) : Reach
+          return Reach::No if no_markup?(bytes, twin, calls, label, lo, b, e, hi, carried)
+          twin && shut_in?(twin, lo, b) ? kept_in(reach, bytes, calls, label, b, e) : reach
         end
 
         # Is what comes of the variable at `b` the answer of a server that was only asked about it:
@@ -755,15 +769,15 @@ module Gori
           kept = whole_url || put_behind?(bytes, lo, b)
           return true if calls.any? { |call| reads_url?(bytes, lo, b, call) && (!kept || takes_out?(bytes, lo, b, call, hi)) }
           k = skip_space(bytes, e, hi)
-          k = skip_space(bytes, hash_kept(twin, calls, k), hi) if twin && label == "location.hash"
+          k = skip_space(bytes, hash_kept(twin, calls, label, k), hi)
           return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
           !whole_url || own_part_taken?(bytes, lo, b, e, k, hi)
         end
 
         # Behind the `.replace(…)` at `k` that leaves a hash its `#`, or `k`: `location.hash.replace("/","")` still only
         # leads to a place on the page, or to an element of it.
-        private def self.hash_kept(twin : Twin, calls : Array(Call), k : Int32) : Int32
-          return k unless found = JsScan.keeps_hash.match(twin.text_at(k, ARGUMENT))
+        private def self.hash_kept(twin : Twin?, calls : Array(Call), label : String, k : Int32) : Int32
+          return k unless twin && label == "location.hash" && (found = JsScan.keeps_hash.match(twin.text_at(k, ARGUMENT)))
           open = k + found.byte_end(1) - 1
           calls.find { |call| call.open == open }.try { |call| call.close + 1 } || k
         end

@@ -30,17 +30,24 @@ module Gori
         private def self.named_sink(code : String, twin : Twin?, label : String, from : Int32, to : Int32, text : String) : String?
           bytes = code.to_slice
           case label
-          when JQUERY_INSERT
-            return unless twin
-            return label if text.starts_with?("pend") && JsScan.markup_literal.matches?(twin.text_at(to, MARKUP_WINDOW))
-            jquery_set?(bytes, from, to) ? JQUERY_ADD : (label if text.starts_with?(".replaceWith") && JsScan.markup_literal.matches?(twin.text_at(to, MARKUP_WINDOW)))
-          when NAV_ASSIGN  then label unless own_location?(bytes, from, text)
-          when ATTRIBUTE   then twin.try { |both| attribute_sink(bytes, both, from, to) }
-          when PROPERTY    then twin.try { |both| property_sink(bytes, both, from, to, text) }
-          when INSERT_HTML then label if twin && twin.text_at(from, to - from).includes?("insertHTML")
-          when JQUERY_CALL then label if text.starts_with?("jQuery") || (JsScan.dollar_used.matches?(code) && !JsScan.dollar_made.matches?(code))
-          else                  label
+          when JQUERY_INSERT then twin.try { |both| jquery_insert(bytes, both, label, from, to, text) }
+          when NAV_ASSIGN    then label unless own_location?(bytes, from, text)
+          when ATTRIBUTE     then twin.try { |both| attribute_sink(bytes, both, from, to) }
+          when PROPERTY      then twin.try { |both| property_sink(bytes, both, from, to, text) }
+          when INSERT_HTML   then twin.try { |both| label if both.text_at(from, to - from).includes?("insertHTML") }
+          when JQUERY_CALL   then label if text.starts_with?("jQuery") || dollar_jquery?(code)
+          else                    label
           end
+        end
+
+        private def self.jquery_insert(bytes : Bytes, twin : Twin, label : String, from : Int32, to : Int32, text : String) : String?
+          markup = !text.starts_with?('.') || text.starts_with?(".replaceWith")
+          return label if markup && JsScan.markup_literal.matches?(twin.text_at(to, MARKUP_WINDOW))
+          JQUERY_ADD if jquery_set?(bytes, from, to)
+        end
+
+        private def self.dollar_jquery?(code : String) : Bool
+          JsScan.dollar_used.matches?(code) && !JsScan.dollar_made.matches?(code)
         end
 
         class_getter attribute_name : Regex { Utf8.tolerant(/[(,]\s*["'`]([\w:.\-]+)["'`]\s*,\z/) }

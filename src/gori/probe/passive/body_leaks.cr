@@ -464,12 +464,15 @@ module Gori
             next if !shows?(shown, status, scripty) || seen.try(&.includes?(label))
             text = ctx.body_text || return
             next unless disclosed?(pat, gate, text)
-            next if shown.message? && only_said?(ctx, pat, text, label, status)
-            # A library names the errors it knows, a site about code shows one: a string of the script.
-            next if status < 300 && shown.on_error? && ctx.js? && quoted?(ctx, pat, text)
+            next if shown.message? ? only_said?(ctx, pat, text, label, status) : shown.on_error? && only_named?(ctx, pat, text, status)
             (seen ||= [] of String) << label
             acc << error_leak(ctx, status < 300 && (shown.on_error? || quoted?(ctx, pat, text)), label)
           end
+        end
+
+        # Is it a name in a string of a script: a library's list of the errors it knows, a site's text about code?
+        private def only_named?(ctx : Context, pat : Regex, text : String, status : Int32) : Bool
+          status < 300 && ctx.js? && quoted?(ctx, pat, text)
         end
 
         # Does a script of the page hold the sentence, or an application say it of its own user?
