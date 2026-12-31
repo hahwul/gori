@@ -63,6 +63,15 @@ for (const [surface, fields] of Object.entries(surfaces)) {
   for (const key of fields) checks.push([key, surface, key === "text_bright" ? 4.5 : 3]);
 }
 
+// Each paint call needs the same set of backgrounds across generations.
+const constraints = new Map();
+for (const [key, back, min] of checks) {
+  if (!constraints.has(key)) constraints.set(key, { surfaces: [] });
+  const rule = constraints.get(key);
+  if (back === "bg") rule.canvasMin = min;
+  else rule.surfaces.push([back, min]);
+}
+
 export function warnings(colors) {
   const messages = [];
   for (const [key, background, min] of checks) {
@@ -112,8 +121,9 @@ export function generate(dark, locked, random = Math.random) {
       colors[key] = locked[key];
       return;
     }
-    const onSurface = checks.filter(([field, back]) => field === key && back !== "bg");
-    const canvasMin = checks.find(([field, back]) => field === key && back === "bg")?.[2];
+    const rule = constraints.get(key);
+    const canvasMin = rule?.canvasMin;
+    const onSurface = rule?.surfaces ?? [];
     // Light surfaces need less separation from white than dark ones need
     // from black. Keep chromatic text away from black to preserve its hue.
     const start = dark ? lightness : 1.2 - lightness;
@@ -129,7 +139,7 @@ export function generate(dark, locked, random = Math.random) {
         const candidate = hex(Math.max(0, Math.min(1, l)), chroma, angle);
         if (canvasMin && contrast(candidate, bg) < canvasMin) continue;
         let score = 1;
-        for (const [, back, min] of onSurface) {
+        for (const [back, min] of onSurface) {
           score = Math.min(score, contrast(candidate, colors[back]) / min);
         }
         if (score > best) {
