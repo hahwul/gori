@@ -373,8 +373,11 @@ module Gori::Tui
     end
 
     def draw(screen : Screen, block : Block, origin_x : Int32, y : Int32) : Nil
+      return if y >= screen.height || y + block.h <= 0
+      return if origin_x + block.left >= screen.width || origin_x + block.left + block.ink_w <= 0
       dim, scaffold = dim_ink, scaffold_ink
       block.lines.each_with_index do |line, i|
+        next unless 0 <= y + i < screen.height
         line.each_char_with_index do |ch, col|
           next if ch == ' '
           glyph, colour, attr = ink(ch, dim, scaffold)
