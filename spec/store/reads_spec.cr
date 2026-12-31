@@ -222,3 +222,32 @@ describe Gori::Store do
     end
   end
 end
+
+describe "History field projection" do
+  it "reads only requested fields across the bind limit and skips missing ids" do
+    with_store do |store|
+      store.flows_empty?.should be_true
+      first = seed_ranked_flow(store, "first.test", 20_i64, 1024, 7_i64)
+      last = seed_ranked_flow(store, "last.test", nil, 0)
+      store.flows_empty?.should be_false
+      flags = Gori::Store::HistoryField::RequestHead | Gori::Store::HistoryField::Ttfb
+      ids = [last] + Array.new(65) { |i| (1000 + i).to_i64 } + [first]
+      fields = {} of Int64 => Gori::Store::HistoryFields
+      store.each_history_fields(ids, flags) { |data| fields[data.id] = data }
+      fields.keys.sort!.should eq([first, last])
+      fields[first].request_head.should eq(store.request_head(first))
+      fields[first].response_head.should be_nil
+      fields[first].ttfb_us.should eq(7)
+      fields[last].ttfb_us.should be_nil
+      fields[last].status.should be_nil
+      fields[last].state.pending?.should be_true
+      response = store.get_flow(first).not_nil!.response_head
+      store.each_history_fields([first], Gori::Store::HistoryField::ResponseHead) do |data|
+        data.request_head.should be_nil
+        data.response_head.should eq(response)
+        data.ttfb_us.should be_nil
+      end
+      store.each_history_fields([] of Int64, flags) { fail "empty batch" }
+    end
+  end
+end

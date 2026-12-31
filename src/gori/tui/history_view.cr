@@ -90,10 +90,8 @@ module Gori::Tui
     # 30 is a readable host plus a path that shows more than its first segment (#1376).
     HOST_PATH_MIN     = 30
     BUILTIN_CLUSTER_W = 30
-    # Cap on remembered user-column values (#819), and the answer for a list with no columns —
-    # one shared empty array rather than a fresh allocation per row per frame.
-    COL_CACHE_MAX       = 4096
-    EMPTY_COLUMN_VALUES = [] of String
+    # Maximum retained answers per optional column, including filtered pages.
+    COL_CACHE_MAX = 4096
     # Cap on h2 frames / WS messages loaded into a detail view. A long-lived WS
     # (100k+ messages) or a heavily-multiplexed h2 connection would otherwise
     # materialize the whole log (objects + payloads + built lines) on detail-open.
@@ -753,6 +751,8 @@ module Gori::Tui
     # Drop every remembered value. The next draw refills what is on screen.
     def forget_column_values : Nil
       @col_values.clear
+      @cache_memo.clear
+      @ttfb_memo.clear
     end
 
     # Drop all ID-keyed colours, paths, live counts and Colormarker answers
@@ -787,41 +787,17 @@ module Gori::Tui
       @col_store = store
     end
 
-    # The values for the first `count` columns of one row, computed once and remembered.
-    #
-    # Only rows that are ON SCREEN reach here (the draw loop is bounded by `list_h`), which is
-    # the whole of P8 on this feature: no projection is built, no index is written, and a
-    # 5000-row window costs exactly what its ~50 visible rows cost.
-    private def column_values(row : Store::FlowRow, count : Int32) : Array(String)
-      return EMPTY_COLUMN_VALUES if count <= 0
+    private record VisibleColumns, timing : Bool, cache : Bool, count : Int32, heads : Store::HistoryField
+
+    # A body descriptor in the granted prefix still needs one capped
+    # detail. Consume it immediately so a screenful of bodies never piles up.
+    private def load_body_columns(store : Store, id : Int64, plan : VisibleColumns) : Nil
+      detail = store.get_flow(id, body_max: Gori::DisplayColumns::BODY_CAP) || return
+      row = detail.row
       key = {row.id, row.created_at, row.state}
-      # `>= count` and not merely present: a resize can widen the pane and grant a column the
-      # cached array was never asked to hold. Narrowing reuses the wider array untouched, so the
-      # common resize costs nothing.
-      if (cached = @col_values[key]?) && cached.size >= count
-        return cached
-      end
-      store = @col_store
-      return EMPTY_COLUMN_VALUES unless store
-      # The body budget is asked of the GRANTED prefix, not of the whole set: a column the pane
-      # is too narrow to draw must not cost a 512 KiB BLOB read and a content-decode per row for
-      # a cell nothing paints.
-      detail = store.get_flow(row.id,
-        body_max: @columns.body_scoped?(count) ? Gori::DisplayColumns::BODY_CAP : 0)
-      return Array.new(count, "") unless detail
-      values = @columns.values(detail, count)
-      # This fetch already has the detail in hand, so derive the CACHE column's signal from the
-      # SAME read rather than letting `cache_status_for` open a second one for the same row
-      # (#1247). `||=` so a signal already memoised (a narrower earlier frame) is kept. Bounded
-      # like `cache_status_for`'s insert, which only runs while the CACHE column is shown.
-      @cache_memo.clear if @cache_memo.size >= COL_CACHE_MAX
-      @cache_memo[key] ||= Gori::CacheStatus.classify(detail.response_head)
-      # A bound the window itself cannot reach: MAX_ROWS is 5000 and the cache only ever gains a
-      # row that was drawn, so this fires on a long session of scrolling rather than on a
-      # screenful. Dropped whole rather than aged — the next draw refills what is visible.
-      @col_values.clear if @col_values.size >= COL_CACHE_MAX
-      @col_values[key] = values
-      values
+      @col_values[key] = @columns.values(detail, plan.count)
+      @cache_memo[key] ||= Gori::CacheStatus.classify(detail.response_head) if plan.cache
+      @ttfb_memo[{*key, row.status}] = row.ttfb_us if plan.timing
     end
 
     def self.open_stream?(row : Store::FlowRow) : Bool
@@ -840,39 +816,91 @@ module Gori::Tui
       count >= 10_000 ? "● #{count // 1000}k" : "● #{count}"
     end
 
-    # The CACHE column's signal for one row, computed once and remembered (#1247).
-    #
-    # Only rows ON SCREEN reach here — the same P8 bound `column_values` documents — so a
-    # 5000-row window costs the head reads of its ~50 visible rows and nothing more. When a
-    # user-defined column already read this row (`column_values`), that read populated the memo
-    # and this is a hit with NO second fetch; otherwise it fetches `body_max: 0` (a cache status
-    # is read from the response HEAD, so a body BLOB is never pulled). A row with no head yet
-    # (Pending) or an unreadable one is `None`, exactly what `gori_cache_status` answers for the
-    # same row in a `cache:` query.
-    private def cache_status_for(row : Store::FlowRow) : Gori::CacheStatus::Signal
-      key = {row.id, row.created_at, row.state}
-      if cached = @cache_memo[key]?
-        return cached
+    private def column_heads(count : Int32) : Store::HistoryField
+      fields = Store::HistoryField::None
+      return fields if @columns.body_scoped?(count)
+      count.times do |i|
+        fields |= @columns.columns[i].side.request? ? Store::HistoryField::RequestHead : Store::HistoryField::ResponseHead
       end
-      store = @col_store
-      return Gori::CacheStatus::Signal::None unless store
-      detail = store.get_flow(row.id, body_max: 0)
-      signal = detail ? Gori::CacheStatus.classify(detail.response_head) : Gori::CacheStatus::Signal::None
-      # Same bound and same whole-drop as `@col_values`: only visible rows are ever inserted, so
-      # this fires on a long scroll rather than a screenful, and the next draw refills what shows.
-      @cache_memo.clear if @cache_memo.size >= COL_CACHE_MAX
-      @cache_memo[key] = signal
-      signal
+      fields
     end
 
-    # The TTFB column's value for one row on screen, read once. A TTFB ranking already has it.
-    private def ttfb_for(row : Store::FlowRow) : Int64?
-      return row.ttfb_us if row.ttfb_us || row.status.nil?
-      return nil unless store = @col_store
-      @ttfb_memo.clear if @ttfb_memo.size >= COL_CACHE_MAX
-      @ttfb_memo.put_if_absent({row.id, row.created_at, row.state, row.status}) do
-        store.with_late_columns([row]).first.ttfb_us
+    # Nil timings and absent headers are real answers. A wider prefix
+    # needs a new extraction, but a narrower one can keep the old values.
+    private def missing_fields(store : Store, row : Store::FlowRow, plan : VisibleColumns) : Store::HistoryField
+      key = {row.id, row.created_at, row.state}
+      fields = Store::HistoryField::None
+      if plan.count > 0 && (@col_values[key]?.try(&.size) || 0) < plan.count
+        if plan.heads.none?
+          load_body_columns(store, row.id, plan)
+          return fields
+        end
+        fields |= plan.heads
       end
+      if plan.timing && !row.ttfb_us && row.status && !@ttfb_memo.has_key?({*key, row.status})
+        fields |= Store::HistoryField::Ttfb
+      end
+      if plan.cache && !@cache_memo.has_key?(key)
+        fields |= Store::HistoryField::ResponseHead
+      end
+      fields
+    end
+
+    private def remember_fields(plan : VisibleColumns, fields : Store::HistoryField, data : Store::HistoryFields) : Nil
+      key = {data.id, data.created_at, data.state}
+      @ttfb_memo[{*key, data.status}] = data.ttfb_us if fields.ttfb?
+      @cache_memo[key] = Gori::CacheStatus.classify(data.response_head) if plan.cache && fields.response_head?
+      if !plan.heads.none? && fields.includes?(plan.heads) && (@col_values[key]?.try(&.size) || 0) < plan.count
+        @col_values[key] = @columns.head_values(data.request_head, data.response_head, plan.count)
+      end
+    end
+
+    # The selected row's preview already fetched both whole heads and the
+    # timing. Its capped bodies never feed a body-scoped column.
+    private def preview_fields(row : Store::FlowRow) : Store::HistoryFields?
+      return unless @preview_id == row.id && preview_enabled?
+      detail = @preview_detail || return
+      source = detail.row
+      return unless source.created_at == row.created_at && source.state == row.state && source.status == row.status
+      Store::HistoryFields.new(source.id, source.created_at, source.state, source.status,
+        source.ttfb_us, detail.request_head, detail.response_head)
+    end
+
+    # Three optional fields give at most seven nonempty combinations.
+    # Reuse the id arrays as the viewport advances one row at a time.
+    @field_batches = {} of Store::HistoryField => Array(Int64)
+
+    # Reserve space before collecting misses. A mid-batch clear would
+    # drop hits that the current frame is about to paint.
+    private def prefetch_fields(start : Int32, n : Int32, plan : VisibleColumns) : Nil
+      store = @col_store || return
+      @ttfb_memo.clear if plan.timing && @ttfb_memo.size + n > COL_CACHE_MAX
+      @cache_memo.clear if plan.cache && @cache_memo.size + n > COL_CACHE_MAX
+      @col_values.clear if plan.count > 0 && @col_values.size + n > COL_CACHE_MAX
+      @field_batches.each_value(&.clear)
+      n.times do |i|
+        row = @rows[start + i]
+        fields = missing_fields(store, row, plan)
+        next if fields.none?
+        if preview = preview_fields(row)
+          remember_fields(plan, fields, preview)
+          next
+        end
+        (@field_batches[fields] ||= [] of Int64) << row.id
+      end
+      @field_batches.each do |fields, ids|
+        next if ids.empty?
+        store.each_history_fields(ids, fields) { |data| remember_fields(plan, fields, data) }
+      end
+    end
+
+    private def cache_status_for(row : Store::FlowRow) : Gori::CacheStatus::Signal
+      @cache_memo[{row.id, row.created_at, row.state}]? || Gori::CacheStatus::Signal::None
+    end
+
+    private def ttfb_for(row : Store::FlowRow) : Int64?
+      return row.ttfb_us if row.ttfb_us || row.status.nil? || @rows_rank == Store::Rank::Ttfb
+      @ttfb_memo[{row.id, row.created_at, row.state, row.status}]?
     end
 
     # The CACHE cell's text and colour for a signal. `none` draws BLANK — most responses carry
@@ -930,7 +958,6 @@ module Gori::Tui
     # Load flows applying the Scope lens AND the QL query. store.search returns
     # newest-first (ORDER BY id DESC); reverse when the layout pref is oldest-first.
     def reload(store : Store) : Nil
-      reload_baselines(store)
       if handler = @reload_handler
         handler.call(store)
       elsif request = prepare_search(store)
@@ -939,16 +966,19 @@ module Gori::Tui
     end
 
     # What every refresh of the list re-reads first, the whole question or an extension of it.
-    private def reload_baselines(store : Store) : Nil
+    private def reload_baselines(store : Store) : Int64
+      newest = store.max_flow_id || 0_i64
       # The first baseline for `prune_reused_marks`' MAX(id) comparison; later ones are its own.
-      @marks_seen_max ||= store.max_flow_id || 0_i64
+      @marks_seen_max ||= newest
       # Following means everything in the store so far is seen, whether or not the query shows
       # it: a filter that matched nothing must not leave old traffic to count as `+N` once it is
       # cleared, and an empty list needs a baseline below the first flow to arrive.
-      @seen_id = store.max_flow_id || 0_i64 if @follow || @seen_id.nil?
+      @seen_id = newest if @follow || @seen_id.nil?
+      newest
     end
 
-    record SearchRequest, filter : QL::Filter, view : SavedViews::View?, note : String?, rank : Store::Rank?
+    record SearchRequest, filter : QL::Filter, view : SavedViews::View?, note : String?, rank : Store::Rank?,
+      expected_rows : Int32 = 0
     record SearchResult, rows : Array(Store::FlowRow), note : String?, no_flows : Bool,
       view_note : String?, error : String? = nil
 
@@ -961,6 +991,8 @@ module Gori::Tui
     # Compilation stays on the UI fiber. Workers receive a snapshot and never
     # consult the mutable query, scope, selection, or saved-view state.
     def prepare_search(store : Store) : SearchRequest?
+      # Take one watermark before the search, including controller-scheduled reads.
+      newest = reload_baselines(store)
       @suggest_store = store
       @search_error = nil
       @filter_dirty = false
@@ -1011,27 +1043,35 @@ module Gori::Tui
       combined = QL.and(QL.and(@scope.try(&.filter) || QL::EMPTY, view_filter || QL::EMPTY),
         query_filter)
       combined = QL.and(combined, QL.hide_static) if @hide_static
-      request = SearchRequest.new(combined, view, @query_note, @rank)
-      # Read BEFORE the search runs, so every flow at or below it is in that search's snapshot.
-      @inc_prepared = {request, store.max_flow_id || 0_i64, search_identity}
+      # FlowRow is a large value type. Give a repeated read an allocation
+      # hint without reserving a whole page for a new, possibly empty query.
+      identity = search_identity
+      expected = identity == @applied_search ? {@rows.size, PAGE}.min : 0
+      request = SearchRequest.new(combined, view, @query_note, @rank, expected)
+      @inc_prepared = {request, newest, identity}
       request
     end
 
     def fetch_search(store : Store, request : SearchRequest,
                      control : Store::QueryControl? = nil) : SearchResult
       rows = if rank = request.rank
-               store.ranked(request.filter, rank, PAGE, control: control)
+               store.ranked(request.filter, rank, PAGE, control: control, expected_rows: request.expected_rows)
              else
-               store.search(request.filter, PAGE, raise_on_error: true, control: control)
+               store.search(request.filter, PAGE, raise_on_error: true, control: control, expected_rows: request.expected_rows)
              end
-      SearchResult.new(rows, request.note, rows.empty? && store.recent_flows(1).empty?,
-        rows.empty? ? empty_view_note(request.view, store) : nil)
+      search_result(store, request, rows)
     rescue ex : Store::QueryCancelled
       raise ex
     rescue ex
       ::Log.warn { "history search failed: #{ex.message}" }
       SearchResult.new([] of Store::FlowRow, request.note, false, nil,
         "query too complex to run — narrow the filter")
+    end
+
+    private def search_result(store : Store, request : SearchRequest, rows : Array(Store::FlowRow)) : SearchResult
+      empty = rows.empty? && store.flows_empty?
+      note = empty_view_note(request.view, store) if rows.empty? && !empty
+      SearchResult.new(rows, request.note, empty, note)
     end
 
     def apply_search(result : SearchResult) : Nil
@@ -1328,9 +1368,8 @@ module Gori::Tui
     private def refresh_filtered(store : Store) : Bool
       return false unless base = extendable_base
       request, through, identity = base
-      reload_baselines(store)
-      newest = store.max_flow_id || 0_i64 # before the reads, like `prepare_search`
-      return false unless found = extension_rows(store, request, through)
+      newest = reload_baselines(store)
+      return false unless found = extension_rows(store, request, through, newest)
       fresh, moved = found
       same = fresh.empty? && @inc_updated.empty?
       return false unless rows = same ? @rows : merged_rows(request.rank, fresh, moved)
@@ -1342,8 +1381,7 @@ module Gori::Tui
         @no_flows = false if newest > 0 # the project's first flow may be one this filter hides
         return true
       end
-      apply_search(SearchResult.new(rows, request.note, rows.empty? && store.recent_flows(1).empty?,
-        rows.empty? ? empty_view_note(request.view, store) : nil))
+      apply_search(search_result(store, request, rows))
       true
     rescue ex
       ::Log.warn { "history refresh failed: #{ex.message}" }
@@ -1356,14 +1394,39 @@ module Gori::Tui
     # window never held.
     private def merged_rows(rank : Store::Rank?, fresh : Array(Store::FlowRow),
                             moved : Array(Store::FlowRow)) : Array(Store::FlowRow)?
-      by_id = {} of Int64 => Store::FlowRow
+      return prepend_fresh(fresh) if !rank && disjoint_inserts?(fresh)
+      by_id = Hash(Int64, Store::FlowRow).new(initial_capacity: @rows.size + fresh.size + moved.size)
       @rows.each { |r| by_id[r.id] = r unless @inc_updated.includes?(r.id) }
       moved.each { |r| by_id[r.id] = r }
       fresh.each { |r| by_id[r.id] = r }
-      return by_id.values.sort_by! { |r| -r.id }.first(PAGE) unless rank
-      rows = by_id.values.sort! { |a, b| rank.compare(a, b) }.first(PAGE)
+      rows = by_id.values
+      if rank
+        rows.sort! { |a, b| rank.compare(a, b) }
+      else
+        rows.sort! { |a, b| b.id <=> a.id }
+      end
+      rows.truncate(0, PAGE) if rows.size > PAGE
+      return rows unless rank
       floor = @rows.last? if @inc_capped
       floor && (rows.size < PAGE || rank.compare(rows.last, floor) > 0) ? nil : rows
+    end
+
+    # since_id returns ascending ids. A read may have run past the
+    # previous watermark, so only concatenate strictly disjoint ranges.
+    private def disjoint_inserts?(fresh : Array(Store::FlowRow)) : Bool
+      return false unless @inc_updated.empty? && !fresh.empty?
+      latest = newest_first? ? @rows.first? : @rows.last?
+      !latest || latest.id < fresh.first.id
+    end
+
+    # apply_search expects newest first, including in the oldest-first layout.
+    private def prepend_fresh(fresh : Array(Store::FlowRow)) : Array(Store::FlowRow)
+      rows = Array(Store::FlowRow).new({PAGE, @rows.size + fresh.size}.min)
+      fresh.reverse_each { |r| rows << r }
+      {PAGE - rows.size, @rows.size}.min.times do |i|
+        rows << @rows[newest_first? ? i : @rows.size - i - 1]
+      end
+      rows
     end
 
     # The applied answer `refresh_filtered` may extend, or nil when only the whole question will do.
@@ -1378,19 +1441,32 @@ module Gori::Tui
     # The new matches past `through` and the moved flows that still match, or nil when the
     # extension could differ from the full answer (a page of new matches, a full window losing rows).
     private def extension_rows(store : Store, request : SearchRequest,
-                               through : Int64) : {Array(Store::FlowRow), Array(Store::FlowRow)}?
+                               through : Int64, newest : Int64) : {Array(Store::FlowRow), Array(Store::FlowRow)}?
       ids = @inc_updated.select { |id| id <= through } # `fresh` asks about the ones past it
       return nil if request.filter.reads_bodies? && too_many_bodies?(store.flow_volume(through, ids))
-      fresh = store.search(request.filter, PAGE, since_id: through, raise_on_error: true)
+      # A response-only tick has no new id range. Keep the full read for
+      # a missing watermark, including the first insert into an empty project.
+      fresh = if newest > 0 && newest == through
+                [] of Store::FlowRow
+              else
+                store.search(request.filter, PAGE, since_id: through, raise_on_error: true)
+              end
       return nil if fresh.size >= PAGE
       moved = [] of Store::FlowRow
       moved = store.search(QL.and(request.filter, ids_filter(ids)), ids.size, raise_on_error: true) unless ids.empty?
-      if @inc_capped
-        still = (moved + fresh).map(&.id).to_set
-        return nil if @rows.any? { |r| @inc_updated.includes?(r.id) && !still.includes?(r.id) }
-      end
+      return nil if @inc_capped && lost_match?(fresh, moved)
       return {fresh, moved} unless request.rank.try(&.ttfb?)
-      {store.with_late_columns(fresh), store.with_late_columns(moved)} # what the merge ranks by
+      fresh = store.with_late_columns(fresh) unless fresh.empty?
+      moved = store.with_late_columns(moved) unless moved.empty?
+      {fresh, moved}
+    end
+
+    private def lost_match?(fresh : Array(Store::FlowRow), moved : Array(Store::FlowRow)) : Bool
+      return false if @inc_updated.empty?
+      still = Set(Int64).new
+      moved.each { |r| still << r.id }
+      fresh.each { |r| still << r.id }
+      @rows.any? { |r| @inc_updated.includes?(r.id) && !still.includes?(r.id) }
     end
 
     private def too_many_bodies?(volume : {Int64, Int64}) : Bool
@@ -3465,6 +3541,18 @@ module Gori::Tui
       render_query_popup(screen, rect, list_top(rect), QUERY_PREFIX)
     end
 
+    @first_visible_id : Int64?
+
+    # Offsets alone miss a prepend at the live edge, and a prepend
+    # above a held selection changes the offset without moving any text.
+    private def hint_list_scroll(screen : Screen, body : Rect) : Nil
+      previous, @first_visible_id = @first_visible_id, @rows[@scroll]?.try(&.id)
+      return unless previous && previous != @first_visible_id && @first_visible_id
+      if index = index_of(previous)
+        screen.hint_scroll(body, @scroll - index)
+      end
+    end
+
     private def render_list_rows(screen : Screen, rect : Rect, focused : Bool, *,
                                  listen : {String, Int32}? = nil, capturing : Bool = true) : Nil
       sync_seen
@@ -3619,6 +3707,7 @@ module Gori::Tui
       list_h = {rect.bottom - list_top, 0}.max
       @list_last_h = list_h
       ensure_visible(list_h)
+      hint_list_scroll(screen, Rect.new(rect.x, list_top, rect.w, list_h))
 
       if @rows.empty?
         # NOTHING captured yet, and no typed query: the first-run card, whatever else is
@@ -3692,12 +3781,19 @@ module Gori::Tui
         return
       end
 
+      read_timing = show_ttfb && @rows_rank != Store::Rank::Ttfb
+      if read_timing || show_cache || shown_cols > 0
+        plan = VisibleColumns.new(read_timing, show_cache, shown_cols, column_heads(shown_cols))
+      end
       marker, mixed_rules = prefetch_colors(list_h)
       now = relative_now
 
       (0...list_h).each do |i|
         ri = @scroll + i
         break if ri >= @rows.size
+        if plan && i % COL_CACHE_MAX == 0
+          prefetch_fields(ri, {COL_CACHE_MAX, list_h - i, @rows.size - ri}.min, plan)
+        end
         row = @rows[ri]
         y = list_top + i
         selected = ri == @selected
@@ -3817,9 +3913,7 @@ module Gori::Tui
           end
         end
         screen.text(ttfb_x, y, fmt_dur(ttfb_for(row)), Theme.muted, bg, width: 6) if show_ttfb
-        # User columns FIRST, so a row they read for their own values also settles the CACHE
-        # memo below (one SQLite read feeds both — see `column_values`). Position is unaffected:
-        # each cell draws at its own absolute x.
+        # All three optional column groups share the visible-row reads above.
         render_columns_row(screen, cols_x, y, shown_cols, row, fg, bg)
         # CACHE: the normalised cache signal, read from the response head for on-screen rows
         # only (see `cache_status_for`). `none` draws blank, so a list of ordinary traffic is
@@ -3897,13 +3991,14 @@ module Gori::Tui
     private def render_columns_row(screen : Screen, x : Int32, y : Int32, count : Int32,
                                    row : Store::FlowRow, fg : Color, bg : Color) : Nil
       return if count == 0
-      values = column_values(row, count)
+      values = @col_values[{row.id, row.created_at, row.state}]? || return
+      return if values.size < count
       count.times do |i|
         w = Gori::DisplayColumns.width_of(@columns.columns[i])
         # A miss draws NOTHING — not the selector, not a dash. `—` is already SRC's word for
         # "gori does not know", and a column whose descriptor simply did not match this message
         # is not the same statement.
-        screen.text(x + 1, y, values[i]? || "", fg, bg, width: w)
+        screen.text(x + 1, y, values[i], fg, bg, width: w)
         x += w + 1
       end
     end

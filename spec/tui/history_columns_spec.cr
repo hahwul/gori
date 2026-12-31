@@ -10,13 +10,18 @@ include Gori::Tui
 
 private class CountingStore < Gori::Store
   getter get_flow_calls = 0
-  # The body budget the last read asked for — 0 means "no BLOB at all", which is what a
-  # head-only column set (or one whose body-scoped columns were dropped) must produce.
+  getter field_reads = [] of {Gori::Store::HistoryField, Array(Int64)}
   getter last_body_max : Int32? = nil
 
   def reset_counts : Nil
+    @field_reads.clear
     @get_flow_calls = 0
     @last_body_max = nil
+  end
+
+  def each_history_fields(ids : Array(Int64), fields : Gori::Store::HistoryField, & : Gori::Store::HistoryFields ->) : Nil
+    @field_reads << {fields, ids.dup}
+    super { |data| yield data }
   end
 
   def get_flow(id : Int64, *, body_max : Int32? = nil) : Gori::Store::FlowDetail?
@@ -129,15 +134,17 @@ describe "HistoryView — user-defined columns" do
       # A 14-row card leaves ~10 list rows after the filter bar, the header and the divider.
       store.reset_counts
       screen_text(view)
-      drawn = store.get_flow_calls
-      drawn.should be > 0
-      drawn.should be < 20
+      store.get_flow_calls.should eq(0)
+      store.field_reads.should eq([{Gori::Store::HistoryField::ResponseHead, view.rows.first(11).map(&.id)}])
 
-      # Second frame, same rows: nothing re-read. Without the memo this list would pay `drawn`
-      # SQLite round-trips per frame, forever.
       store.reset_counts
       screen_text(view)
+      store.field_reads.should be_empty
       store.get_flow_calls.should eq(0)
+
+      view.select_row(11)
+      screen_text(view)
+      store.field_reads.should eq([{Gori::Store::HistoryField::ResponseHead, [view.rows[11].id]}])
     end
   end
 
@@ -158,6 +165,7 @@ describe "HistoryView — user-defined columns" do
       # Still Pending, still on screen: the second frame must cost nothing.
       store.reset_counts
       screen_text(view)
+      store.field_reads.should be_empty
       store.get_flow_calls.should eq(0)
 
       store.update_response(Gori::Store::CapturedResponse.new(
@@ -165,9 +173,11 @@ describe "HistoryView — user-defined columns" do
       view.reload(store)
       store.reset_counts
       screen_text(view).should contain("later-1")
-      store.get_flow_calls.should eq(1) # the state changed, so exactly one re-extract
+      store.field_reads.should eq([{Gori::Store::HistoryField::ResponseHead, [id]}])
+      store.get_flow_calls.should eq(0)
       store.reset_counts
       screen_text(view)
+      store.field_reads.should be_empty
       store.get_flow_calls.should eq(0)
     end
   end
@@ -190,13 +200,17 @@ describe "HistoryView — user-defined columns" do
       # Wide: both drawn, so the body is read and the jsonpath resolves.
       screen_text(view, w: 140).should contain("json-9")
 
-      # Narrow: only FIRST is granted, so the jsonpath column is neither drawn nor evaluated —
-      # and `get_flow` is asked for no body at all.
+      store.last_body_max.should eq(Gori::DisplayColumns::BODY_CAP)
+      store.field_reads.should be_empty
+
+      # Only FIRST is granted here, so a response head suffices.
+      store.reset_counts
       view.forget_column_values
       narrow = screen_text(view, w: 78)
       narrow.should contain("alpha-1")
       narrow.should_not contain("json-9")
-      store.last_body_max.should eq(0)
+      store.get_flow_calls.should eq(0)
+      store.field_reads.should eq([{Gori::Store::HistoryField::ResponseHead, [view.rows.first.id]}])
     end
   end
 
@@ -376,6 +390,7 @@ describe "HistoryView — CACHE column" do
       store.reset_counts
       text = screen_text(view)
       text.should_not contain("CACHE")
+      store.field_reads.should be_empty
       store.get_flow_calls.should eq(0)
     end
   end
@@ -402,17 +417,17 @@ describe "HistoryView — CACHE column" do
 
       store.reset_counts
       screen_text(view)
-      drawn = store.get_flow_calls
-      drawn.should be > 0
-      drawn.should be < 20 # ~one per on-screen row, not the whole 40-row window
+      store.get_flow_calls.should eq(0)
+      store.field_reads.should eq([{Gori::Store::HistoryField::ResponseHead, view.rows.first(11).map(&.id)}])
 
       store.reset_counts
       screen_text(view)
+      store.field_reads.should be_empty
       store.get_flow_calls.should eq(0) # memoised — a second frame re-reads nothing
     end
   end
 
-  it "shares its read with a user column — one get_flow per row feeds both" do
+  it "shares a single response-head batch with a user column" do
     tmp_store do |store|
       20.times { add_cache_flow(store, ["X-Cache: HIT"]) }
       view = HistoryView.new
@@ -423,11 +438,83 @@ describe "HistoryView — CACHE column" do
 
       store.reset_counts
       text = screen_text(view)
-      per_row = store.get_flow_calls
-      per_row.should be > 0
-      per_row.should be < 20 # NOT doubled: the CACHE signal rides the column's own read
+      store.get_flow_calls.should eq(0)
+      store.field_reads.should eq([{Gori::Store::HistoryField::ResponseHead, view.rows.first(11).map(&.id)}])
       text.should contain("CACHE")
       text.should contain("HIT")
+    end
+  end
+end
+
+describe "HistoryView optional field reads" do
+  it "batches both sides and timing, including a cached nil timing, and reads nothing on repaint" do
+    tmp_store do |store|
+      8.times { |i| add_flow(store, "row-#{i}") }
+      view = HistoryView.new
+      view.set_column_store(store)
+      view.toggle_ttfb_column
+      view.set_columns([header_column, Gori::Store::DisplayColumn.new(2_i64, 1, "SITE",
+        Gori::MessageSide::Request, Gori::ExtractKind::Header, "host", 0, 0, 10)])
+      view.reload(store)
+      text = screen_text(view, 180)
+      text.should contain("h.test")
+      text.should contain("row-7")
+      text.should contain("TTFB")
+      store.field_reads.should eq([{Gori::Store::HistoryField::All, view.rows.map(&.id)}])
+      store.get_flow_calls.should eq(0)
+      store.reset_counts
+      screen_text(view, 180).should eq(text)
+      store.field_reads.should be_empty
+      store.get_flow_calls.should eq(0)
+    end
+  end
+
+  it "uses the selected preview for timing and headers without reading it twice" do
+    previous = Gori::Settings.history_preview
+    begin
+      Gori::Settings.history_preview = true
+      tmp_store do |store|
+        add_cache_flow(store, ["X-Cache: HIT", "X-Request-Id: first"])
+        add_cache_flow(store, ["X-Cache: HIT", "X-Request-Id: second"])
+        view = HistoryView.new
+        view.set_column_store(store)
+        view.set_query("cache:hit")
+        view.set_columns([header_column])
+        view.toggle_ttfb_column
+        view.reload(store)
+        view.refresh_preview(store)
+        store.reset_counts
+        lines = screen_rows(view, 180, 26)
+        lines[3].should contain("second")
+        lines[3].should contain("HIT")
+        lines[4].should contain("first")
+        store.get_flow_calls.should eq(0)
+        fields = Gori::Store::HistoryField::Ttfb | Gori::Store::HistoryField::ResponseHead
+        store.field_reads.should eq([{fields, [view.rows[1].id]}])
+      end
+    ensure
+      Gori::Settings.history_preview = previous
+    end
+  end
+
+  it "reuses the body read for optional cells and leaves deleted rows blank" do
+    tmp_store do |store|
+      id = add_flow(store, "first", body: %({"id":"value-1"}))
+      view = HistoryView.new
+      view.set_column_store(store)
+      view.set_query("cache:none")
+      view.set_columns([header_column(label: "JID", selector: "id", kind: Gori::ExtractKind::JsonPath)])
+      view.toggle_ttfb_column
+      view.reload(store)
+      screen_text(view, 180).should contain("value-1")
+      store.get_flow_calls.should eq(1)
+      store.field_reads.should be_empty
+      store.delete_flow(id).should be_true
+      view.set_columns([header_column])
+      store.reset_counts
+      screen_text(view, 180).should_not contain("first")
+      store.get_flow_calls.should eq(0)
+      store.field_reads.size.should eq(1)
     end
   end
 end

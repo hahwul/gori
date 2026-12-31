@@ -19,6 +19,7 @@ module Gori::Tui
     getter char_calls : Int32 = 0
     getter renders : Int32 = 0
     getter syncs : Int32 = 0
+    getter scrolls = [] of {Int32, Int32, Int32}
     property? reject = false
     property reject_column : Int32?
 
@@ -31,6 +32,11 @@ module Gori::Tui
       @char_calls += 1 if g.is_a?(Char)
       return false if @reject || @reject_column == x
       @buffer.set_cell(x, y, g, fg: fg, bg: bg, attr: attr)
+    end
+
+    def scroll_rows(*, top : Int32, bottom : Int32, lines : Int32) : Nil
+      @scrolls << {top, bottom, lines}
+      @buffer.scroll_rows(top: top, bottom: bottom, lines: lines)
     end
 
     def render : Nil
@@ -100,6 +106,56 @@ module Gori::Tui
   end
 
   describe TermisuBackend do
+    it "moves whole rows both ways and repairs wide text, margins and overlapping panes" do
+      w, h = 72, 16
+      fake = FakeTerm.new(w, h)
+      eager = EagerRefBackend.new(w, h)
+      backend = TermisuBackend.new(fake)
+      screen = Screen.new(backend)
+      region = Rect.new(1, 2, w - 2, 12)
+      {0, 1, 3, 2, 0}.each do |offset|
+        lines = Array.new(h) { |y| "fixed #{y}" }
+        region.h.times do |i|
+          glyph = (65 + offset + i).chr
+          lines[region.y + i] = "│#{glyph.to_s * 54} 한글 #{i} │"
+        end
+        lines[5] = "popup 👩‍💻" if offset == 3
+        previous = fake.scrolls.sum(0) { |s| s[2] }
+        screen.hint_scroll(region, offset - previous)
+        Gori::Tui.draw_frame(screen, lines)
+        Gori::Tui.draw_frame(Screen.new(eager), lines)
+        fake.reset_counts
+        backend.flush
+        Gori::Tui.buffers_identical(eager.buffer, fake.buffer, w, h).should be_nil
+      end
+      fake.scrolls.should eq([{2, 13, 1}, {2, 13, 2}, {2, 13, -1}, {2, 13, -2}])
+      fake.set_calls.should be < w * region.h // 2
+    end
+
+    it "ignores unhelpful scroll hints and drops them on a sync or resize" do
+      term = FakeTerm.new(60, 12)
+      backend = TermisuBackend.new(term)
+      screen = Screen.new(backend)
+      lines = Array.new(12) { |y| (65 + y).chr.to_s * 60 }
+      region = Rect.new(0, 0, 60, 12)
+      Gori::Tui.draw_frame(screen, lines)
+      backend.flush
+      term.reset_counts
+      screen.hint_scroll(region, 1)
+      Gori::Tui.draw_frame(screen, lines)
+      backend.flush
+      term.set_calls.should eq(0)
+      screen.hint_scroll(region, 1)
+      Gori::Tui.draw_frame(screen, lines.rotate)
+      backend.flush(sync: true)
+      screen.hint_scroll(region, 1)
+      term.resize(42, 8)
+      backend.resize(42, 8)
+      backend.flush
+      backend.flush
+      term.scrolls.should be_empty
+    end
+
     it "skips only unselected characters before a mixed selection" do
       ["봄날에는하늘이맑다", "AB春C가나D가\u11a8안녕", "한글ABC漢字か\u3099끝", "A日B月C水D金E木", "봄날에는👩🏿‍🎤노래를"].each do |line|
         [-2, 0, 1].each do |left|
