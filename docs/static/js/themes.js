@@ -141,22 +141,31 @@ function playground(themes) {
     for (const link of languages) link.hash = hash;
   }
 
-  function preview(fromLink = false) {
-    const data = serialize();
-    const custom = Object.keys(data).length > 1;
-    updateTerminal?.(theme, custom);
-    const messages = warnings(theme.colors);
-    const details = byId("contrast");
-    const summary = details.querySelector("summary");
+  const details = byId("contrast");
+  const summary = details.querySelector("summary");
+  const warningsList = details.querySelector("ul");
+  let previousWarnings;
+
+  function showWarnings(messages) {
+    if (messages.length === previousWarnings?.length &&
+        messages.every((message, i) => message === previousWarnings[i])) return;
+    previousWarnings = messages;
     byId("contrast-ok").hidden = messages.length > 0;
     details.hidden = messages.length === 0;
     summary.textContent = "⚠ " + summary.dataset.warn + " (" + messages.length + ")";
-    details.querySelector("ul").replaceChildren(...messages.map(message => {
+    warningsList.replaceChildren(...messages.map(message => {
       const item = document.createElement("li");
       item.textContent = message;
       return item;
     }));
     if (!messages.length) details.open = false;
+  }
+
+  function preview(fromLink = false) {
+    const data = serialize();
+    const custom = Object.keys(data).length > 1;
+    updateTerminal?.(theme, custom);
+    showWarnings(warnings(theme.colors));
     if (mode.disabled) mode.value = isDark(theme.colors.bg) ? "dark" : "light";
     syncLanguages(data);
     if (!fromLink && location.hash.startsWith("#theme=")) {
