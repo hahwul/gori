@@ -82,10 +82,15 @@ module Gori
         # person, holds a basket or is a token (`access=eyJ…`). Nobody gets anything from the country or
         # the flag of another visitor (`geo=KR`).
         private def kept_severity(names : Array(String), cookies : Array(String), resp : Proxy::Codec::RawResponse) : Store::Severity
-          return Store::Severity::High if names.any? { |n| SharedCache.session_ish.matches?(n) }
+          return Store::Severity::High if cookies.any? { |c| session?(c) }
           return Store::Severity::Low if cookies.all? { |c| nobodys?(c.partition(';')[0]) }
           return Store::Severity::Medium if names.any? { |n| SharedCache.personal.matches?(n) } || cookies.any? { |c| Cookies.token?(c) }
           CacheStatus.classify(resp.headers).hit? ? Store::Severity::Low : Store::Severity::Medium
+        end
+
+        private def session?(cookie : String) : Bool
+          name, _, value = cookie.partition(';')[0].partition('=')
+          SharedCache.session_ish.matches?(Utf8.subject(name.strip)) && !Cookies.state?(value)
         end
 
         # `cart=17` is a setting by its value alone.

@@ -183,6 +183,18 @@ module Gori
           setting_value.matches?(Utf8.subject(pair.partition('=')[2].strip))
         end
 
+        # What a cookie says of a login in words, in the place of one: `auth_status=NOT_AUTHENTICATED`. Or when it ends.
+        class_getter state : Regex do
+          word = /[A-Z]{2,16}|[a-z]{2,16}|[A-Z][a-z]{1,15}/
+          alone = /(?i:anon(?:ymous)?|guest|none|null|unknown|(?:in)?active|expired|(?:in)?valid|(?:un)?authenticated|logged(?:in|out)|(?:un)?registered|(?:non)?subscriber)/
+          day = /(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]{0,6},?(?: |%20)[\w :%\-]{8,40}/
+          /\A"?(?:#{alone}|(?:#{word})(?:(?:[_\-]|%20)(?:#{word})){1,4}|#{day})"?\z/
+        end
+
+        def self.state?(value : String) : Bool
+          state.matches?(Utf8.subject(value.strip))
+        end
+
         # A cookie that browsers refuse without Secure has a finding of its own that says so, and is
         # never sent, so the generic one adds nothing. A prefixed cookie is the same case.
         private def needs_secure?(flags : Hash(String, String), samesite : String?) : Bool
