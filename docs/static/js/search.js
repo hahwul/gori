@@ -32,6 +32,7 @@
         var label = item.heading || item.title;
         entries.push({
           url: item.url,
+          page: item.heading ? item.url.split('#', 1)[0] : item.url,
           heading: Boolean(item.heading),
           content: item.content,
           path: item.heading ? section + ' / ' + item.title : section,
@@ -181,7 +182,7 @@
     // for a body hit, but retain matches on the page title itself.
     var direct = new Set();
     results.forEach(function (result) {
-      if (result.item.heading) direct.add(result.item.url.split('#')[0]);
+      if (result.item.heading) direct.add(result.item.page);
     });
     results = results.filter(function (result) {
       return !direct.has(result.item.url) || ts.some(function (term) { return result.item.name.includes(term); });
