@@ -95,9 +95,9 @@ module Gori::Tui
         area.w.times do |x|
           fade = box ? clearance(x, y, box) : 1.0
           next if fade.zero?
-          mask, offset = sample(scene, x, xs, ys)
-          next if mask.zero?
-          paint(scene, x, y, mask, offset, fade, light)
+          mask, offset, strength = sample(scene, x, xs, ys)
+          next if strength * fade < 17
+          paint(scene, x, y, mask, offset, fade, light, strength)
         end
       end
     end
@@ -173,7 +173,7 @@ module Gori::Tui
           break if best == 255 && (mask & bit) != 0
         end
       end
-      {mask, offset}
+      {mask, offset, best}
     end
 
     private def span(dot, source, target, offset = 0)
@@ -181,12 +181,14 @@ module Gori::Tui
       first...{first + 1, offset + (dot + 1) * source // target}.max
     end
 
-    private def paint(scene, x, y, mask, offset, fade, light)
+    private def paint(scene, x, y, mask, offset, fade, light, strength = nil)
       r = scene.byte_at(offset + 1)
       g = scene.byte_at(offset + 2)
       b = scene.byte_at(offset + 3)
-      strength = {r, g, b}.max
-      return if strength * fade < 17
+      unless strength
+        strength = {r, g, b}.max
+        return if strength * fade < 17
+      end
       # Preserve the hue but reverse the intensity on light backgrounds.
       color = if light
                 hue = Color.rgb(r // 2, g // 2, b // 2)
