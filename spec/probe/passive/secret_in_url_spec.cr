@@ -479,4 +479,23 @@ describe Gori::Probe::Passive::SecretInUrl do
       Time.measure { probe_check(Gori::Probe::Passive::SecretInUrl.new, detail) }.should be < 400.milliseconds
     end
   end
+
+  it "rates the signature of one picture or recording Low, whatever its parameter is called" do
+    with_store do |store|
+      key = "Zk8Qv2Lr0PqWs7YtB4nXc1Jd"
+      {"/p/1/cover.jpg?token-hash=#{key}&token-time=1799884800"             => Severity::Low,
+       "/v/a.webp?refresh_token=#{key}&x-expires=1799884800&x-signature=a1" => Severity::Low,
+       "/live/seg-7.cmfv?session=#{key}&Policy=eyJTdGF0&Signature=Qx7"      => Severity::Low,
+       # No picture, nothing that signs it, or a paper of somebody's.
+       "/account?refresh_token=#{key}&x-expires=1799884800"  => Severity::High,
+       "/v/a.webp?refresh_token=#{key}"                      => Severity::High,
+       "/bill.pdf?refresh_token=#{key}&x-expires=1799884800" => Severity::High,
+       # The name of a talk.
+       "/v/a.mp4?session=keynote&x-expires=1799884800&x-signature=a1" => nil,
+      }.each { |target, severity| {target, rate(store, target)}.should eq({target, severity}) }
+      # A login that the browser holds in a cookie as well.
+      held = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/v/a.webp?refresh_token=#{key}&x-expires=1799884800", req_headers: "Cookie: refresh_token=#{key}\r\n")
+      probe_check(Gori::Probe::Passive::SecretInUrl.new, held).map(&.severity).should eq([Severity::High])
+    end
+  end
 end

@@ -27,6 +27,8 @@ module Gori
 
         # What only the page itself, or somebody already on its site, has written. A link sets none of it.
         OWN_STORES = {"document.cookie", "web storage", "history.state"}
+        # Those, and a value that the page only seems to have from the request.
+        UNSURE = OWN_STORES.to_a << JsScan::ASKED
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           scripts = ctx.client_code
@@ -36,13 +38,13 @@ module Gori
           scripts.each_with_index do |code, i|
             kept = ctx.client_scripts_nocomment[i]
             trusted = -> { PostMessage.trusted_spans(kept, code, budget, ctx.sieve) }
-            JsScan.source_sink_pairs(code, ctx.client_taint_index[i], kept, trusted, ctx.sieve).each do |(src, sink)|
+            JsScan.source_sink_pairs(code, ctx.answered_taint_index(i), kept, trusted, ctx.sieve).each do |(src, sink)|
               # One detection per distinct source->sink shape on the host (grouping is by
               # (code, host); the pair only needs to surface once).
               next unless seen.add?("#{src} #{sink}")
               acc << Detection.new("dom_xss", Category::CLIENT, ctx.host, ctx.url,
                 "Possible DOM-based XSS (#{sink} sink)",
-                src.ends_with?(JsScan::ENCODED) || OWN_STORES.includes?(src) ? Store::Severity::Low : Store::Severity::Medium,
+                src.ends_with?(JsScan::ENCODED) || UNSURE.includes?(src) ? Store::Severity::Low : Store::Severity::Medium,
                 "#{src} → #{sink}", ctx.fid)
             end
           end

@@ -95,7 +95,7 @@ module Gori
           undo_lowering
           @names = {} of String => Bool
           @named = nil.as(Regex?)
-          @tried = 0
+          @tried = @flags = 0
           @unended = 0
           read_names
         end
@@ -175,8 +175,7 @@ module Gori
           checks = 0
           senders(text(@from, @to)).each do |(at, _, _)|
             break if (checks += 1) > @limit
-            span = guarded(@from + at) || next
-            found << {@base + span[0], @base + span[1]} if span[0] < span[1]
+            guarded(@from + at).each { |(b, e)| found << {@base + b, @base + e} if b < e }
           end
           {found, checks}
         end
@@ -186,20 +185,29 @@ module Gori
         end
 
         # What the check at `at` guards.
-        private def guarded(at : Int32) : {Int32, Int32}?
+        private def guarded(at : Int32) : Array({Int32, Int32})
           start = at
           loop do
             edge = open_before(start)
             unless edge >= @from && (@code[edge].unsafe_chr.in?('(', '[') || callback?(edge, at))
+              if open = condition_around(edge)
+                return in_condition(open, edge, at)
+              end
               span = behind_operator(edge, at)
-              return span if span || !(edge >= @from && @code[edge] === ',')
+              return [span].compact if span || !(edge >= @from && @code[edge] === ',')
               # `_.includes(ORIGINS,e.origin)`: a later argument.
               start = edge
               next
             end
-            return by_condition(edge, at) if if_before?(edge)
+            return in_condition(edge, edge, at) if if_before?(edge)
             start = edge
           end
+        end
+
+        # Of the condition that opens at `open`, with the check behind the `(` or `,` at `edge`: the side of the `if`,
+        # and what stands behind the check in the condition itself (`if(e.origin===A&&(run(e.data),e.data.close))`).
+        private def in_condition(open : Int32, edge : Int32, at : Int32) : Array({Int32, Int32})
+          [by_condition(open, at, edge + 1) || by_flag(open, edge, at), behind_operator(edge, at)].compact
         end
 
         # `A.some(function(o){return o===e.origin})`: is the block that opens at `edge` only that?
@@ -222,6 +230,21 @@ module Gori
             end
           end
           @from - 1
+        end
+
+        # `if(n=1,e.origin===A){…}`: the `(` of the condition that the comma at `edge` is in.
+        private def condition_around(edge : Int32) : Int32?
+          return unless edge >= @from && @code[edge] === ','
+          depth = 0
+          (@from...edge).reverse_each do |i|
+            case @code[i]
+            when ')'.ord, ']'.ord, '}'.ord then depth += 1
+            when '('.ord, '['.ord, '{'.ord
+              return (i if @code[i] === '(' && if_before?(i)) if depth == 0
+              depth -= 1
+            when ';'.ord then return if depth == 0
+            end
+          end
         end
 
         private def if_before?(open : Int32) : Bool
@@ -255,20 +278,74 @@ module Gori
           char.ascii_alphanumeric? || char.in?('_', '$', '.')
         end
 
-        # The `if` whose condition opens at `open`.
-        private def by_condition(open : Int32, at : Int32) : {Int32, Int32}?
-          close = expression_end(open + 1, commas: true)
+        # The `if` whose condition opens at `open`. What stands from `from` on decides it, its last operand.
+        private def by_condition(open : Int32, at : Int32, from : Int32) : {Int32, Int32}?
+          close = expression_end(from, commas: false)
           return unless @code[close]? === ')'
-          terms, operator = terms(open + 1, close)
+          proves = proven(from, close, at)
+          side_of(open, close, proves) unless proves.nil?
+        end
+
+        # Does the condition at [from, stop) prove a known sender when it is true, or when it is false? nil for neither.
+        private def proven(from : Int32, stop : Int32, at : Int32) : Bool?
+          terms, operator = terms(from, stop)
+          return true if says?(terms, operator, at, known: true)
+          false if says?(terms, operator, at, known: false)
+        end
+
+        # What runs only for a known sender, of the `if` whose condition at (open, close) says so by being `known`.
+        private def side_of(open : Int32, close : Int32, known : Bool) : {Int32, Int32}?
           body = skip_space(close + 1)
           stop = statement_end(body)
-          if says?(terms, operator, at, known: true)
-            {body, stop}
-          elsif says?(terms, operator, at, known: false)
-            return {stop, block_end(stop)} if leaves?(body, stop) && !conditional?(skip_space_back(open) - 2)
-            else_after(stop)
+          return {body, stop} if known
+          return {stop, block_end(stop)} if leaves?(body, stop) && !conditional?(skip_space_back(open) - 2)
+          else_after(stop)
+        end
+
+        # `if(i=ORIGINS.includes(e.origin),i){…}`: the check behind `edge` is kept in the name that decides.
+        private def by_flag(open : Int32, edge : Int32, at : Int32) : {Int32, Int32}?
+          stop = close = expression_end(edge + 1, commas: false)
+          last = nil.as(Int32?)
+          while @code[close]? === ','
+            last = close
+            close = expression_end(close + 1, commas: false)
+          end
+          return unless last && @code[close]? === ')'
+          terms, operator = terms(last + 1, close)
+          terms.each do |term|
+            next unless flag = MessageGuard.flag.match(text(*term))
+            known = kept_in?(flag[2], edge + 1, stop, at)
+            next if known.nil? || !given_once?(flag[2], close)
+            known = known != (flag[1]? == "!")
+            # One of two that both have to hold (`i&&e.data`), or of two that both must not (`!i||!e.data`).
+            return side_of(open, close, known) if operator.nil? || known == (operator == '&')
           end
         end
+
+        # Is the check all that `name` gets up to `stop`, but for a `false` to begin with? A script may let a sender in for
+        # another reason too: `if(cfg.dev&&(ok=!0),e.origin===A&&(ok=!0),ok)`.
+        private def given_once?(name : String, stop : Int32) : Bool
+          return false if (@flags += 1) > MAX_NAMES
+          given = Utf8.tolerant(/(?<![\w$.])#{Regex.escape(name)}\s*(?:\|\||&&|\?\?|[|&^+])?=(?![=>])(?!\s*(?:!1|false|null|void 0|0)\s*(?:[,;)}\n]|\z))/)
+          body = text(@from, stop)
+          body.scan(given).size == 1 && MessageGuard.one_value?(body, name, MAX_NAMES)
+        end
+
+        class_getter flag : Regex { /\A\s*(!!?)?\s*([\w$]{1,40})\s*\z/ }
+
+        # What `name` says of the sender, being true, once `name=CHECK` or `CHECK&&(name=!0)` at [from, stop) has run.
+        private def kept_in?(name : String, from : Int32, stop : Int32, at : Int32) : Bool?
+          from = skip_space(from)
+          eq = skip_space(from + name.bytesize)
+          if @code[from, {name.bytesize, stop - from}.min] == name.to_slice && @code[eq]? === '=' && !(@code[eq + 1]? === '=')
+            return at > eq ? proven(eq + 1, stop, at) : nil
+          end
+          return unless span = behind_operator(from - 1, at)
+          m = MessageGuard.raised.match(text(span[0], span[1]))
+          true if m && m[1] == name
+        end
+
+        class_getter raised : Regex { /\A\s*(?:&&|\|\|)\s*\(\s*([\w$]{1,40})\s*=\s*(?:!0|true)\s*\)\s*\z/ }
 
         # The `else` behind the statement that ends at `stop`.
         private def else_after(stop : Int32) : {Int32, Int32}?
@@ -338,6 +415,10 @@ module Gori
 
         private def judge(term : {Int32, Int32}) : Bool?
           code = text(*term)
+          if code.includes?("&&") && (parts = terms(*term)) && parts[1] == '&'
+            return true if parts[0].any? { |part| known?(part) == true }
+            return parts[0].all? { |part| known?(part) == false } ? false : nil
+          end
           return if MessageGuard.turned.matches?(code) || !tests_sender?(*term)
           # `return !A.includes(e.origin)?…`, `box.innerHTML=!known(e.origin)?…`
           negations = code.sub(MessageGuard.led_in, "").lstrip.each_char.take_while(&.in?('!', '(', ' ')).count('!')
@@ -432,7 +513,8 @@ module Gori
             if char == '?'
               return {[] of {Int32, Int32}, nil} unless @code[i + 1]? === '.'
             elsif char.in?('&', '|') && i >= start && @code[i + 1]? === char
-              return {[] of {Int32, Int32}, nil} if operator && operator != char
+              # `A&&x||B&&y`: the `||` parts it, and `judge` the rest.
+              return parted(from, to) if operator && operator != char
               operator = char
               terms << {start, i}
               start = i + 2
@@ -440,6 +522,18 @@ module Gori
           end
           terms << {start, to}
           {terms, operator}
+        end
+
+        private def parted(from : Int32, to : Int32) : {Array({Int32, Int32}), Char?}
+          terms = [] of {Int32, Int32}
+          start = from
+          each_flat(from, to) do |i, char|
+            next unless char == '|' && i >= start && @code[i + 1]? === char
+            terms << {start, i}
+            start = i + 2
+          end
+          terms << {start, to}
+          {terms, '|'}
         end
 
         # Each byte of [from, to) that no bracket and no pattern holds.
@@ -524,8 +618,10 @@ module Gori
             before -= 1
           end
           after = skip_space(i)
-          return false if before > @from && @code[before - 1].unsafe_chr.in?('&', '|', '+', '=', ',', '?', ':', '>')
-          !(@code[after]?.try(&.unsafe_chr.in?('&', '|', '+', '.', ',', '?', ':', '=')))
+          return false if before > @from && @code[before - 1].unsafe_chr.in?('&', '|', '+', '=', ',', '?', ':', '>', '(', '[')
+          return false if @code[after]? === '!' && @code[after + 1]? === '='
+          # A `)` or `]` closes what the line stands in: `if (⏎ e.origin !== A &&⏎ e.origin !== B⏎) return`.
+          !(@code[after]?.try(&.unsafe_chr.in?('&', '|', '+', '.', ',', '?', ':', '=', ')', ']')))
         end
 
         # Where the statement at `i` ends: a block behind its `}`.

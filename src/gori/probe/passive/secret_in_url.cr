@@ -142,7 +142,8 @@ module Gori
           name, value = query.norms[idx], query.pairs[idx][1]
           return if no_credential?(query, idx, name, value)
           return Store::Severity::Low if one_file?(query, name, value) || (name == "token" && named_word?(value))
-          name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
+          found = name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
+          found && signs_media?(query, name) ? {found, Store::Severity::Low}.min : found
         end
 
         private def no_credential?(query : Query, idx : Int32, name : String, value : String) : Bool
@@ -196,7 +197,7 @@ module Gori
 
         # A link that Akamai (`token=exp=1735533300~acl=…~hmac=…`) or Bunny (`token=…&expires=1735533300`) signs
         # for a recording or a picture. A mailed link has an `expires` too, and no such name.
-        class_getter media_file : Regex { /\.(?:m3u8|mpd|ts|m4s|mp[34]|m4a|webm|aac|vtt|jpe?g|png|webp|avif|gif|pdf|zip)\z/i }
+        class_getter media_file : Regex { /\.(?:m3u8|mpd|ts|m4s|cmf[va]|mp[34]|m4a|webm|aac|vtt|jpe?g|png|webp|avif|gif|pdf|zip)\z/i }
         class_getter document : Regex { /\.(?:pdf|zip)\z/i }
         class_getter epoch : Regex { /\A1\d{9}\z/ }
 
@@ -204,6 +205,16 @@ module Gori
           return true if value.includes?("exp=") && value.includes?("hmac=")
           return false unless SecretInUrl.media_file.matches?(query.path)
           (query.named?("sig") && !SecretInUrl.document.matches?(query.path)) || !!query.values["expires"]?.try { |at| SecretInUrl.epoch.matches?(at) }
+        end
+
+        # Patreon's pictures (`?token-hash=…&token-time=1799884800`), TikTok's (`?refresh_token=…&x-expires=…&x-signature=…`)
+        # and the recordings that CloudFront signs for a visit (`?session=…&Policy=…&Signature=…`).
+        FILE_TOKENS = {"tokenhash", "refreshtoken", "session"}
+
+        private def signs_media?(query : Query, name : String) : Bool
+          return false if !FILE_TOKENS.includes?(name) || !SecretInUrl.media_file.matches?(query.path) || SecretInUrl.document.matches?(query.path)
+          return true if query.named?("policy", "signature")
+          {"tokentime", "xexpires"}.any? { |until_when| query.values[until_when]?.try { |at| SecretInUrl.epoch.matches?(at) } }
         end
 
         # The anti-CSRF token of a shop's cart (PrestaShop) or of Drupal's way out, worth the click it is for.
@@ -653,6 +664,7 @@ module Gori
           return if adobe_target?(ctx, query, name) || bot_check?(ctx, name) || (LOW_PARAMS.includes?(name) && !grants?(ctx, query) && beacon?(ctx))
           value = query.pairs[idx][1]
           sev = severity(query, idx, tier) || (tier if logged_in_by?(ctx, name, value))
+          sev = tier if sev.try(&.low?) && value.size >= 8 && signs_media?(query, name) && ctx.cookie_holds?(value)
           sev.try { |found| sent_by_page(ctx, query, name, value, found) }
         end
 

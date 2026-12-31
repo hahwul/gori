@@ -367,4 +367,18 @@ describe Gori::Probe::Passive::SharedCache do
       found.call("https://shop.s3.amazonaws.com", "shop.s3.amazonaws.com").should eq(0)
     end
   end
+
+  it "takes what a cookie says of a login in words, or of its end, for no session" do
+    with_store do |store|
+      severity = ->(cookie : String) {
+        dets(store, "cacheable_set_cookie", resp_headers: "Cache-Control: public, max-age=600\r\nSet-Cookie: #{cookie}; Path=/\r\n").first?.try(&.severity)
+      }
+      {"auth_status=NOT_AUTHENTICATED", "auth_status=anonymous", "session_state=logged-out", "session_expiry=Thu, 31 Dec 2026 09:00:00 GMT"}
+        .each { |cookie| {cookie, severity.call(cookie)}.should_not eq({cookie, Gori::Store::Severity::High}) }
+      {"auth_status=qhvkzmwp", "session=k7Qx2Rv9Lm", "sessionid=abc", "auth_status=anonymous\r\nSet-Cookie: sid=k7Qx2Rv9Lm",
+      # Somebody's name, and a login that is on.
+       "login=ann-smith", "login_name=Ann%20Smith", "auth_status=LOGGED_IN"}
+        .each { |cookie| {cookie, severity.call(cookie)}.should eq({cookie, Gori::Store::Severity::High}) }
+    end
+  end
 end

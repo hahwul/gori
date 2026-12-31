@@ -464,11 +464,20 @@ module Gori
             next if !shows?(shown, status, scripty) || seen.try(&.includes?(label))
             text = ctx.body_text || return
             next unless disclosed?(pat, gate, text)
-            next if shown.message? && only_said?(ctx, pat, text, label, status)
+            next if shown.message? ? only_said?(ctx, pat, text, label, status) : shown.on_error? && only_named?(ctx, pat, text, label, status)
             (seen ||= [] of String) << label
             acc << error_leak(ctx, status < 300 && (shown.on_error? || quoted?(ctx, pat, text)), label)
           end
         end
+
+        # Is it a name in a string of a script file: a library's list of the errors it knows, a site's text about code?
+        # What an application answers as a script (`/dwr/call/…`, `/api/order?callback=cb`) may hold its own, and a frame
+        # with its file and line is more than a name: webpack writes why a build failed into the script it serves.
+        private def only_named?(ctx : Context, pat : Regex, text : String, label : String, status : Int32) : Bool
+          status < 300 && !label.ends_with?("frame") && label != "Python traceback" && ctx.js? && BodyLeaks.script_file.matches?(Utf8.subject(ctx.row.target)) && quoted?(ctx, pat, text)
+        end
+
+        class_getter script_file : Regex { /\A[^?#]*\.(?:[cm]?jsx?|tsx?|vue|svelte)(?:\?(?!.*(?:callback|jsonp)=)|\z)/i }
 
         # Does a script of the page hold the sentence, or an application say it of its own user?
         private def only_said?(ctx : Context, pat : Regex, text : String, label : String, status : Int32) : Bool

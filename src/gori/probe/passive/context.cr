@@ -897,6 +897,33 @@ module Gori
           end
         end
 
+        # `client_taint_index` of one script, with the values of the request that the page has in it.
+        def answered_taint_index(i : Int32) : JsScan::SourceIndex
+          index = client_taint_index[i]
+          return index if !html? || asked_values.empty?
+          code, kept = client_code[i], client_scripts_nocomment[i]
+          spans = JsScan.answered_spans(code, kept, asked_values)
+          return index if spans.empty?
+          index + JsScan.with_names(code, kept, [{spans, JsScan::ANSWERED}], asked_budget)
+        end
+
+        private getter asked_budget : JsScan::Budget { JsScan::Budget.new }
+
+        MAX_ASKED = 24
+        # Not a number, a date, a word, a short code, a media type, a time zone, a path or a selector, which a page has in
+        # its scripts on its own.
+        class_getter telling_value : Regex { /\A(?![\/#.\\]|(?:https?:)?\/\/[^\/?#]*+\/?\z|[\w.+\-]++\/[\w.+\-]++\z|javascript:(?:void|;))(?=.*[A-Za-z\x{80}-\x{10ffff}])(?=.*[^\w.\-]|(?=.*\d).{8}|[A-Za-z]{16}).{6,2000}\z/ }
+
+        private getter asked_values : Array(String) do
+          own = @detail.row.host.downcase.lchop("www.")
+          query_pairs.first(MAX_ASKED).flat_map do |(_, raw)|
+            next [] of String if raw.size < 6
+            value = Utf8.text(URI.decode(raw, plus_to_space: true).to_slice)
+            next [] of String if !Context.telling_value.matches?(value) || (value.starts_with?("http") && value.downcase.includes?(own))
+            [value, value.gsub('/', "\\/")].uniq!
+          end
+        end
+
         # The fragments with ONLY comments blanked (string/template CONTENTS kept). The
         # string-literal-keyed rules (postMessage, prototype pollution) scan these so a
         # "message"/"__proto__" inside a live string is still seen, but the same keyword in a
