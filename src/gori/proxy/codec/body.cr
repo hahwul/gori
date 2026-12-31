@@ -40,32 +40,32 @@ module Gori::Proxy::Codec
     end
 
     def write(slice : Bytes) : Nil
-      @total += slice.size
       return if slice.empty?
+      room = @limit - @total
+      @total += slice.size
+      # A full buffer cannot change again, even after publishing a view.
+      # Count further input without allocating or copying the sealed body.
+      if room <= 0
+        @truncated = true
+        return
+      end
       # A prior `to_slice` handed out a view over @mem; a further write (only reachable via a
       # protocol-violating h2 DATA-after-END_STREAM frame, since the codec reads capture once
       # after streaming) must not mutate those already-published bytes. Snapshot into a fresh
       # store first so the handed-out slice stays a stable copy — copy-on-write, paid only in
       # that adversarial case, never on the normal read-once path.
       reseat_after_seal if @sealed
+      take = Math.min(slice.size, room).to_i
       mem = @mem || begin
-        @reserved = initial_capacity
+        # The first write has already arrived. Reserve at least that much
+        # even if the length is unknown or understated.
+        @reserved = Math.max(initial_capacity, take)
         @mem = IO::Memory.new(@reserved)
       end
-      stored = mem.bytesize
-      if stored < @limit
-        room = @limit - stored
-        take = slice.size <= room ? slice.size : room
-        mem = grow_to_hint(mem, stored + take) if stored + take > @reserved
-        if take == slice.size
-          mem.write(slice)
-        else
-          mem.write(slice[0, take])
-          @truncated = true
-        end
-      else
-        @truncated = true
-      end
+      need = mem.bytesize + take
+      mem = grow_to_hint(mem, need) if need > @reserved
+      mem.write(slice[0, take])
+      @truncated = true if take < slice.size
     end
 
     # Write-only: the body codec only ever tees into this.
@@ -123,9 +123,9 @@ module Gori::Proxy::Codec
     PRESIZE_CAP = 256 * 1024
 
     # A known length sizes the store to fit (bounded by PRESIZE_CAP and the capture limit);
-    # an unknown length (chunked / close-delimited) falls back to IO::Memory's default growth.
+    # an unknown length starts at the default capacity or the first write, whichever is larger.
     private def initial_capacity : Int32
-      return 64 if @hint <= 0
+      return Math.min(64, @limit) if @hint <= 0
       cap = @hint > @limit ? @limit : @hint.to_i
       cap > PRESIZE_CAP ? PRESIZE_CAP : cap
     end
@@ -146,10 +146,11 @@ module Gori::Proxy::Codec
   module Body
     BUFSIZE = 64 * 1024
 
-    # Shared read-only empty list returned by the framing lookups when Transfer-Encoding is
-    # absent — avoids allocating a throwaway Array on the (common) no-TE path. Never mutated:
-    # chunked?/te_present? only read it.
-    EMPTY_TE = [] of String
+    private enum TransferCoding
+      Absent
+      Chunked
+      Other
+    end
 
     # Bounds on chunked framing lines so a hostile peer can't make us buffer/forward
     # unboundedly after the terminating 0-chunk: a single size/trailer line is capped
@@ -187,13 +188,11 @@ module Gori::Proxy::Codec
       # backend still honours it — a CL/TE request-smuggling primitive. Reject up front,
       # like CL+TE, rather than framing on a header we can't see (RFC 7230 §3.2.4).
       raise Gori::Error.new("obfuscated request header (whitespace before colon, obs-fold, or a bare CR/LF)") if Http1.obfuscated_header?(req.raw_head)
-      # Skip the get_all Array allocation when Transfer-Encoding is absent (the common case);
-      # an empty list means neither chunked? nor te_present? — fall straight to Content-Length.
-      te = req.headers.has?("Transfer-Encoding") ? req.headers.get_all("Transfer-Encoding") : EMPTY_TE
-      if chunked?(te)
+      te = transfer_coding(req.headers)
+      if te.chunked?
         reject_te_with_cl(req.headers)
         {BodyFraming::Chunked, 0_i64}
-      elsif te_present?(te)
+      elsif te.other?
         # A REQUEST whose Transfer-Encoding's final coding isn't `chunked` (e.g.
         # `Transfer-Encoding: gzip`) has no reliable body length — RFC 7230 §3.3.3 rule 3.
         # A proxy MUST NOT guess: falling through to Content-Length (or a body-less frame)
@@ -257,11 +256,11 @@ module Gori::Proxy::Codec
         return {BodyFraming::None, 0_i64}
       end
 
-      te = resp.headers.has?("Transfer-Encoding") ? resp.headers.get_all("Transfer-Encoding") : EMPTY_TE
-      if chunked?(te)
+      te = transfer_coding(resp.headers)
+      if te.chunked?
         reject_te_with_cl(resp.headers)
         {BodyFraming::Chunked, 0_i64}
-      elsif te_present?(te)
+      elsif te.other?
         # RFC 7230 §3.3.3 rule 3: a response with a non-chunked Transfer-Encoding (e.g.
         # `identity`/`gzip`) is close-delimited, and TE takes precedence over a Content-Length.
         # Alone that is unambiguous. WITH a Content-Length it is not: browsers and curl frame
@@ -297,8 +296,7 @@ module Gori::Proxy::Codec
       end
       # Asked of a malformed head too: the length is applied to it just the same.
       return false unless resp.headers.has?("Transfer-Encoding") && resp.headers.has?("Content-Length")
-      te = resp.headers.get_all("Transfer-Encoding")
-      te_present?(te) && !chunked?(te)
+      transfer_coding(resp.headers).other?
     rescue Gori::Error
       false # a non-final `chunked`, which `response_framing` refuses
     end
@@ -353,13 +351,9 @@ module Gori::Proxy::Codec
       # (false). Only capture-only callers pass a finite cap; the proxy forward path leaves
       # max_bytes at Int64::MAX so forwarding stays byte-exact and uncapped (P6/P7).
       src = IO::Sized.new(src, read_size: max_bytes) unless max_bytes == Int64::MAX
-      # Right-size the scratch read buffer too: a small Length body drops a 64 KiB
-      # large-object scratch to a body-sized small-object alloc (copy_n/copy_until_eof
-      # re-key their read size off the buffer's own size, so a sub-BUFSIZE buffer stays
-      # in-bounds). The body is already buffered once in `capture`; tee into a discard
-      # sink rather than a second IO::Memory so a large response isn't held in memory
-      # TWICE (the old `IO::Memory.new` tee doubled peak RAM on every read_complete).
-      complete = stream(src, capture, framing, length, DiscardIO.new, read_buffer(framing, length))
+      # copy_n sizes its own scratch to the remaining length. Discard the
+      # tee so the body is held only once, in the caller's capture.
+      complete = stream(src, capture, framing, length, DiscardIO.new)
       # CloseDelimited framing treats EOF as the natural end and returns complete=true, but
       # our IO::Sized cap surfaces AS an EOF — so a close-delimited body (SSE / no
       # Content-Length) that hit the ceiling would be mislabeled complete. When the wrapper
@@ -387,13 +381,6 @@ module Gori::Proxy::Codec
       IO::Memory.new(cap)
     end
 
-    # A scratch read buffer sized to a small known Length body (so it lands on the small-
-    # object heap, not the 64 KiB large-object path); full BUFSIZE otherwise.
-    private def self.read_buffer(framing : BodyFraming, length : Int64) : Bytes
-      return Bytes.new(BUFSIZE) unless framing.length? && length > 0 && length < BUFSIZE
-      Bytes.new(length.to_i)
-    end
-
     # RFC 9110 §15.2/§15.3.5/§15.4.5: a 1xx, 204 or 304 response never has content.
     private def self.bodyless_status?(s : Int32) : Bool
       (s >= 100 && s < 200) || s == 204 || s == 304
@@ -405,23 +392,18 @@ module Gori::Proxy::Codec
     # error a proxy MUST reject — a TE-desync / request-smuggling vector — so raise
     # to close the connection rather than guess. (A token like `xchunked` simply
     # isn't `chunked` and yields no body framing here.)
-    # Whether any non-empty transfer-coding token is present (an empty/blank
-    # Transfer-Encoding header carries none, so it isn't "present" for framing).
-    private def self.te_present?(transfer_encodings : Array(String)) : Bool
-      return false if transfer_encodings.empty? # EMPTY_TE: no header, nothing to tokenize
-      transfer_encodings.any? { |v| v.split(',').any? { |t| !t.strip.empty? } }
-    end
-
-    private def self.chunked?(transfer_encodings : Array(String)) : Bool
-      # No Transfer-Encoding at all (EMPTY_TE) is the common message, and the pipeline below
-      # answers `false` for it after building three throwaway Arrays. Say so up front.
-      return false if transfer_encodings.empty?
-      tokens = transfer_encodings.flat_map(&.split(',')).map(&.strip.downcase).reject(&.empty?)
-      return false if tokens.empty?
-      final_chunked = tokens.last == "chunked"
-      earlier = final_chunked ? tokens[0...-1] : tokens
-      raise Gori::Error.new("chunked transfer-coding is not final") if earlier.includes?("chunked")
-      final_chunked
+    # Read every line in order. Empty members do not change the last
+    # coding, even when they appear on a separate field line.
+    private def self.transfer_coding(headers : HeaderList) : TransferCoding
+      last = TransferCoding::Absent
+      headers.each do |header|
+        next unless header.named?("Transfer-Encoding")
+        HeaderList.each_coding(header.value) do |token|
+          raise Gori::Error.new("chunked transfer-coding is not final") if last.chunked?
+          last = token == "chunked" ? TransferCoding::Chunked : TransferCoding::Other
+        end
+      end
+      last
     end
 
     # RFC 7230 §3.3.3: a message with BOTH Transfer-Encoding and Content-Length is
@@ -445,7 +427,7 @@ module Gori::Proxy::Codec
       lines = 0
       only = ""
       headers.each do |h|
-        next unless h.name.compare("Content-Length", case_insensitive: true) == 0
+        next unless h.named?("Content-Length")
         lines += 1
         only = h.value
       end
@@ -530,7 +512,10 @@ module Gori::Proxy::Codec
     #
     # The block runs before each read, here and in the two loops below: `stream`'s time slice.
     private def self.copy_n(src : IO, dst : IO, tee : IO, n : Int64, buf : Bytes?, & : -> Nil) : Bool
-      cbuf = buf || Bytes.new(BUFSIZE)
+      return n == 0 if n <= 0
+      # A caller-supplied buffer stays borrowed. Otherwise small fixed
+      # bodies need at most their own length, even outside read_complete.
+      cbuf = buf || Bytes.new(Math.min(n, BUFSIZE).to_i)
       cap = cbuf.size # a caller may pass a right-sized (sub-BUFSIZE) buffer — bound the read to IT, not the constant
       remaining = n
       while remaining > 0
@@ -563,7 +548,7 @@ module Gori::Proxy::Codec
     # Returns true once the terminating 0-length chunk is seen; false if the
     # source EOF'd mid-stream (a truncated chunked body).
     private def self.copy_chunked(src : IO, dst : IO, tee : IO, buf : Bytes?, & : -> Nil) : Bool
-      cbuf = buf || Bytes.new(BUFSIZE) # reused across every chunk's copy_n (see copy_n)
+      cbuf = buf
       # ONE reused scratch for every chunk-size + trailer line of this body: read_crlf_line
       # fills+returns a view into it instead of a fresh IO::Memory + dup per line (a long
       # chunked/SSE stream has one size line per chunk). Safe: each line is emitted (and the
@@ -604,6 +589,9 @@ module Gori::Proxy::Codec
           end
           return true # terminating chunk reached
         end
+        # A terminal chunk needs only the line buffer. Allocate the shared
+        # data buffer on the first nonempty chunk, then reuse it to EOF.
+        cbuf ||= Bytes.new(BUFSIZE)
         return false unless copy_n(src, dst, tee, size, cbuf) { yield }    # truncated mid-chunk
         return false unless copy_chunk_terminator(src, dst, tee, line_buf) # bad/absent chunk-data terminator → desync
       end
@@ -640,21 +628,28 @@ module Gori::Proxy::Codec
     # no terminator can't grow memory unbounded; the partial (LF-less) line then
     # fails the caller's framing check (bad chunk-size / never-blank trailer → close).
     #
-    # With a `scratch` IO::Memory the line is read into (and returned as a VIEW over)
-    # that reused buffer — no per-line IO::Memory + dup. The caller MUST consume the
-    # returned slice before the next read_crlf_line call clears+refills the scratch
-    # (copy_chunked emits/parses each line immediately, so this holds). Without a scratch
-    # the line is returned as an owned copy that outlives the call.
-    private def self.read_crlf_line(io : IO, scratch : IO::Memory? = nil, max_size : Int32 = MAX_LINE_BYTES) : Bytes?
-      buf = scratch || IO::Memory.new
-      buf.clear if scratch
-      while byte = io.read_byte
-        buf.write_byte(byte)
-        break if byte == 0x0a_u8 # LF
-        break if buf.bytesize >= max_size
+    # Lines are consumed before the next call clears the scratch. As for
+    # Http1.read_head, copy only the prefix through LF from a buffered IO.
+    # Copy before skip, since the peeked memory belongs to the reader.
+    private def self.read_crlf_line(io : IO, buf : IO::Memory) : Bytes?
+      buf.clear
+      while buf.bytesize < MAX_LINE_BYTES
+        if window = io.peek
+          break if window.empty?
+          window = window[0, Math.min(window.size, MAX_LINE_BYTES - buf.bytesize)]
+          lf = window.index(0x0a_u8)
+          take = lf ? lf + 1 : window.size
+          buf.write(window[0, take])
+          io.skip(take)
+          break if lf
+        else
+          byte = io.read_byte
+          break unless byte
+          buf.write_byte(byte)
+          break if byte == 0x0a_u8
+        end
       end
-      return nil if buf.bytesize == 0
-      scratch ? buf.to_slice : buf.to_slice.dup
+      buf.to_slice unless buf.bytesize == 0
     end
 
     # Parse a chunk-size line: hex digits before any ';' chunk-extension. Returns

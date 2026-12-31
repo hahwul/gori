@@ -2,6 +2,30 @@ require "../../spec_helper"
 
 include Gori::Proxy::Codec
 
+# A small buffered window, or a reader without peek when the window is zero.
+private class ChunkReader < IO
+  def initialize(@source : IO::Memory, @window : Int32)
+  end
+
+  def peek : Bytes?
+    return nil if @window == 0
+    data = @source.peek
+    data[0, Math.min(data.size, @window)]
+  end
+
+  def read(slice : Bytes) : Int32
+    @source.read(slice)
+  end
+
+  def skip(bytes_count : Int) : Nil
+    @source.skip(bytes_count)
+  end
+
+  def write(slice : Bytes) : Nil
+    raise NotImplementedError.new("write")
+  end
+end
+
 describe Gori::Proxy::Codec::CaptureBuffer do
   it "stores everything and stays untruncated under the cap" do
     cap = CaptureBuffer.new(16)
@@ -39,6 +63,28 @@ describe Gori::Proxy::Codec::CaptureBuffer do
     cap.total.should eq(0)
     cap.truncated?.should be_false
     cap.to_slice.size.should eq(0) # empty, never allocated
+  end
+
+  it "counts bytes past a zero limit without allocating a backing store" do
+    cap = CaptureBuffer.new(0, Int64::MAX)
+    cap.write(Bytes.empty)
+    cap.truncated?.should be_false
+    cap.write("abc".to_slice)
+    cap.total.should eq(3)
+    cap.truncated?.should be_true
+    cap.to_slice.should be_empty
+    cap.@mem.should be_nil
+  end
+
+  it "sizes an unknown first write to the actual bytes and keeps a full snapshot" do
+    cap = CaptureBuffer.new(5000)
+    cap.write(Bytes.new(5000, 42_u8))
+    published = cap.to_slice
+    cap.@mem.not_nil!.@capacity.should eq(5000)
+    cap.write("more".to_slice)
+    cap.to_slice.to_unsafe.should eq(published.to_unsafe)
+    cap.total.should eq(5004)
+    cap.truncated?.should be_true
   end
 
   it "is byte-exact whether or not a length hint presizes the store" do
@@ -368,6 +414,17 @@ describe Gori::Proxy::Codec::Body do
       end
     end
 
+    it "tracks the last nonempty coding across lines, including Unicode whitespace" do
+      lines = "Transfer-Encoding: gzip, ,\r\nTransfer-Encoding: \u00a0ChUnKeD,\r\nTransfer-Encoding: , \r\n"
+      raw = "HTTP/1.1 200 OK\r\n#{lines}"
+      response = Http1.parse_response_head((raw + "\r\n").to_slice)
+      Body.response_framing(response, "GET").should eq({BodyFraming::Chunked, 0_i64})
+      {"chunked", "identity"}.each do |coding|
+        extra = Http1.parse_response_head((raw + "Transfer-Encoding: #{coding}\r\n\r\n").to_slice)
+        expect_raises(Gori::Error, /not final/) { Body.response_framing(extra, "GET") }
+      end
+    end
+
     it "rejects Transfer-Encoding + Content-Length coexistence (CL.TE/TE.CL smuggling)" do
       req = Http1.parse_request_head("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n".to_slice)
       expect_raises(Gori::Error) { Body.request_framing(req) }
@@ -598,6 +655,35 @@ describe Gori::Proxy::Codec::Body do
   end
 
   describe ".stream" do
+    it "copies split lines and trailers with or without peek, stopping exactly at the final LF" do
+      body = "1;flag\r\na\r\n2\nbc\n0\r\nX: end\r\n\r\n"
+      (0..body.bytesize).each do |window|
+        src = IO::Memory.new(body + "NEXT")
+        dst = IO::Memory.new
+        tee = IO::Memory.new
+        Body.stream(ChunkReader.new(src, window), dst, BodyFraming::Chunked, 0_i64, tee).should be_true
+        {dst.to_s, tee.to_s, src.gets_to_end}.should eq({body, body, "NEXT"})
+      end
+    end
+
+    it "keeps chunk lines within a sized reader and leaves the next message untouched" do
+      body = "2;ext=yes\r\nab\r\n0\r\nX: hi\r\n\r\n"
+      (0..body.bytesize).each do |limit|
+        src = IO::Memory.new(body + "NEXT")
+        wire, _ = Body.read_complete(src, BodyFraming::Chunked, 0_i64, limit.to_i64)
+        src.pos.should eq(limit)
+        wire.should eq(body.to_slice) if limit == body.bytesize
+      end
+    end
+
+    it "does not touch the source for an empty fixed-length body" do
+      src = IO::Memory.new("NEXT")
+      dst = IO::Memory.new
+      Body.stream(src, dst, BodyFraming::Length, 0_i64, DiscardIO.new).should be_true
+      src.pos.should eq(0)
+      dst.bytesize.should eq(0)
+    end
+
     it "aborts a chunked body on a malformed chunk size (no fabricated terminator → desync)" do
       src = IO::Memory.new("zz\r\ndata") # "zz" is not valid hex
       dst = IO::Memory.new
