@@ -386,10 +386,12 @@ module Gori::Tui
 
     # A nil fit means all items keep their original labels and spacing.
     private def draw_items(screen, x, y, fitted : Fitted?, bg) : Nil
+      return unless 0 <= y < screen.height && x < screen.width
       if warning = fitted ? fitted.warning : @warning
         screen.text(x, y, warning, Theme.text_bright, bg, Attribute::Bold)
       end
       each_visible(fitted) do |item, key, offset, _, action|
+        break if x + offset >= screen.width
         unless action
           screen.text(x + offset, y, key, item.warning ? Theme.yellow : Theme.muted, bg)
           next
