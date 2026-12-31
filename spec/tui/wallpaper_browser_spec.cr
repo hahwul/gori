@@ -138,3 +138,22 @@ describe WallpaperBrowser do
     names.size.should eq(3)
   end
 end
+
+describe WallpaperBrowser do
+  it "updates the heading after in-place list edits and resize" do
+    names = ["gold", "stars"]
+    browser = WallpaperBrowser.new(names, "gold")
+    grid = MemoryBackend.new(90, 26)
+    screen = Screen.new(grid)
+    box = Rect.new(1, 1, 82, 21)
+    browser.render(screen, box, false)
+    grid.row(2).should contain("1/2")
+    names[0] = "stars"
+    names << "gold"
+    browser.render(screen, box, false)
+    grid.row(2).should contain("stars")
+    grid.row(2).should contain("1/3")
+    browser.render(screen, Rect.new(1, 1, 48, 20), false)
+    grid.row(2)[0, 48].should contain("1/3")
+  end
+end

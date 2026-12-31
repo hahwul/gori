@@ -71,13 +71,27 @@ module Gori::Tui
       move(index - @selected) if index < @choices.size
     end
 
+    private record Heading, index : Int32, size : Int32, value : String, width : Int32,
+      count : String, label : String
+    @heading : Heading?
+
+    private def heading(width) : Heading
+      if cached = @heading
+        return cached if cached.index == @selected && cached.size == @choices.size &&
+                         cached.value == current && cached.width == width
+      end
+      count = "#{@selected + 1}/#{@choices.size}"
+      label = CustomWallpaper.label(current, width - count.size - 1)
+      @heading = Heading.new(@selected, @choices.size, current, width, count, label)
+    end
+
     def render(screen : Screen, box : Rect, standalone : Bool) : Nil
       Frame.card(screen, box, "PICKER WALLPAPER", border: Theme.border_focus)
       list, canvas = panes(box)
       width = box.w - 4
-      count = "#{@selected + 1}/#{@choices.size}"
-      label = CustomWallpaper.label(current, width - count.size - 1)
-      screen.text(list.x, box.y + 1, label, Theme.text_bright, Theme.panel)
+      title = heading(width)
+      count = title.count
+      screen.text(list.x, box.y + 1, title.label, Theme.text_bright, Theme.panel)
       screen.text(list.x + width - count.size, box.y + 1, count, Theme.muted, Theme.panel)
       render_list(screen, list)
       screen.fill(canvas, Theme.bg)
