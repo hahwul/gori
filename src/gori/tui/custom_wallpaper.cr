@@ -78,9 +78,8 @@ module Gori::Tui
       return "Wallpaper file missing" unless Dir.open(dir, &.each_child.includes?(file))
       io = SidecarFile.open(File.join(dir, file), "r")
       begin
-        raw = IO::Memory.new
-        IO.copy(io, raw, MAX_BYTES + 1)
-        parse(raw.to_s)
+        raw = String.build { |buffer| IO.copy(io, buffer, MAX_BYTES + 1) }
+        parse(raw)
       ensure
         io.close
       end

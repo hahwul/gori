@@ -175,3 +175,12 @@ describe CustomWallpaper, "rendering" do
     CustomWallpaper.label("orbit", 3).should eq("or…")
   end
 end
+
+describe CustomWallpaper do
+  it "detects a one byte overflow when loading from disk" do
+    with_wallpapers do |dir|
+      File.write(File.join(dir, "full.txt"), "x" * (CustomWallpaper::MAX_BYTES + 1))
+      CustomWallpaper.load("custom:full").should eq("File exceeds 64 KiB")
+    end
+  end
+end
