@@ -39,7 +39,7 @@
         new TextEncoder().encode(value).length > limit)) return { error: "large" };
     const text = value.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
     if (/[^\n\x20-\x7e]/.test(text)) return { error: "ascii" };
-    const rows = text.replace(/\n$/, "").split("\n");
+    const rows = text.replace(/\n$/, "").split("\n", 257);
     if (rows.length > 256 || rows.some(row => row.length > 512)) return { error: "large" };
     const ink = rows.map(row => row.trimEnd());
     while (ink.length && !ink[0]) ink.shift();
