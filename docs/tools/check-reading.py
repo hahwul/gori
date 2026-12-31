@@ -116,7 +116,12 @@ def check_reading(page, prefix):
     expect(links.first).to_have_attribute("aria-current", "location")
     # Skip several headings in a single frame, without a TOC click.
     middle = links.nth(links.count() // 2)
-    middle.evaluate("link => document.getElementById(link.dataset.target).scrollIntoView()")
+    # Let Chromium finish the previous scroll before sending a keyboard jump.
+    # Otherwise it can consume End while committing scrollIntoView on mobile.
+    middle.evaluate("""link => new Promise(done => {
+        document.addEventListener("scrollend", () => requestAnimationFrame(() => done()), {once: true})
+        document.getElementById(link.dataset.target).scrollIntoView()
+    })""")
     expect(middle).to_have_attribute("aria-current", "location")
     page.keyboard.press("End")
     expect(links.last).to_have_attribute("aria-current", "location")
