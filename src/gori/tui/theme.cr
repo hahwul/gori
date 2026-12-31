@@ -1104,7 +1104,11 @@ module Gori::Tui
       dir = Paths.themes_dir
       if Dir.exists?(dir)
         # Not `Dir.glob`: its pattern takes `/` only, and a Windows `dir` is spelled with `\`.
-        Dir.children(dir).select { |n| n.ends_with?(".json") && !n.starts_with?(".") }.sort!.map { |name| File.join(dir, name) }.each do |file|
+        files = [] of String
+        Dir.each_child(dir) do |entry|
+          files << entry if entry.ends_with?(".json") && !entry.starts_with?(".")
+        end
+        files.sort!.map { |name| File.join(dir, name) }.each do |file|
           name = sanitize_name(File.basename(file, ".json"))
           next if name.empty? || BUILTIN_THEMES.has_key?(name) || custom.has_key?(name)
           if pal = parse_theme_file(file)

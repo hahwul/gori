@@ -51,3 +51,26 @@ describe Theme do
     Theme.apply(saved) if saved
   end
 end
+
+describe Theme do
+  it "sorts visible theme files and preserves first valid names" do
+    previous = ENV["GORI_HOME"]
+    saved = Theme.active_name
+    ENV["GORI_HOME"] = File.tempname("palette")
+    dir = Gori::Paths.themes_dir
+    Dir.mkdir_p(dir)
+    %w[z-last.json .hidden.json not.txt A-first.json a-first.json].each do |file|
+      File.write(File.join(dir, file), file == "A-first.json" ? %({"base":"goriday"}) : "{}")
+    end
+    Theme.load_custom
+    Theme.available[Theme::BUILTIN_THEMES.size..].should eq(["a-first", "z-last"])
+    Theme.palette("a-first").should eq(Theme::GORIDAY)
+  ensure
+    if previous
+      ENV["GORI_HOME"] = previous
+      FileUtils.rm_rf(dir) if dir
+      Theme.load_custom
+      Theme.apply(saved) if saved
+    end
+  end
+end
