@@ -382,7 +382,12 @@ module Gori::Tui
       lay = layout_at.call(li)
       sub = lay.row_of(cx)
       goal = row_col(line_at.call(li), conceal_at.try &.call(li), lay.start_of(sub), cx, reveal: reveal)
-      dest, sub = dr > 0 ? step_forward(li, sub, dr, size, layout_at) : step_back(li, sub, -dr, layout_at)
+      if -sub <= dr < lay.rows - sub
+        dest = li
+        sub += dr
+      else
+        dest, sub = dr > 0 ? step_forward(li, sub, dr, size, layout_at) : step_back(li, sub, -dr, layout_at)
+      end
       lay = layout_at.call(dest) unless dest == li
       li = dest
       target = line_at.call(li)
