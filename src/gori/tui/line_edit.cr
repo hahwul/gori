@@ -259,18 +259,31 @@ module Gori::Tui
       {byte_run_start(line, c, kind), byte_run_end(line, c, kind)}
     end
 
+    # The display walker counts characters without allocating a string for
+    # each compound glyph. A malformed cluster can have a different source
+    # length, so keep the original String::Grapheme walk for that case.
+    private def self.each_word_cluster(line, source_lengths, &) : Nil
+      if source_lengths
+        line.each_grapheme { |glyph| yield glyph.size }
+      else
+        previous = 0
+        Screen.each_cluster_boundary(line, 0, 0) do |stop|
+          yield stop - previous
+          previous = stop
+        end
+      end
+    end
+
     # Classify the entire glyph by its leading character. A combining
     # accent belongs to its base even next to a punctuation run. Snapping
     # the ends of a codepoint run afterwards could take the base with it.
-    private def self.cluster_word_span(line : String, cx : Int32) : {Int32, Int32}?
+    private def self.cluster_word_span(line : String, cx : Int32, *, source_lengths = false) : {Int32, Int32}?
       start = pos = 0
       previous = nil # nil for whitespace, true for word, false for punctuation
       # Keep a reader in step for the leading character without allocating
       # a new string for every single-codepoint glyph in a long prefix.
       reader = Char::Reader.new(line)
-      # Keep String::Grapheme's character count for malformed clusters.
-      # It can differ from the count used for terminal display.
-      line.each_grapheme do |glyph|
+      each_word_cluster(line, source_lengths) do |count|
         ch = reader.current_char
         kind = ch.whitespace? ? nil : word_char?(ch)
         if kind != previous
@@ -278,8 +291,14 @@ module Gori::Tui
           start = pos
           previous = kind
         end
-        count = glyph.size
-        count.times { reader.next_char }
+        count.times do
+          # Check only characters we visit. A short first word must not
+          # trigger a validity scan of a long off-screen suffix.
+          if !source_lengths && reader.error
+            return cluster_word_span(line, cx, source_lengths: true)
+          end
+          reader.next_char
+        end
         pos += count
       end
       {start, pos} unless previous.nil?
