@@ -1078,8 +1078,11 @@ module Gori::Tui
     # a custom theme's colours can change under a stable name (its file was edited +
     # reloaded), and re-applying it must still refresh the live palette + revision.
     def self.apply(name : String) : Bool
-      key = canonical(name)
-      pal = palette(key) || GORIDARK
+      key = name
+      unless pal = palette(name)
+        key = DEFAULT_THEME
+        pal = GORIDARK
+      end
       return false if key == @@active_name && pal == @@active
       @@active = pal
       @@active_name = key

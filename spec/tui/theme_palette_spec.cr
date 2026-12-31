@@ -39,3 +39,15 @@ describe Theme do
     Theme.active_name.should eq(saved)
   end
 end
+
+describe Theme do
+  it "does not invalidate caches on repeated fallback" do
+    saved = Theme.active_name
+    Theme.apply(Theme::DEFAULT_THEME)
+    revision = Theme.revision
+    Theme.apply("missing theme").should be_false
+    Theme.revision.should eq(revision)
+  ensure
+    Theme.apply(saved) if saved
+  end
+end
