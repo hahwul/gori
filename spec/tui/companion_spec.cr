@@ -1628,3 +1628,43 @@ describe "Miss Ring yields a corner the tab drew on" do
     end
   end
 end
+
+describe Gori::Tui::Companion do
+  it "keeps whole clusters and the overflow indicator on long speech" do
+    text = "가나다라마바" * 4096
+    Companion.bubble_lines(text, 6, 2).should eq(["가나다", "라마…"])
+    Companion.bubble_lines("가나다라마바", 6, 2).should eq(["가나다", "라마바"])
+  end
+
+  it "keeps a one-row message intact at the width boundary" do
+    message = "ab한글"
+    Companion.bubble_lines(message, 6, 1).should eq([message])
+    Companion.bubble_lines("", 2, 1).should eq([""])
+  end
+
+  it "squeezes controls and Unicode whitespace in speech" do
+    with_companion(true) do
+      notes = Notifications.new
+      companion = Companion.new(notes)
+      now = Time.instant
+      companion.tick(now)
+      notes.push(:info, "   안녕\u0000\t 세상\u3000 ! \r\nnext")
+      companion.tick(now + Companion::BEAT)
+      companion.frame.not_nil!.bubble.should eq("안녕 세상 !")
+    end
+  end
+
+  it "matches the public glyphs when a face has an asymmetric wink" do
+    frame = Mascot::Frame.new(wink: :right, badge: '!')
+    grid = MemoryBackend.new(Mascot::W, Mascot::H)
+    Mascot.draw(Screen.new(grid), 0, 0, frame, Mascot.palette(frame.mood, Theme.bg))
+    (0...Mascot::H).map { |y| grid.row(y) }.should eq(mascot_rows(frame))
+  end
+
+  it "keeps every role in the eight-column ASCII ink map" do
+    Mascot::INK.each do |ink|
+      ink.bytesize.should eq(Mascot::W)
+      ink.ascii_only?.should be_true
+    end
+  end
+end

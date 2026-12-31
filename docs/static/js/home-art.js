@@ -17,18 +17,22 @@
   var reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   var CELL = 3;
 
-  var PAL = [[8, 10, 17], [58, 61, 88], [200, 168, 96], [246, 245, 241]];
+  // Use the same byte order as ImageData on either endian.
+  function ink(r, g, b) {
+    return new Uint32Array(new Uint8Array([r, g, b, 255]).buffer)[0];
+  }
+  var PAL = [ink(8, 10, 17), ink(58, 61, 88), ink(200, 168, 96), ink(246, 245, 241)];
   function readPalette() {
     var cs = getComputedStyle(main), next = [];
     for (var i = 0; i < 4; i++) {
       var m = /^#?([0-9a-f]{6})$/i.exec(cs.getPropertyValue("--art-" + i).trim());
       if (!m) return;
-      next.push([parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)]);
+      next.push(ink(parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)));
     }
     PAL = next;
   }
   readPalette();
-  new MutationObserver(readPalette).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  new MutationObserver(function () { readPalette(); schedule(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
   var BAYER = (function () {
     var m = [[0, 32, 8, 40, 2, 34, 10, 42], [48, 16, 56, 24, 50, 18, 58, 26], [12, 44, 4, 36, 14, 46, 6, 38], [60, 28, 52, 20, 62, 30, 54, 22], [3, 35, 11, 43, 1, 33, 9, 41], [51, 19, 59, 27, 49, 17, 57, 25], [15, 47, 7, 39, 13, 45, 5, 37], [63, 31, 55, 23, 61, 29, 53, 21]];
@@ -39,33 +43,44 @@
 
   var off = document.createElement("canvas");
   var mix = off.getContext("2d", { willReadFrequently: true });
-  /* Two scene layers so a veil one scene draws cannot bleed into the other. */
-  var layers = [document.createElement("canvas"), document.createElement("canvas")];
-  var lctx = layers.map(function (c) { return c.getContext("2d"); });
-  var o = lctx[0];
-  var W = 0, H = 0, out = null, stars = null;
+  /* Each scene starts opaque and is copied to mix before the next paint. */
+  var layer = document.createElement("canvas");
+  var o = layer.getContext("2d");
+  var W = 0, H = 0, stars = null;
 
   function resize() {
     CELL = 3;
     /* Cap the per-frame work on very wide screens by coarsening the cell. */
     while ((innerWidth / CELL) * (innerHeight / CELL) > 520000) CELL++;
-    W = Math.ceil(innerWidth / CELL); H = Math.ceil(innerHeight / CELL);
-    cv.width = off.width = layers[0].width = layers[1].width = W;
-    cv.height = off.height = layers[0].height = layers[1].height = H;
-    out = g.createImageData(W, H);
+    var width = Math.ceil(innerWidth / CELL), height = Math.ceil(innerHeight / CELL);
+    if (width === W && height === H) return;
+    W = width; H = height;
+    cv.width = off.width = layer.width = W;
+    cv.height = off.height = layer.height = H;
     stars = null;
   }
 
-  function load(src) { var i = new Image(); i.src = src; return i; }
+  function load(src) {
+    var i = new Image();
+    if (reduced) i.onload = schedule;
+    i.src = src;
+    return i;
+  }
   var knot = load(cv.getAttribute("data-knot"));
-  var wall = load(cv.getAttribute("data-wall"));
-  var shots = cv.getAttribute("data-shots").split(",").map(load);
+  var wall, shots;
+  function prepareScenes(position) {
+    // Begin loading a chapter early, including on jumps from the rail.
+    if (!shots && position >= 3) shots = cv.getAttribute("data-shots").split(",").map(load);
+    if (!wall && position >= 6) wall = load(cv.getAttribute("data-wall"));
+  }
   function ok(i) { return i.complete && i.naturalWidth > 0; }
 
   function rnd(s) { return function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+  var greys = [];
   function grey(l) {
     var v = Math.round(Math.max(0, Math.min(1, l)) * 255);
-    o.fillStyle = o.strokeStyle = "rgb(" + v + "," + v + "," + v + ")";
+    if (!greys[v]) greys[v] = "rgb(" + v + "," + v + "," + v + ")";
+    o.fillStyle = o.strokeStyle = greys[v];
   }
   function ease(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
   function drawStars(time, lum) {
@@ -149,7 +164,8 @@
       var fh = sw * 0.46, gap = fh * 0.22, period = fh + gap;
       var y0 = reduced ? 0 : -((time * period * 0.22) % period);
       grey(narrow ? 0.12 : 0.2); o.fillRect(sx, 0, sw, H);
-      for (var y = y0 - period; y < H + period; y += period) {
+      for (var y = y0; y < H; y += period) {
+        if (y + fh <= 0) continue;
         var idx = ((Math.round((y - y0) / period) % shots.length) + shots.length) % shots.length, im = shots[idx];
         grey(0.05); o.fillRect(sx + sw * 0.08, y, sw * 0.84, fh);
         if (ok(im)) {
@@ -218,35 +234,51 @@
   var p = 0, target = 0, last = 0, t0 = performance.now();
   function scenePos() { return Math.max(0, Math.min(scenes.length - 1, scrollY / innerHeight)); }
 
-  function paint(layer, idx, time) {
-    o = lctx[layer]; o.globalAlpha = 1; o.filter = "none"; o.fillStyle = "#000"; o.fillRect(0, 0, W, H);
+  function paint(idx, time) {
+    o.globalAlpha = 1; o.filter = "none"; o.fillStyle = "#000"; o.fillRect(0, 0, W, H);
     scenes[idx](Math.max(0, 1 - Math.abs(p - idx)), time);
     o.globalAlpha = 1;
   }
   function render(time) {
     var a = Math.floor(p), f = p - a, b = Math.min(a + 1, scenes.length - 1);
     mix.globalAlpha = 1; mix.fillStyle = "#000"; mix.fillRect(0, 0, W, H);
-    paint(0, a, time);
-    mix.globalAlpha = 1 - f; mix.drawImage(layers[0], 0, 0);
-    if (f > 0.001 && b !== a) { paint(1, b, time); mix.globalAlpha = f; mix.drawImage(layers[1], 0, 0); }
+    paint(a, time);
+    mix.globalAlpha = 1 - f; mix.drawImage(layer, 0, 0);
+    if (f > 0.001 && b !== a) { paint(b, time); mix.globalAlpha = f; mix.drawImage(layer, 0, 0); }
     mix.globalAlpha = 1;
-    var src = mix.getImageData(0, 0, W, H).data, dst = out.data;
+    var out = mix.getImageData(0, 0, W, H), pixels = out.data;
+    var rgba = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length / 4);
     for (var y = 0, i = 0; y < H; y++) {
       var by = (y & 7) << 3;
       for (var x = 0; x < W; x++, i += 4) {
-        var L = (src[i] * 0.2126 + src[i + 1] * 0.7152 + src[i + 2] * 0.0722) / 255;
+        if ((pixels[i] | pixels[i + 1] | pixels[i + 2]) === 0) {
+          rgba[i >> 2] = PAL[0];
+          continue;
+        }
+        var L = (pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722) / 255;
         var q = Math.round(L * 3 + BAYER[by | (x & 7)]);
         q = q < 0 ? 0 : q > 3 ? 3 : q;
-        var c = PAL[q]; dst[i] = c[0]; dst[i + 1] = c[1]; dst[i + 2] = c[2]; dst[i + 3] = 255;
+        rgba[i >> 2] = PAL[q];
       }
     }
     g.putImageData(out, 0, 0);
   }
 
   var rail = document.querySelectorAll(".home-rail a"), hint = document.querySelector(".home-hint"), railOn = -1;
+  // Coalesce image, scroll and palette changes. Static scenes can stay
+  // on the canvas until one of their inputs changes.
+  var pending = false;
+  function schedule() {
+    if (pending || document.hidden) return;
+    pending = true;
+    requestAnimationFrame(frame);
+  }
   function frame(now) {
+    pending = false;
+    if (document.hidden) return;
     var dt = Math.min(0.1, (now - last) / 1000); last = now;
     target = scenePos();
+    prepareScenes(Math.max(target, p));
     p = reduced ? target : p + (target - p) * (1 - Math.exp(-dt / 0.22));
     if (Math.abs(target - p) < 0.003) p = target;
     var idx = Math.round(p);
@@ -255,18 +287,20 @@
       for (var i = 0; i < rail.length; i++) rail[i].classList.toggle("is-on", i === idx);
     }
     if (hint) hint.classList.toggle("is-off", scrollY > innerHeight * 0.3);
-    if (!document.hidden) render((now - t0) / 1000);
-    requestAnimationFrame(frame);
+    render(reduced ? 0 : (now - t0) / 1000);
+    if (!reduced) schedule();
   }
 
-  resize(); addEventListener("resize", resize);
-  requestAnimationFrame(frame);
+  addEventListener("resize", function () { resize(); schedule(); });
+  if (reduced) addEventListener("scroll", schedule, { passive: true });
+  document.addEventListener("visibilitychange", schedule);
+  resize();
+  schedule();
 
   /* --- The words: letters settle left to right when a chapter arrives --- */
   var GLYPHS = "@#%&*+=:-.·░▒▓01<>/\\|";
   function decode(el, dur) {
     var txt = el.dataset.text || (el.dataset.text = el.textContent);
-    if (reduced) { el.textContent = txt; return; }
     var start = performance.now(); dur = dur || 700;
     (function tick(now) {
       var u = Math.min(1, (now - start) / dur), n = Math.floor(u * txt.length), s = txt.slice(0, n);
@@ -274,19 +308,40 @@
       el.textContent = s; if (u < 1) requestAnimationFrame(tick);
     })(start);
   }
-  var io = new IntersectionObserver(function (es) {
-    es.forEach(function (e) {
-      if (!e.isIntersecting) return;
-      e.target.querySelectorAll("[data-decode]").forEach(function (el, i) {
-        setTimeout(function () { decode(el, 500 + i * 40); }, i * 70);
+  if (!reduced) {
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        e.target.querySelectorAll("[data-decode]").forEach(function (el, i) {
+          setTimeout(function () { decode(el, 500 + i * 40); }, i * 70);
+        });
       });
-    });
-  }, { threshold: 0.55 });
-  document.querySelectorAll(".home-ch").forEach(function (s) { io.observe(s); });
+    }, { threshold: 0.55 });
+    document.querySelectorAll(".home-ch").forEach(function (s) { io.observe(s); });
+  }
 
   var tools = ["list_history", "get_flow", "send_request", "fuzz_start", "probe_scan", "create_issue"], ti = 0;
   var toolEl = document.getElementById("homeTool");
-  if (toolEl && !reduced) setInterval(function () { ti = (ti + 1) % tools.length; toolEl.dataset.text = tools[ti]; decode(toolEl, 420); }, 1600);
+  if (toolEl && !reduced) {
+    var timer, inView = false;
+    function updateTimer() {
+      if (!inView || document.hidden) {
+        clearInterval(timer);
+        timer = null;
+      } else if (!timer) {
+        timer = setInterval(function () {
+          ti = (ti + 1) % tools.length;
+          toolEl.dataset.text = tools[ti];
+          decode(toolEl, 420);
+        }, 1600);
+      }
+    }
+    new IntersectionObserver(function (entries) {
+      inView = entries[entries.length - 1].isIntersecting;
+      updateTimer();
+    }).observe(toolEl);
+    document.addEventListener("visibilitychange", updateTimer);
+  }
 
   var copy = document.getElementById("homeCopy"), cmd = document.getElementById("homeCmd");
   if (copy && cmd) copy.addEventListener("click", function () {

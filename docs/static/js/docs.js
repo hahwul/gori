@@ -4,10 +4,11 @@
   var namedKey = /^(Space|Enter|Esc|Tab|Backspace|Delete|Home|End|PgUp|PgDn|F(?:[1-9]|1[0-2])|[↑↓←→↵])$/;
   var chord = /^(?:(?:Ctrl|Shift|Alt|Cmd|Super)[+-])+(?:[A-Z0-9,.\[\]↑↓←→]|Tab|Enter|Space|Backspace|Delete|Esc)$/;
   document.querySelectorAll('.document-body code, .document-body kbd').forEach(function (node) {
-    if (node.closest('pre, h2, h3') || node.childElementCount) return;
+    if (node.childElementCount) return;
     var text = node.textContent;
     var sequence = /^(?:Space|[a-zA-Z0-9])(?: → \S)+$/.test(text);
     if (!namedKey.test(text) && !chord.test(text) && !sequence) return;
+    if (node.closest('pre, h2, h3')) return;
     var keys = document.createElement('span');
     keys.className = 'key-input';
     var parts = sequence ? text.split(' → ') : text.split(/[+-]/);
@@ -24,11 +25,14 @@
   // wider comparison matrices keep their horizontal layout.
   document.querySelectorAll('.document-body table').forEach(function (table) {
     if (!table.tHead || table.tHead.rows.length !== 1 || table.tBodies.length !== 1) return;
-    var headers = Array.from(table.tHead.rows[0].cells);
-    var rows = Array.from(table.tBodies[0].rows);
+    var headers = table.tHead.rows[0].cells;
     if (headers.length < 2 || headers.length > 4) return;
-    if (rows.some(function (row) { return row.cells.length !== headers.length; })) return;
-    if (!rows.some(function (row) { return row.lastElementChild.textContent.trim().length > 90; })) return;
+    var rows = table.tBodies[0].rows, prose = false;
+    for (var row of rows) {
+      if (row.cells.length !== headers.length) return;
+      if (!prose && row.lastElementChild.textContent.trim().length > 90) prose = true;
+    }
+    if (!prose) return;
 
     // Keep native table relationships available when CSS changes display.
     table.classList.add('prose-table');
@@ -36,23 +40,31 @@
     table.tHead.setAttribute('role', 'rowgroup');
     table.tHead.rows[0].setAttribute('role', 'row');
     table.tBodies[0].setAttribute('role', 'rowgroup');
-    headers.forEach(function (header) { header.setAttribute('role', 'columnheader'); });
-    rows.forEach(function (row) {
-      row.setAttribute('role', 'row');
-      Array.from(row.cells).forEach(function (cell, index) {
-        cell.setAttribute('role', 'cell');
-        cell.dataset.label = headers[index].textContent.trim();
-      });
+    var labels = Array.from(headers, function (header) {
+      header.setAttribute('role', 'columnheader');
+      return header.textContent.trim();
     });
+    for (row of rows) {
+      row.setAttribute('role', 'row');
+      for (var cell of row.cells) {
+        cell.setAttribute('role', 'cell');
+        cell.dataset.label = labels[cell.cellIndex];
+      }
+    }
   });
 
   // Only overflowing tables/code join the tab order, so keyboard readers can
   // scroll them without adding dozens of stops to a wide reference page.
   var scrollables = document.querySelectorAll('.document-body pre, .document-body table');
-  function updateOverflow(element) {
-    var overflow = element.scrollWidth > element.clientWidth;
-    if (overflow) element.tabIndex = 0;
-    else element.removeAttribute('tabindex');
+  function overflowing(element) {
+    return element.scrollWidth > element.clientWidth;
+  }
+  function updateOverflow(element, overflow) {
+    if (overflow) {
+      if (element.getAttribute('tabindex') !== '0') element.tabIndex = 0;
+    } else if (element.hasAttribute('tabindex')) {
+      element.removeAttribute('tabindex');
+    }
     if (element.tagName !== 'TABLE') return;
     var hint = element.previousElementSibling;
     if (hint && hint.classList.contains('table-scroll-hint')) {
@@ -66,13 +78,15 @@
   }
   if ('ResizeObserver' in window) {
     var observer = new ResizeObserver(function (entries) {
-      entries.forEach(function (entry) {
-        updateOverflow(entry.target);
+      var flags = entries.map(function (entry) { return overflowing(entry.target); });
+      entries.forEach(function (entry, i) {
+        updateOverflow(entry.target, flags[i]);
       });
     });
     scrollables.forEach(function (element) { observer.observe(element); });
   } else {
-    scrollables.forEach(updateOverflow);
+    var flags = Array.from(scrollables, overflowing);
+    scrollables.forEach(function (element, i) { updateOverflow(element, flags[i]); });
   }
   var navigation = document.querySelector('.docs-navigation');
   if (!navigation) return;

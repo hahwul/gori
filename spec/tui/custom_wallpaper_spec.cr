@@ -175,3 +175,33 @@ describe CustomWallpaper, "rendering" do
     CustomWallpaper.label("orbit", 3).should eq("or…")
   end
 end
+
+describe CustomWallpaper do
+  it "detects a one byte overflow when loading from disk" do
+    with_wallpapers do |dir|
+      File.write(File.join(dir, "full.txt"), "x" * (CustomWallpaper::MAX_BYTES + 1))
+      CustomWallpaper.load("custom:full").should eq("File exceeds 64 KiB")
+    end
+  end
+
+  it "counts blank rows before trimming the outer margin" do
+    full = "\n" * 254 + "   x\n\n"
+    CustomWallpaper.parse(full).as(CustomWallpaper).lines.should eq(["x"])
+    CustomWallpaper.parse(full + "\n").should eq("More than 256 lines")
+  end
+
+  it "measures the longest row after the final indent is known" do
+    art = CustomWallpaper.parse("    x    \n  xx\n").as(CustomWallpaper)
+    art.width.should eq(3)
+    art.lines.should eq(["  x", "xx"])
+  end
+
+  it "clips negative origins while preserving transparent spaces" do
+    art = CustomWallpaper.parse("01234\nabcd\nA\nX  YZ").as(CustomWallpaper)
+    grid = MemoryBackend.new(2, 3)
+    screen = Screen.new(grid)
+    screen.text(0, 2, "!!", Theme.text)
+    art.draw(screen, Rect.new(-2, -1, 5, 4), 8)
+    (0...3).map { |i| grid.row(i) }.should eq(["cd", "  ", "!Y"])
+  end
+end

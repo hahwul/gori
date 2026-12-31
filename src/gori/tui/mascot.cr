@@ -244,6 +244,10 @@ module Gori::Tui
     # The glyph at (col, row) of the 8x3 grid. Allocation-free — this is what the draw
     # loop reads, so a frame costs no String building at all.
     def self.glyph(frame : Frame, col : Int32, row : Int32) : Char
+      glyph(frame, col, row, cavity(frame.pose, frame.wink))
+    end
+
+    private def self.glyph(frame, col, row, face)
       case row
       when 0 then col == W - 1 ? (frame.badge || ' ') : CROWN[col]
       when 2 then col == W - 1 ? ' ' : FLOOR[col]
@@ -252,7 +256,7 @@ module Gori::Tui
         when 0     then WALL_L
         when 6     then WALL_R
         when W - 1 then ' '
-        else            cavity(frame.pose, frame.wink)[col - 1]
+        else            face[col - 1]
         end
       end
     end
@@ -293,7 +297,7 @@ module Gori::Tui
       # Shade toward soot and light toward paper, NOT toward Theme.bg: "blend toward bg"
       # darkens on GORIDARK and lightens on GORIDAY, so a shadow defined that way inverts
       # on every light palette. See Theme.paper/soot.
-      paper, soot = Theme.paper, Theme.soot
+      paper, soot = Theme.poles
       # The pole that CONTRASTS with the plate she is stamped on — paper on a dark palette,
       # soot on a light one. The pupils and lashes sit in the HOLE, directly on that plate,
       # so pushing the gold toward this pole is what keeps them legible on both: "make them
@@ -358,23 +362,29 @@ module Gori::Tui
 
     # What the chip shows at `col`. Column BAR_W - 1 is the badge; the rest is row 1.
     def self.bar_glyph(frame : Frame, col : Int32) : Char
-      col == W - 1 ? (frame.badge || ' ') : glyph(frame, col, 1)
+      bar_glyph(frame, col, cavity(frame.pose, frame.wink))
+    end
+
+    private def self.bar_glyph(frame, col, face)
+      col == W - 1 ? (frame.badge || ' ') : glyph(frame, col, 1, face)
     end
 
     # …and its ink role, from the same two sources: the badge cell is role 'X' wherever it
     # is drawn, which is what INK already says about it on row 0.
     def self.bar_role(col : Int32) : Char
-      col == W - 1 ? 'X' : INK[1][col]
+      col == W - 1 ? 'X' : INK[1].byte_at(col).chr
     end
 
     def self.bar_label(frame : Frame) : String
-      String.build { |io| BAR_W.times { |c| io << bar_glyph(frame, c) } }
+      face = cavity(frame.pose, frame.wink)
+      String.build(BAR_W * 4) { |io| BAR_W.times { |c| io << bar_glyph(frame, c, face) } }
     end
 
     def self.draw_row(screen : Screen, x : Int32, y : Int32, frame : Frame, pal : Palette) : Nil
+      face = cavity(frame.pose, frame.wink)
       BAR_W.times do |col|
         fg, bg, attr = role_style(bar_role(col), pal)
-        screen.cell(x + col, y, bar_glyph(frame, col), fg, bg, attr)
+        screen.cell(x + col, y, bar_glyph(frame, col, face), fg, bg, attr)
       end
     end
 
@@ -387,16 +397,17 @@ module Gori::Tui
     # beat the diff renderer forwards none of it.
     def self.draw(screen : Screen, x : Int32, y : Int32, frame : Frame, pal : Palette) : Nil
       gx, gy = frame.glint >= 0 ? (GLINT_PATH[frame.glint]? || {-1, -1}) : {-1, -1}
+      face = cavity(frame.pose, frame.wink)
       H.times do |ry|
         ink = INK[ry]
         W.times do |col|
-          role = ink[col]
+          role = ink.byte_at(col).chr
           fg, bg, attr = role_style(role, pal)
           # The specular overrides one hoop cell — polished metal turning under a light.
           # 'C' is in that set because GLINT_PATH crosses a corner (see the path's note);
           # only the hole and the plate are exempt, and neither is on the path.
           fg = pal.glint if col == gx && ry == gy && role.in?('H', 'R', 'S', 'C')
-          screen.cell(x + col, y + ry, glyph(frame, col, ry), fg, bg, attr)
+          screen.cell(x + col, y + ry, glyph(frame, col, ry, face), fg, bg, attr)
         end
       end
     end

@@ -90,10 +90,13 @@ module Gori::Tui
       strokes = [] of {Int32, Int32, Int32, Char}
       ART.each_with_index do |line, row|
         start = 0
-        line.each_char.chunk { |ch| ch }.each do |ch, run|
-          strokes << {start, row, run.size, ch} unless ch == ' '
-          start += run.size
+        previous = ' '
+        line.each_char_with_index do |ch, col|
+          next if ch == previous
+          strokes << {start, row, col - start, previous} unless previous == ' '
+          previous, start = ch, col
         end
+        strokes << {start, row, line.size - start, previous} unless previous == ' '
       end
       strokes
     end
@@ -105,8 +108,9 @@ module Gori::Tui
     # (includes the art's leading spaces).
     def self.draw_art(screen : Screen, origin_x : Int32, y : Int32,
                       *, fg : Color = Theme.focus_gold) : Nil
+      far = ink(FAR_RING, fg)
       STROKES.each do |col, row, width, ch|
-        glyph, colour = ink(ch, fg)
+        glyph, colour = ch == FAR_RING ? far : {ch, fg}
         screen.hline(origin_x + col, y + row, width, glyph, colour, Theme.bg, attr: Attribute::Bold)
       end
     end

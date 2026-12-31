@@ -800,8 +800,23 @@ module Gori::Tui
     # UNTRUNCATED — the column clamp happens in .draw, so a resize is not an animation
     # change.
     private def condense(msg : String) : String
-      line = msg.each_line.first? || ""
-      line.gsub { |c| c.control? ? ' ' : c }.split.join(' ')
+      if Screen.printable_ascii?(msg) && !msg.starts_with?(' ') &&
+         !msg.ends_with?(' ') && !msg.includes?("  ")
+        return msg
+      end
+      String.build do |io|
+        space = false
+        msg.each_char do |ch|
+          break if ch == '\n'
+          if ch.control? || ch.whitespace?
+            space = !io.empty?
+          else
+            io << ' ' if space
+            io << ch
+            space = false
+          end
+        end
+      end
     end
 
     # --- geometry + rendering (pure; explicit Frame, so specs need no clock) ----
@@ -863,6 +878,10 @@ module Gori::Tui
     # than beside because the body's right edge is a pane border or a scroll gauge, and a
     # side bubble would cover the list rows the user is actually reading.
     def self.bubble_box(body : Rect, plate : Rect, msg : String) : Rect?
+      measure_bubble(body, plate, msg).try(&.first)
+    end
+
+    private def self.measure_bubble(body, plate, msg)
       cap = {bubble_cap(body.w), body.w - 4}.min
       return nil if cap < BUBBLE_MIN_W
       # How many text rows fit ABOVE the sprite, bounded by the three-line ceiling.
@@ -876,7 +895,7 @@ module Gori::Tui
       x = {plate.right - w, body.x + 1}.max
       y = plate.y - h
       return nil if y < body.y
-      Rect.new(x, y, w, h)
+      {Rect.new(x, y, w, h), lines, cap}
     end
 
     # The message split into at most `max` visual rows at `width` columns. Column-aware
@@ -885,7 +904,8 @@ module Gori::Tui
     # and the draw both call it, so they can never disagree about the line count.
     def self.bubble_lines(msg : String, width : Int32, max : Int32) : Array(String)
       return [] of String if width <= 0 || max < 1
-      lay = Wrap.layout(msg, width)
+      lay = Wrap.layout(msg, width, limit: max)
+      return [msg] if lay.rows == 1
       n = {lay.rows, max}.min
       lines = Array(String).new(n) { |r| msg[lay.start_of(r)...lay.end_of(r)] }
       if lay.rows > max && !lines.empty?
@@ -901,8 +921,12 @@ module Gori::Tui
       pal = Mascot.palette(frame.mood, Theme.bg)
 
       if msg = frame.bubble
-        if box = bubble_box(body, rect, msg)
-          draw_bubble(screen, box, msg, rect, pal)
+        if layout = measure_bubble(body, rect, msg)
+          box, lines, cap = layout
+          # Wide glyphs can leave a ragged edge. A tighter box still
+          # needs the original second wrap at its actual width.
+          lines = bubble_lines(msg, box.w - 4, box.h - BUBBLE_CHROME) if box.w != cap
+          draw_bubble(screen, box, lines, rect, pal)
         end
       end
 
@@ -925,11 +949,11 @@ module Gori::Tui
       Mascot.draw(screen, x, rect.y, frame, pal)
     end
 
-    private def self.draw_bubble(screen : Screen, box : Rect, msg : String,
+    private def self.draw_bubble(screen : Screen, box : Rect, lines : Array(String),
                                  plate : Rect, pal : Mascot::Palette) : Nil
       Tui::Frame.card(screen, box, bg: Theme.elevated, border: pal.ring)
       # The same split the box was sized from, so a row can never render wider than it.
-      bubble_lines(msg, box.w - 4, box.h - BUBBLE_CHROME).each_with_index do |line, i|
+      lines.each_with_index do |line, i|
         screen.text(box.x + 2, box.y + 1 + i, line, Theme.text_bright, Theme.elevated,
           width: box.w - 4)
       end

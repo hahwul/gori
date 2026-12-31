@@ -13,8 +13,7 @@ module Gori::Tui
     getter lines : Array(String)
     getter width : Int32
 
-    private def initialize(@lines)
-      @width = @lines.max_of(&.bytesize)
+    private def initialize(@lines, @width)
     end
 
     def height : Int32
@@ -78,9 +77,8 @@ module Gori::Tui
       return "Wallpaper file missing" unless Dir.open(dir, &.each_child.includes?(file))
       io = SidecarFile.open(File.join(dir, file), "r")
       begin
-        raw = IO::Memory.new
-        IO.copy(io, raw, MAX_BYTES + 1)
-        parse(raw.to_s)
+        raw = String.build { |buffer| IO.copy(io, buffer, MAX_BYTES + 1) }
+        parse(raw)
       ensure
         io.close
       end
@@ -94,26 +92,35 @@ module Gori::Tui
       return "File exceeds 64 KiB" if raw.bytesize > MAX_BYTES
       # Keep slices into the input until the common margin is known.
       # Only the final, visible rows need their own strings.
-      rows = [] of Bytes
+      # Each span points into raw until the common indent is known.
+      rows = uninitialized Bytes[MAX_ROWS]
+      count = width = 0
       indent = MAX_COLS
       each_row(raw) do |line|
-        return "More than #{MAX_ROWS} lines" if rows.size == MAX_ROWS
+        return "More than #{MAX_ROWS} lines" if count == MAX_ROWS
         return "Line exceeds #{MAX_COLS} columns" if line.size > MAX_COLS
         unless Screen.printable_ascii?(line)
           return "Replace tabs with spaces" if line.includes?('\t'.ord.to_u8)
           return "Use printable ASCII only"
         end
         row, indent = trim_row(line, indent)
-        rows << row
+        width = row.size if row.size > width
+        rows[count] = row
+        count += 1
       end
-      while rows.last?.try(&.empty?)
-        rows.pop
+      while count > 0 && rows[count - 1].empty?
+        count -= 1
       end
-      return "Empty drawing" if rows.empty?
-      while rows.first.empty?
-        rows.shift
+      return "Empty drawing" if count.zero?
+      first = 0
+      while rows[first].empty?
+        first += 1
       end
-      new(rows.map { |row| row.empty? ? "" : String.new(row + indent) })
+      lines = Array(String).new(count - first) do |i|
+        row = rows[first + i]
+        row.empty? ? "" : String.new(row + indent)
+      end
+      new(lines, width - indent)
     end
 
     private def self.each_row(raw : String, & : Bytes ->) : Nil
@@ -172,8 +179,15 @@ module Gori::Tui
       fade = {frame / PickerWallpaper::FADE, 1.0}.min
       bg = Theme.bg
       ink = Theme.blend(Theme.focus_gold, bg, 0.65 * fade)
-      @lines.each_with_index do |line, y|
-        line.to_slice.each_with_index do |byte, x|
+      top = {0, -rect.y.to_i64}.max
+      bottom = {height, screen.height.to_i64 - rect.y}.min
+      left = {0, -rect.x.to_i64}.max
+      right = {width, screen.width.to_i64 - rect.x}.min
+      return if top >= bottom || left >= right
+      (top.to_i...bottom.to_i).each do |y|
+        line = @lines[y]
+        (left.to_i...{right.to_i, line.bytesize}.min).each do |x|
+          byte = line.byte_at(x)
           screen.cell(rect.x + x, rect.y + y, byte.chr, ink, bg) unless byte == 32
         end
       end

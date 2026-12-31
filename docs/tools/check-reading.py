@@ -7,6 +7,29 @@ from urllib.parse import urljoin
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_static_home(page):
+    page.goto("/")
+    page.wait_for_selector(".home-rail a.is-on")
+    page.evaluate("""() => {
+        const context = document.getElementById("homeArt").getContext("2d")
+        const put = context.putImageData.bind(context)
+        window.paints = 0
+        context.putImageData = (...args) => { window.paints++; put(...args) }
+    }""")
+    page.locator("#themeToggle").click()
+    page.wait_for_function("paints > 0")
+    # Wait for a quiet run of frames, allowing the initial artwork to load.
+    page.wait_for_function("""() => {
+        window.quiet = window.previousPaints === paints ? window.quiet + 1 : 0
+        window.previousPaints = paints
+        return window.quiet >= 4
+    }""")
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    expect(page.locator(".home-rail a").last).to_have_class("is-on")
+    page.wait_for_function("paints > previousPaints")
+    page.locator("#themeToggle").click()
+
+
 def check_cover(page, name):
     art = page.locator("main .section-orbit")
     expect(art).to_have_attribute("data-orbit", name)
@@ -103,6 +126,11 @@ def check_search_and_contents(page, prefix):
     field = page.locator("#searchInput")
     expect(field).to_be_focused()
     results = page.locator(".search-result-item")
+    field.fill("<")
+    expect(results).to_have_count(10)
+    expect(results.locator("mark").first).to_have_text("<")
+    field.press("ArrowUp")
+    expect(page.locator(".search-result-item.active")).to_have_attribute("data-index", "9")
     field.fill("MCP")
     expect(results.first).to_have_attribute("href", prefix + "guide/mcp/")
     field.press("ArrowDown")
@@ -175,6 +203,7 @@ if __name__ == "__main__":
         browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM"))
         base = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:3000/"
         page = browser.new_page(base_url=base, reduced_motion="reduce")
+        check_static_home(page)
         for prefix in ("/", "/ko/"):
             for width in (1440, 390):
                 page.set_viewport_size({"width": width, "height": 844})

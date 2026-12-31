@@ -19,14 +19,23 @@ module Gori::Tui
     # Keeping the clicked String here could outlive even the undo stack.
     def value=(value : String) : String
       @word_press = nil
+      @snapped = nil
       @untouched = false
       @value = value
     end
 
     # Successive chars keep their exact insertion offset, even if they join the suffix.
     # Painting and discrete edit keys resolve that offset to the whole glyph's far edge.
+    @snapped : {Int32, Int32}?
+
     def caret : Int32
-      Screen.cluster_end(@value, @caret)
+      return Screen.cluster_end(@value, @caret) if @value.single_byte_optimizable?
+      if cached = @snapped
+        return cached[1] if cached[0] == @caret
+      end
+      edge = Screen.cluster_end(@value, @caret)
+      @snapped = {@caret, edge}
+      edge
     end
 
     getter preedit : String = ""
@@ -38,9 +47,14 @@ module Gori::Tui
     # Whether the value is still the one the field was built with.
     @untouched = true
 
+    @history : LineUndo?
+
+    private def history : LineUndo
+      @history ||= LineUndo.new
+    end
+
     def initialize(@value : String = "")
       @caret = @value.size
-      @history = LineUndo.new
       # The anchor half of the selection, shared with the Repeater/Fuzzer target rows so
       # there is ONE single-line selection model rather than a second one written here.
       @sel = LineFieldRead.new
@@ -77,7 +91,7 @@ module Gori::Tui
       @caret = Screen.cluster_start(v, (caret || v.size).clamp(0, v.size))
       @preedit = ""
       @sel.clear_selection # the old anchor indexes a string that no longer exists
-      @history.clear
+      @history = nil
     end
 
     # The focus arrived on a field a form filled in itself: select that value, so the first
@@ -110,7 +124,7 @@ module Gori::Tui
         self.value = @value.insert(at, ch)
       end
       @caret = at + 1
-      @history.note(before, before_caret, @value, @caret, typed: span ? nil : ch)
+      history.note(before, before_caret, @value, @caret, typed: span ? nil : ch)
       @sel.clear_selection
       @preedit = ""
     end
@@ -119,7 +133,7 @@ module Gori::Tui
     private def as_undo_step(&) : Nil
       before, before_caret = @value, @caret
       yield
-      @history.note(before, before_caret, @value, @caret)
+      history.note(before, before_caret, @value, @caret) unless before.same?(@value)
     end
 
     # A selection outranks the single character either key would otherwise take.
@@ -245,7 +259,7 @@ module Gori::Tui
       return false if @caret == 0
       as_undo_step do
         @sel.clear_selection
-        self.value = @value[@caret..]
+        self.value = LineEdit.cut(@value, 0, @caret)
         @caret = 0
       end
       true
@@ -405,11 +419,11 @@ module Gori::Tui
     end
 
     def undo : Nil
-      restore(@history.undo(@value, @caret))
+      restore(@history.try(&.undo(@value, @caret)))
     end
 
     def redo : Nil
-      restore(@history.redo(@value, @caret))
+      restore(@history.try(&.redo(@value, @caret)))
     end
 
     private def restore(step : {String, Int32}?) : Nil

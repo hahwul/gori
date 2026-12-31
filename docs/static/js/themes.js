@@ -11,9 +11,11 @@ function notify(key, persistent = false) {
   if (!persistent) timeout = setTimeout(() => { notice.hidden = true; }, 3500);
 }
 
-function paletteVars(element, colors) {
+function paletteVars(element, colors, previous) {
   for (const [key, value] of Object.entries(colors)) {
+    if (previous?.[key] === value) continue;
     element.style.setProperty("--t-" + key, value);
+    if (previous) previous[key] = value;
   }
 }
 
@@ -36,11 +38,20 @@ async function copy(text, message) {
   }
 }
 
+function codePoints(text) {
+  // Each valid surrogate pair occupies one sample cell.
+  if (!/[\uD800-\uDBFF]/.test(text)) return text.length;
+  let count = 0;
+  for (const point of text) count++;
+  return count;
+}
+
 // Draw only the current terminal size. Colour edits reuse the frame via CSS
 // variables, including when two roles started with identical RGB values.
 function terminalPreview({ screens, styles, name }) {
   const terminal = byId("terminal");
   const body = terminal.querySelector(".terminal-body");
+  const applied = {};
   let screen, base, custom;
   let pane = "history";
 
@@ -67,7 +78,7 @@ function terminalPreview({ screens, styles, name }) {
         // Give any spare cells to the next run so punctuation stays
         // attached to a shorter value without shifting the pane border.
         const saved = text.length - span.textContent.length;
-        span.style.width = (Array.from(text).length - saved + spare) + "ch";
+        span.style.width = (codePoints(text) - saved + spare) + "ch";
         spare = saved;
         line.append(span);
       }
@@ -86,16 +97,20 @@ function terminalPreview({ screens, styles, name }) {
   }).observe(terminal);
 
   return (theme, edited) => {
-    paletteVars(terminal, theme.colors);
     // Theme.ink_on uses Rec. 601 luma for the focused pane label.
-    const [r, g, b] = theme.colors.focus_gold.slice(1).match(/../g).map(v => parseInt(v, 16));
-    const light = .299 * r + .587 * g + .114 * b > .6 * 255;
-    terminal.style.setProperty("--t-focus_ink", light ? "#111111" : "#fafafa");
-    byId("sample-base").textContent = theme.base + (edited ? " *" : "");
+    if (theme.colors.focus_gold !== applied.focus_gold) {
+      const rgb = parseInt(theme.colors.focus_gold.slice(1), 16);
+      const light = .299 * (rgb >> 16) + .587 * ((rgb >> 8) & 255) + .114 * (rgb & 255) > .6 * 255;
+      terminal.style.setProperty("--t-focus_ink", light ? "#111111" : "#fafafa");
+    }
+    paletteVars(terminal, theme.colors, applied);
     if (base === theme.base && custom === edited) return;
+    byId("sample-base").textContent = theme.base + (edited ? " *" : "");
+    // Only the pane showing the custom flag has new text on a first edit.
+    const redraw = base !== theme.base || body.querySelector("#custom") !== null;
     base = theme.base;
     custom = edited;
-    draw();
+    if (redraw) draw();
   };
 }
 
@@ -108,40 +123,52 @@ function playground(themes) {
   const mode = byId("mode");
   const fields = byId("fields");
   const cards = new Map();
+  let selectedCard;
   const languages = document.querySelectorAll(".lang-switch a");
   const hexError = byId("hex-error");
   const serialize = () => writeTheme(theme, themes);
 
   // A shared link describes only the palette. Language links also carry
   // the local controls so switching languages does not discard an edit.
-  function themeParams() {
-    return new URLSearchParams({ theme: JSON.stringify(serialize()) });
+  function themeParams(data = serialize()) {
+    return new URLSearchParams({ theme: JSON.stringify(data) });
   }
 
-  function syncLanguages() {
-    const params = themeParams();
+  function syncLanguages(data) {
+    const params = themeParams(data);
     if (locks.size) params.set("locks", [...locks].join(","));
     params.set("mode", mode.value);
-    for (const link of languages) link.hash = params.toString();
+    const hash = params.toString();
+    for (const link of languages) link.hash = hash;
   }
 
-  function preview(fromLink = false) {
-    const custom = Object.keys(serialize()).length > 1;
-    updateTerminal?.(theme, custom);
-    const messages = warnings(theme.colors);
-    const details = byId("contrast");
-    const summary = details.querySelector("summary");
+  const details = byId("contrast");
+  const summary = details.querySelector("summary");
+  const warningsList = details.querySelector("ul");
+  let previousWarnings;
+
+  function showWarnings(messages) {
+    if (messages.length === previousWarnings?.length &&
+        messages.every((message, i) => message === previousWarnings[i])) return;
+    previousWarnings = messages;
     byId("contrast-ok").hidden = messages.length > 0;
     details.hidden = messages.length === 0;
     summary.textContent = "⚠ " + summary.dataset.warn + " (" + messages.length + ")";
-    details.querySelector("ul").replaceChildren(...messages.map(message => {
+    warningsList.replaceChildren(...messages.map(message => {
       const item = document.createElement("li");
       item.textContent = message;
       return item;
     }));
     if (!messages.length) details.open = false;
+  }
+
+  function preview(fromLink = false) {
+    const data = serialize();
+    const custom = Object.keys(data).length > 1;
+    updateTerminal?.(theme, custom);
+    showWarnings(warnings(theme.colors));
     if (mode.disabled) mode.value = isDark(theme.colors.bg) ? "dark" : "light";
-    syncLanguages();
+    syncLanguages(data);
     if (!fromLink && location.hash.startsWith("#theme=")) {
       history.replaceState(null, "", location.pathname + location.search);
     }
@@ -149,7 +176,7 @@ function playground(themes) {
 
   function renderFields() {
     hexError.hidden = true;
-    fields.replaceChildren();
+    const rows = document.createDocumentFragment();
     for (const key of groups[group]) {
       const row = document.createElement("div");
       row.className = "pg-field";
@@ -196,8 +223,9 @@ function playground(themes) {
         syncLanguages();
       };
       row.append(picker, label, value, lock);
-      fields.append(row);
+      rows.append(row);
     }
+    fields.replaceChildren(rows);
   }
 
   function select(next, params = null) {
@@ -210,7 +238,12 @@ function playground(themes) {
     const requested = params?.get("mode");
     mode.value = ["dark", "light"].includes(requested) ? requested : (isDark(theme.colors.bg) ? "dark" : "light");
     base.value = theme.base;
-    for (const [name, card] of cards) card.setAttribute("aria-pressed", name === theme.base);
+    const nextCard = cards.get(theme.base);
+    if (selectedCard !== nextCard) {
+      selectedCard?.setAttribute("aria-pressed", "false");
+      nextCard.setAttribute("aria-pressed", "true");
+      selectedCard = nextCard;
+    }
     renderFields();
     preview(params !== null);
   }
@@ -219,16 +252,18 @@ function playground(themes) {
     select({ base: name, colors: { ...themes[name] } });
   }
 
+  const sample = document.createElement("span");
+  sample.className = "pg-sample";
+  sample.setAttribute("aria-hidden", "true");
+  sample.innerHTML = '<b>GET</b> /themes <i>200</i><br><span class="key">"name"</span>: <span class="string">"gori"</span>';
+  const gallery = document.createDocumentFragment();
   for (const [name, colors] of Object.entries(themes)) {
     base.add(new Option(name, name));
     const card = document.createElement("button");
     card.className = "pg-card";
+    card.setAttribute("aria-pressed", "false");
     card.dataset.mode = isDark(colors.bg) ? "dark" : "light";
     paletteVars(card, colors);
-    const sample = document.createElement("span");
-    sample.className = "pg-sample";
-    sample.setAttribute("aria-hidden", "true");
-    sample.innerHTML = '<b>GET</b> /themes <i>200</i><br><span class="key">"name"</span>: <span class="string">"gori"</span>';
     const swatches = document.createElement("span");
     swatches.className = "pg-swatches";
     for (const key of ["focus_gold", "green", "syn_header", "syn_literal", "red"]) {
@@ -236,15 +271,16 @@ function playground(themes) {
       swatch.style.background = colors[key];
       swatches.append(swatch);
     }
-    card.append(sample, name, swatches);
+    card.append(sample.cloneNode(true), name, swatches);
     card.onclick = () => {
       builtIn(name);
       base.focus({ preventScroll: true });
       byId("main").scrollIntoView();
     };
     cards.set(name, card);
-    byId("gallery").append(card);
+    gallery.append(card);
   }
+  byId("gallery").append(gallery);
   byId("count").textContent = cards.size;
   switcher("#filters button", ({ filter }) => {
     let count = 0;
@@ -256,7 +292,7 @@ function playground(themes) {
   });
   switcher("#groups button", data => { group = data.group; renderFields(); });
   base.onchange = () => builtIn(base.value);
-  mode.onchange = syncLanguages;
+  mode.onchange = () => syncLanguages();
   byId("reset").onclick = () => builtIn(theme.base);
   byId("random").onclick = () => {
     const locked = Object.fromEntries([...locks].map(key => [key, theme.colors[key]]));

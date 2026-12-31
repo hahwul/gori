@@ -18,23 +18,29 @@ module Gori::Tui
     # Split `line` into styled runs. `line` is expected to be a single row already
     # (the statusline keeps only the first line of a command's output).
     def self.parse(line : String) : Array(Segment)
-      segments = [] of Segment
-      return segments if line.empty?
+      return [] of Segment if line.empty?
       begin
         # ESC and the CSI parameters are ASCII. Copy runs directly, keeping
         # the replacement characters that the old character walk produced.
         line = line.scrub unless line.valid_encoding?
         return [Segment.new(line, nil, nil, Attribute::None)] unless line.includes?(ESC)
+        segments = [] of Segment
         bytes = line.to_slice
         n = bytes.size
-        buf = String::Builder.new
+        buf = nil.as(String::Builder?)
+        run = Bytes.empty
         fg = nil.as(Color?)
         bg = nil.as(Color?)
         attr = Attribute::None
         i = 0
         while i < n
           esc = bytes.index(0x1b_u8, i) || n
-          buf.write(bytes[i, esc - i]) if esc > i
+          if esc > i
+            unless run.empty?
+              (buf ||= String::Builder.new).write(run)
+            end
+            run = bytes[i, esc - i]
+          end
           break if esc >= n - 1
           i = esc + 1
           case bytes[i]
@@ -50,11 +56,12 @@ module Gori::Tui
             end
             break if i == n
             if bytes[i] == 'm'.ord
-              unless buf.empty?
-                segments << Segment.new(buf.to_s, fg, bg, attr)
-                buf = String::Builder.new
+              unless run.empty?
+                segments << Segment.new(finish_run(buf, run), fg, bg, attr)
+                buf = nil
+                run = Bytes.empty
               end
-              fg, bg, attr = apply_sgr(line.byte_slice(start, stop - start), fg, bg, attr)
+              fg, bg, attr = apply_sgr(bytes[start, stop - start], fg, bg, attr)
             end
             # Even a malformed final consumes one whole character.
             i += Char::Reader.new(line, i).current_char_width
@@ -64,7 +71,7 @@ module Gori::Tui
             i += Char::Reader.new(line, i).current_char_width
           end
         end
-        segments << Segment.new(buf.to_s, fg, bg, attr) unless buf.empty?
+        segments << Segment.new(finish_run(buf, run), fg, bg, attr) unless run.empty?
         segments
       rescue
         # Paranoia backstop: never let a render frame crash on odd input.
@@ -72,7 +79,22 @@ module Gori::Tui
       end
     end
 
+    # Most spans are contiguous. Only stripped controls between two
+    # pieces of the same span need a builder.
+    private def self.finish_run(buf, tail) : String
+      return String.new(tail) unless buf
+      buf.write(tail)
+      buf.to_s
+    end
+
     private def self.osc_end(bytes : Bytes, i : Int32) : Int32
+      # Skip long title spans in fixed windows. Stop at the first
+      # possible terminator and resolve BEL or ST, even across a window.
+      while bytes.size - i >= 256
+        chunk = bytes[i, 256]
+        break if chunk.index(0x1b_u8) || chunk.index(0x07_u8)
+        i += 256
+      end
       while i < bytes.size
         return i + 1 if bytes[i] == 0x07
         return i + 2 if bytes[i] == 0x1b && bytes[i + 1]? == '\\'.ord
@@ -84,7 +106,7 @@ module Gori::Tui
     # Apply one SGR sequence's parameters to the running style, returning the updated
     # {fg, bg, attr}. Unknown codes are ignored; a malformed extended-colour tail stops
     # consuming further params rather than reading past the end.
-    private def self.apply_sgr(params : String, fg : Color?, bg : Color?,
+    private def self.apply_sgr(params : Bytes, fg : Color?, bg : Color?,
                                attr : Attribute) : {Color?, Color?, Attribute}
       # An empty parameter list (bare ESC[m) means reset.
       return {nil, nil, Attribute::None} if params.empty?
@@ -94,10 +116,49 @@ module Gori::Tui
       # `to_i? || 0` then read it as code 0: a truecolor sequence written the ITU way
       # SILENTLY RESET the style instead of setting a colour. Handled before the loop, so
       # the `;` reader below stays the plain-integer reader it has always been.
-      return apply_sgr_subparams(params, fg, bg, attr) if params.includes?(':')
+      return apply_sgr_subparams(params, fg, bg, attr) if params.includes?(':'.ord)
       # A parameter that is not an integer at all is malformed, and ignoring one is always
       # safer than obeying it: `0` here is the RESET code, so a typo would wipe the style.
-      codes = params.split(';').compact_map { |p| p.empty? ? 0 : p.to_i? }
+      unless params.includes?(';'.ord)
+        return {fg, bg, attr} unless code = number(params)
+        return apply_codes(StaticArray[code], fg, bg, attr)
+      end
+      # Eight slots cover bold plus a truecolour and two attributes.
+      # An unusual longer run can still use the complete parameter list.
+      local = uninitialized Int32[8]
+      count = 0
+      overflow = nil.as(Array(Int32)?)
+      start = 0
+      loop do
+        stop = params.index(';'.ord.to_u8, start) || params.size
+        if code = number(params[start...stop])
+          if count < local.size
+            local[count] = code
+            count += 1
+          else
+            (overflow ||= local.to_a) << code
+          end
+        end
+        break if stop == params.size
+        start = stop + 1
+      end
+      apply_codes(overflow || local.to_slice[0, count], fg, bg, attr)
+    end
+
+    # CSI fields contain only bytes 0x30..0x3f. Empty fields mean
+    # reset, while private markers and overflowing integers are ignored.
+    private def self.number(bytes : Bytes) : Int32?
+      value = 0
+      bytes.each do |byte|
+        digit = byte.to_i - '0'.ord
+        return nil unless 0 <= digit <= 9
+        return nil if value > (Int32::MAX - digit) // 10
+        value = value * 10 + digit
+      end
+      value
+    end
+
+    private def self.apply_codes(codes, fg, bg, attr)
       i = 0
       while i < codes.size
         code = codes[i]
@@ -155,50 +216,59 @@ module Gori::Tui
     # into RUNS and handed back to the `;` reader intact, because a sequence may mix the two
     # (`4:3;38;5;196`) and `38;5;196` only means a colour while its three parameters are read
     # together — split apart, the `5` would be Blink.
-    private def self.apply_sgr_subparams(params : String, fg : Color?, bg : Color?,
+    private def self.apply_sgr_subparams(params : Bytes, fg : Color?, bg : Color?,
                                          attr : Attribute) : {Color?, Color?, Attribute}
-      run = [] of String
-      params.split(';').each do |group|
-        unless group.includes?(':')
-          run << group
-          next
+      start = run = 0
+      loop do
+        stop = params.index(';'.ord.to_u8, start) || params.size
+        group = params[start...stop]
+        if group.includes?(':'.ord)
+          if start > run
+            fg, bg, attr = apply_sgr(params[run, start - run - 1], fg, bg, attr)
+          end
+          fg, bg, attr = apply_subparam_group(group, fg, bg, attr)
+          run = stop + 1
         end
-        unless run.empty?
-          fg, bg, attr = apply_sgr(run.join(';'), fg, bg, attr)
-          run.clear
-        end
-        fg, bg, attr = apply_subparam_group(group, fg, bg, attr)
+        break if stop == params.size
+        start = stop + 1
       end
-      run.empty? ? {fg, bg, attr} : apply_sgr(run.join(';'), fg, bg, attr)
+      run > params.size ? {fg, bg, attr} : apply_sgr(params[run..], fg, bg, attr)
     end
 
     # One `:`-joined parameter group. An extended-colour group sets the colour from its own
     # arguments; anything else applies its LEADING code (so `4:3` still underlines) and drops
     # the styling detail gori has no cell for.
-    private def self.apply_subparam_group(group : String, fg : Color?, bg : Color?,
+    private def self.apply_subparam_group(group : Bytes, fg : Color?, bg : Color?,
                                           attr : Attribute) : {Color?, Color?, Attribute}
-      sub = group.split(':')
-      code = sub[0].empty? ? 0 : (sub[0].to_i? || -1)
+      # Only the first six fields can affect the result. An empty
+      # leading code is a reset, but missing colour channels stay nil.
+      sub = StaticArray(Int32?, 6).new(nil)
+      count = start = 0
+      while count < sub.size
+        stop = group.index(':'.ord.to_u8, start) || group.size
+        sub[count] = number(group[start...stop]) if stop > start || count.zero?
+        count += 1
+        break if stop == group.size
+        start = stop + 1
+      end
+      return {fg, bg, attr} unless code = sub[0]
       if code == 38 || code == 48
         # nil ⇒ the group carried no readable colour; leave the running style ALONE rather
         # than guess, which is the whole point of handling this form separately.
-        if col = subparam_color(sub)
+        if col = subparam_color(sub, count)
           code == 38 ? (fg = col) : (bg = col)
         end
         {fg, bg, attr}
-      elsif code >= 0
-        apply_sgr(code.to_s, fg, bg, attr)
       else
-        {fg, bg, attr}
+        apply_codes(StaticArray[code], fg, bg, attr)
       end
     end
 
     # The colour a `38:…` / `48:…` sub-parameter group carries, or nil when it carries none.
-    private def self.subparam_color(sub : Array(String)) : Color?
-      args = sub[1..]
-      case args[0]?.try(&.to_i?)
-      when 5 then (n = args[1]?.try(&.to_i?)) ? Color.ansi256(clamp255(n)) : nil
-      when 2 then truecolor_subparam(args)
+    private def self.subparam_color(sub, count) : Color?
+      case sub[1]
+      when 5 then sub[2].try { |n| Color.ansi256(clamp255(n)) }
+      when 2 then truecolor_subparam(sub, count)
       end
     end
 
@@ -208,14 +278,13 @@ module Gori::Tui
     # obvious shortcut — take the last three — reads `38:2::255:0:0:1` (red, plus a tolerance)
     # as rgb(0, 0, 1), a confident black. Fewer than four arguments carries no colour at all:
     # `38:2:1:2` would otherwise read its own mode digit as red.
-    private def self.truecolor_subparam(args : Array(String)) : Color?
-      rgb = case args.size
-            when 0, 1, 2, 3 then return nil
-            when 4          then args[1..3] # [2, r, g, b] — colour-space slot omitted
-            else                 args[2..4] # [2, cs, r, g, b, (tolerance…)]
-            end.map(&.to_i?)
-      return nil unless rgb.all? { |v| v }
-      Color.rgb(clamp255(rgb[0].as(Int32)), clamp255(rgb[1].as(Int32)), clamp255(rgb[2].as(Int32)))
+    private def self.truecolor_subparam(sub, count) : Color?
+      return if count < 5
+      start = count == 5 ? 2 : 3
+      return unless r = sub[start]
+      return unless g = sub[start + 1]
+      return unless b = sub[start + 2]
+      Color.rgb(clamp255(r), clamp255(g), clamp255(b))
     end
 
     private def self.clamp255(v : Int32) : Int32

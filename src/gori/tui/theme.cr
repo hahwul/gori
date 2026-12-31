@@ -1022,8 +1022,9 @@ module Gori::Tui
       syn_keyword: Color.from_hex("#f29ee0"),
     )
 
-    BUILTIN_THEMES = {"goridark" => GORIDARK, "goriday" => GORIDAY, "dancheong" => DANCHEONG, "hanji" => HANJI, "latte" => LATTE, "espresso" => ESPRESSO, "tokyonight" => TOKYONIGHT, "gruvbox" => GRUVBOX, "nord" => NORD, "dracula" => DRACULA, "solarized_light" => SOLARIZED_LIGHT, "rosepine_dawn" => ROSEPINE_DAWN, "catppuccin_mocha" => CATPPUCCIN_MOCHA, "monokai" => MONOKAI, "everforest" => EVERFOREST, "onedark" => ONEDARK, "kanagawa" => KANAGAWA, "github_dark" => GITHUB_DARK, "zenburn" => ZENBURN, "synthwave84" => SYNTHWAVE84, "cyberpunk" => CYBERPUNK, "matrix" => MATRIX, "cobalt2" => COBALT2, "high_contrast" => HIGH_CONTRAST, "github_light" => GITHUB_LIGHT, "gruvbox_light" => GRUVBOX_LIGHT, "one_light" => ONE_LIGHT, "ayu_light" => AYU_LIGHT, "rosepine" => ROSEPINE, "tokyonight_day" => TOKYONIGHT_DAY, "solarized_dark" => SOLARIZED_DARK, "everforest_light" => EVERFOREST_LIGHT, "cheongja" => CHEONGJA, "najeon" => NAJEON}
-    DEFAULT_THEME  = "goridark"
+    BUILTIN_THEMES  = {"goridark" => GORIDARK, "goriday" => GORIDAY, "dancheong" => DANCHEONG, "hanji" => HANJI, "latte" => LATTE, "espresso" => ESPRESSO, "tokyonight" => TOKYONIGHT, "gruvbox" => GRUVBOX, "nord" => NORD, "dracula" => DRACULA, "solarized_light" => SOLARIZED_LIGHT, "rosepine_dawn" => ROSEPINE_DAWN, "catppuccin_mocha" => CATPPUCCIN_MOCHA, "monokai" => MONOKAI, "everforest" => EVERFOREST, "onedark" => ONEDARK, "kanagawa" => KANAGAWA, "github_dark" => GITHUB_DARK, "zenburn" => ZENBURN, "synthwave84" => SYNTHWAVE84, "cyberpunk" => CYBERPUNK, "matrix" => MATRIX, "cobalt2" => COBALT2, "high_contrast" => HIGH_CONTRAST, "github_light" => GITHUB_LIGHT, "gruvbox_light" => GRUVBOX_LIGHT, "one_light" => ONE_LIGHT, "ayu_light" => AYU_LIGHT, "rosepine" => ROSEPINE, "tokyonight_day" => TOKYONIGHT_DAY, "solarized_dark" => SOLARIZED_DARK, "everforest_light" => EVERFOREST_LIGHT, "cheongja" => CHEONGJA, "najeon" => NAJEON}
+    DEFAULT_THEME   = "goridark"
+    private DEFAULT_PALETTE = BUILTIN_THEMES[DEFAULT_THEME]
 
     # User themes loaded from <GORI_HOME>/themes/*.json (filename stem = name), merged
     # AFTER the built-ins. Empty until load_custom runs (startup + on opening
@@ -1032,7 +1033,7 @@ module Gori::Tui
     @@custom : Hash(String, Palette) = {} of String => Palette
     @@custom_order : Array(String) = [] of String
 
-    @@active : Palette = GORIDARK
+    @@active : Palette = DEFAULT_PALETTE
     @@active_name : String = DEFAULT_THEME
     @@revision : UInt32 = 0_u32
 
@@ -1045,7 +1046,9 @@ module Gori::Tui
     # The names of the available themes (selectable in settings:theme), in display
     # order: the built-ins first, then user themes in filename order.
     def self.available : Array(String)
-      BUILTIN_THEMES.keys + @@custom_order
+      names = Array(String).new(BUILTIN_THEMES.size + @@custom_order.size)
+      BUILTIN_THEMES.each_key { |name| names << name }
+      names.concat(@@custom_order)
     end
 
     def self.active_name : String
@@ -1061,7 +1064,7 @@ module Gori::Tui
     # Resolve a (possibly unknown) name to a valid theme name: a real theme (built-in
     # OR custom) wins as-is; anything else falls back to the default.
     def self.canonical(name : String) : String
-      palette(name) ? name : DEFAULT_THEME
+      (@@custom.has_key?(name) || BUILTIN_THEMES.has_key?(name)) ? name : DEFAULT_THEME
     end
 
     # Bumped whenever the active palette changes; colour-baking render caches compare
@@ -1076,8 +1079,11 @@ module Gori::Tui
     # a custom theme's colours can change under a stable name (its file was edited +
     # reloaded), and re-applying it must still refresh the live palette + revision.
     def self.apply(name : String) : Bool
-      key = canonical(name)
-      pal = palette(key) || GORIDARK
+      key = name
+      unless pal = palette(name)
+        key = DEFAULT_THEME
+        pal = DEFAULT_PALETTE
+      end
       return false if key == @@active_name && pal == @@active
       @@active = pal
       @@active_name = key
@@ -1099,10 +1105,14 @@ module Gori::Tui
       dir = Paths.themes_dir
       if Dir.exists?(dir)
         # Not `Dir.glob`: its pattern takes `/` only, and a Windows `dir` is spelled with `\`.
-        Dir.children(dir).select { |n| n.ends_with?(".json") && !n.starts_with?(".") }.sort!.map { |name| File.join(dir, name) }.each do |file|
-          name = sanitize_name(File.basename(file, ".json"))
+        files = [] of String
+        Dir.each_child(dir) do |entry|
+          files << entry if entry.ends_with?(".json") && !entry.starts_with?(".")
+        end
+        files.sort!.each do |entry|
+          name = sanitize_name(entry.rchop(".json"))
           next if name.empty? || BUILTIN_THEMES.has_key?(name) || custom.has_key?(name)
-          if pal = parse_theme_file(file)
+          if pal = parse_theme_file(File.join(dir, entry))
             custom[name] = pal
             order << name
           end
@@ -1122,6 +1132,7 @@ module Gori::Tui
     # Theme names are used as JSON keys, display labels, and the persisted setting, so
     # constrain them to a safe slug (lower-case alnum + - _); other characters are dropped.
     private def self.sanitize_name(raw : String) : String
+      return raw if raw.to_slice.all? { |b| b.chr.ascii_lowercase? || b.chr.ascii_number? || b == '-'.ord || b == '_'.ord }
       raw.downcase.gsub(/[^a-z0-9_-]/, "")
     end
 
@@ -1130,21 +1141,15 @@ module Gori::Tui
       # Windows PowerShell 5.1 writes `-Encoding UTF8` with a BOM, which JSON.parse rejects.
       root = JSON.parse(File.read(file).lchop('\u{FEFF}'))
       return nil unless root.as_h?
-      base = BUILTIN_THEMES[canonical_builtin(root["base"]?.try(&.as_s?) || DEFAULT_THEME)]
+      # User themes can only extend built-ins, so load order never matters.
+      name = root["base"]?.try(&.as_s?)
+      base = name ? BUILTIN_THEMES.fetch(name, DEFAULT_PALETTE) : DEFAULT_PALETTE
       merge_palette(base, root)
     rescue
       nil
     end
 
-    # A theme's `base` must be a BUILT-IN (custom themes can't chain off each other —
-    # load order would matter); unknown → the default.
-    private def self.canonical_builtin(name : String) : String
-      BUILTIN_THEMES.has_key?(name) ? name : DEFAULT_THEME
-    end
-
-    # Overlay the hex colours in `root` onto `base`, field by field. The {% begin %}
-    # wrapper forces the {% for %} to expand before the call args are parsed (a bare
-    # loop inside a call's parens doesn't compose).
+    # Expand all fields before Crystal parses the constructor arguments.
     private def self.merge_palette(base : Palette, root : JSON::Any) : Palette
       {% begin %}
         Palette.new(
@@ -1193,7 +1198,7 @@ module Gori::Tui
     # 6 maximally-separated hues that exist in every palette (built-in + custom, which
     # inherit a base). Cycles past 6, mirroring the generator's set_for() wrap.
     def self.marker_hue(index : Int32) : Color
-      hues = [syn_header, syn_string, orange, syn_literal, yellow, red]
+      hues = {syn_header, syn_string, orange, syn_literal, yellow, red}
       hues[index.abs % hues.size]
     end
 
@@ -1317,13 +1322,16 @@ module Gori::Tui
       )
     end
 
+    private DARK_INK  = Color.from_hex("#111111")
+    private LIGHT_INK = Color.from_hex("#fafafa")
+
     # A readable ink for text drawn directly ON a saturated fill — e.g. the focused
     # sub-tab's focus_gold pill. Picks near-black or near-white by the fill's perceived
     # luminance (Rec. 601 luma, cheap + good enough for a fg/bg pick) so the label stays
     # legible whether the fill is a light gold (GORIDARK/ESPRESSO) or a darker one
     # (GORIDAY/LATTE) — and across custom palettes, which can set any focus_gold.
     def self.ink_on(fill : Color) : Color
-      luma(fill) > 0.6 ? Color.from_hex("#111111") : Color.from_hex("#fafafa")
+      luma(fill) > 0.6 ? DARK_INK : LIGHT_INK
     end
 
     # Rec. 601 perceived luminance, 0..1. Shared by ink_on and the paper/soot poles
@@ -1340,12 +1348,16 @@ module Gori::Tui
     # specular highlight — inverts on some built-ins (and on any custom theme).
     # Shade toward `soot` and light toward `paper` instead and the same code reads
     # correctly on GORIDARK and GORIDAY alike.
+    def self.poles : {Color, Color}
+      luma(text_bright) > luma(bg) ? {text_bright, bg} : {bg, text_bright}
+    end
+
     def self.paper : Color
-      luma(text_bright) > luma(bg) ? text_bright : bg
+      poles.first
     end
 
     def self.soot : Color
-      luma(text_bright) > luma(bg) ? bg : text_bright
+      poles.last
     end
 
     # Called once per History row per frame. The captured spelling is upper-case in all but

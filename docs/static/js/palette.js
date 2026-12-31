@@ -27,18 +27,23 @@ export function writeTheme({ base, colors }, themes) {
   return data;
 }
 
-function luminance(hex) {
-  const [r, g, b] = hex.slice(1).match(/../g).map(s => {
-    const v = parseInt(s, 16) / 255;
-    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+function linear(byte) {
+  const v = byte / 255;
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
 }
 
-export const isDark = bg => luminance(bg) < 0.179;
+// Preview contrast and colour generation both start with 8-bit sRGB.
+const intensity = Float64Array.from({ length: 256 }, (_, byte) => linear(byte));
 
-function contrast(a, b) {
-  const x = luminance(a) + 0.05, y = luminance(b) + 0.05;
+function luminance(hex) {
+  const rgb = parseInt(hex.slice(1), 16);
+  return 0.2126 * intensity[rgb >> 16] + 0.7152 * intensity[(rgb >> 8) & 255] + 0.0722 * intensity[rgb & 255];
+}
+
+const darkThreshold = 0.179;
+export const isDark = bg => luminance(bg) < darkThreshold;
+
+function contrast(x, y) {
   return Math.max(x, y) / Math.min(x, y);
 }
 
@@ -58,43 +63,63 @@ for (const [surface, fields] of Object.entries(surfaces)) {
   for (const key of fields) checks.push([key, surface, key === "text_bright" ? 4.5 : 3]);
 }
 
+// Each paint call needs the same set of backgrounds across generations.
+const constraints = new Map();
+for (const [key, back, min] of checks) {
+  if (!constraints.has(key)) constraints.set(key, { surfaces: [] });
+  const rule = constraints.get(key);
+  if (back === "bg") rule.canvasMin = min;
+  else rule.surfaces.push([back, min]);
+}
+
 export function warnings(colors) {
-  return checks.flatMap(([key, background, min]) => {
-    const ratio = contrast(colors[key], colors[background]);
-    if (ratio >= min) return [];
+  const messages = [];
+  const values = Object.create(null);
+  for (const [key, background, min] of checks) {
+    const ink = values[key] ??= luminance(colors[key]) + 0.05;
+    const paper = values[background] ??= luminance(colors[background]) + 0.05;
+    const ratio = contrast(ink, paper);
+    if (ratio >= min) continue;
     // Rounding up could display an apparent contradiction like 4.50 < 4.5.
     const shown = (Math.floor(ratio * 100) / 100).toFixed(2);
-    return [key + " / " + background + "  " + shown + " < " + min];
-  });
+    messages.push(key + " / " + background + "  " + shown + " < " + min);
+  }
+  return messages;
 }
 
 // OKLCH to sRGB, using the CSS Color 4 OKLab matrices. Clamp after converting
 // to linear RGB so the editor, terminal and exported hex share the same gamut.
-function hex(l, c, hue) {
+function hueVector(hue) {
+  const angle = hue * Math.PI / 180;
+  return [Math.cos(angle), Math.sin(angle)];
+}
+
+function channel(v) {
+  const s = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+  return Math.round(255 * Math.max(0, Math.min(1, s))).toString(16).padStart(2, "0");
+}
+
+function hex(l, c, [cos, sin]) {
   // At the limits, only neutral black and white are in gamut. Fade
   // chroma toward both ends so mid-tone locked backgrounds stay legible.
   c = Math.min(c, l, 1 - l);
-  const angle = hue * Math.PI / 180;
-  const a = c * Math.cos(angle), b = c * Math.sin(angle);
+  const a = c * cos, b = c * sin;
   const x = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const y = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const z = (l - 0.0894841775 * a - 1.2914855480 * b) ** 3;
-  return "#" + [
-    4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z,
-    -1.2684380046 * x + 2.6097574011 * y - 0.3413193965 * z,
-    -0.0041960863 * x - 0.7034186147 * y + 1.7076147010 * z
-  ].map(v => {
-    const s = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
-    return Math.round(255 * Math.max(0, Math.min(1, s))).toString(16).padStart(2, "0");
-  }).join("");
+  return "#" + channel(4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z)
+    + channel(-1.2684380046 * x + 2.6097574011 * y - 0.3413193965 * z)
+    + channel(-0.0041960863 * x - 0.7034186147 * y + 1.7076147010 * z);
 }
 
 export function generate(dark, locked, random = Math.random) {
   const hue = random() * 360;
   const accent = hue + 60 + random() * 240;
   const tint = 0.01 + random() * 0.031;
-  const bg = locked.bg ?? hex(dark ? 0.14 + random() * 0.11 : 0.94 + random() * 0.05, tint, hue);
-  dark = isDark(bg);
+  const primary = hueVector(hue);
+  const bg = locked.bg ?? hex(dark ? 0.14 + random() * 0.11 : 0.94 + random() * 0.05, tint, primary);
+  const canvas = luminance(bg);
+  dark = canvas < darkThreshold;
   const colors = { bg };
   const direction = dark ? 1 : -1;
 
@@ -105,11 +130,17 @@ export function generate(dark, locked, random = Math.random) {
       colors[key] = locked[key];
       return;
     }
-    const onSurface = checks.filter(([field, back]) => field === key && back !== "bg");
-    const canvasMin = checks.find(([field, back]) => field === key && back === "bg")?.[2];
+    const vector = angle === hue ? primary : hueVector(angle);
+    const rule = constraints.get(key);
     // Light surfaces need less separation from white than dark ones need
     // from black. Keep chromatic text away from black to preserve its hue.
     const start = dark ? lightness : 1.2 - lightness;
+    if (!rule) {
+      colors[key] = hex(start, chroma, vector);
+      return;
+    }
+    const { canvasMin } = rule;
+    const onSurface = rule.surfaces.map(([back, min]) => [luminance(colors[back]) + 0.05, min]);
     // A locked band may be lighter than the canvas or vice versa. Search
     // both ways from the intended shade. If no shade works on every surface,
     // keep the canvas readable and get as close as possible to the weakest
@@ -119,11 +150,12 @@ export function generate(dark, locked, random = Math.random) {
       for (const sign of i ? [direction, -direction] : [direction]) {
         const l = start + sign * i / 100;
         if (l <= -0.01 || l >= 1.01) continue;
-        const candidate = hex(Math.max(0, Math.min(1, l)), chroma, angle);
-        if (canvasMin && contrast(candidate, bg) < canvasMin) continue;
+        const candidate = hex(Math.max(0, Math.min(1, l)), chroma, vector);
+        const ink = luminance(candidate) + 0.05;
+        if (canvasMin && contrast(ink, canvas + 0.05) < canvasMin) continue;
         let score = 1;
-        for (const [, back, min] of onSurface) {
-          score = Math.min(score, contrast(candidate, colors[back]) / min);
+        for (const [back, min] of onSurface) {
+          score = Math.min(score, contrast(ink, back) / min);
         }
         if (score > best) {
           colors[key] = candidate;

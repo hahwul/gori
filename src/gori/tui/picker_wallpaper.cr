@@ -27,7 +27,7 @@ module Gori::Tui
       return if area.empty?
       key = {area.w, area.h, Theme.revision, !preview.nil?}
       if @key != key
-        reset_cells(area)
+        reset_cells(area, !preview.nil?)
         if scene = @scene
           compose_scene(scene, area.w, area.h, !preview.nil?)
         else
@@ -45,9 +45,13 @@ module Gori::Tui
     # Array#clear keeps its buffer. If the previous drawing held over
     # a full native scene and even twice the new canvas would be smaller,
     # reserve just one new canvas instead of retaining the oversized grid.
-    private def reset_cells(area) : Nil
+    private def reset_cells(area, preview) : Nil
       slots = area.w.to_i64 * area.h
-      if @cells.size > COLS * ROWS && @cells.size // 2 > slots
+      # Dot pooling can fill most cells of a thumbnail. Bound the
+      # initial reservation even if the caller supplies a huge canvas.
+      if @key.nil? && @scene && preview
+        @cells = Array(Cell).new({slots, 2048}.min.to_i)
+      elsif @cells.size > COLS * ROWS && @cells.size // 2 > slots
         @cells = Array(Cell).new(slots.to_i)
       else
         @cells.clear
@@ -91,9 +95,9 @@ module Gori::Tui
         area.w.times do |x|
           fade = box ? clearance(x, y, box) : 1.0
           next if fade.zero?
-          mask, offset = sample(scene, x, xs, ys)
-          next if mask.zero?
-          paint(scene, x, y, mask, offset, fade, light)
+          mask, offset, strength = sample(scene, x, xs, ys)
+          next if strength * fade < 17
+          paint(scene, x, y, mask, offset, fade, light, strength)
         end
       end
     end
@@ -148,9 +152,13 @@ module Gori::Tui
         xs = columns[x * 2 + i % 2]
         ys = rows[i // 2]
         ys.each do |sy|
+          base = (sy // 4) * (COLS * 4)
+          left = DOTS[(sy % 4) * 2]
+          right = DOTS[(sy % 4) * 2 + 1]
           xs.each do |sx|
-            pos = ((sy // 4) * COLS + sx // 2) * 4
-            next if (scene.byte_at(pos) & DOTS[(sy % 4) * 2 + sx % 2]) == 0
+            pos = base + (sx // 2) * 4
+            dots = scene.byte_at(pos)
+            next if (dots & (sx.even? ? left : right)) == 0
             mask |= bit
             strength = {scene.byte_at(pos + 1), scene.byte_at(pos + 2), scene.byte_at(pos + 3)}.max
             if strength > best
@@ -160,7 +168,7 @@ module Gori::Tui
           end
         end
       end
-      {mask, offset}
+      {mask, offset, best}
     end
 
     private def span(dot, source, target, offset = 0)
@@ -168,12 +176,14 @@ module Gori::Tui
       first...{first + 1, offset + (dot + 1) * source // target}.max
     end
 
-    private def paint(scene, x, y, mask, offset, fade, light)
+    private def paint(scene, x, y, mask, offset, fade, light, strength = nil)
       r = scene.byte_at(offset + 1)
       g = scene.byte_at(offset + 2)
       b = scene.byte_at(offset + 3)
-      strength = {r, g, b}.max
-      return if strength * fade < 17
+      unless strength
+        strength = {r, g, b}.max
+        return if strength * fade < 17
+      end
       # Preserve the hue but reverse the intensity on light backgrounds.
       color = if light
                 hue = Color.rgb(r // 2, g // 2, b // 2)

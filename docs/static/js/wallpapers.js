@@ -32,18 +32,30 @@
   }
 
   function parse(value) {
-    if (value.length > 65536 || new TextEncoder().encode(value).length > 65536) return { error: "large" };
+    // A UTF-16 code unit encodes to at most three bytes. Keep the raw
+    // byte limit ahead of BOM removal, newline conversion and validation.
+    const limit = 65536;
+    if (value.length > limit || (value.length * 3 > limit && /[^\x00-\x7f]/.test(value) &&
+        new TextEncoder().encode(value).length > limit)) return { error: "large" };
     const text = value.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
     if (/[^\n\x20-\x7e]/.test(text)) return { error: "ascii" };
-    const rows = text.replace(/\n$/, "").split("\n");
-    if (rows.length > 256 || rows.some(row => row.length > 512)) return { error: "large" };
-    const ink = rows.map(row => row.trimEnd());
-    while (ink.length && !ink[0]) ink.shift();
-    while (ink.length && !ink[ink.length - 1]) ink.pop();
-    if (!ink.length) return { error: "empty" };
-    const indent = Math.min(...ink.filter(Boolean).map(row => row.search(/[^ ]/)));
-    const lines = ink.map(row => row.slice(indent));
-    return { lines, width: Math.max(...lines.map(row => row.length)), height: lines.length };
+    const rows = text.replace(/\n$/, "").split("\n", 257);
+    if (rows.length > 256) return { error: "large" };
+    let first = rows.length, last = -1, indent = Infinity, width = 0;
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].length > 512) return { error: "large" };
+      const row = rows[i].trimEnd();
+      rows[i] = row;
+      if (!row) continue;
+      if (last === -1) first = i;
+      last = i;
+      width = Math.max(width, row.length);
+      indent = Math.min(indent, row.search(/[^ ]/));
+    }
+    if (last === -1) return { error: "empty" };
+    const lines = rows.slice(first, last + 1);
+    if (indent) for (let i = 0; i < lines.length; i++) lines[i] = lines[i].slice(indent);
+    return { lines, width: width - indent, height: lines.length };
   }
 
   // ProjectPicker.card_metrics for the three example terminals. A cell is
@@ -68,14 +80,31 @@
     return { left, y, label: "below" };
   }
 
+  let artwork, showingStars = false;
+  let renderedSize, currentArt, currentDrawing;
   function render(drawing) {
     const w = Number(size.value), [h, top] = screens[w], x = (w - 50) / 2;
-    preview.setAttribute("viewBox", "0 0 " + w + " " + 2 * h);
-    preview.replaceChildren();
+    const resized = renderedSize !== size.value;
+    const place = drawing.lines && placement(drawing, w);
+    const stars = !!drawing.lines && !place;
+    const label = drawing.lines
+      ? drawing.width + " × " + drawing.height + " · " + fit.dataset[place?.label || "stars"]
+      : "";
+    if (fit.textContent !== label) fit.textContent = label;
+    if (!resized && stars && showingStars) return;
+    showingStars = stars;
+    if (resized) {
+      preview.setAttribute("viewBox", "0 0 " + w + " " + 2 * h);
+      artwork = document.createElementNS(preview.namespaceURI, "g");
+      preview.replaceChildren(artwork);
+    } else {
+      artwork.replaceChildren();
+    }
+    let layer = artwork;
     function node(tag, attrs) {
       const element = document.createElementNS(preview.namespaceURI, tag);
       for (const key in attrs) element.setAttribute(key, attrs[key]);
-      preview.append(element);
+      layer.append(element);
       return element;
     }
     function line(text, col, row, color = "muted") {
@@ -84,16 +113,13 @@
         lengthAdjust: "spacingAndGlyphs", fill: "var(--" + color + ")" }).textContent = text;
     }
 
-    if (drawing.lines) {
-      const {width, height, lines} = drawing;
-      const place = placement(drawing, w);
-      if (place) lines.forEach((text, i) => line(text, place.left, place.y + i, "accent"));
-      else for (let i = 0; i < w; i++) line(i % 6 ? "." : "*", i * 29 % w, i * 11 % (h - 3));
-      fit.textContent = width + " × " + height + " · " + fit.dataset[place?.label || "stars"];
-    } else {
-      fit.textContent = "";
+    if (place) drawing.lines.forEach((text, i) => line(text, place.left, place.y + i, "accent"));
+    else if (stars) {
+      for (let i = 0; i < w; i++) line(i % 6 ? "." : "*", i * 29 % w, i * 11 % (h - 3));
     }
 
+    if (!resized) return;
+    layer = preview;
     if (w > 80) node("image", { href: preview.dataset.mark, x: w / 2 - 10, y: 2 * top - 28, width: 20, height: 20 });
     line("gori", w / 2 - 2, top - 3, "heading");
     line("Hack from the terminal.", w / 2 - 11, top - 2);
@@ -110,7 +136,10 @@
     line("Enter  Open      Ctrl+,  Settings      Esc  Quit", w / 2 - 24, h - 2);
   }
 
+  let lastMessage;
   function message(key) {
+    if (key === lastMessage) return;
+    lastMessage = key;
     status.textContent = status.dataset[key];
     status.dataset.error = String(!["privacy", "shared"].includes(key));
   }
@@ -121,18 +150,24 @@
     }
   }
 
-  function update(fromLink = false) {
+  function update(fromLink = false, drawing) {
+    const source = art.value;
+    drawing ??= source === currentArt ? currentDrawing : parse(source);
     hasLocalDrawing = !fromLink;
     if (hasLocalDrawing) detachLink();
     ++copyRequest;
     link.hidden = true;
     link.value = "";
     displayedSample = sample.value;
-    if (!displayedSample) draft = { name: name.value, art: art.value, size: size.value };
-    const drawing = parse(art.value);
+    if (!displayedSample) draft = { name: name.value, art: source, size: size.value };
     const error = drawing.error || (!validName(name.value) && "invalid");
-    render(drawing);
-    share.disabled = download.disabled = Boolean(error);
+    if (drawing !== currentDrawing || size.value !== renderedSize) {
+      render(drawing);
+      currentArt = source;
+      currentDrawing = drawing;
+      renderedSize = size.value;
+    }
+    if (share.disabled !== Boolean(error)) share.disabled = download.disabled = Boolean(error);
     message(error || "privacy");
   }
 
@@ -140,14 +175,14 @@
   // A rejected file must leave the current drawing and its filename intact.
   function openDrawing(stem, source, id = "", params = null) {
     const drawing = parse(source);
-    if (drawing.error) return message(drawing.error);
+    if (drawing.error) return message(params && !id ? "link" : drawing.error);
     sample.value = id;
     name.value = stem;
     art.value = source;
     const preferredSize = params?.get("size");
     size.value = Object.hasOwn(screens, preferredSize) ? preferredSize :
       Object.keys(screens).find(w => placement(drawing, Number(w))) || "160";
-    update(Boolean(params));
+    update(Boolean(params), drawing);
   }
 
   el("open").addEventListener("click", () => file.click());
@@ -199,7 +234,7 @@
     const params = new URLSearchParams(hash.slice(1));
     if (params.has("sample")) return loadSample(params.get("sample"), params);
     const stem = params.get("wallpaper"), source = params.get("art");
-    if (!stem || !validName(stem) || !source || parse(source).error) return message("link");
+    if (!stem || !validName(stem) || !source) return message("link");
     openDrawing(stem, source, "", params);
   }
 

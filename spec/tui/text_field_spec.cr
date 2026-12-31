@@ -393,4 +393,30 @@ describe Gori::Tui::TextField do
     field.select_word_at(1, 0).should be_true
     field.selection_text.should eq("e\u0301cho")
   end
+
+  it "ignores history commands until the current value has been edited" do
+    field = TextField.new("original")
+    field.undo
+    field.insert('x')
+    field.undo
+    field.set("new")
+    field.redo
+    field.undo
+    field.value.should eq("new")
+    field.insert('!')
+    field.undo
+    field.value.should eq("new")
+  end
+
+  it "resnaps the same caret after the field value changes" do
+    field = TextField.new("한글")
+    field.home
+    field.move(1)
+    field.caret.should eq(1)
+    field.value = "e\u0301x"
+    field.caret.should eq(2)
+    field.caret.should eq(2)
+    field.value = "가나"
+    field.caret.should eq(1)
+  end
 end

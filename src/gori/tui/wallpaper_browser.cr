@@ -13,8 +13,12 @@ module Gori::Tui
 
     def initialize(@choices : Array(String), current : String)
       # Keep a missing selection visible until the user chooses a replacement.
-      @choices = @choices + [current] unless @choices.includes?(current)
-      @selected = @choices.index!(current)
+      if index = @choices.index(current)
+        @selected = index
+      else
+        @selected = @choices.size
+        @choices = @choices.dup << current
+      end
       preview
     end
 
@@ -67,18 +71,32 @@ module Gori::Tui
       move(index - @selected) if index < @choices.size
     end
 
+    private record Heading, index : Int32, size : Int32, value : String, width : Int32,
+      count : String, label : String
+    @heading : Heading?
+
+    private def heading(width) : Heading
+      if cached = @heading
+        return cached if cached.index == @selected && cached.size == @choices.size &&
+                         cached.value == current && cached.width == width
+      end
+      count = "#{@selected + 1}/#{@choices.size}"
+      label = CustomWallpaper.label(current, width - count.size - 1)
+      @heading = Heading.new(@selected, @choices.size, current, width, count, label)
+    end
+
     def render(screen : Screen, box : Rect, standalone : Bool) : Nil
       Frame.card(screen, box, "PICKER WALLPAPER", border: Theme.border_focus)
       list, canvas = panes(box)
       width = box.w - 4
-      count = "#{@selected + 1}/#{@choices.size}"
-      label = CustomWallpaper.label(current, width - count.size - 1)
-      screen.text(list.x, box.y + 1, label, Theme.text_bright, Theme.panel)
+      title = heading(width)
+      count = title.count
+      screen.text(list.x, box.y + 1, title.label, Theme.text_bright, Theme.panel)
       screen.text(list.x + width - count.size, box.y + 1, count, Theme.muted, Theme.panel)
       render_list(screen, list)
       screen.fill(canvas, Theme.bg)
       note, color = render_preview(screen, canvas)
-      screen.text(list.x, box.bottom - 3, Screen.fit(note, width), color, Theme.panel)
+      screen.text(list.x, box.bottom - 3, note, color, Theme.panel, width: width)
       draw_footer(screen, list.x, box.bottom - 2, width) if standalone
     end
 
@@ -159,21 +177,34 @@ module Gori::Tui
               else
                 "Resize for art · stars"
               end
-        note = "#{art.width}×#{art.height} · #{fit}"
-        note += " · cropped preview" if cropped
+        note = String.build(56) do |io|
+          io << art.width << '×' << art.height << " · " << fit
+          io << " · cropped preview" if cropped
+        end
         {note, rect ? Theme.muted : Theme.yellow}
       else
         gold = current == "gold"
         lines = gold ? GOLD : STARS
-        draw_lines(screen, canvas, lines, lines.max_of(&.size))
-        title = gold ? "Five Peaks in Gold" : "Twinkling stars"
-        {"#{title} · add lowercase .txt files in #{CustomWallpaper.folder_label}", Theme.muted}
+        draw_lines(screen, canvas, lines, gold ? GOLD_WIDTH : STARS_WIDTH)
+        folder = CustomWallpaper.folder_label
+        key = {gold, folder}
+        if @caption_key != key
+          title = gold ? "Five Peaks in Gold" : "Twinkling stars"
+          @caption = "#{title} · add lowercase .txt files in #{folder}"
+          @caption_key = key
+        end
+        {@caption, Theme.muted}
       end
     end
 
     # Small icons for the animated and procedural backgrounds.
     STARS = ["  .         *    .", "      +          ", " *        .   +", "    .            *", "         *   ."]
     GOLD  = [" o        /\\      O", "    /\\   /  \\  /\\", " /\\/  \\_/    \\/  \\/\\", "~~~~~~~~~~~~~~~~~~~~"]
+
+    private STARS_WIDTH = STARS.max_of(&.bytesize)
+    private GOLD_WIDTH  = GOLD.max_of(&.bytesize)
+    @caption_key : {Bool, String}?
+    @caption = ""
 
     # Clip only the thumbnail. Every line keeps its offset from the same origin.
     private def draw_lines(screen, canvas, lines, width) : Bool
