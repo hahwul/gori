@@ -547,16 +547,15 @@ module Gori::Proxy::Codec::Http1
   def self.parse_request_head(raw : Bytes) : RawRequest
     from = request_line_start(raw)
     first_crlf = index_crlf(raw, from)
-    start = String.new(raw[from, (first_crlf || raw.size) - from])
-    parts = start.split(' ')
-    malformed = from > 0 || start_line_malformed?(start, parts)
+    line = raw[from, (first_crlf || raw.size) - from]
+    method, target, version, malformed = request_fields(line)
     RawRequest.new(
       raw_head: raw,
-      method: parts[0]? || "",
-      target: parts[1]? || "",
-      version: parts[2]? || "",
+      method: method_string(method),
+      target: String.new(target),
+      version: version_string(version),
       headers: parse_headers(raw, first_crlf.try(&.+(2))),
-      malformed: malformed,
+      malformed: from > 0 || malformed,
     )
   end
 
@@ -575,8 +574,8 @@ module Gori::Proxy::Codec::Http1
   # was holding byte-exact. This is an evidence projection only — nothing framed off it. The
   # tokens are RAW: a recorder wants `authored_projection`, which refuses an unframable line.
   def self.authored_start_line(raw : Bytes) : {String, String, String}
-    parts = authored_line(raw).split(' ')
-    {parts[0]? || "", parts[1]? || "", parts[2]? || ""}
+    method, target, version, _ = request_fields(authored_line(raw))
+    {method_string(method), String.new(target), version_string(version)}
   end
 
   # The {method, target, version} a gori-originated RECORDER stores for a hand-authored head
@@ -590,7 +589,7 @@ module Gori::Proxy::Codec::Http1
   # the same rule, so a CRLF-framed line makes the same row whichever surface sent it (#1423).
   # Recorders reach it through `FlowMapper.authored_request`, which handles an h2 send.
   #
-  # The verdict is `start_line_malformed?`, judged on the LF-tolerant line: the strict CRLF
+  # The verdict is `request_fields`, judged on the LF-tolerant line: the strict CRLF
   # scan would call a bare-LF `verbatim` head malformed, which is the misreading
   # `authored_start_line` exists to avoid. The flip side is deliberate: a bare LF INSIDE a
   # CRLF line ends it here, where the proxy reads on to the CRLF. The wire bytes are
@@ -599,15 +598,14 @@ module Gori::Proxy::Codec::Http1
   def self.authored_projection(raw : Bytes) : {String, String, String}
     from = request_line_start(raw)
     line = authored_line(raw, from)
-    parts = line.split(' ')
-    method = parts[0]? || ""
-    return {method, line, ""} if from > 0 || start_line_malformed?(line, parts)
-    {method, parts[1], parts[2]}
+    method, target, version, malformed = request_fields(line)
+    return {method_string(method), String.new(line), ""} if from > 0 || malformed
+    {method_string(method), String.new(target), version_string(version)}
   end
 
   # The line of a hand-authored head that starts at `from`, ended by a bare LF or a CRLF (a
   # lone CR is kept).
-  private def self.authored_line(raw : Bytes, from : Int32 = 0) : String
+  private def self.authored_line(raw : Bytes, from : Int32 = 0) : Bytes
     i = from
     n = raw.size
     eol = n
@@ -619,17 +617,36 @@ module Gori::Proxy::Codec::Http1
       end
       i += 1
     end
-    String.new(raw[from, eol - from])
+    raw[from, eol - from]
   end
 
-  # Whether a request start-line `split(' ')` cannot frame: anything but exactly three tokens
-  # (an unencoded space, a doubled one, a missing version), or the h2 client preface. The
-  # proxy's parse (`parse_request_head`, and through it `FlowMapper.request`), the probe dedup
-  # key (`parse_request_line`) and the recorders (`authored_projection`) all ask it, so a
-  # stored row cannot depend on the surface. Export has its own, looser refusal
-  # (`Export::Curl.request_line_refusal`): a copy-as-curl of a two-token line is useful.
-  private def self.start_line_malformed?(line : String, parts : Array(String)) : Bool
-    parts.size != 3 || line == H2_PREFACE_LINE
+  # Reuse immutable literals only on an exact byte match. Never normalize
+  # an extension method or keep a table of peer-supplied strings.
+  private def self.method_string(method : Bytes) : String
+    return "GET" if method == "GET".to_slice
+    return "POST" if method == "POST".to_slice
+    String.new(method)
+  end
+
+  private def self.version_string(version : Bytes) : String
+    return "HTTP/1.1" if version == "HTTP/1.1".to_slice
+    return "HTTP/1.0" if version == "HTTP/1.0".to_slice
+    String.new(version)
+  end
+
+  # Keep the first three split(' ') fields, including empties. A third space
+  # already proves the line malformed, so even a long tail of extra words
+  # costs no more searches or allocations. Only materialize fields in callers.
+  private def self.request_fields(line : Bytes) : {Bytes, Bytes, Bytes, Bool}
+    first = line.index(0x20_u8)
+    return {line, Bytes.empty, Bytes.empty, true} unless first
+    method = line[0, first]
+    second = line.index(0x20_u8, first + 1)
+    return {method, line[first + 1..], Bytes.empty, true} unless second
+    third = line.index(0x20_u8, second + 1)
+    target = line[first + 1...second]
+    version = line[second + 1...(third || line.size)]
+    {method, target, version, !third.nil? || line == H2_PREFACE_LINE.to_slice}
   end
 
   # True when `req`'s start-line is EXACTLY the HTTP/2 client preface (H2_PREFACE_LINE) — the
@@ -692,9 +709,8 @@ module Gori::Proxy::Codec::Http1
   def self.parse_request_line(raw : Bytes) : {String, String, Bool}
     from = request_line_start(raw)
     first_crlf = index_crlf(raw, from)
-    start = String.new(raw[from, (first_crlf || raw.size) - from])
-    parts = start.split(' ')
-    {parts[0]? || "", parts[1]? || "", from > 0 || start_line_malformed?(start, parts)}
+    method, target, _, malformed = request_fields(raw[from, (first_crlf || raw.size) - from])
+    {method_string(method), String.new(target), from > 0 || malformed}
   end
 
   # Where the request-line starts: past any blank lines (CRLF, or a bare LF) in front of it,
@@ -889,17 +905,13 @@ module Gori::Proxy::Codec::Http1
   # The status-line projection over `raw[from, start_end - from]`, shared by both line readings.
   private def self.build_response(raw : Bytes, start_end : Int32, headers : HeaderList,
                                   *, from : Int32 = 0) : RawResponse
-    start = String.new(raw[from, start_end - from])
-    # status-line: HTTP-version SP status-code SP [reason]
-    first_sp = start.index(' ')
-    version = first_sp ? start[0...first_sp] : ""
-    rest = first_sp ? start[(first_sp + 1)..] : ""
-    second_sp = rest.index(' ')
-    code_str = second_sp ? rest[0...second_sp] : rest
-    reason = second_sp ? rest[(second_sp + 1)..] : ""
-    status_token_valid = code_str.size == 3 && code_str[0].ascii_number? &&
-                         code_str[1].ascii_number? && code_str[2].ascii_number?
-    status = status_token_valid ? (code_str.to_i? || 0) : 0
+    line = raw[from, start_end - from]
+    first = line.index(0x20_u8)
+    version = first ? version_string(line[0, first]) : ""
+    rest = first ? line[first + 1..] : Bytes.empty
+    second = rest.index(0x20_u8)
+    status = status_code(rest[0, second || rest.size])
+    reason = second ? String.new(rest[second + 1..]) : ""
     # The version token has to BE a version, not merely be present. A status line is the one
     # place junk can hide in plain sight: `split(' ')` finds "200" in the second field of
     # `<leftover bytes>HTTP/1.1 200 OK` just as happily as in a real status line, so a
@@ -917,6 +929,18 @@ module Gori::Proxy::Codec::Http1
       headers: headers,
       malformed: malformed,
     )
+  end
+
+  # Strict status is exactly three ASCII digits. Work on the wire slice so
+  # neither the complete line nor a separate status string has to be copied.
+  private def self.status_code(token : Bytes) : Int32
+    return 0 unless token.size == 3
+    code = 0
+    token.each do |byte|
+      return 0 unless 0x30 <= byte <= 0x39
+      code = code * 10 + (byte - 0x30)
+    end
+    code
   end
 
   # The status code a LENIENT client reads off a response head's status line, or nil when it
@@ -1206,11 +1230,10 @@ module Gori::Proxy::Codec::Http1
   # Index of the CRLF at or after `from`, or nil if none. Scans the raw bytes so
   # the parser never materializes the whole head as a String (P7: raw is truth).
   private def self.index_crlf(raw : Bytes, from : Int32) : Int32?
-    i = from
-    limit = raw.size - 1
-    while i < limit
-      return i if raw.unsafe_fetch(i) == 0x0d_u8 && raw.unsafe_fetch(i + 1) == 0x0a_u8
-      i += 1
+    # Slice#index uses memchr. A bare LF does not end a strict line.
+    while cr = raw.index(0x0d_u8, from)
+      from = cr + 1
+      return cr if from < raw.size && raw[from] == 0x0a_u8
     end
     nil
   end

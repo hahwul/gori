@@ -57,6 +57,25 @@ end
 
 describe Gori::Proxy::Codec::Http1 do
   describe ".parse_request_head" do
+    it "keeps empty fields, opaque bytes and the first three tokens of a long line" do
+      ["GET  HTTP/1.1", "get / HTTP/1.0", "POST /\xff ", "X /café HTTP/2", "  ",
+       "GET /a b " + "extra " * 10_000].each do |line|
+        raw = bytes(line + "\r\nHost: example.org\r\n\r\n")
+        req = Http1.parse_request_head(raw)
+        fields = line.split(' ')
+        {req.method, req.target, req.version}.should eq({fields[0], fields[1], fields[2]})
+        req.malformed?.should eq(fields.size != 3)
+        Http1.parse_request_line(raw).should eq({req.method, req.target, req.malformed?})
+        Http1.serialize_head(req).should eq(raw)
+      end
+    end
+
+    it "skips isolated CRs while looking for the end of a strict header line" do
+      req = Http1.parse_request_head(bytes("GET / HTTP/1.1\r\nX: a\rb\r\r\nY: c\r\n\r\n"))
+      req.headers.get?("X").should eq("a\rb")
+      req.headers.get?("Y").should eq("c")
+    end
+
     it "parses request-line and headers as projections" do
       raw = bytes("GET /search?q=test HTTP/1.1\r\nHost: acme.test\r\nAccept: */*\r\n\r\n")
       req = Http1.parse_request_head(raw)
@@ -235,6 +254,15 @@ describe Gori::Proxy::Codec::Http1 do
         Http1.authored_projection(raw)
           .should eq({stored.method, stored.target, stored.http_version}), line.inspect
       end
+    end
+  end
+
+  it "parses just three ASCII status digits and preserves the reason bytes" do
+    {"200" => 200, "007" => 7, "000" => 0, "20" => 0, "2000" => 0, "２00" => 0, "2\xff0" => 0}.each do |token, code|
+      raw = bytes("HTTP/1.1 #{token}  두 단어\xff\r\n\r\n")
+      resp = Http1.parse_response_head(raw)
+      {resp.status, resp.malformed?, resp.reason}.should eq({code, code == 0, " 두 단어\xff"})
+      Http1.serialize_head(resp).should eq(raw)
     end
   end
 

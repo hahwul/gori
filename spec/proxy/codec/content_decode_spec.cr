@@ -47,6 +47,35 @@ private def encoded?(head : Bytes)
 end
 
 describe Gori::Proxy::Codec::ContentDecode do
+  it "checks canonical chunk framing without interpreting the data bytes" do
+    data = "\xff\x00\r\n0\r\nxyz"
+    {"a", "A"}.each do |hex|
+      wire = "#{hex}\r\n#{data}\r\n0\r\n\r\n"
+      Gori::Proxy::Codec::ContentDecode.plain_chunked?(wire.to_slice).should be_true
+    end
+    Gori::Proxy::Codec::ContentDecode.plain_chunked?("0\r\n\r\n".to_slice).should be_true
+    {"0\r\n", "00\r\n\r\n", "0\r\n\r\nx", "0\r\nX: a\r\n\r\n", "0;ext\r\n\r\n", "0\n\n",
+     "01\r\na\r\n0\r\n\r\n", "1\r\na\n0\r\n\r\n", "1 \r\na\r\n0\r\n\r\n", "2\r\na"}.each do |wire|
+      Gori::Proxy::Codec::ContentDecode.plain_chunked?(wire.to_slice).should be_false
+    end
+  end
+
+  it "keeps the display size bound while accepting ordinary chunk extensions" do
+    body = "2;x=1\r\nab\r\n80000000\r\ncd".to_slice
+    Gori::Proxy::Codec::ContentDecode.dechunk(body).should eq("ab".to_slice)
+    Gori::Proxy::Codec::ContentDecode.chunked_complete?(body).should be_false
+  end
+
+  it "uses the same coding order with ASCII and Unicode headers" do
+    {"en", "français"}.each do |language|
+      raw = head("HTTP/1.1 200 OK", "X: #{language}", "Transfer-Encoding: gzip,",
+        "Content-Encoding: Br, identity", "Content-Encoding: deflate", "Transfer-Encoding: Chunked, ,")
+      Gori::Proxy::Codec::ContentDecode.declared_codings(raw).should eq(["br", "deflate", "gzip"])
+    end
+    raw = head("HTTP/1.1 200 OK", "Transfer-Encoding: chunked, identity")
+    Gori::Proxy::Codec::ContentDecode.declared_codings(raw).should eq(["chunked"])
+  end
+
   it "passes an identity body through unchanged (nil => caller uses raw)" do
     decoded, note = decode(head("HTTP/1.1 200 OK", "Content-Type: text/plain"), "hello".to_slice)
     decoded.should be_nil

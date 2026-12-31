@@ -14,6 +14,19 @@ private def headers(*pairs : {String, String}) : Gori::Proxy::Codec::HeaderList
 end
 
 describe Gori::Proxy::Codec::HeaderList do
+  it "matches names with String's case comparison even when byte lengths differ" do
+    {"X-Test", "x-test", "K", "K", "ß", "ss", "", "\xff"}.each do |name|
+      list = headers({name, "one"}, {name, "two"})
+      {"x-test", "k", "K", "ss", "", "\xff"}.each do |query|
+        matches = name.compare(query, case_insensitive: true) == 0
+        list.has?(query).should eq(matches)
+        list.get?(query).should eq(matches ? "two" : nil)
+        list.get_all(query).should eq(matches ? ["one", "two"] : [] of String)
+        list.lists?(query, "one").should eq(matches)
+      end
+    end
+  end
+
   describe "#lists?" do
     it "reads every field line of the name, not only the last" do
       # The order that used to answer correctly…
