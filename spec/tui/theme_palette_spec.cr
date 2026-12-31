@@ -49,8 +49,9 @@ describe Theme do
     ENV["GORI_HOME"] = File.tempname("palette")
     dir = Gori::Paths.themes_dir
     Dir.mkdir_p(dir)
-    %w[z-last.json .hidden.json not.txt A-first.json a-first.json].each do |file|
-      File.write(File.join(dir, file), file == "A-first.json" ? %({"base":"goriday"}) : "{}")
+    # Distinct even on case-insensitive filesystems. Both names normalize to a-first.
+    %w[z-last.json .hidden.json not.txt A!-first.json a-first.json].each do |file|
+      File.write(File.join(dir, file), file == "A!-first.json" ? %({"base":"goriday"}) : "{}")
     end
     Theme.load_custom
     Theme.available[Theme::BUILTIN_THEMES.size..].should eq(["a-first", "z-last"])
