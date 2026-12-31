@@ -190,13 +190,14 @@ module Gori
         # Whether it opens one file, page or payment and nothing else.
         private def one_file?(query : Query, name : String, value : String) : Bool
           return true if name == "token" && (media_link?(query, value) || form_token?(query, value))
+          return true if FILE_TOKENS.includes?(name) && signed_media?(query)
           meant_for_a_page?(value) || SecretInUrl.payment_secret.matches?(value) || firebase_download?(query) ||
             (name == "authkey" && SecretInUrl.cdn_signature.matches?(value)) || signs_path?(query, value)
         end
 
         # A link that Akamai (`token=exp=1735533300~acl=…~hmac=…`) or Bunny (`token=…&expires=1735533300`) signs
         # for a recording or a picture. A mailed link has an `expires` too, and no such name.
-        class_getter media_file : Regex { /\.(?:m3u8|mpd|ts|m4s|mp[34]|m4a|webm|aac|vtt|jpe?g|png|webp|avif|gif|pdf|zip)\z/i }
+        class_getter media_file : Regex { /\.(?:m3u8|mpd|ts|m4s|cmf[va]|mp[34]|m4a|webm|aac|vtt|jpe?g|png|webp|avif|gif|pdf|zip)\z/i }
         class_getter document : Regex { /\.(?:pdf|zip)\z/i }
         class_getter epoch : Regex { /\A1\d{9}\z/ }
 
@@ -204,6 +205,16 @@ module Gori
           return true if value.includes?("exp=") && value.includes?("hmac=")
           return false unless SecretInUrl.media_file.matches?(query.path)
           (query.named?("sig") && !SecretInUrl.document.matches?(query.path)) || !!query.values["expires"]?.try { |at| SecretInUrl.epoch.matches?(at) }
+        end
+
+        # Patreon's pictures (`?token-hash=…&token-time=1799884800`), TikTok's (`?refresh_token=…&x-expires=…&x-signature=…`)
+        # and the recordings that CloudFront signs for a visit (`?session=…&Policy=…&Signature=…`).
+        FILE_TOKENS = {"tokenhash", "refreshtoken", "session"}
+
+        private def signed_media?(query : Query) : Bool
+          return false if !SecretInUrl.media_file.matches?(query.path) || SecretInUrl.document.matches?(query.path)
+          return true if query.named?("policy", "signature")
+          {"tokentime", "xexpires"}.any? { |name| query.values[name]?.try { |at| SecretInUrl.epoch.matches?(at) } }
         end
 
         # The anti-CSRF token of a shop's cart (PrestaShop) or of Drupal's way out, worth the click it is for.
