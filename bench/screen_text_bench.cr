@@ -115,3 +115,30 @@ measure("snap mixed middle", 5) { Screen.cluster_start(wide, middle + 7) }
 measure("mixed middle field", 5) { screen.input_line(0, 0, wide, middle + 7, "", Theme.text) }
 measure("mixed end window", 5) { Screen.input_start(wide, wide.size, "", 100) }
 measure("mixed end field", 5) { screen.input_line(0, 0, wide, wide.size - 2, "", Theme.text) }
+
+# Statusline segments, caret lookups and the on-screen prefix of a long
+# message. Keep input construction and drawing setup out of the samples.
+sgr = "\e[1;31mHello\e[0m world!"
+rgb = "\e[38;2;44;123;241m色\e[0m" * 20
+measure("statusline colours", 2000) { Ansi.parse(sgr).size }
+measure("statusline RGB", 2000) { Ansi.parse(rgb).size }
+measure("new text field", 2000) { TextField.new("abc").caret }
+ascii_word = "alphabetical-" * 8192
+measure("ASCII selection", 80) { LineEdit.word_span(ascii_word, 10).not_nil![1] }
+korean = "한글" * 8192
+measure("repeated caret", 100) do
+  field.set(korean, caret: 12000)
+  20.times { field.caret }
+  field.caret
+end
+message = "Hello 안녕 👋 " * 4096
+measure("long bubble", 10) { Companion.bubble_lines(message, 38, 3).last.bytesize }
+
+# Include the first resample when switching backgrounds in the picker.
+canvas = MemoryBackend.new(79, 22)
+preview = Screen.new(canvas)
+area = Rect.new(0, 0, 79, 22)
+measure("wallpaper thumbnail", 40) do
+  PickerWallpaper.new(name: "aurora").draw(preview, 8, preview: area)
+  canvas.grid[2][1].ord
+end
