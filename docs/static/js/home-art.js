@@ -322,7 +322,26 @@
 
   var tools = ["list_history", "get_flow", "send_request", "fuzz_start", "probe_scan", "create_issue"], ti = 0;
   var toolEl = document.getElementById("homeTool");
-  if (toolEl && !reduced) setInterval(function () { ti = (ti + 1) % tools.length; toolEl.dataset.text = tools[ti]; decode(toolEl, 420); }, 1600);
+  if (toolEl && !reduced) {
+    var timer, inView = false;
+    function updateTimer() {
+      if (!inView || document.hidden) {
+        clearInterval(timer);
+        timer = null;
+      } else if (!timer) {
+        timer = setInterval(function () {
+          ti = (ti + 1) % tools.length;
+          toolEl.dataset.text = tools[ti];
+          decode(toolEl, 420);
+        }, 1600);
+      }
+    }
+    new IntersectionObserver(function (entries) {
+      inView = entries[entries.length - 1].isIntersecting;
+      updateTimer();
+    }).observe(toolEl);
+    document.addEventListener("visibilitychange", updateTimer);
+  }
 
   var copy = document.getElementById("homeCopy"), cmd = document.getElementById("homeCmd");
   if (copy && cmd) copy.addEventListener("click", function () {
