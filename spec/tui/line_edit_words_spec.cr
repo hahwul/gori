@@ -72,3 +72,10 @@ describe LineEdit do
     LineEdit.apply(:delete_to_start, "e\u0301x", 1).should eq({"x", 0})
   end
 end
+
+describe LineEdit do
+  it "uses source grapheme lengths for malformed prepend sequences" do
+    line = "!한⽇🍃\t\x80a \xc3\u0600\xffa\u200d한\u0600가"
+    LineEdit.word_span(line, 11).should eq({8, 13})
+  end
+end

@@ -224,8 +224,6 @@ module Gori::Tui
       Char::Reader.new(text, Screen.byte_offset(text, i))
     end
 
-    # Reader is a value type. Moving left here leaves the caller's copy at
-    # the pressed character for the forward half of a double-click.
     private def self.run_start(reader : Char::Reader, i : Int32, word : Bool) : Int32
       while ch = reader.previous_char?
         break if ch.whitespace? || word_char?(ch) != word
@@ -270,7 +268,9 @@ module Gori::Tui
       # Keep a reader in step for the leading character without allocating
       # a new string for every single-codepoint glyph in a long prefix.
       reader = Char::Reader.new(line)
-      Screen.each_cluster_boundary(line, 0, 0) do |stop|
+      # Keep String::Grapheme's character count for malformed clusters.
+      # It can differ from the count used for terminal display.
+      line.each_grapheme do |glyph|
         ch = reader.current_char
         kind = ch.whitespace? ? nil : word_char?(ch)
         if kind != previous
@@ -278,8 +278,9 @@ module Gori::Tui
           start = pos
           previous = kind
         end
-        (stop - pos).times { reader.next_char }
-        pos = stop
+        count = glyph.size
+        count.times { reader.next_char }
+        pos += count
       end
       {start, pos} unless previous.nil?
     end
