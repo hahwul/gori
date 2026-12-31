@@ -64,11 +64,13 @@ module Gori::Tui
       @direct.each { |i| direct << @all[i] }
       @descriptions.each { |i| direct << @all[i] }
       unless @aliases.empty?
-        paths = Set(String).new
-        direct.each { |hit| paths << hit.path }
+        unless direct.empty?
+          paths = Set(String).new
+          direct.each { |hit| paths << hit.path }
+        end
         @aliases.each do |i|
           hit = @all[i]
-          next if paths.includes?(hit.path)
+          next if paths.try &.includes?(hit.path)
           direct << hit if @words.size == 1 || @words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
         end
       end
