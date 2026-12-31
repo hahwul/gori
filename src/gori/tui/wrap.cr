@@ -456,7 +456,7 @@ module Gori::Tui
         col = x + column - xoff
         break if col >= max_x
         if scan.src_ascii?
-          seg = plain && mb == ma + 1 ? Screen::ASCII_CELL[line.byte_at(ma)] : line.byte_slice(ma, mb - ma)
+          seg = ascii_match(line, ma, mb, plain)
         else
           seek = (bytes ||= Offsets.new(line, false))
           scan.seat(seek, index)
@@ -467,6 +467,11 @@ module Gori::Tui
         col = {col, x}.max
         screen.text(col, y, shown, Theme.bg, Theme.yellow, width: max_x - col) unless shown.empty?
       end
+    end
+
+    private def self.ascii_match(line, start, stop, plain) : String
+      return Screen::ASCII_CELL[line.byte_at(start)] if plain && stop == start + 1
+      line.byte_slice(start, stop - start)
     end
 
     private def self.each_visible_match(scan, lo, hi, conceal, xoff, reveal, &)
