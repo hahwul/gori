@@ -56,7 +56,8 @@
           label: label,
           name: item.heading ? label.toLowerCase() : title,
           parent: item.heading ? title : '',
-          text: item.content.toLowerCase()
+          text: item.content.toLowerCase(),
+          score: -1
         });
       }
       searchData = entries;
@@ -201,14 +202,15 @@
       var score = scoreItem(item, ts);
       if (score < 0) continue;
       if (item.heading) direct.add(item.page);
-      matches.push({ item: item, score: score });
+      item.score = score;
+      matches.push(item);
     }
     // The full page contains the section text too. Prefer a direct link
     // for a body hit, but retain matches on the page title itself.
     var results = [];
     for (var hit of matches) {
       if (results.length === 10 && hit.score <= results[9].score) continue;
-      if (direct.has(hit.item.url) && !ts.some(function (term) { return hit.item.name.includes(term); })) continue;
+      if (direct.has(hit.url) && !ts.some(function (term) { return hit.name.includes(term); })) continue;
       // Insert after ties to keep the index order of equally ranked hits.
       var at = results.length;
       while (at > 0 && results[at - 1].score < hit.score) at--;
@@ -229,7 +231,7 @@
     var pattern = new RegExp(ts.map(escapeRegExp).join('|'), 'gi');
     var html = '';
     for (var j = 0; j < results.length; j++) {
-      var r = results[j].item;
+      var r = results[j];
       var snippet = getSnippet(r, ts);
       html += '<a class="search-result-item" href="' + escapeHtml(encodeURI(r.url)) + '" data-index="' + j + '">'
         + '<div class="search-path">' + escapeHtml(r.path) + '</div>'
