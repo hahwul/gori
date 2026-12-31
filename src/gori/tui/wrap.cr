@@ -449,12 +449,13 @@ module Gori::Tui
                          a : Int32, b : Int32, query : String, max_x : Int32,
                          conceal : Array({Int32, Int32})? = nil, xoff : Int32 = 0,
                          memo : SearchMemo? = nil, *, reveal : Bool = false) : Nil
-      return if query.empty? || line.empty? || a >= b
+      return if query.empty? || line.empty? || a >= b || x >= max_x
       scan = memo ? memo.scan(line, query) : SearchScan.new(line, query)
       src = scan.line
       lo, hi = a, b
       # A match crossing a wrap is clipped to this row in original character coordinates.
       chars = scan.hit_chars
+      return if chars.empty?
       plain = (conceal.nil? || conceal.empty?) && scan.src_printable?
       cutoff = plain && xoff > 0 ? lo + {xoff, hi - lo}.min : lo
       k = scan.first_ending_after(cutoff)
