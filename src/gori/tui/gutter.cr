@@ -9,7 +9,15 @@ module Gori::Tui
     # Column width for a view with `total` lines: digit count (min 2) + 1 trailing
     # gap, so the numbers never touch the content.
     def self.width(total : Int32) : Int32
-      ({total.to_s.size, 2}.max) + 1
+      columns = 3
+      # Negative totals are not line counts. Preserve the signed width
+      # for callers working with a sentinel.
+      return {total.to_s.size, 2}.max + 1 if total < 0
+      while total >= 100
+        total //= 10
+        columns += 1
+      end
+      columns
     end
 
     # Draw the 1-based number for 0-based `line` right-justified in a `w`-wide gutter
