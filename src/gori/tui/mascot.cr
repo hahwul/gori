@@ -297,7 +297,7 @@ module Gori::Tui
       # Shade toward soot and light toward paper, NOT toward Theme.bg: "blend toward bg"
       # darkens on GORIDARK and lightens on GORIDAY, so a shadow defined that way inverts
       # on every light palette. See Theme.paper/soot.
-      paper, soot = Theme.paper, Theme.soot
+      paper, soot = Theme.poles
       # The pole that CONTRASTS with the plate she is stamped on — paper on a dark palette,
       # soot on a light one. The pupils and lashes sit in the HOLE, directly on that plate,
       # so pushing the gold toward this pole is what keeps them legible on both: "make them

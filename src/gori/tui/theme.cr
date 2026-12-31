@@ -1345,12 +1345,16 @@ module Gori::Tui
     # specular highlight — inverts on some built-ins (and on any custom theme).
     # Shade toward `soot` and light toward `paper` instead and the same code reads
     # correctly on GORIDARK and GORIDAY alike.
+    def self.poles : {Color, Color}
+      luma(text_bright) > luma(bg) ? {text_bright, bg} : {bg, text_bright}
+    end
+
     def self.paper : Color
-      luma(text_bright) > luma(bg) ? text_bright : bg
+      poles.first
     end
 
     def self.soot : Color
-      luma(text_bright) > luma(bg) ? bg : text_bright
+      poles.last
     end
 
     # Called once per History row per frame. The captured spelling is upper-case in all but
