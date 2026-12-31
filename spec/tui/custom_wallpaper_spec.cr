@@ -192,3 +192,11 @@ describe CustomWallpaper do
     CustomWallpaper.parse(full + "\n").should eq("More than 256 lines")
   end
 end
+
+describe CustomWallpaper do
+  it "measures the longest row after the final indent is known" do
+    art = CustomWallpaper.parse("    x    \n  xx\n").as(CustomWallpaper)
+    art.width.should eq(3)
+    art.lines.should eq(["  x", "xx"])
+  end
+end

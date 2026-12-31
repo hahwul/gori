@@ -13,8 +13,7 @@ module Gori::Tui
     getter lines : Array(String)
     getter width : Int32
 
-    private def initialize(@lines)
-      @width = @lines.max_of(&.bytesize)
+    private def initialize(@lines, @width)
     end
 
     def height : Int32
@@ -95,7 +94,7 @@ module Gori::Tui
       # Only the final, visible rows need their own strings.
       # Each span points into raw until the common indent is known.
       rows = uninitialized Bytes[MAX_ROWS]
-      count = 0
+      count = width = 0
       indent = MAX_COLS
       each_row(raw) do |line|
         return "More than #{MAX_ROWS} lines" if count == MAX_ROWS
@@ -105,6 +104,7 @@ module Gori::Tui
           return "Use printable ASCII only"
         end
         row, indent = trim_row(line, indent)
+        width = row.size if row.size > width
         rows[count] = row
         count += 1
       end
@@ -116,10 +116,11 @@ module Gori::Tui
       while rows[first].empty?
         first += 1
       end
-      new(Array(String).new(count - first) do |i|
+      lines = Array(String).new(count - first) do |i|
         row = rows[first + i]
         row.empty? ? "" : String.new(row + indent)
-      end)
+      end
+      new(lines, width - indent)
     end
 
     private def self.each_row(raw : String, & : Bytes ->) : Nil
