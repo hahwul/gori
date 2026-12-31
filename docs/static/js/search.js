@@ -185,16 +185,25 @@
     return snippet;
   }
 
+  var rendered;
   function search(query) {
+    var normalized = searchData && query.trim().toLowerCase();
+    // Empty-result messages quote the original query, so only reuse hits.
+    if (normalized && normalized === rendered) {
+      resultsEl.scrollTop = 0;
+      activeIndex = 0;
+      updateActive();
+      return;
+    }
+    rendered = null;
     activeRow = null;
-    hint.hidden = true;
-    var trimmed = searchData && query.trim();
-    if (!trimmed) {
-      resultsEl.innerHTML = '';
+    if (!normalized) {
+      hint.hidden = true;
+      if (resultsEl.firstChild) resultsEl.replaceChildren();
       activeIndex = -1;
       return;
     }
-    var ts = trimmed.toLowerCase().split(/\s+/);
+    var ts = normalized.split(/\s+/);
     var direct = new Set();
     var matches = [];
     for (var i = 0; i < searchData.length; i++) {
@@ -221,6 +230,7 @@
     }
 
     if (results.length === 0) {
+      hint.hidden = true;
       var empty = document.createElement('div');
       empty.className = 'search-no-results';
       empty.setAttribute('role', 'status');
@@ -241,7 +251,8 @@
         + '<div class="search-result-snippet">' + highlightMatch(snippet, pattern) + '</div>'
         + '</a>';
     }
-    hint.hidden = false;
+    rendered = normalized;
+    if (hint.hidden) hint.hidden = false;
     resultsEl.innerHTML = html;
     resultsEl.scrollTop = 0;
     activeIndex = 0;
