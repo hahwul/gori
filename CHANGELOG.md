@@ -16,7 +16,7 @@
 ### Changes
 
 - A divider now separates the tab bar from horizontal sub-tabs and underlines the active tab without taking a row from the workspace (#2510)
-- The TUI skips unchanged cells and reuses text widths and layouts across tabs, settings, project pickers and wallpaper previews. Text selection, search, previews and coloured statuslines allocate less memory, and long selections redraw only visible rows (#2502, #2504, #2513, #2515)
+- The TUI skips unchanged cells, redraws only visible rows in long selections and reuses text widths and layouts across tabs, settings, project pickers and wallpaper previews. History redraws filtered lists, marked rows and split details faster, while text selection, search, previews and coloured statuslines allocate less memory (#2502, #2504, #2513, #2515, #2517)
 - Help and version commands, local History, note and saved-view listings and MCP usage reports do less work at startup (#2504)
 - Comparing long documents and JSON bodies uses less working memory in the Comparer, `gori run compare` and MCP while preserving folded output and size limits (#2504)
 - MCP reuses output buffers for large lists and uses fewer temporary objects for usage summaries (#2504)
