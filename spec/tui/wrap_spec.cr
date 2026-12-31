@@ -521,3 +521,16 @@ describe Gori::Tui::Wrap do
     Wrap.plain_rows(98, 300, 100, ->(_i : Int32) { "x" }).map(&.li).should eq([98, 99])
   end
 end
+
+describe Gori::Tui::Wrap do
+  it "keeps the visible part of a match that starts before the pan" do
+    line = "ab" * 10_000 + "XYZ"
+    backend = MemoryBackend.new(8, 1)
+    screen = Screen.new(backend)
+    memo = Wrap::SearchMemo.new
+    Wrap.mark_search(screen, 0, 0, line, 0, line.size, "ab", 5, xoff: 19_995, memo: memo)
+    backend.row(0).should eq("babab   ")
+    Wrap.mark_search(screen, 0, 0, line, 0, line.size, "X", 6, xoff: 19_995, memo: memo)
+    backend.row(0).should eq("bababX  ")
+  end
+end
