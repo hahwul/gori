@@ -26,8 +26,8 @@
     var x = (stage.scrollLeft + stage.clientWidth / 2) / stage.scrollWidth;
     var y = (stage.scrollTop + stage.clientHeight / 2) / stage.scrollHeight;
     setLevel(next);
-    stage.scrollLeft = x * stage.scrollWidth - stage.clientWidth / 2;
-    stage.scrollTop = y * stage.scrollHeight - stage.clientHeight / 2;
+    stage.scrollTo(x * stage.scrollWidth - stage.clientWidth / 2,
+      y * stage.scrollHeight - stage.clientHeight / 2);
   }
 
   // Some captures have extra rows. Fit the entire image at the first step.
