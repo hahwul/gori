@@ -874,6 +874,9 @@ describe Gori::Probe::Passive::BodyLeaks do
        "/api/order?callback=cb"             => %(cb({resultCode:"E999",resultMsg:"java.lang.NullPointerException: null"})),
        "/api/order.js?callback=cb"          => %(cb({resultMsg:"java.lang.NullPointerException: null"})),
       }.each { |target, body| {target, found.call("text/javascript", body, 200, target)}.should eq({target, ["Java exception"]}) }
+      # A frame says more than a name: what webpack serves when a build failed.
+      frames = %(throw new Error("Module build failed:\\nSyntaxError: /srv/shop/src/App.js\\n    at Parser._raise (/srv/shop/node_modules/parser/index.js:541:17)\\n    at Parser.next (/srv/shop/node_modules/parser/index.js:12:3)");)
+      found.call("text/javascript", frames, 200, "/static/js/main.js").should eq(["Node.js stack frame"])
       found.call("text/javascript", named, 500, "/app.js").should eq(["Java exception"])
       found.call("application/json", %({"error":"java.lang.NullPointerException: Cannot invoke"}), 500, "/api").should eq(["Java exception"])
     end
