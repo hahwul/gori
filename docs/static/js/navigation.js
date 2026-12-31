@@ -7,22 +7,24 @@
   function restoreDark() {
     this.onerror = null;
     this.dataset.noLight = "1";
-    this.setAttribute("src", this.dataset.darkSrc);
+    this.setAttribute("src", this.getAttribute("src").replace("/images/tui/light/", "/images/tui/"));
   }
 
   var imgs;
   function syncTuiShots() {
     var light = document.documentElement.getAttribute("data-theme") === "light";
     // The article is static. Keep the original nodes when the viewer wraps them.
-    imgs ||= document.querySelectorAll('img[src*="/images/tui/"]:not([src*="/images/tui/light/"], [src*="/images/tui/theme-"])');
-    for (var i = 0; i < imgs.length; i++) {
-      var img = imgs[i];
+    if (!imgs) {
+      var candidates = document.querySelectorAll('img[src*="/images/tui/"]:not([src*="/images/tui/light/"], [src*="/images/tui/theme-"])');
+      imgs = Array.from(candidates, function (img) {
+        var dark = img.getAttribute("src");
+        return { img: img, dark: dark, light: dark.replace("/images/tui/", "/images/tui/light/") };
+      });
+    }
+    for (var shot of imgs) {
+      var img = shot.img;
       if (img.dataset.noLight === "1") continue;
-      /* Decide from the ORIGINAL dark src, not the live one (which may already
-         be swapped to the light path from a previous toggle). */
-      var orig = img.dataset.darkSrc || img.getAttribute("src");
-      if (!img.dataset.darkSrc) img.dataset.darkSrc = orig;
-      var want = light ? orig.replace("/images/tui/", "/images/tui/light/") : orig;
+      var want = light ? shot.light : shot.dark;
       if (img.getAttribute("src") === want) continue;
       img.onerror = light ? restoreDark : null;
       img.setAttribute("src", want);
