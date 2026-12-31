@@ -109,11 +109,13 @@
   }
 
   function highlightMatch(text, re) {
-    /* Split the raw text, not the escaped HTML, so a term like "amp" or "lt"
-       never lands inside an entity and breaks it. Odd parts are the matches. */
-    return text.split(re).map(function (part, i) {
-      return i % 2 ? '<mark>' + escapeHtml(part) + '</mark>' : escapeHtml(part);
-    }).join('');
+    // Match before escaping, so terms cannot split HTML entities.
+    var html = '', from = 0, match;
+    while ((match = re.exec(text)) !== null) {
+      html += escapeHtml(text.slice(from, match.index)) + '<mark>' + escapeHtml(match[0]) + '</mark>';
+      from = re.lastIndex;
+    }
+    return html + escapeHtml(text.slice(from));
   }
 
   // A page title alone must not fill the results with all its children.
@@ -199,7 +201,7 @@
       return;
     }
 
-    var pattern = new RegExp('(' + ts.map(escapeRegExp).join('|') + ')', 'gi');
+    var pattern = new RegExp(ts.map(escapeRegExp).join('|'), 'gi');
     var html = '';
     for (var j = 0; j < results.length; j++) {
       var r = results[j].item;
