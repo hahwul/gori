@@ -95,6 +95,19 @@ module Gori::Tui
     }
 
     private def self.key_name(key : Verb::Chord, os : Verb::OsProfile::Os) : String
+      unless key.ctrl || key.alt || key.shift
+        case key.key
+        when "escape"    then return "Esc"
+        when "enter"     then return "Enter"
+        when "tab"       then return "Tab"
+        when "space"     then return "Space"
+        when "backspace" then return "Backspace"
+        when "up"        then return "Up"
+        when "down"      then return "Down"
+        when "left"      then return "Left"
+        when "right"     then return "Right"
+        end
+      end
       String.build(key.key.bytesize + "Ctrl+Option+Shift+".bytesize) do |io|
         io << "Ctrl+" if key.ctrl
         io << Hotkeys.alt_key_name(os) << '+' if key.alt
