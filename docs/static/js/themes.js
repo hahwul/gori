@@ -104,11 +104,13 @@ function terminalPreview({ screens, styles, name }) {
       terminal.style.setProperty("--t-focus_ink", light ? "#111111" : "#fafafa");
     }
     paletteVars(terminal, theme.colors, applied);
-    byId("sample-base").textContent = theme.base + (edited ? " *" : "");
     if (base === theme.base && custom === edited) return;
+    byId("sample-base").textContent = theme.base + (edited ? " *" : "");
+    // Only the pane showing the custom flag has new text on a first edit.
+    const redraw = base !== theme.base || body.querySelector("#custom");
     base = theme.base;
     custom = edited;
-    draw();
+    if (redraw) draw();
   };
 }
 
