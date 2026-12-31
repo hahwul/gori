@@ -543,7 +543,7 @@ module Gori::Tui
 
       def initialize(line : String)
         @ascii = line.single_byte_optimizable? && AsciiBytes.ascii_only?(line.to_slice)
-        @lower = if @ascii && line.each_byte.none? { |b| 0x41 <= b <= 0x5a }
+        @lower = if @ascii && line.to_slice.none? { |b| 0x41 <= b <= 0x5a }
                    line
                  else
                    line.downcase
