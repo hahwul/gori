@@ -125,11 +125,15 @@ export function generate(dark, locked, random = Math.random) {
       return;
     }
     const rule = constraints.get(key);
-    const canvasMin = rule?.canvasMin;
-    const onSurface = rule?.surfaces.map(([back, min]) => [luminance(colors[back]) + 0.05, min]) ?? [];
     // Light surfaces need less separation from white than dark ones need
     // from black. Keep chromatic text away from black to preserve its hue.
     const start = dark ? lightness : 1.2 - lightness;
+    if (!rule) {
+      colors[key] = hex(start, chroma, angle);
+      return;
+    }
+    const { canvasMin } = rule;
+    const onSurface = rule.surfaces.map(([back, min]) => [luminance(colors[back]) + 0.05, min]);
     // A locked band may be lighter than the canvas or vice versa. Search
     // both ways from the intended shade. If no shade works on every surface,
     // keep the canvas readable and get as close as possible to the weakest
