@@ -38,6 +38,14 @@ async function copy(text, message) {
 
 // Draw only the current terminal size. Colour edits reuse the frame via CSS
 // variables, including when two roles started with identical RGB values.
+function codePoints(text) {
+  // Each valid surrogate pair occupies one sample cell.
+  if (!/[\uD800-\uDBFF]/.test(text)) return text.length;
+  let count = 0;
+  for (const point of text) count++;
+  return count;
+}
+
 function terminalPreview({ screens, styles, name }) {
   const terminal = byId("terminal");
   const body = terminal.querySelector(".terminal-body");
@@ -67,7 +75,7 @@ function terminalPreview({ screens, styles, name }) {
         // Give any spare cells to the next run so punctuation stays
         // attached to a shorter value without shifting the pane border.
         const saved = text.length - span.textContent.length;
-        span.style.width = (Array.from(text).length - saved + spare) + "ch";
+        span.style.width = (codePoints(text) - saved + spare) + "ch";
         spare = saved;
         line.append(span);
       }
