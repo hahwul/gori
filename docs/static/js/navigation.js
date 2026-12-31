@@ -4,6 +4,12 @@
   /* Point every TUI screenshot at its light or dark capture. The light set
      lives under images/tui/light/; the theme gallery (theme-*.svg) is left
      alone, and any shot without a light twin falls back to the dark one. */
+  function restoreDark() {
+    this.onerror = null;
+    this.dataset.noLight = "1";
+    this.setAttribute("src", this.dataset.darkSrc);
+  }
+
   var imgs;
   function syncTuiShots() {
     var light = document.documentElement.getAttribute("data-theme") === "light";
@@ -18,11 +24,7 @@
       if (!img.dataset.darkSrc) img.dataset.darkSrc = orig;
       var want = light ? orig.replace("/images/tui/", "/images/tui/light/") : orig;
       if (img.getAttribute("src") === want) continue;
-      if (light) {
-        img.onerror = function () { this.onerror = null; this.dataset.noLight = "1"; this.setAttribute("src", this.dataset.darkSrc); };
-      } else {
-        img.onerror = null;
-      }
+      img.onerror = light ? restoreDark : null;
       img.setAttribute("src", want);
     }
   }
