@@ -229,3 +229,13 @@ describe Gori::Tui::Ansi do
     segs.map(&.text).should eq(["abc", "d"])
   end
 end
+
+describe Gori::Tui::Ansi do
+  it "skips malformed parameters and preserves empty resets" do
+    segs = Ansi.parse("\e[1;2147483648;?5;00031mA\e[;4mB")
+    segs.first.attr.should eq(Attribute::Bold)
+    segs.first.fg.should eq(Color.ansi8(1))
+    segs.last.attr.should eq(Attribute::Underline)
+    segs.last.fg.should be_nil
+  end
+end

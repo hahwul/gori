@@ -61,7 +61,7 @@ module Gori::Tui
                 buf = nil
                 run = Bytes.empty
               end
-              fg, bg, attr = apply_sgr(line.byte_slice(start, stop - start), fg, bg, attr)
+              fg, bg, attr = apply_sgr(bytes[start, stop - start], fg, bg, attr)
             end
             # Even a malformed final consumes one whole character.
             i += Char::Reader.new(line, i).current_char_width
@@ -99,7 +99,7 @@ module Gori::Tui
     # Apply one SGR sequence's parameters to the running style, returning the updated
     # {fg, bg, attr}. Unknown codes are ignored; a malformed extended-colour tail stops
     # consuming further params rather than reading past the end.
-    private def self.apply_sgr(params : String, fg : Color?, bg : Color?,
+    private def self.apply_sgr(params : Bytes, fg : Color?, bg : Color?,
                                attr : Attribute) : {Color?, Color?, Attribute}
       # An empty parameter list (bare ESC[m) means reset.
       return {nil, nil, Attribute::None} if params.empty?
@@ -109,15 +109,37 @@ module Gori::Tui
       # `to_i? || 0` then read it as code 0: a truecolor sequence written the ITU way
       # SILENTLY RESET the style instead of setting a colour. Handled before the loop, so
       # the `;` reader below stays the plain-integer reader it has always been.
-      return apply_sgr_subparams(params, fg, bg, attr) if params.includes?(':')
+      return apply_sgr_subparams(String.new(params), fg, bg, attr) if params.includes?(':'.ord)
       # A parameter that is not an integer at all is malformed, and ignoring one is always
       # safer than obeying it: `0` here is the RESET code, so a typo would wipe the style.
-      unless params.includes?(';')
-        return {fg, bg, attr} unless code = params.to_i?
+      unless params.includes?(';'.ord)
+        return {fg, bg, attr} unless code = number(params)
         return apply_codes(StaticArray[code], fg, bg, attr)
       end
-      codes = params.split(';').compact_map { |p| p.empty? ? 0 : p.to_i? }
+      codes = [] of Int32
+      start = 0
+      loop do
+        stop = params.index(59_u8, start) || params.size
+        if code = number(params[start...stop])
+          codes << code
+        end
+        break if stop == params.size
+        start = stop + 1
+      end
       apply_codes(codes, fg, bg, attr)
+    end
+
+    # CSI fields contain only bytes 0x30..0x3f. Empty fields mean
+    # reset, while private markers and overflowing integers are ignored.
+    private def self.number(bytes : Bytes) : Int32?
+      value = 0
+      bytes.each do |byte|
+        digit = byte.to_i - '0'.ord
+        return nil unless 0 <= digit <= 9
+        return nil if value > (Int32::MAX - digit) // 10
+        value = value * 10 + digit
+      end
+      value
     end
 
     private def self.apply_codes(codes, fg, bg, attr)
@@ -187,12 +209,12 @@ module Gori::Tui
           next
         end
         unless run.empty?
-          fg, bg, attr = apply_sgr(run.join(';'), fg, bg, attr)
+          fg, bg, attr = apply_sgr(run.join(';').to_slice, fg, bg, attr)
           run.clear
         end
         fg, bg, attr = apply_subparam_group(group, fg, bg, attr)
       end
-      run.empty? ? {fg, bg, attr} : apply_sgr(run.join(';'), fg, bg, attr)
+      run.empty? ? {fg, bg, attr} : apply_sgr(run.join(';').to_slice, fg, bg, attr)
     end
 
     # One `:`-joined parameter group. An extended-colour group sets the colour from its own
