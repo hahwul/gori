@@ -160,7 +160,7 @@ module Gori::Tui
       if dr != 0 && @cursor.linewise? && (selecting || @line_mode)
         # A line selection grows by whole lines, ⇧↑ included. Under `vim` a plain ↑/↓ (`k`/`j`)
         # does it too, which is `V` then `j`: that keyset's select-line is a mode, not a span.
-        @cursor.extend_lines(dr, lines.size, ->(i : Int32) { lines[i] })
+        @cursor.extend_lines(dr, lines.size, lines)
       elsif dr != 0 && (target = editor.visual_row_target(dr))
         @cursor.move_to(target[0], target[1], selecting: selecting)
       else
@@ -234,7 +234,7 @@ module Gori::Tui
       return if lines.empty?
       bind(editor)
       if @cursor.linewise?
-        @cursor.extend_lines_to(dir < 0 ? 0 : lines.size - 1, lines.size, ->(i : Int32) { lines[i] })
+        @cursor.extend_lines_to(dir < 0 ? 0 : lines.size - 1, lines.size, lines)
         apply(editor, lines)
         return
       end
