@@ -130,7 +130,9 @@ module Gori::Tui
     # The char index each row of `line` starts at — `layout`'s cluster walk.
     private def self.wrap_starts(line : String, width : Int32, conceal : Array({Int32, Int32})?,
                                  reveal : Bool, words : Bool, limit : Int32? = nil) : Array(Int32)
-      starts = [0]
+      estimate = {line.size // width, 2048}.min
+      estimate = limit.clamp(0, estimate) if limit
+      starts = Array(Int32).new(estimate + 1) << 0
       col = 0
       i = 0
       brk = 0     # `words`: char index just past the last space on this row (0 = none yet)
