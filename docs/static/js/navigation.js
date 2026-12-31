@@ -48,17 +48,10 @@
    and a one-click copy of the primary logo URL. */
 (function () {
   var menu = document.getElementById("logo-menu");
-  var copyButton = document.getElementById("copy-logo-url");
   var logos = document.querySelectorAll(".logo-mark");
   if (!menu || !logos.length) return;
 
-  var copyLabel = copyButton
-    ? copyButton.getAttribute("data-label") || copyButton.textContent
-    : "";
-  var copyCopied = copyButton
-    ? copyButton.getAttribute("data-copied") || "Copied"
-    : "";
-  var copyTimer = null;
+  var copyReady = false;
 
   function hideMenu() {
     menu.hidden = true;
@@ -71,6 +64,7 @@
   function showMenu(event) {
     event.preventDefault();
     event.stopPropagation();
+    if (!copyReady) setupCopy();
     if (menu.hidden) {
       menu.hidden = false;
       document.addEventListener("click", closeOutside);
@@ -103,11 +97,15 @@
     if (event.key === "Escape") hideMenu();
   }
 
-  if (copyButton) {
+  function setupCopy() {
+    copyReady = true;
+    var copyButton = document.getElementById("copy-logo-url");
+    if (!copyButton) return;
+    var copyLabel = copyButton.dataset.label || copyButton.textContent;
+    var copyCopied = copyButton.dataset.copied || "Copied";
+    var copyTimer;
+    var url = new URL(copyButton.dataset.logoUrl || "/images/gori.png", window.location.href).href;
     copyButton.addEventListener("click", function () {
-      var path = copyButton.getAttribute("data-logo-url") || "/images/gori.png";
-      var url = new URL(path, window.location.href).href;
-
       function done() {
         copyButton.textContent = copyCopied;
         if (copyTimer) clearTimeout(copyTimer);
