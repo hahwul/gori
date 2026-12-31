@@ -163,6 +163,9 @@ module Gori::Tui
       # A full grid is a lower bound on the number of word-wrapped
       # rows. Keep one extra boundary for the last requested row.
       rows = (line.bytesize - 1) // width
+      # A few unused columns per row otherwise double the whole table
+      # near its last entry. Bound the extra reserve on very long lines.
+      rows += {rows // 8, 512}.min if width >= 8
       rows = limit.clamp(0, rows) if limit
       starts = Array(Int32).new(rows + 1) << 0
       bytes = line.to_slice
