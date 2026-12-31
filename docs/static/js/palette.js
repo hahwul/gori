@@ -64,13 +64,15 @@ for (const [surface, fields] of Object.entries(surfaces)) {
 }
 
 export function warnings(colors) {
-  return checks.flatMap(([key, background, min]) => {
+  const messages = [];
+  for (const [key, background, min] of checks) {
     const ratio = contrast(colors[key], colors[background]);
-    if (ratio >= min) return [];
+    if (ratio >= min) continue;
     // Rounding up could display an apparent contradiction like 4.50 < 4.5.
     const shown = (Math.floor(ratio * 100) / 100).toFixed(2);
-    return [key + " / " + background + "  " + shown + " < " + min];
-  });
+    messages.push(key + " / " + background + "  " + shown + " < " + min);
+  }
+  return messages;
 }
 
 // OKLCH to sRGB, using the CSS Color 4 OKLab matrices. Clamp after converting
