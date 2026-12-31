@@ -75,10 +75,6 @@
     toggle.setAttribute('aria-controls', children.id);
     group.insertBefore(toggle, children);
     setExpanded(group, false);
-    toggle.addEventListener('click', function () {
-      setExpanded(group, children.hidden);
-      placeBar(false);
-    });
   }
   nav.appendChild(list);
   disclosure.appendChild(nav);
@@ -171,6 +167,12 @@
   if ('ResizeObserver' in window) new ResizeObserver(scheduleUpdate).observe(main);
   disclosure.addEventListener('toggle', placeBar);
   rail.addEventListener('click', function (event) {
+    var toggle = event.target.closest('button');
+    if (toggle) {
+      setExpanded(toggle.parentElement, toggle.nextElementSibling.hidden);
+      placeBar(false);
+      return;
+    }
     var link = event.target.closest('a[data-target]');
     if (!link) return;
     activate(link.dataset.target);
