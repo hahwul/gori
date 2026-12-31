@@ -8,7 +8,15 @@
   var larger = viewer.querySelector('[data-zoom="1"]');
   var opener;
   var steps = [100, 125, 150, 200, 300, 400];
-  var level = 0;
+  var level;
+  function setLevel(next) {
+    if (level === next) return;
+    level = next;
+    output.value = steps[level] + '%';
+    image.style.width = output.value;
+    smaller.disabled = level === 0;
+    larger.disabled = level === steps.length - 1;
+  }
 
   // Keep the same area in view when zooming. The scrollable stage also
   // supports arrow keys and touch panning without custom gesture handlers.
@@ -17,11 +25,7 @@
     if (next < 0 || next >= steps.length) return;
     var x = (stage.scrollLeft + stage.clientWidth / 2) / stage.scrollWidth;
     var y = (stage.scrollTop + stage.clientHeight / 2) / stage.scrollHeight;
-    level = next;
-    output.value = steps[level] + '%';
-    image.style.width = output.value;
-    smaller.disabled = level === 0;
-    larger.disabled = level === steps.length - 1;
+    setLevel(next);
     stage.scrollLeft = x * stage.scrollWidth - stage.clientWidth / 2;
     stage.scrollTop = y * stage.scrollHeight - stage.clientHeight / 2;
   }
@@ -48,9 +52,9 @@
     opener = button;
     image.alt = shot.alt;
     image.src = shot.currentSrc || shot.src;
-    level = 0;
+    setLevel(0);
     viewer.showModal();
-    zoom(0);
+    stage.scrollTo(0, 0);
   });
 
   smaller.addEventListener('click', function () { zoom(-1); });
