@@ -268,7 +268,6 @@
   var GLYPHS = "@#%&*+=:-.·░▒▓01<>/\\|";
   function decode(el, dur) {
     var txt = el.dataset.text || (el.dataset.text = el.textContent);
-    if (reduced) { el.textContent = txt; return; }
     var start = performance.now(); dur = dur || 700;
     (function tick(now) {
       var u = Math.min(1, (now - start) / dur), n = Math.floor(u * txt.length), s = txt.slice(0, n);
@@ -276,15 +275,17 @@
       el.textContent = s; if (u < 1) requestAnimationFrame(tick);
     })(start);
   }
-  var io = new IntersectionObserver(function (es) {
-    es.forEach(function (e) {
-      if (!e.isIntersecting) return;
-      e.target.querySelectorAll("[data-decode]").forEach(function (el, i) {
-        setTimeout(function () { decode(el, 500 + i * 40); }, i * 70);
+  if (!reduced) {
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        e.target.querySelectorAll("[data-decode]").forEach(function (el, i) {
+          setTimeout(function () { decode(el, 500 + i * 40); }, i * 70);
+        });
       });
-    });
-  }, { threshold: 0.55 });
-  document.querySelectorAll(".home-ch").forEach(function (s) { io.observe(s); });
+    }, { threshold: 0.55 });
+    document.querySelectorAll(".home-ch").forEach(function (s) { io.observe(s); });
+  }
 
   var tools = ["list_history", "get_flow", "send_request", "fuzz_start", "probe_scan", "create_issue"], ti = 0;
   var toolEl = document.getElementById("homeTool");
