@@ -123,6 +123,7 @@ function playground(themes) {
   const mode = byId("mode");
   const fields = byId("fields");
   const cards = new Map();
+  let selectedCard;
   const languages = document.querySelectorAll(".lang-switch a");
   const hexError = byId("hex-error");
   const serialize = () => writeTheme(theme, themes);
@@ -237,7 +238,12 @@ function playground(themes) {
     const requested = params?.get("mode");
     mode.value = ["dark", "light"].includes(requested) ? requested : (isDark(theme.colors.bg) ? "dark" : "light");
     base.value = theme.base;
-    for (const [name, card] of cards) card.setAttribute("aria-pressed", name === theme.base);
+    const nextCard = cards.get(theme.base);
+    if (selectedCard !== nextCard) {
+      selectedCard?.setAttribute("aria-pressed", "false");
+      nextCard.setAttribute("aria-pressed", "true");
+      selectedCard = nextCard;
+    }
     renderFields();
     preview(params !== null);
   }
@@ -255,6 +261,7 @@ function playground(themes) {
     base.add(new Option(name, name));
     const card = document.createElement("button");
     card.className = "pg-card";
+    card.setAttribute("aria-pressed", "false");
     card.dataset.mode = isDark(colors.bg) ? "dark" : "light";
     paletteVars(card, colors);
     const swatches = document.createElement("span");
