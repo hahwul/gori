@@ -204,6 +204,20 @@ def check_viewer(page, prefix):
     expect(dialog).to_be_hidden()
 
 
+def check_code_copy(page, prefix):
+    page.goto(prefix + "guide/")
+    code = page.locator("pre > code").first
+    code.evaluate("""node => {
+        Object.defineProperty(navigator, "clipboard", {
+            value: {writeText: async text => { window.copiedText = text }}
+        })
+        node.innerHTML = '<span class="ln"><b>1</b></span><em>Hello</em> &amp; 안녕<br>\\n'
+    }""")
+    page.locator(".code-copy").first.click()
+    page.wait_for_function("window.copiedText === 'Hello & 안녕'")
+    expect(code.locator(".ln")).to_have_text("1")
+
+
 def check_tables(page, prefix):
     page.goto(prefix + "guide/statusline/")
     fields = page.locator("article table").first
@@ -239,5 +253,6 @@ if __name__ == "__main__":
                 check_reading(page, prefix)
                 check_search_and_contents(page, prefix)
                 check_viewer(page, prefix)
+            check_code_copy(page, prefix)
             check_tables(page, prefix)
         browser.close()
