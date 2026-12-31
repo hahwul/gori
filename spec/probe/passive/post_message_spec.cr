@@ -939,4 +939,15 @@ describe Gori::Probe::Passive::PostMessage do
       ["c.READY", "c.SHIPPING", "c.SIDEBAR", "c.MICROPHONE"].each { |value| sent.call(value).should be_empty, value }
     end
   end
+
+  it "reads the last part of a condition with commas in it" do
+    with_store do |store|
+      {"if(n=1,e.origin===A){s.src=e.data.u}" => false, "if(n=1,e.origin===A&&n){el.innerHTML=e.data}" => false,
+       "if(e.origin===A,n){el.innerHTML=e.data}" => true, "if(n=1,e.origin===A||n){el.innerHTML=e.data}" => true, "if(n=1,n){el.innerHTML=e.data}" => true,
+      }.each do |body, is|
+        code = "var A=\"https://acme.test\",s=document.createElement(\"script\");window.addEventListener(\"message\",function(e){var n;#{body}});"
+        {body, js(store, code).includes?("dom_xss")}.should eq({body, is})
+      end
+    end
+  end
 end

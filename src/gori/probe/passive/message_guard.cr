@@ -191,6 +191,9 @@ module Gori
           loop do
             edge = open_before(start)
             unless edge >= @from && (@code[edge].unsafe_chr.in?('(', '[') || callback?(edge, at))
+              if open = last_of_condition(edge)
+                return by_condition(open, at, edge + 1)
+              end
               span = behind_operator(edge, at)
               return span if span || !(edge >= @from && @code[edge] === ',')
               # `_.includes(ORIGINS,e.origin)`: a later argument.
@@ -222,6 +225,16 @@ module Gori
             end
           end
           @from - 1
+        end
+
+        # `if(n=1,e.origin===A){…}`: the `(` of the condition that what follows the comma at `edge` decides alone.
+        private def last_of_condition(edge : Int32) : Int32?
+          return unless edge >= @from && @code[edge] === ',' && @code[expression_end(edge + 1, commas: false)]? === ')'
+          open = edge
+          while open >= @from && @code[open] === ','
+            open = open_before(open)
+          end
+          open if open >= @from && @code[open] === '(' && if_before?(open)
         end
 
         private def if_before?(open : Int32) : Bool
@@ -256,10 +269,10 @@ module Gori
         end
 
         # The `if` whose condition opens at `open`.
-        private def by_condition(open : Int32, at : Int32) : {Int32, Int32}?
-          close = expression_end(open + 1, commas: true)
+        private def by_condition(open : Int32, at : Int32, from : Int32 = open + 1) : {Int32, Int32}?
+          close = expression_end(from, commas: false)
           return unless @code[close]? === ')'
-          terms, operator = terms(open + 1, close)
+          terms, operator = terms(from, close)
           body = skip_space(close + 1)
           stop = statement_end(body)
           if says?(terms, operator, at, known: true)
