@@ -131,11 +131,6 @@ module Gori::Proxy::H2
     ] of UInt8
 
     # Static-table reverse lookups (built once) for the encoder.
-    STATIC_PAIR = begin
-      h = {} of {String, String} => Int32
-      STATIC.each_with_index { |(n, v), i| h[{n, v}] ||= i + 1 }
-      h
-    end
     STATIC_NAME = begin
       h = {} of String => Int32
       STATIC.each_with_index { |(n, _), i| h[n] ||= i + 1 }
@@ -356,7 +351,9 @@ module Gori::Proxy::H2
       # The one decode loop behind both projections; the block builds each list
       # element directly, so `decode` allocates no intermediate `Array(Field)`.
       private def decode_list(block : Bytes, & : String, String, Bool -> T) : Array(T) forall T
-        headers = [] of T
+        # Even an indexed field costs one byte. Cover a typical header set
+        # without growing 3 -> 6 -> 12, but never reserve a block-sized list.
+        headers = Array(T).new(Math.min(block.size, 12))
         list_size = 0_i64
         too_large = false
         pos = 0
@@ -485,6 +482,13 @@ module Gori::Proxy::H2
     # with the EOS prefix (1-bits).
     def self.huffman_encode(s : String) : Bytes
       io = IO::Memory.new
+      write_huffman(io, s)
+      io.to_slice
+    end
+
+    # Encoder already knows the length. Append the bits to the header
+    # block without a temporary buffer and copy per literal.
+    def self.write_huffman(io : IO::Memory, s : String) : Nil
       acc = 0_u64
       nbits = 0
       s.each_byte do |b|
@@ -500,11 +504,10 @@ module Gori::Proxy::H2
         acc = (acc << pad) | ((1_u64 << pad) - 1) # EOS-prefix padding (all ones)
         io.write_byte((acc & 0xff).to_u8)
       end
-      io.to_slice
     end
 
     # HPACK encoder — the return path a rewritten h2 head needs (#492 step 1).
-    # Mirror of `Decoder`: its own dynamic table, its own `add`/`resize`/`evict`,
+    # Mirror of `Decoder`: its own dynamic table, insertions and evictions,
     # with identical §4.1 entry accounting, because the two tables agree only if
     # they are computed the same way. It never reads a Decoder's table.
     #
@@ -548,8 +551,9 @@ module Gori::Proxy::H2
       # SETTINGS_HEADER_TABLE_SIZE (a smaller one is always safe — we simply evict earlier
       # than the peer's decoder, which leaves the surviving entries at the same indices).
       # Only `indexing: true` reads it; no production caller sets that.
-      def initialize(@max_size : Int32 = 4096, @indexing : Bool = false)
-        @table = Deque({String, String}).new # index 0 = most recently added
+      def initialize(@max_size : Int32 = 4096, indexing : Bool = false)
+        # The literal-only encoder never inserts or looks up dynamic entries.
+        @table = indexing ? Deque({String, String}).new : nil
         @size = 0
       end
 
@@ -572,7 +576,7 @@ module Gori::Proxy::H2
 
       # The current dynamic-table entries, newest first (for inspection/specs).
       def dynamic_entries : Array({String, String})
-        @table.to_a
+        @table.try(&.to_a) || [] of {String, String}
       end
 
       private def encode_field(io : IO::Memory, name : String, value : String,
@@ -582,12 +586,13 @@ module Gori::Proxy::H2
         # about the representation, not just the table, and collapsing e.g. a
         # never-indexed ":method GET" to 0x82 would drop the marking for the next
         # hop. Costs a few bytes on a field nobody wants compressed anyway.
-        if !never_indexed && (idx = index_of(name, value))
+        static = STATIC_NAME[name]?
+        if !never_indexed && (idx = index_of(name, value, static))
           encode_int(io, idx, 7, 0x80_u8) # §6.1 indexed header field
           return
         end
-        name_idx = name_index(name) || 0 # 0 = literal name follows
-        insert = @indexing && !never_indexed && fits?(name, value)
+        name_idx = static || name_index(name) || 0 # 0 = literal name follows
+        insert = !@table.nil? && !never_indexed && fits?(name, value)
         if insert
           encode_int(io, name_idx, 6, 0x40_u8) # §6.2.1 literal, incremental indexing
         elsif never_indexed
@@ -604,21 +609,26 @@ module Gori::Proxy::H2
 
       # Exact (name, value) hit. Static first: its indices are one byte and it
       # costs no table state.
-      private def index_of(name : String, value : String) : Int32?
-        if idx = STATIC_PAIR[{name, value}]?
-          return idx
+      private def index_of(name : String, value : String, static : Int32?) : Int32?
+        # Appendix A groups each name contiguously. Compare only its values
+        # instead of hashing the whole literal and then hashing its name again.
+        if static
+          pos = static - 1
+          while pos < STATIC.size && STATIC[pos][0] == name
+            return pos + 1 if STATIC[pos][1] == value
+            pos += 1
+          end
         end
-        @table.each_with_index do |entry, i|
+        return nil unless table = @table
+        table.each_with_index do |entry, i|
           return STATIC.size + 1 + i if entry[0] == name && entry[1] == value
         end
         nil
       end
 
       private def name_index(name : String) : Int32?
-        if idx = STATIC_NAME[name]?
-          return idx
-        end
-        @table.each_with_index do |entry, i|
+        return nil unless table = @table
+        table.each_with_index do |entry, i|
           return STATIC.size + 1 + i if entry[0] == name
         end
         nil
@@ -632,14 +642,11 @@ module Gori::Proxy::H2
       end
 
       private def add(name : String, value : String) : Nil
-        @table.unshift({name, value})
+        return unless table = @table
+        table.unshift({name, value})
         @size += name.bytesize + value.bytesize + ENTRY_OVERHEAD
-        evict
-      end
-
-      private def evict : Nil
-        while @size > @max_size && !@table.empty?
-          name, value = @table.pop # oldest
+        while @size > @max_size && !table.empty?
+          name, value = table.pop # oldest
           @size -= name.bytesize + value.bytesize + ENTRY_OVERHEAD
         end
       end
@@ -652,14 +659,27 @@ module Gori::Proxy::H2
       # place we differ from the reference encoder in RFC 7541 Appendix C, which
       # Huffman-codes ties — see the C.6 spec.
       private def encode_string(io : IO::Memory, s : String) : Nil
-        huff = HPACK.huffman_encode(s)
-        if huff.size < s.bytesize
-          encode_int(io, huff.size, 7, 0x80_u8) # H-bit set
-          io.write(huff)
+        if length = compressed_size(s)
+          encode_int(io, length, 7, 0x80_u8) # H-bit set
+          HPACK.write_huffman(io, s)
         else
           encode_int(io, s.bytesize, 7, 0x00_u8)
           io << s
         end
+      end
+
+      # The padded output must fit in one byte less than the input.
+      # Reject an expanding literal as soon as its bit budget is spent.
+      # Use Int64 for the bit count even though lengths fit in Int32.
+      private def compressed_size(s : String) : Int32?
+        return nil if s.bytesize < 3 # even two five-bit codes need two bytes
+        budget = (s.bytesize.to_i64 - 1) * 8
+        bits = 0_i64
+        s.each_byte do |byte|
+          bits += HUFF_LEN[byte]
+          return nil if bits > budget
+        end
+        ((bits + 7) // 8).to_i
       end
 
       # A §6.3 dynamic table size update to `value`. Not this encoder's own — its table never
