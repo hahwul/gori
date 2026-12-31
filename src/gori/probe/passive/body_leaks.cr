@@ -465,6 +465,8 @@ module Gori
             text = ctx.body_text || return
             next unless disclosed?(pat, gate, text)
             next if shown.message? && only_said?(ctx, pat, text, label, status)
+            # A library names the errors it knows, a site about code shows one: a string of the script.
+            next if status < 300 && shown.on_error? && ctx.js? && quoted?(ctx, pat, text)
             (seen ||= [] of String) << label
             acc << error_leak(ctx, status < 300 && (shown.on_error? || quoted?(ctx, pat, text)), label)
           end

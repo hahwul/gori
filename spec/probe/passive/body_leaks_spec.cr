@@ -860,4 +860,17 @@ describe Gori::Probe::Passive::BodyLeaks do
       found.call(%({"up":"10.0.0.9"}), "/ping?host=10.0.0.99").should eq(["10.0.0.9"])
     end
   end
+
+  it "passes over the exceptions that a script names in a string" do
+    with_store do |store|
+      found = ->(type : String, body : String, status : Int32) do
+        probe_analyze(store, resp_head: "HTTP/1.1 #{status} OK\r\n\r\n", status: status, content_type: type, body: body)
+          .select(&.code.==("error_stack_leak")).map(&.evidence)
+      end
+      named = %(var known={"java.lang.NullPointerException: Cannot invoke":1};)
+      found.call("text/javascript", named, 200).should be_empty
+      found.call("text/javascript", named, 500).should eq(["Java exception"])
+      found.call("application/json", %({"error":"java.lang.NullPointerException: Cannot invoke"}), 500).should eq(["Java exception"])
+    end
+  end
 end
