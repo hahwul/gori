@@ -1072,6 +1072,11 @@ module Gori::Tui
       hi = b.clamp(lo, line.size)
       return Screen::PointerHit.new(lo, nil) if target < 0
       return Screen::PointerHit.new(lo, nil) if hi == lo
+      if !reveal && lo.zero? && hi == line.size && (conceal.nil? || conceal.empty?) && (nearest || width.nil?)
+        hit = Screen.pointer_hit(line, target, left: left, width: width)
+        return hit if nearest || hit.character.nil?
+        return Screen::PointerHit.new(hit.character.not_nil!, hit.character)
+      end
       if (conceal.nil? || conceal.empty?) && printable_row_prefix?(line, lo, hi, target)
         if target >= hi - lo
           return Screen::PointerHit.new(past_row_end(line, hi, hi - 1), nil)
