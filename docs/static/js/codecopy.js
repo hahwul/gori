@@ -55,14 +55,18 @@
   button.title = 'Copy code';
   button.innerHTML = COPY_ICON + CHECK_ICON;
 
-  var timers = new WeakMap();
+  var timers;
   function copyBlock(event) {
     var btn = event.currentTarget;
     var code = btn.previousElementSibling.querySelector('code');
     copy(codeText(code)).then(function () {
-      btn.classList.add('copied');
-      btn.setAttribute('aria-label', 'Copied');
-      clearTimeout(timers.get(btn));
+      timers ||= new WeakMap();
+      if (timers.has(btn)) {
+        clearTimeout(timers.get(btn));
+      } else {
+        btn.classList.add('copied');
+        btn.setAttribute('aria-label', 'Copied');
+      }
       timers.set(btn, setTimeout(function () {
         btn.classList.remove('copied');
         btn.setAttribute('aria-label', 'Copy code');
