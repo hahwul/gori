@@ -38,8 +38,6 @@ async function copy(text, message) {
   }
 }
 
-// Draw only the current terminal size. Colour edits reuse the frame via CSS
-// variables, including when two roles started with identical RGB values.
 function codePoints(text) {
   // Each valid surrogate pair occupies one sample cell.
   if (!/[\uD800-\uDBFF]/.test(text)) return text.length;
@@ -48,6 +46,8 @@ function codePoints(text) {
   return count;
 }
 
+// Draw only the current terminal size. Colour edits reuse the frame via CSS
+// variables, including when two roles started with identical RGB values.
 function terminalPreview({ screens, styles, name }) {
   const terminal = byId("terminal");
   const body = terminal.querySelector(".terminal-body");
@@ -107,7 +107,7 @@ function terminalPreview({ screens, styles, name }) {
     if (base === theme.base && custom === edited) return;
     byId("sample-base").textContent = theme.base + (edited ? " *" : "");
     // Only the pane showing the custom flag has new text on a first edit.
-    const redraw = base !== theme.base || body.querySelector("#custom");
+    const redraw = base !== theme.base || body.querySelector("#custom") !== null;
     base = theme.base;
     custom = edited;
     if (redraw) draw();

@@ -44,7 +44,7 @@
       header.setAttribute('role', 'columnheader');
       return header.textContent.trim();
     });
-    for (var row of rows) {
+    for (row of rows) {
       row.setAttribute('role', 'row');
       for (var cell of row.cells) {
         cell.setAttribute('role', 'cell');
@@ -78,15 +78,15 @@
   }
   if ('ResizeObserver' in window) {
     var observer = new ResizeObserver(function (entries) {
-      var widths = entries.map(function (entry) { return overflowing(entry.target); });
+      var flags = entries.map(function (entry) { return overflowing(entry.target); });
       entries.forEach(function (entry, i) {
-        updateOverflow(entry.target, widths[i]);
+        updateOverflow(entry.target, flags[i]);
       });
     });
     scrollables.forEach(function (element) { observer.observe(element); });
   } else {
-    var widths = Array.from(scrollables, overflowing);
-    scrollables.forEach(function (element, i) { updateOverflow(element, widths[i]); });
+    var flags = Array.from(scrollables, overflowing);
+    scrollables.forEach(function (element, i) { updateOverflow(element, flags[i]); });
   }
   var navigation = document.querySelector('.docs-navigation');
   if (!navigation) return;

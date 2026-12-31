@@ -40,7 +40,8 @@ function luminance(hex) {
   return 0.2126 * intensity[rgb >> 16] + 0.7152 * intensity[(rgb >> 8) & 255] + 0.0722 * intensity[rgb & 255];
 }
 
-export const isDark = bg => luminance(bg) < 0.179;
+const darkThreshold = 0.179;
+export const isDark = bg => luminance(bg) < darkThreshold;
 
 function contrast(x, y) {
   return Math.max(x, y) / Math.min(x, y);
@@ -118,7 +119,7 @@ export function generate(dark, locked, random = Math.random) {
   const primary = hueVector(hue);
   const bg = locked.bg ?? hex(dark ? 0.14 + random() * 0.11 : 0.94 + random() * 0.05, tint, primary);
   const canvas = luminance(bg);
-  dark = canvas < 0.179;
+  dark = canvas < darkThreshold;
   const colors = { bg };
   const direction = dark ? 1 : -1;
 

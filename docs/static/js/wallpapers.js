@@ -44,7 +44,8 @@
     let first = rows.length, last = -1, indent = Infinity, width = 0;
     for (let i = 0; i < rows.length; i++) {
       if (rows[i].length > 512) return { error: "large" };
-      const row = rows[i] = rows[i].trimEnd();
+      const row = rows[i].trimEnd();
+      rows[i] = row;
       if (!row) continue;
       if (last === -1) first = i;
       last = i;
@@ -80,6 +81,7 @@
   }
 
   let artwork, showingStars = false;
+  let renderedSize, currentArt, currentDrawing;
   function render(drawing) {
     const w = Number(size.value), [h, top] = screens[w], x = (w - 50) / 2;
     const resized = renderedSize !== size.value;
@@ -134,8 +136,10 @@
     line("Enter  Open      Ctrl+,  Settings      Esc  Quit", w / 2 - 24, h - 2);
   }
 
+  let lastMessage;
   function message(key) {
-    if (status.textContent === status.dataset[key] && status.hasAttribute("data-error")) return;
+    if (key === lastMessage) return;
+    lastMessage = key;
     status.textContent = status.dataset[key];
     status.dataset.error = String(!["privacy", "shared"].includes(key));
   }
@@ -146,20 +150,21 @@
     }
   }
 
-  let currentDrawing, renderedSize;
-  function update(fromLink = false, drawing = parse(art.value)) {
-    const redraw = drawing !== currentDrawing || size.value !== renderedSize;
-    currentDrawing = drawing;
+  function update(fromLink = false, drawing) {
+    const source = art.value;
+    drawing ??= source === currentArt ? currentDrawing : parse(source);
     hasLocalDrawing = !fromLink;
     if (hasLocalDrawing) detachLink();
     ++copyRequest;
     link.hidden = true;
     link.value = "";
     displayedSample = sample.value;
-    if (!displayedSample) draft = { name: name.value, art: art.value, size: size.value };
+    if (!displayedSample) draft = { name: name.value, art: source, size: size.value };
     const error = drawing.error || (!validName(name.value) && "invalid");
-    if (redraw) {
+    if (drawing !== currentDrawing || size.value !== renderedSize) {
       render(drawing);
+      currentArt = source;
+      currentDrawing = drawing;
       renderedSize = size.value;
     }
     if (share.disabled !== Boolean(error)) share.disabled = download.disabled = Boolean(error);
@@ -245,9 +250,9 @@
   for (const input of [art, name]) input.addEventListener("input", () => {
     ++request;
     sample.value = "";
-    update(false, input === name ? currentDrawing : undefined);
+    update();
   });
-  size.addEventListener("change", () => update(false, currentDrawing));
+  size.addEventListener("change", () => update());
   download.addEventListener("click", () => {
     const a = document.createElement("a");
     a.download = name.value + ".txt";
