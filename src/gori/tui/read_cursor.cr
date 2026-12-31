@@ -323,7 +323,14 @@ module Gori::Tui
       # vertical select parks the caret at EOL, which can exceed a shorter neighbour.
       # A clean full-line selection (top col 0, bottom col ≥ EOL) falls out as whole lines.
       top_x, bot_x = @cy < ay ? {@cx, ax} : {ax, @cx}
-      String.build do |io|
+      # Count only complete rows already in memory. A lazy source
+      # should be read once, in order, even for a large selection.
+      capacity = 64
+      if line_at.is_a?(Array(String))
+        capacity = y1 - y0
+        (y0 + 1...y1).each { |i| capacity += line_at[i].bytesize }
+      end
+      String.build(capacity) do |io|
         first = line_at[y0]
         start = Screen.byte_offset(first, top_x.clamp(0, first.size))
         io.write(first.to_slice[start..])
