@@ -143,8 +143,9 @@
     return localMatch ? score : -1;
   }
 
-  function getSnippet(content, ts) {
-    var lower = content.toLowerCase();
+  function getSnippet(item, ts) {
+    var content = item.content;
+    var lower = item.text;
     var idx = -1;
     var qlen = 0;
     for (var i = 0; i < ts.length; i++) {
@@ -152,6 +153,7 @@
       if (found !== -1 && (idx === -1 || found < idx)) {
         idx = found;
         qlen = ts[i].length;
+        if (idx === 0) break;
       }
     }
     if (idx === -1) idx = 0;
@@ -202,7 +204,7 @@
     var html = '';
     for (var j = 0; j < results.length; j++) {
       var r = results[j].item;
-      var snippet = getSnippet(r.content, ts);
+      var snippet = getSnippet(r, ts);
       html += '<a class="search-result-item" href="' + escapeHtml(encodeURI(r.url)) + '" data-index="' + j + '">'
         + '<div class="search-path">' + escapeHtml(r.path) + '</div>'
         + '<div class="search-result-title">' + highlightMatch(r.label, query) + '</div>'
