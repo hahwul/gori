@@ -17,13 +17,17 @@
   var reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   var CELL = 3;
 
-  var PAL = [[8, 10, 17], [58, 61, 88], [200, 168, 96], [246, 245, 241]];
+  // Use the same byte order as ImageData on either endian.
+  function ink(r, g, b) {
+    return new Uint32Array(new Uint8Array([r, g, b, 255]).buffer)[0];
+  }
+  var PAL = [ink(8, 10, 17), ink(58, 61, 88), ink(200, 168, 96), ink(246, 245, 241)];
   function readPalette() {
     var cs = getComputedStyle(main), next = [];
     for (var i = 0; i < 4; i++) {
       var m = /^#?([0-9a-f]{6})$/i.exec(cs.getPropertyValue("--art-" + i).trim());
       if (!m) return;
-      next.push([parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)]);
+      next.push(ink(parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)));
     }
     PAL = next;
   }
@@ -243,13 +247,14 @@
     if (f > 0.001 && b !== a) { paint(b, time); mix.globalAlpha = f; mix.drawImage(layer, 0, 0); }
     mix.globalAlpha = 1;
     var out = mix.getImageData(0, 0, W, H), pixels = out.data;
+    var rgba = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length / 4);
     for (var y = 0, i = 0; y < H; y++) {
       var by = (y & 7) << 3;
       for (var x = 0; x < W; x++, i += 4) {
         var L = (pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722) / 255;
         var q = Math.round(L * 3 + BAYER[by | (x & 7)]);
         q = q < 0 ? 0 : q > 3 ? 3 : q;
-        var c = PAL[q]; pixels[i] = c[0]; pixels[i + 1] = c[1]; pixels[i + 2] = c[2]; pixels[i + 3] = 255;
+        rgba[i >> 2] = PAL[q];
       }
     }
     g.putImageData(out, 0, 0);
