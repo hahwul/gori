@@ -40,14 +40,21 @@
     const text = value.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
     if (/[^\n\x20-\x7e]/.test(text)) return { error: "ascii" };
     const rows = text.replace(/\n$/, "").split("\n", 257);
-    if (rows.length > 256 || rows.some(row => row.length > 512)) return { error: "large" };
-    const ink = rows.map(row => row.trimEnd());
-    while (ink.length && !ink[0]) ink.shift();
-    while (ink.length && !ink[ink.length - 1]) ink.pop();
-    if (!ink.length) return { error: "empty" };
-    const indent = Math.min(...ink.filter(Boolean).map(row => row.search(/[^ ]/)));
-    const lines = ink.map(row => row.slice(indent));
-    return { lines, width: Math.max(...lines.map(row => row.length)), height: lines.length };
+    if (rows.length > 256) return { error: "large" };
+    let first = rows.length, last = -1, indent = Infinity, width = 0;
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].length > 512) return { error: "large" };
+      const row = rows[i] = rows[i].trimEnd();
+      if (!row) continue;
+      if (last === -1) first = i;
+      last = i;
+      width = Math.max(width, row.length);
+      indent = Math.min(indent, row.search(/[^ ]/));
+    }
+    if (last === -1) return { error: "empty" };
+    const lines = rows.slice(first, last + 1);
+    if (indent) for (let i = 0; i < lines.length; i++) lines[i] = lines[i].slice(indent);
+    return { lines, width: width - indent, height: lines.length };
   }
 
   // ProjectPicker.card_metrics for the three example terminals. A cell is
