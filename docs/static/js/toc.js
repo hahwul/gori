@@ -2,7 +2,7 @@
   var rail = document.getElementById('tocRail');
   var main = document.getElementById('main');
   if (!rail || !main) return;
-  var heads = Array.prototype.slice.call(main.querySelectorAll('h2[id], h3[id]'));
+  var heads = main.querySelectorAll('h2[id], h3[id]');
   var placeholder = main.querySelector('.toc-placeholder');
   var title = rail.dataset.title || 'On this page';
   var links = Object.create(null);
@@ -21,10 +21,12 @@
   var sub = null;
 
   heads.forEach(function (heading) {
+    var label = heading.textContent;
+    var href = '#' + heading.id;
     var item = document.createElement('li');
     var link = document.createElement('a');
-    link.href = '#' + heading.id;
-    link.textContent = heading.textContent;
+    link.href = href;
+    link.textContent = label;
     link.dataset.target = heading.id;
     links[heading.id] = link;
     item.appendChild(link);
@@ -40,8 +42,8 @@
     }
     var anchor = document.createElement('a');
     anchor.className = 'h-anchor';
-    anchor.href = '#' + heading.id;
-    anchor.setAttribute('aria-label', heading.textContent);
+    anchor.href = href;
+    anchor.setAttribute('aria-label', label);
     anchor.textContent = '#';
     heading.appendChild(anchor);
   });
