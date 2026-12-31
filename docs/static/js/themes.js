@@ -246,16 +246,17 @@ function playground(themes) {
     select({ base: name, colors: { ...themes[name] } });
   }
 
+  const sample = document.createElement("span");
+  sample.className = "pg-sample";
+  sample.setAttribute("aria-hidden", "true");
+  sample.innerHTML = '<b>GET</b> /themes <i>200</i><br><span class="key">"name"</span>: <span class="string">"gori"</span>';
+  const gallery = document.createDocumentFragment();
   for (const [name, colors] of Object.entries(themes)) {
     base.add(new Option(name, name));
     const card = document.createElement("button");
     card.className = "pg-card";
     card.dataset.mode = isDark(colors.bg) ? "dark" : "light";
     paletteVars(card, colors);
-    const sample = document.createElement("span");
-    sample.className = "pg-sample";
-    sample.setAttribute("aria-hidden", "true");
-    sample.innerHTML = '<b>GET</b> /themes <i>200</i><br><span class="key">"name"</span>: <span class="string">"gori"</span>';
     const swatches = document.createElement("span");
     swatches.className = "pg-swatches";
     for (const key of ["focus_gold", "green", "syn_header", "syn_literal", "red"]) {
@@ -263,15 +264,16 @@ function playground(themes) {
       swatch.style.background = colors[key];
       swatches.append(swatch);
     }
-    card.append(sample, name, swatches);
+    card.append(sample.cloneNode(true), name, swatches);
     card.onclick = () => {
       builtIn(name);
       base.focus({ preventScroll: true });
       byId("main").scrollIntoView();
     };
     cards.set(name, card);
-    byId("gallery").append(card);
+    gallery.append(card);
   }
+  byId("gallery").append(gallery);
   byId("count").textContent = cards.size;
   switcher("#filters button", ({ filter }) => {
     let count = 0;
