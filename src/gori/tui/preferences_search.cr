@@ -192,8 +192,8 @@ module Gori::Tui
           while index = lower.index(word, start)
             unless colors
               buffer = @match_colors
-              if buffer && buffer.size == visible.size
-                buffer.fill(fg)
+              if buffer && buffer.size >= visible.size
+                buffer.fill(fg, 0, visible.size)
               else
                 buffer = @match_colors = Array.new(visible.size, fg)
               end
