@@ -173,18 +173,17 @@
       activeIndex = -1;
       return;
     }
+    var direct = new Set();
     var results = [];
     for (var i = 0; i < searchData.length; i++) {
       var item = searchData[i];
       var score = scoreItem(item, ts);
-      if (score >= 0) results.push({ item: item, score: score });
+      if (score < 0) continue;
+      if (item.heading) direct.add(item.page);
+      results.push({ item: item, score: score });
     }
     // The full page contains the section text too. Prefer a direct link
     // for a body hit, but retain matches on the page title itself.
-    var direct = new Set();
-    results.forEach(function (result) {
-      if (result.item.heading) direct.add(result.item.page);
-    });
     results = results.filter(function (result) {
       return !direct.has(result.item.url) || ts.some(function (term) { return result.item.name.includes(term); });
     });
