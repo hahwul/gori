@@ -180,8 +180,7 @@ module Gori::Tui
     # Locate the caret once. Re-indexing text[i] at every step decodes a
     # mixed-width prefix over and over. Keep the returned indices in chars.
     private def self.reader_at(text : String, i : Int32) : Char::Reader
-      offset = i == text.size ? text.bytesize : text.char_index_to_byte_index(i)
-      Char::Reader.new(text, offset || text.bytesize)
+      Char::Reader.new(text, Screen.byte_offset(text, i))
     end
 
     # Reader is a value type. Moving left here leaves the caller's copy at
