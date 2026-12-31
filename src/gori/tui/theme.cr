@@ -1108,10 +1108,10 @@ module Gori::Tui
         Dir.each_child(dir) do |entry|
           files << entry if entry.ends_with?(".json") && !entry.starts_with?(".")
         end
-        files.sort!.map { |name| File.join(dir, name) }.each do |file|
-          name = sanitize_name(File.basename(file, ".json"))
+        files.sort!.each do |entry|
+          name = sanitize_name(entry.rchop(".json"))
           next if name.empty? || BUILTIN_THEMES.has_key?(name) || custom.has_key?(name)
-          if pal = parse_theme_file(file)
+          if pal = parse_theme_file(File.join(dir, entry))
             custom[name] = pal
             order << name
           end
