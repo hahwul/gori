@@ -127,3 +127,14 @@ describe WallpaperBrowser do
     end
   end
 end
+
+describe WallpaperBrowser do
+  it "keeps a missing choice private and selects the first duplicate" do
+    names = ["gold", "stars", "gold"]
+    browser = WallpaperBrowser.new(names, "gold")
+    browser.move(1)
+    browser.choice.should eq("stars")
+    WallpaperBrowser.new(names, "custom:missing")
+    names.size.should eq(3)
+  end
+end

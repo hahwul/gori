@@ -13,8 +13,12 @@ module Gori::Tui
 
     def initialize(@choices : Array(String), current : String)
       # Keep a missing selection visible until the user chooses a replacement.
-      @choices = @choices + [current] unless @choices.includes?(current)
-      @selected = @choices.index!(current)
+      if index = @choices.index(current)
+        @selected = index
+      else
+        @selected = @choices.size
+        @choices = @choices.dup << current
+      end
       preview
     end
 
