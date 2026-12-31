@@ -362,7 +362,11 @@ module Gori::Tui
 
     # What the chip shows at `col`. Column BAR_W - 1 is the badge; the rest is row 1.
     def self.bar_glyph(frame : Frame, col : Int32) : Char
-      col == W - 1 ? (frame.badge || ' ') : glyph(frame, col, 1)
+      bar_glyph(frame, col, cavity(frame.pose, frame.wink))
+    end
+
+    private def self.bar_glyph(frame, col, face)
+      col == W - 1 ? (frame.badge || ' ') : glyph(frame, col, 1, face)
     end
 
     # …and its ink role, from the same two sources: the badge cell is role 'X' wherever it
@@ -372,13 +376,15 @@ module Gori::Tui
     end
 
     def self.bar_label(frame : Frame) : String
-      String.build { |io| BAR_W.times { |c| io << bar_glyph(frame, c) } }
+      face = cavity(frame.pose, frame.wink)
+      String.build(BAR_W * 4) { |io| BAR_W.times { |c| io << bar_glyph(frame, c, face) } }
     end
 
     def self.draw_row(screen : Screen, x : Int32, y : Int32, frame : Frame, pal : Palette) : Nil
+      face = cavity(frame.pose, frame.wink)
       BAR_W.times do |col|
         fg, bg, attr = role_style(bar_role(col), pal)
-        screen.cell(x + col, y, bar_glyph(frame, col), fg, bg, attr)
+        screen.cell(x + col, y, bar_glyph(frame, col, face), fg, bg, attr)
       end
     end
 
