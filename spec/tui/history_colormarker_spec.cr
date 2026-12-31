@@ -302,7 +302,7 @@ describe "History — Colormarker row marks" do
   # delete leaves the new flow drawn under the DELETED one's path. One drop covers both.
   it "does not draw a reused flow id under the deleted flow's path" do
     with_store do |store|
-      id = add_flow(store, target: "/deleted-secret")
+      id = add_flow(store, target: "http://h.test/deleted-secret")
       view = HistoryView.new
       view.reload(store)
       first = MemoryBackend.new(120, 12)
@@ -311,7 +311,7 @@ describe "History — Colormarker row marks" do
 
       view.delete_ids(store, [id]).should be_true
       reissue_rowids(store)
-      add_flow(store, target: "/brand-new").should eq(id)
+      add_flow(store, target: "http://h.test/brand-new").should eq(id)
       view.reload(store)
       after = MemoryBackend.new(120, 12)
       view.render_list(Screen.new(after), Rect.new(0, 0, 120, 12))
