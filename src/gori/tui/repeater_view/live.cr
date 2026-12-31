@@ -70,6 +70,11 @@ class Gori::Tui::RepeaterView
     @live_result = nil
   end
 
+  # A new send has a live sink even while the previous response is still on screen.
+  def showing_live_response? : Bool
+    !@live_result.nil?
+  end
+
   # The response the pane shows: the open stream so far, else the last send's.
   private def shown_result : Repeater::Result?
     @live_result || @result

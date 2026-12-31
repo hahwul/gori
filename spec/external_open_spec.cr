@@ -256,7 +256,7 @@ describe Gori::ExternalOpen do
     end
   end
 
-  it "keeps the preview being opened when the clock moves backwards" do
+  it "keeps successive previews when the clock moves backwards" do
     with_preview_home do
       dir = Gori::ExternalOpen.dir
       Dir.mkdir_p(dir)
@@ -266,8 +266,11 @@ describe Gori::ExternalOpen do
         File.write(path, "old")
         File.touch(path, future)
       end
-      fresh = Gori::ExternalOpen.write("flow-1", nil, "fresh".to_slice)
-      File.read(fresh.path).should eq("fresh")
+      bodies = %w[first second third]
+      previews = bodies.map do |body|
+        Gori::ExternalOpen.write("flow-1", nil, body.to_slice)
+      end
+      previews.map { |result| File.read(result.path) }.should eq(bodies)
       Dir.children(dir).size.should eq(Gori::ExternalOpen::KEEP)
     end
   end

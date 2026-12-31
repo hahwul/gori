@@ -79,6 +79,26 @@ private class RunnerSpecShell < Gori::Tui::Runner
     dispatch_preview(result, nil)
   end
 
+  def spin : Bool
+    advance_spinner(SPINNER_INTERVAL)
+  end
+
+  def formatted_toast : String?
+    format_status_message(@toast)
+  end
+
+  # Wait for a real verdict, leaving it queued until after the next key.
+  def await_browser_verdict : Nil
+    result = @browser_launch.not_nil!.result
+    select
+    when started = result.receive
+      started.ok.should be_true
+      result.send(started)
+    when timeout(6.seconds)
+      raise "browser launch timed out"
+    end
+  end
+
   def browser_error : String?
     deadline = Time.instant + 6.seconds
     until drain_browser_errors
@@ -197,25 +217,107 @@ private def runner_spec_capture(history : Gori::Tui::HistoryController, store : 
 end
 
 describe Gori::Tui::Runner do
-  it "reports a browser failure even after the initial launch result" do
-    posix_only!("a #!/bin/sh stand-in browser")
-    TuiContract.with_session("late-exit") do |session, root|
+  [:running, :stop_during_launch, :stop_before_drain].each do |scenario|
+    it "shows current capture status and reports a later browser failure (#{scenario})" do
+      posix_only!("a #!/bin/sh stand-in browser")
+      TuiContract.with_session("late-exit") do |session, root|
+        runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+        path = File.join(root, "browser-stub")
+        File.write(path, <<-SHELL)
+          #!/bin/sh
+          touch "$0.ready"
+          i=0
+          while [ ! -f "$0.release" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+          echo 'window failed' >&2
+          exit 17
+          SHELL
+        File.chmod(path, 0o755)
+        runner.spin.should be_false
+        runner.open_browser(Gori::Browser::Found.new("stub", "Test Browser", Gori::Browser::Kind::Chromium, path))
+        first = runner.formatted_toast
+        runner.spin.should be_true
+        runner.formatted_toast.should_not eq(first)
+        case scenario
+        when :stop_during_launch
+          deadline = Time.instant + 6.seconds
+          until File.exists?("#{path}.ready")
+            raise "browser stub did not start" if Time.instant > deadline
+            sleep 10.milliseconds
+          end
+          runner.toggle_capture
+        when :stop_before_drain
+          runner.await_browser_verdict
+          runner.toggle_capture
+        end
+        expected = scenario == :running ? "started Test Browser" : "proxy stopped"
+        runner.browser_result.to_s.should contain(expected)
+        runner.spin.should be_false
+        File.write("#{path}.release", "")
+        runner.browser_error.to_s.should contain("window failed (exit 17)")
+        runner.notifications.latest.try(&.level).should eq(:error)
+      ensure
+        File.write("#{path}.release", "") if path
+      end
+    end
+  end
+
+  it "distinguishes unsent, pending, failed, stopped and empty Repeater responses" do
+    TuiContract.with_session("no-preview") do |session|
       runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
-      path = File.join(root, "browser-stub")
-      # Synchronize with the first verdict even on a slow CI host.
-      File.write(path, <<-SHELL)
-        #!/bin/sh
-        i=0
-        while [ ! -f "$0.release" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
-        echo 'window failed' >&2
-        exit 17
-        SHELL
-      File.chmod(path, 0o755)
-      runner.open_browser(Gori::Browser::Found.new("stub", "Test Browser", Gori::Browser::Kind::Chromium, path))
-      runner.browser_result.to_s.should contain("started Test Browser")
-      File.write("#{path}.release", "")
-      runner.browser_error.to_s.should contain("window failed (exit 17)")
-      runner.notifications.latest.try(&.level).should eq(:error)
+      runner.repeater.repeater_new
+      view = runner.repeater.current_view.not_nil!
+      runner.repeater_open_response_external
+      runner.toast.to_s.should contain("send the request first")
+      view.inflight = true
+      runner.repeater_open_response_external
+      runner.toast.to_s.should contain("waiting for a response")
+      view.inflight = false
+      failure = Gori::Repeater::Result.new(Bytes.empty, nil, nil, 111_i64, "operation timed out")
+      view.apply(failure, remember: false)
+      runner.repeater_open_response_external
+      runner.toast.to_s.should contain("no response — operation timed out")
+      live = Gori::Repeater::LiveBody.new
+      view.live_begin(live)
+      live.stop
+      view.apply(failure, remember: false)
+      runner.repeater_open_response_external
+      runner.toast.to_s.should contain("stopped before a response")
+      head = "HTTP/1.1 204 No Content\r\n\r\n".to_slice
+      view.apply(Gori::Repeater::Result.new(head, nil, nil, 111_i64), remember: false)
+      runner.repeater_open_response_external
+      runner.toast.to_s.should contain("no response body to open")
+    end
+  end
+
+  it "labels only the displayed live Repeater snapshot and preserves real truncation" do
+    posix_only!("a missing desktop opener on an isolated PATH")
+    TuiContract.with_session("live-repeater-preview") do |session, root|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.repeater.repeater_new
+      view = runner.repeater.current_view.not_nil!
+      head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n".to_slice
+      body = "data: one\n\n".to_slice
+      previous_path = ENV["PATH"]?
+      begin
+        ENV["PATH"] = root
+        view.apply(Gori::Repeater::Result.new(head, body, nil, 113_i64), remember: false)
+        live = Gori::Repeater::LiveBody.new
+        view.live_begin(live)
+        runner.repeater_open_response_external
+        runner.toast.to_s.should_not contain("live stream snapshot")
+        live.open(head)
+        live.append(body)
+        view.live_tick
+        runner.repeater_open_response_external
+        runner.toast.to_s.should contain("live stream snapshot")
+        runner.toast.to_s.should_not contain("truncated")
+        view.apply(Gori::Repeater::Result.new(head, body, nil, 113_i64, incomplete: true), remember: false)
+        runner.repeater_open_response_external
+        runner.toast.to_s.should_not contain("live stream snapshot")
+        runner.toast.to_s.should contain("truncated")
+      ensure
+        ENV["PATH"] = previous_path
+      end
     end
   end
 
