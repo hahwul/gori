@@ -159,7 +159,7 @@ module Gori::Tui
     # palette are not alternatives. Don't paint half a key in the rail.
     def self.direct(registry : Verb::Registry, id : String, room : Int32 = Int32::MAX) : String?
       key = Hotkeys.binding_for(registry, id)
-      chord(key).fit(room) if key
+      fit_chord(key, room, Verb::OsProfile.active) if key
     end
 
     # A filter border names the direct key only. The footer has room for
