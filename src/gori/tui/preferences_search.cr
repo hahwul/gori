@@ -22,6 +22,7 @@ module Gori::Tui
     @direct = [] of Int32
     @descriptions = [] of Int32
     @aliases = [] of Int32
+    @count : String?
     @selected = 0
     @scroll = 0
 
@@ -34,7 +35,10 @@ module Gori::Tui
     end
 
     def move(delta : Int32) : Nil
-      @selected = (@selected + delta).clamp(0, {@matches.size - 1, 0}.max)
+      index = (@selected + delta).clamp(0, {@matches.size - 1, 0}.max)
+      return if index == @selected
+      @selected = index
+      @count = nil
     end
 
     def edit(ev : Termisu::Event::Key) : Nil
@@ -42,6 +46,7 @@ module Gori::Tui
       @query.handle_edit_key(ev)
       return if before == @query.value
       @scroll = @selected = 0
+      @count = nil
       words = @query.value.downcase.split
       return if words == @words
       @words = words
@@ -114,7 +119,7 @@ module Gori::Tui
     def render(screen : Screen, box : Rect, standalone : Bool) : Nil
       rows = results(box)
       separator = @reviewing ? "/" : " / "
-      count = @matches.empty? ? "0" : "#{@selected + 1}#{separator}#{@matches.size}"
+      count = @count ||= @matches.empty? ? "0" : "#{@selected + 1}#{separator}#{@matches.size}"
       if @reviewing
         screen.text(rows.x, box.y + 2, "Ctrl+S Save all", Theme.focus_gold, Theme.panel, width: rows.w - count.size - 1)
       else
