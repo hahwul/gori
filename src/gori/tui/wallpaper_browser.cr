@@ -96,7 +96,7 @@ module Gori::Tui
       render_list(screen, list)
       screen.fill(canvas, Theme.bg)
       note, color = render_preview(screen, canvas)
-      screen.text(list.x, box.bottom - 3, Screen.fit(note, width), color, Theme.panel)
+      screen.text(list.x, box.bottom - 3, note, color, Theme.panel, width: width)
       draw_footer(screen, list.x, box.bottom - 2, width) if standalone
     end
 
