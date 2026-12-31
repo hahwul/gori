@@ -9,10 +9,15 @@
     /* Strip line-number spans (.ln) so gutter digits never land in the
        clipboard; textContent of the highlighted spans is the raw source. */
     if (!code.querySelector('.ln')) return code.textContent.replace(/\n$/, '');
-    var clone = code.cloneNode(true);
-    var lns = clone.querySelectorAll('.ln');
-    for (var i = 0; i < lns.length; i++) lns[i].parentNode.removeChild(lns[i]);
-    return clone.textContent.replace(/\n$/, '');
+    var walker = document.createTreeWalker(code, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        return node.classList.contains('ln') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+      }
+    });
+    var text = '', node;
+    while ((node = walker.nextNode())) text += node.data;
+    return text.replace(/\n$/, '');
   }
 
   function copyLegacy(text) {
