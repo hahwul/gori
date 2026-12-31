@@ -126,7 +126,6 @@
     for (var i = 0; i < ts.length; i++) {
       var term = ts[i];
       var ti = item.name.indexOf(term);
-      var ci = item.text.indexOf(term);
       if (ti >= 0) {
         score += (item.heading ? 1000 : 1100) - Math.min(ti, 100);
         if (ti === 0 || /[^a-z0-9]/.test(item.name.charAt(ti - 1))) score += 200;
@@ -134,11 +133,11 @@
         localMatch = true;
       } else if (item.parent.includes(term)) {
         score += 150;
-      } else if (ci >= 0) {
+      } else {
+        var ci = item.text.indexOf(term);
+        if (ci < 0) return -1;
         score += 100 - Math.min(90, Math.floor(ci / 24));
         localMatch = true;
-      } else {
-        return -1;
       }
     }
     return localMatch ? score : -1;
