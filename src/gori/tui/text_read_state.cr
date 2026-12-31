@@ -87,16 +87,18 @@ module Gori::Tui
       gw = editor.gutter? ? {Gutter.width(lines.size), rect.w}.min : 0
       cw = {rect.w - gw, 0}.max
       cy, cx = editor.cy, editor.cx
+      selecting = @cursor.selection?
       # Never more rows than `rect` has: rows drawn into a taller rect must not paint below this
       # one, and an empty rect (whose render drew no rows) paints none (#1433).
       {rows.size, rect.h}.min.times do |row|
         vr = rows[row]
+        next unless selecting || vr.li == cy
         y = rect.y + row
         line = lines[vr.li]? || ""
         # Every span is clipped to its ROW, so a selection crossing a wrap break is tinted to
         # the end of one row and resumed on the next — clipping to the LINE instead paints it
         # once, at the first row's columns, and the rest reads as unselected.
-        if span = @cursor.highlight_span(vr.li, line.size, lines.size)
+        if selecting && (span = @cursor.highlight_span(vr.li, line.size, lines.size))
           editor.paint_read_band(screen, rect.x + gw, y, vr.li, span[0], span[1], vr.a, vr.b, cw)
         end
         # The caret belongs to exactly one row: the one whose slice contains it, with the end
