@@ -1667,3 +1667,12 @@ describe Gori::Tui::Companion do
     (0...Mascot::H).map { |y| grid.row(y) }.should eq(mascot_rows(frame))
   end
 end
+
+describe Gori::Tui::Companion do
+  it "keeps every role in the eight-column ASCII ink map" do
+    Mascot::INK.each do |ink|
+      ink.bytesize.should eq(Mascot::W)
+      ink.ascii_only?.should be_true
+    end
+  end
+end

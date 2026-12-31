@@ -372,7 +372,7 @@ module Gori::Tui
     # …and its ink role, from the same two sources: the badge cell is role 'X' wherever it
     # is drawn, which is what INK already says about it on row 0.
     def self.bar_role(col : Int32) : Char
-      col == W - 1 ? 'X' : INK[1][col]
+      col == W - 1 ? 'X' : INK[1].byte_at(col).chr
     end
 
     def self.bar_label(frame : Frame) : String
@@ -401,7 +401,7 @@ module Gori::Tui
       H.times do |ry|
         ink = INK[ry]
         W.times do |col|
-          role = ink[col]
+          role = ink.byte_at(col).chr
           fg, bg, attr = role_style(role, pal)
           # The specular overrides one hoop cell — polished metal turning under a light.
           # 'C' is in that set because GLINT_PATH crosses a corner (see the path's note);
