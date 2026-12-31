@@ -1131,6 +1131,7 @@ module Gori::Tui
     # Theme names are used as JSON keys, display labels, and the persisted setting, so
     # constrain them to a safe slug (lower-case alnum + - _); other characters are dropped.
     private def self.sanitize_name(raw : String) : String
+      return raw if raw.to_slice.all? { |byte| byte.chr.ascii_lowercase? || byte.chr.ascii_number? || byte == 45 || byte == 95 }
       raw.downcase.gsub(/[^a-z0-9_-]/, "")
     end
 
