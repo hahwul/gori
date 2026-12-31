@@ -347,7 +347,7 @@ class Gori::Tui::RepeaterView
               ws_http_only : Bool = false,
               tls_preset : String? = nil,
               evidence : Bool = false,
-              http3 : Bool = false) : Nil
+              http3 : Bool = false, response_incomplete : Bool? = nil) : Nil
     @flow = nil
     # `@flow` is deliberately cleared on a restore (the FlowDetail is not persisted), so
     # provenance has to arrive from the caller: the store row's `captured?`, which is the
@@ -366,7 +366,7 @@ class Gori::Tui::RepeaterView
     # The pane a saved request is read and edited in. Only `load_blank` starts on TARGET: its
     # URL is a placeholder.
     fresh_panes(:request, diffable: false)
-    @result = stored_result(response_head, response_body, response_error, response_duration_us)
+    @result = stored_result(response_head, response_body, response_error, response_duration_us, response_incomplete)
     @answered_request = request.to_slice
     reflect_row_content_length(request)
   end
@@ -383,9 +383,9 @@ class Gori::Tui::RepeaterView
 
   # The persisted result: a head (success) or an error (failed send) marks a real stored
   # response; both nil → never sent → empty pane.
-  private def stored_result(head : Bytes?, body : Bytes?, error : String?, duration_us : Int64?) : Repeater::Result?
+  private def stored_result(head : Bytes?, body : Bytes?, error : String?, duration_us : Int64?, incomplete : Bool?) : Repeater::Result?
     return nil unless head || error
-    Repeater::Result.new(head || Bytes.empty, body, nil, duration_us || 0_i64, error)
+    Repeater::Result.new(head || Bytes.empty, body, nil, duration_us || 0_i64, error, incomplete: !!incomplete)
   end
 
   # Has this tab shown any answer, or sent anything, since it was loaded?
@@ -397,16 +397,16 @@ class Gori::Tui::RepeaterView
   # answers are then the ones that belong beside that request.
   getter? follows_peer : Bool = false
 
-  # The row's answer as the reconcile poll last saw it: digest of its request, duration, size.
+  # The row's answer as the reconcile poll last saw it: request digest, duration, size and completeness.
   # Enough to tell a new answer from the old one without reading the body.
-  property stored_answer : {String?, Int64?, Int64?}? = nil
+  property stored_answer : {String?, Int64?, Int64?, Bool?}? = nil
 
   # The answer another process stored for this session: into a pane that never held one, or in
   # place of the answer to a request this tab no longer holds (`follows_peer?`). The replaced one
   # becomes the diff baseline, as a send's does.
-  def adopt_response(head : Bytes?, body : Bytes?, error : String?, duration_us : Int64?) : Nil
+  def adopt_response(head : Bytes?, body : Bytes?, error : String?, duration_us : Int64?, incomplete : Bool?) : Nil
     return if inflight? || (answered? && !follows_peer?)
-    return unless result = stored_result(head, body, error, duration_us)
+    return unless result = stored_result(head, body, error, duration_us, incomplete)
     @prev_result = @result
     @result = result
     @result_times = nil

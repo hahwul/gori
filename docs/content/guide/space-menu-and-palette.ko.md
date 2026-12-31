@@ -108,7 +108,7 @@ gori는 시작할 때 메뉴 글자가 같은 패널에서 맨 키로 다른 동
 - **화면에서 본 이름으로 검색하세요.** Notes에서 텍스트를 선택했다면 `Copy selection`이나 `Copy`로 찾을 수 있습니다. `Catch on/off`로 **Toggle intercept**를, Fuzzer의 Template 패널에서는 `Quick List`로 **Add List payload set**을 찾을 수 있습니다.
 - **오른쪽 열은 더 짧은 경로를 보여줍니다.** `Shift+I`는 단축키이고, `Space → > → c`는 메뉴 경로(`Space`, `>`, `c` 순서)입니다.
 - `↑` / `↓`로 고르고, `↵`로 실행하고, `Esc`로 닫습니다. 플로우 상세 위에서 열면 상세의 동작을 찾고, `Esc`를 누르면 그 상세로 돌아갑니다.
-- 표시해 둔 행이 있으면 제목이 `COMMANDS · 3 MARKED`로 바뀌고, 고른 동작이 그 행 전부에 적용됩니다.
+- 표시해 둔 행이 있으면 제목이 `COMMANDS · 3 MARKED`로 바뀌고, 일괄 작업은 표시한 행 전부에 적용됩니다. **Open response in browser**처럼 `(cursor)`가 붙은 동작은 현재 행에만 적용됩니다.
 
 ### 팔레트에만 있는 동작 {#palette-only}
 

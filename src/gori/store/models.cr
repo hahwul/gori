@@ -2063,6 +2063,8 @@ module Gori
       getter response_body : Bytes?
       getter response_error : String?
       getter response_duration_us : Int64?
+      # nil when an older project did not record whether the body was cut.
+      getter response_incomplete : Bool?
       getter name : String? # custom sub-tab label (nil = derive from the request)
       getter sni : String?  # custom TLS SNI host (nil = present the target host)
       getter tags : String? # V31: space-joined flat tags (nil = untagged)
@@ -2105,7 +2107,7 @@ module Gori
                      @response_duration_us = nil, @name = nil, @sni = nil,
                      @tags = nil, @ws_keep_key = false, @ws_http_only = false,
                      @tls_preset = nil, @response_request_sha256 = nil, @response_body_size = nil,
-                     @http3 = false)
+                     @http3 = false, @response_incomplete = nil)
         @captured = !flow_id.nil?
         @flow_id = flow_id unless flow_id == CAPTURED
       end

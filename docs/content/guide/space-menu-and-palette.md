@@ -108,7 +108,7 @@ Press `Ctrl-P` on any tab and start typing the name of what you want.
 - **Use the label you saw.** With text selected in Notes, search for `Copy selection` or `Copy`. `Catch on/off` finds **Toggle intercept**. In Fuzzer's Template pane, `Quick List` finds **Add List payload set**.
 - **The right-hand column shows the shorter route.** `Shift+I` is a key, and `Space → > → c` is a menu path: `Space`, then `>`, then `c`.
 - `↑` / `↓` select, `↵` runs, `Esc` closes. Opened over a flow's detail, it searches the detail's actions, and `Esc` returns you to it.
-- If you have rows marked, the title reads `COMMANDS · 3 MARKED`, and the action you pick applies to all of them.
+- If you have rows marked, the title reads `COMMANDS · 3 MARKED`, and batch actions apply to all marked rows. Actions labeled `(cursor)`, including **Open response in browser**, apply only to the current row.
 
 ### Actions only the palette lists {#palette-only}
 

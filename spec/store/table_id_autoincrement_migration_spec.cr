@@ -96,7 +96,7 @@ end
 # out: what V40 must keep is the table it was handed.
 private ADDED_AFTER_V40 = {
   "fuzz_runs"    => ["extractors", "http3", "match_rules"], # V48 (#1592), V56 (#825), V60
-  "repeaters"    => ["http3"],                              # V56 (#825)
+  "repeaters"    => ["http3", "response_incomplete"],       # V56 (#825), V66
   "probe_issues" => ["proof_flow_id"],                      # V58
 }
 

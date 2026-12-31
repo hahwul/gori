@@ -826,7 +826,7 @@ module Gori::Tui
       values
     end
 
-    private def open_stream?(row : Store::FlowRow) : Bool
+    def self.open_stream?(row : Store::FlowRow) : Bool
       row.state.pending? && Sse.sse?(row.content_type)
     end
 
@@ -2327,7 +2327,7 @@ module Gori::Tui
       # An open event stream is re-read whole and re-parsed on every refresh, so it waits the
       # Repeater's size-stretched pause between them (P6); `live_detail_tick` catches up the one
       # a quiet stream would otherwise leave unshown.
-      if open_stream?(detail.row) && now - @detail_read_at < RepeaterView.live_pause(detail.response_body.try(&.size) || 0)
+      if HistoryView.open_stream?(detail.row) && now - @detail_read_at < RepeaterView.live_pause(detail.response_body.try(&.size) || 0)
         @detail_stale = true
         return false
       end
@@ -3774,7 +3774,7 @@ module Gori::Tui
         screen.text(type_x, y, fmt_mime_memo(row.content_type), Theme.muted, bg, width: 6) if show_type
         screen.text(size_x, y, fmt_size(row.size), Theme.muted, bg, width: 6) if show_size
         if show_dur
-          if open_stream?(row)
+          if HistoryView.open_stream?(row)
             # An event stream still open (#1631): `●` and its events so far, where its
             # duration will land once it closes.
             screen.text(dur_x, y, live_cell(row), Theme.green, bg, width: 6)

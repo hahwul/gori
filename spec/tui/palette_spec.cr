@@ -362,14 +362,17 @@ describe Gori::Tui::PaletteState, "tab actions" do
       ctx.current_tab = :repeater if scope == Gori::Verb::Scope::Repeater
       palette = PaletteState.new(Gori::Verbs.registry)
       palette.capture(ActionContext.new(scope, :common), ctx)
-      palette.reset(ctx)
-      "Open Browser".each_char { |c| palette.append(c, ctx) }
-      palette.results.first.id.should eq(preview)
-      palette.selected_verb.try(&.id).should eq("browser.open")
-      palette.move(-1)
-      palette.selected_verb.try(&.id).should eq(preview)
-      palette.backspace(ctx)
-      palette.selected_verb.try(&.id).should eq(preview)
+      ["Open Browser", "open  browser", " OPEN   BROWSER"].each do |query|
+        palette.reset(ctx)
+        query.each_char { |c| palette.append(c, ctx) }
+        palette.query.should eq(query)
+        palette.results.first.id.should eq(preview)
+        palette.selected_verb.try(&.id).should eq("browser.open")
+        palette.move(-1)
+        palette.selected_verb.try(&.id).should eq(preview)
+        palette.backspace(ctx)
+        palette.selected_verb.try(&.id).should eq(preview)
+      end
     end
   end
 

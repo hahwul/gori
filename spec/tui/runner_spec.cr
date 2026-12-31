@@ -75,6 +75,10 @@ private class RunnerSpecShell < Gori::Tui::Runner
     dispatch_preview(result, {program, args})
   end
 
+  def preview_without_opener(result : Gori::ExternalOpen::Result) : Nil
+    dispatch_preview(result, nil)
+  end
+
   def browser_error : String?
     deadline = Time.instant + 6.seconds
     until drain_browser_errors
@@ -212,6 +216,58 @@ describe Gori::Tui::Runner do
       File.write("#{path}.release", "")
       runner.browser_error.to_s.should contain("window failed (exit 17)")
       runner.notifications.latest.try(&.level).should eq(:error)
+    end
+  end
+
+  it "retains preview warnings and the file path when dispatch cannot start" do
+    TuiContract.with_session("missing-viewer") do |session, root|
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      result = Gori::ExternalOpen::Result.new(File.join(root, "page.html"), "text/html", 12, true)
+      runner.preview_without_opener(result)
+      runner.preview_file(result, File.join(root, "missing-opener"), [result.path])
+      notes = runner.notifications.all.first(2)
+      notes.size.should eq(2)
+      notes.each do |note|
+        note.level.should eq(:error)
+        note.message.should contain("scripts may run")
+        note.message.should contain("truncated")
+        note.message.should contain(result.path)
+      end
+    end
+  end
+
+  it "labels a History preview while the event stream is still growing" do
+    posix_only!("a missing desktop opener on an isolated PATH")
+    TuiContract.with_session("live-preview") do |session, root|
+      store = session.store
+      id = runner_spec_flow(store, "/events")
+      head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n".to_slice
+      body = "data: one\n\n".to_slice
+      pending = Gori::Store::CapturedResponse.new(flow_id: id, status: 200, head: head,
+        content_type: "text/event-stream", state: Gori::Store::FlowState::Pending)
+      store.append_live(id, 0_i64, body, pending)
+      store.flush
+      runner = RunnerSpecShell.new(session, RunnerSpecTerminal.allocate)
+      runner.focus_tab(:history)
+      settle_history(runner.history, store)
+      runner.history.view.selected_id.should eq(id)
+      previous_path = ENV["PATH"]?
+      begin
+        ENV["PATH"] = root
+        runner.open_response_external
+        runner.toast.to_s.should contain("live stream snapshot")
+        runner.notifications.latest.not_nil!.message.should contain("live stream snapshot")
+        done = Gori::Store::CapturedResponse.new(flow_id: id, status: 200, head: head,
+          body: body, content_type: "text/event-stream", duration_us: 10_i64)
+        done.live = true
+        store.update_response(done)
+        store.flush
+        runner.open_response_external
+        runner.toast.to_s.should_not contain("live stream snapshot")
+        runner.toast.to_s.should contain("flow-#{id}-")
+      ensure
+        ENV["PATH"] = previous_path
+      end
     end
   end
 

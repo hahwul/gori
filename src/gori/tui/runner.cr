@@ -8382,7 +8382,7 @@ module Gori::Tui
 
     def self.watch_browser(child : Browser::Running, name : String, errors : Channel(String)) : Nil
       spawn(name: "gori-browser-exit") do
-        if reason = child.wait_failure
+        if reason = child.wait_result.last
           errors.send("#{name} exited — #{reason}")
         end
       rescue Channel::ClosedError

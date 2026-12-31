@@ -134,7 +134,7 @@ module Gori::Repeater
       # The response commit answer travels separately from the session id: an inserted row
       # is still saved when this write fails, but its response must not be treated as present.
       response_saved = store.update_repeater_response(id, response.head, response.body,
-        response.error, response.duration_us,
+        response.error, response.duration_us, incomplete: response.incomplete?,
         request_sha256: Evidence.request_digest(saved_request))
       SendPersistenceResult.new(id, response_saved, target, masked_target, saved_request, masked_request)
     end

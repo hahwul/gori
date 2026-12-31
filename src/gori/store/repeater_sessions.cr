@@ -30,7 +30,7 @@ module Gori
     HEAD_COLS = "id, target, #{REQUEST_COL}, http2, auto_content_length, flow_id, position"
     # A whole row, response BLOBs included, read by `read_full`.
     FULL_COLS = "#{HEAD_COLS}, response_head, response_body, response_error, response_duration_us, " \
-                "name, sni, tags, ws_keep_key, ws_http_only, tls_preset, response_request_sha256, http3"
+                "name, sni, tags, ws_keep_key, ws_http_only, tls_preset, response_request_sha256, http3, response_incomplete"
 
     # Full repeater rows INCLUDING the persisted response BLOBs. Used once at project
     # open to seed each tab's last response (V11). NOT for the recurring reconcile
@@ -82,14 +82,15 @@ module Gori
       list = [] of RepeaterRecord
       @db.query("SELECT #{HEAD_COLS}, sni, ws_keep_key, ws_http_only, tls_preset, name, tags, http3, response_error, " \
                 "IFNULL(length(response_body), CASE WHEN length(response_head) > 0 THEN 0 END), response_request_sha256, " \
-                "response_duration_us " \
+                "response_duration_us, response_incomplete " \
                 "FROM repeaters ORDER BY position, id") do |rs|
         rs.each do
           list << RepeaterRecord.new(*read_head(rs),
             sni: rs.read(String?), ws_keep_key: rs.read(Int32) != 0, ws_http_only: rs.read(Int32) != 0,
             tls_preset: rs.read(String?), name: rs.read(String?), tags: rs.read(String?),
             http3: rs.read(Int32) != 0, response_error: rs.read(String?), response_body_size: rs.read(Int64?),
-            response_request_sha256: rs.read(String?), response_duration_us: rs.read(Int64?))
+            response_request_sha256: rs.read(String?), response_duration_us: rs.read(Int64?),
+            response_incomplete: rs.read(Int64?).try(&.!=(0)))
         end
       end
       list
@@ -127,7 +128,7 @@ module Gori
         rs.read(Bytes?), rs.read(Bytes?), rs.read(String?), rs.read(Int64?), rs.read(String?), rs.read(String?),
         tags: rs.read(String?), ws_keep_key: rs.read(Int32) != 0, ws_http_only: rs.read(Int32) != 0,
         tls_preset: rs.read(String?), response_request_sha256: rs.read(String?),
-        http3: rs.read(Int32) != 0)
+        http3: rs.read(Int32) != 0, response_incomplete: rs.read(Int64?).try(&.!=(0)))
     end
 
     # The position a NEW tab appends at: one past the highest in use — the same
@@ -326,10 +327,10 @@ module Gori
     # still passable — and is the honest value for a caller that genuinely does not know the
     # bytes — but it has to be written down.
     def update_repeater_response(id : Int64, head : Bytes, body : Bytes?, error : String?,
-                                 duration_us : Int64, *, request_sha256 : String?) : Bool
+                                 duration_us : Int64, *, request_sha256 : String?, incomplete : Bool = false) : Bool
       exec_task_row ->(c : DB::Connection) {
-        c.exec("UPDATE repeaters SET response_head = ?, response_body = ?, response_error = ?, response_duration_us = ?, response_request_sha256 = ?, updated_at = ? WHERE id = ?",
-          head, body, error, duration_us, request_sha256, now_us, id)
+        c.exec("UPDATE repeaters SET response_head = ?, response_body = ?, response_error = ?, response_duration_us = ?, response_request_sha256 = ?, response_incomplete = ?, updated_at = ? WHERE id = ?",
+          head, body, error, duration_us, request_sha256, incomplete ? 1 : 0, now_us, id)
         nil
       }
     end

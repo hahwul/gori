@@ -156,10 +156,11 @@ module Gori
     # reaping fiber `spawn_detached` started owns the one `Process#wait` a child allows.
     record Running, process : Process, exited : Channel(Process::Status), diagnostic : Proc(Process::Status, String) do
       # Only the caller that owns this child may consume its exit status.
-      def wait_failure : String?
+      def wait_result : {Process::Status?, String?}
         status = exited.receive?
-        return "could not wait for browser" unless status
-        diagnostic.call(status) unless status.success?
+        return {nil, "could not wait for browser"} unless status
+        reason = diagnostic.call(status) unless status.success?
+        {status, reason}
       end
     end
 
@@ -251,7 +252,7 @@ module Gori
         select
         when status = child.exited.receive?
           raise already_open(found, profile) if status.nil? || status.success?
-          raise Gori::Error.new("#{found.name} quit before opening its DevTools port (#{failure_reason("", status)})")
+          raise Gori::Error.new("#{found.name} quit before opening its DevTools port (#{child.diagnostic.call(status)})")
         when timeout(50.milliseconds)
         end
         next if Time.instant < deadline

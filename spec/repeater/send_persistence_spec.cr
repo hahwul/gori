@@ -60,6 +60,7 @@ describe Gori::Repeater::SendPersistence do
       row.request.should eq(request)
       row.response_head.should eq(response.head)
       row.response_body.should eq(response.body)
+      row.response_incomplete.should eq(response.incomplete?)
       row.response_request_sha256.should eq(Gori::Evidence.request_digest(request))
     end
   end

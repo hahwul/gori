@@ -791,6 +791,22 @@ end
 # An agent creates a session and sends it in one breath. The open TUI showed the tab as "not
 # sent yet", which asked the operator to send the request a second time.
 describe "RepeaterController with a peer's answers" do
+  it "preserves incomplete previews when restoring a tab and adopting its first answer" do
+    with_repeater_controller do |ctl, host|
+      store = host.session.store
+      head = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n".to_slice
+      body = "hello".to_slice
+      [false, true].each_with_index do |already_open, i|
+        id = store.insert_repeater("https://h.test", HTTP_REQ.to_slice, false, true, nil, i)
+        ctl.reconcile if already_open
+        store.update_repeater_response(id, head, body, nil, 9_i64, request_sha256: nil, incomplete: true).should be_true
+        ctl.reconcile
+        ctl.jump_subtab((0...ctl.subtab_count).find! { |idx| ctl.db_id_at(idx) == id })
+        ctl.current_view.not_nil!.response_wire.should eq({head, body, true})
+      end
+    end
+  end
+
   it "shows the answer a peer stored, for a new tab and for one that was never sent" do
     with_repeater_controller do |ctl, host|
       store = host.session.store
