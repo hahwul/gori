@@ -153,24 +153,19 @@ module Gori::Tui
         ys = rows[i // 2]
         ys.each do |sy|
           base = (sy // 4) * (COLS * 4)
-          pair = (sy % 4) * 2
+          left = DOTS[(sy % 4) * 2]
+          right = DOTS[(sy % 4) * 2 + 1]
           xs.each do |sx|
             pos = base + (sx // 2) * 4
-            next if (scene.byte_at(pos) & DOTS[pair + sx % 2]) == 0
+            dots = scene.byte_at(pos)
+            next if (dots & (sx.even? ? left : right)) == 0
             mask |= bit
-            # A channel at 255 cannot be beaten. Keep the first
-            # strongest colour on ties. Every remaining destination
-            # dot still needs a hit, but only one.
-            break if best == 255
-            next if best > 0 && pos == offset
             strength = {scene.byte_at(pos + 1), scene.byte_at(pos + 2), scene.byte_at(pos + 3)}.max
             if strength > best
               best = strength
               offset = pos
-              break if best == 255
             end
           end
-          break if best == 255 && (mask & bit) != 0
         end
       end
       {mask, offset, best}
