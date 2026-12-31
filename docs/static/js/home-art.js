@@ -42,7 +42,7 @@
   /* Each scene starts opaque and is copied to mix before the next paint. */
   var layer = document.createElement("canvas");
   var o = layer.getContext("2d");
-  var W = 0, H = 0, out = null, stars = null;
+  var W = 0, H = 0, stars = null;
 
   function resize() {
     CELL = 3;
@@ -53,7 +53,6 @@
     W = width; H = height;
     cv.width = off.width = layer.width = W;
     cv.height = off.height = layer.height = H;
-    out = g.createImageData(W, H);
     stars = null;
   }
 
@@ -243,14 +242,14 @@
     mix.globalAlpha = 1 - f; mix.drawImage(layer, 0, 0);
     if (f > 0.001 && b !== a) { paint(b, time); mix.globalAlpha = f; mix.drawImage(layer, 0, 0); }
     mix.globalAlpha = 1;
-    var src = mix.getImageData(0, 0, W, H).data, dst = out.data;
+    var out = mix.getImageData(0, 0, W, H), pixels = out.data;
     for (var y = 0, i = 0; y < H; y++) {
       var by = (y & 7) << 3;
       for (var x = 0; x < W; x++, i += 4) {
-        var L = (src[i] * 0.2126 + src[i + 1] * 0.7152 + src[i + 2] * 0.0722) / 255;
+        var L = (pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722) / 255;
         var q = Math.round(L * 3 + BAYER[by | (x & 7)]);
         q = q < 0 ? 0 : q > 3 ? 3 : q;
-        var c = PAL[q]; dst[i] = c[0]; dst[i + 1] = c[1]; dst[i + 2] = c[2]; dst[i + 3] = 255;
+        var c = PAL[q]; pixels[i] = c[0]; pixels[i + 1] = c[1]; pixels[i + 2] = c[2]; pixels[i + 3] = 255;
       }
     }
     g.putImageData(out, 0, 0);
