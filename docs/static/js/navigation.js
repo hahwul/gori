@@ -35,7 +35,7 @@
       syncTuiShots();
     });
   }
-  syncTuiShots();
+  if (document.documentElement.dataset.theme === "light") syncTuiShots();
 })();
 
 /* Right-click the top-nav logo mark for brand asset downloads.
