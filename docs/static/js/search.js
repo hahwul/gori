@@ -251,7 +251,8 @@
 
     input.addEventListener('keydown', function (e) {
       if (e.isComposing) return;
-      var items = resultsEl.querySelectorAll('.search-result-item');
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return;
+      var items = resultsEl.getElementsByClassName('search-result-item');
       var count = items.length;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
