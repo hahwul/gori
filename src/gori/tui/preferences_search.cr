@@ -22,6 +22,7 @@ module Gori::Tui
     @direct = [] of Int32
     @descriptions = [] of Int32
     @aliases = [] of Int32
+    @match_colors : Array(Color)?
     @count : String?
     @preview : {Int32, String}?
     @selected = 0
@@ -189,7 +190,15 @@ module Gori::Tui
         @words.each do |word|
           start = 0
           while index = lower.index(word, start)
-            colors ||= Array.new(visible.size, fg)
+            unless colors
+              buffer = @match_colors
+              if buffer && buffer.size == visible.size
+                buffer.fill(fg)
+              else
+                buffer = @match_colors = Array.new(visible.size, fg)
+              end
+              colors = buffer
+            end
             colors.fill(Theme.focus_gold, index, word.size)
             start = index + 1
           end
