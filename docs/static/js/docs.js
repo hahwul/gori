@@ -4,10 +4,11 @@
   var namedKey = /^(Space|Enter|Esc|Tab|Backspace|Delete|Home|End|PgUp|PgDn|F(?:[1-9]|1[0-2])|[↑↓←→↵])$/;
   var chord = /^(?:(?:Ctrl|Shift|Alt|Cmd|Super)[+-])+(?:[A-Z0-9,.\[\]↑↓←→]|Tab|Enter|Space|Backspace|Delete|Esc)$/;
   document.querySelectorAll('.document-body code, .document-body kbd').forEach(function (node) {
-    if (node.closest('pre, h2, h3') || node.childElementCount) return;
+    if (node.childElementCount) return;
     var text = node.textContent;
     var sequence = /^(?:Space|[a-zA-Z0-9])(?: → \S)+$/.test(text);
     if (!namedKey.test(text) && !chord.test(text) && !sequence) return;
+    if (node.closest('pre, h2, h3')) return;
     var keys = document.createElement('span');
     keys.className = 'key-input';
     var parts = sequence ? text.split(' → ') : text.split(/[+-]/);
