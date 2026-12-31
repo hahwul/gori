@@ -155,6 +155,7 @@
   // A jump can skip the reading line entirely. Find the last heading above
   // it in the current layout, including after images load or tables reflow.
   var pending = false;
+  var offset;
   function updateSection() {
     pending = false;
     var last = heads.length - 1;
@@ -163,7 +164,7 @@
       activate(heads[last].id);
       return;
     }
-    var offset = parseFloat(getComputedStyle(heads[0]).scrollMarginTop) + 4;
+    if (offset === undefined) offset = parseFloat(getComputedStyle(heads[0]).scrollMarginTop) + 4;
     var first = 0;
     while (first < last) {
       var mid = Math.ceil((first + last) / 2);
@@ -179,11 +180,12 @@
   }
   window.addEventListener('scroll', scheduleUpdate, { passive: true });
   function resize() {
+    offset = undefined;
     resized = true;
     scheduleUpdate();
   }
   window.addEventListener('resize', resize);
-  if ('ResizeObserver' in window) new ResizeObserver(scheduleUpdate).observe(main);
+  if ('ResizeObserver' in window) new ResizeObserver(resize).observe(main);
   disclosure.addEventListener('toggle', placeBar);
   rail.addEventListener('click', function (event) {
     var toggle = event.target.closest('button');
