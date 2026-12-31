@@ -1,9 +1,11 @@
 (function () {
+  var article = document.querySelector('.document-body');
+  if (!article) return;
   // Only convert unambiguous key names and chords. Isolated letters, paths,
   // settings and fenced examples must keep their original code formatting.
   var namedKey = /^(Space|Enter|Esc|Tab|Backspace|Delete|Home|End|PgUp|PgDn|F(?:[1-9]|1[0-2])|[↑↓←→↵])$/;
   var chord = /^(?:(?:Ctrl|Shift|Alt|Cmd|Super)[+-])+(?:[A-Z0-9,.\[\]↑↓←→]|Tab|Enter|Space|Backspace|Delete|Esc)$/;
-  document.querySelectorAll('.document-body code, .document-body kbd').forEach(function (node) {
+  article.querySelectorAll('code, kbd').forEach(function (node) {
     if (node.childElementCount) return;
     var text = node.textContent;
     var sequence = /^(?:Space|[a-zA-Z0-9])(?: → \S)+$/.test(text);
@@ -23,7 +25,7 @@
 
   // Stack simple tables with a prose column. Short lookup tables and
   // wider comparison matrices keep their horizontal layout.
-  document.querySelectorAll('.document-body table').forEach(function (table) {
+  article.querySelectorAll('table').forEach(function (table) {
     if (!table.tHead || table.tHead.rows.length !== 1 || table.tBodies.length !== 1) return;
     var headers = table.tHead.rows[0].cells;
     if (headers.length < 2 || headers.length > 4) return;
@@ -55,7 +57,7 @@
 
   // Only overflowing tables/code join the tab order, so keyboard readers can
   // scroll them without adding dozens of stops to a wide reference page.
-  var scrollables = document.querySelectorAll('.document-body pre, .document-body table');
+  var scrollables = article.querySelectorAll('pre, table');
   function overflowing(element) {
     return element.scrollWidth > element.clientWidth;
   }
