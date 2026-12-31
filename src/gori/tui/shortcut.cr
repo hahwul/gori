@@ -60,8 +60,9 @@ module Gori::Tui
       rest = query.downcase
       ctrl = alt = shift = false
       # Keep the last character literal, including +, - and ^.
-      while rest.bytesize > 1
-        prefix, modifier = SEARCH_MODIFIERS.find { |(p, _)| rest.starts_with?(p) } || break
+      offset = 0
+      while rest.bytesize - offset > 1
+        prefix, modifier = SEARCH_MODIFIERS.find { |(p, _)| rest.to_slice[offset..].starts_with?(p.to_slice) } || break
         case modifier
         when :ctrl
           return if ctrl
@@ -73,8 +74,9 @@ module Gori::Tui
           return if shift
           shift = true
         end
-        rest = rest.byte_slice(prefix.bytesize)
+        offset += prefix.bytesize
       end
+      rest = rest.byte_slice(offset) if offset > 0
       Verb::Chord.from_key(SEARCH_KEYS[rest]? || rest, ctrl, alt, shift)
     end
 
