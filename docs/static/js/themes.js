@@ -129,19 +129,21 @@ function playground(themes) {
 
   // A shared link describes only the palette. Language links also carry
   // the local controls so switching languages does not discard an edit.
-  function themeParams() {
-    return new URLSearchParams({ theme: JSON.stringify(serialize()) });
+  function themeParams(data = serialize()) {
+    return new URLSearchParams({ theme: JSON.stringify(data) });
   }
 
-  function syncLanguages() {
-    const params = themeParams();
+  function syncLanguages(data) {
+    const params = themeParams(data);
     if (locks.size) params.set("locks", [...locks].join(","));
     params.set("mode", mode.value);
-    for (const link of languages) link.hash = params.toString();
+    const hash = params.toString();
+    for (const link of languages) link.hash = hash;
   }
 
   function preview(fromLink = false) {
-    const custom = Object.keys(serialize()).length > 1;
+    const data = serialize();
+    const custom = Object.keys(data).length > 1;
     updateTerminal?.(theme, custom);
     const messages = warnings(theme.colors);
     const details = byId("contrast");
@@ -156,7 +158,7 @@ function playground(themes) {
     }));
     if (!messages.length) details.open = false;
     if (mode.disabled) mode.value = isDark(theme.colors.bg) ? "dark" : "light";
-    syncLanguages();
+    syncLanguages(data);
     if (!fromLink && location.hash.startsWith("#theme=")) {
       history.replaceState(null, "", location.pathname + location.search);
     }
@@ -271,7 +273,7 @@ function playground(themes) {
   });
   switcher("#groups button", data => { group = data.group; renderFields(); });
   base.onchange = () => builtIn(base.value);
-  mode.onchange = syncLanguages;
+  mode.onchange = () => syncLanguages();
   byId("reset").onclick = () => builtIn(theme.base);
   byId("random").onclick = () => {
     const locked = Object.fromEntries([...locks].map(key => [key, theme.colors[key]]));
