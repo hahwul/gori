@@ -37,7 +37,12 @@ module Gori::Tui
       before = @query.value
       @query.handle_edit_key(ev)
       return if before == @query.value
+      @scroll = @selected = 0
       @words = @query.value.downcase.split
+      if @words.empty?
+        @matches = @all
+        return
+      end
       # Prefer names and choices, then descriptions, then broad section aliases.
       direct = [] of Hit
       descriptions = [] of Hit
@@ -60,7 +65,6 @@ module Gori::Tui
         end
       end
       @matches = direct
-      @scroll = @selected = 0
     end
 
     # A description can supply any missing word but never raises the hit
