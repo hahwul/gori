@@ -159,14 +159,18 @@ module Gori::Tui
             next if (scene.byte_at(pos) & DOTS[pair + sx % 2]) == 0
             mask |= bit
             # A channel at 255 cannot be beaten. Keep the first
-            # strongest colour on ties, but still visit every dot.
-            next if best == 255 || (best > 0 && pos == offset)
+            # strongest colour on ties. Every remaining destination
+            # dot still needs a hit, but only one.
+            break if best == 255
+            next if best > 0 && pos == offset
             strength = {scene.byte_at(pos + 1), scene.byte_at(pos + 2), scene.byte_at(pos + 3)}.max
             if strength > best
               best = strength
               offset = pos
+              break if best == 255
             end
           end
+          break if best == 255 && (mask & bit) != 0
         end
       end
       {mask, offset}
