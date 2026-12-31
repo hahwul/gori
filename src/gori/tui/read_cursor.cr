@@ -307,7 +307,11 @@ module Gori::Tui
         x0, x1 = {ax, @cx}.min, {ax, @cx}.max
         line = line_at[y0]
         return "" if x0 >= x1 && x0 >= line.size
-        return line[x0.clamp(0, line.size)...x1.clamp(0, line.size)]
+        left = x0.clamp(0, line.size)
+        right = x1.clamp(0, line.size)
+        return line if left.zero? && right == line.size
+        start = Screen.byte_offset(line, left)
+        return line.byte_slice(start, Screen.byte_offset(line, right) - start)
       end
       # Multi-line char rectangle. Assign the boundary columns to the lines they
       # actually belong to in DOCUMENT order: an upward selection (caret above the
