@@ -297,7 +297,7 @@ module Gori::Tui
       # The three per-row strings the list builds from a row's own fields, memoized on those
       # fields: a timestamp is parsed, localised and strftime'd, a Content-Type is split,
       # stripped and downcased twice, and an absolute-form target is sliced — per row, per
-      # frame, for values that do not change between frames. Keyed on the VALUE (created_at,
+      # frame, for values that do not change between frames. Keyed on the VALUE (capture second,
       # the header, the flow id for a target that is immutable per flow), never on the row
       # object, so a row whose response lands later (its Content-Type goes from nil to a
       # value) reads the new answer. Cleared on size like `@color_memo`; `@mime_memo` is
@@ -755,19 +755,17 @@ module Gori::Tui
       @col_values.clear
     end
 
-    # Drop everything remembered ABOUT A FLOW ID: this view's colour and path memos and the
-    # Colormarker engine's store-tier answers. Called where flows are DESTROYED, never where
-    # they merely change (`:updated` has its own, narrower pair). See `delete_ids` for why a
-    # reusable rowid makes this load-bearing.
+    # Drop all ID-keyed colours, paths, live counts and Colormarker answers
+    # when rows are deleted. Updates clear only the affected colour entries.
     #
-    # These three and no others, and the boundary is the KEY rather than the topic: `@time_memo`
-    # is keyed by `created_at` and `@mime_memo` by the content-type string, so neither can be
-    # handed a different flow's answer by a rowid coming round again.
+    # A reused id cannot affect timestamps and MIME labels. Their keys
+    # are the capture second and the content-type string respectively.
     private def forget_row_memos(ids : Array(Int64)) : Nil
       cm = @colormarker
       ids.each do |id|
         @color_memo.delete(id)
         @path_memo.delete(id)
+        @live_counts.delete(id)
         cm.try(&.forget(id))
       end
     end
@@ -835,6 +833,7 @@ module Gori::Tui
     # per change, off the times the live appends carry (`Store#live_event_count`).
     private def live_cell(row : Store::FlowRow) : String
       count = @live_counts.fetch(row.id) do
+        @live_counts.clear if @live_counts.size >= @max_rows
         @live_counts[row.id] = @col_store.try(&.live_event_count(row.id))
       end
       return "●" unless count
@@ -897,7 +896,11 @@ module Gori::Tui
     private def color_for(row : Store::FlowRow, proto : Proto::Kind, cm : Colormarker?, mixed : Bool) : Store::ColorRule?
       return nil unless cm
       return cm.prefetched(row.id) { nil } if mixed
-      @color_memo.fetch(row.id) { @color_memo[row.id] = cm.match(row, proto) }
+      @color_memo.fetch(row.id) do
+        # Filtered lists can cycle through rows without ever calling trim_window.
+        @color_memo.clear if @color_memo.size >= @max_rows
+        @color_memo[row.id] = cm.match(row, proto)
+      end
     end
 
     private def prefetch_colors(list_h : Int32) : {Colormarker?, Bool}
@@ -994,6 +997,7 @@ module Gori::Tui
       # active — the opposite of the ask, and dangerous on a security proxy. Reject it
       # (empty list + a note), mirroring the MCP/CLI surfaces which both reject_empty?.
       if @view_broken || QL.reject_empty?(@query, query_filter)
+        @hidden_marks = nil
         @rows = [] of Store::FlowRow
         @rows_rank = @rank
         @view_note = @view_broken ? broken_view_note(view) : nil
@@ -1044,6 +1048,7 @@ module Gori::Tui
       return if defer_held_search?(result.rows, prev_id, identity)
       @inc_base, @inc_prepared = @inc_prepared, nil
       @inc_capped = result.rows.size >= PAGE
+      @hidden_marks = nil
       @rows = result.rows
       @rows_rank = @inc_base.try(&.[0].rank) || @rank
       @rows_newest_first = Settings.history_newest_first?
@@ -1429,6 +1434,7 @@ module Gori::Tui
       when :inserted
         return if index_of(event.id)
         if row = event_row(event.id, store)
+          @hidden_marks = nil if @hidden_marks && marked?(row.id)
           # Inserts arrive increasing-id (FIFO). Prepend for newest-first (id DESC),
           # append for oldest-first (id ASC) so binary search stays valid.
           if newest_first?
@@ -1627,10 +1633,12 @@ module Gori::Tui
       n = rail_count
       return [] of DrillIn::RailRow if n == 0
       start = rail_start
-      @rows[start, n].map do |r|
-        status, scolor = FlowStatus.cell(r)
+      now = relative_now
+      Array.new(n) do |i|
+        r = @rows[start + i]
+        status, scolor = status_cell(r)
         DrillIn::RailRow.new(status, "#{r.method} #{host_cell(r)}#{origin_path_memo(r)}",
-          fmt_time_memo(r.created_at), scolor)
+          fmt_time_memo(r.created_at, now: now), scolor)
       end
     end
 
@@ -1711,13 +1719,25 @@ module Gori::Tui
       @marks.size
     end
 
+    # Only membership matters. Cursor motion, scrolling and updates to
+    # existing rows leave the count valid on every subsequent frame.
+    @hidden_marks : Int32?
+
     # Marks whose flow is NOT in the current window (filtered out, trimmed, or deleted).
     # Surfaced next to the count so a set larger than what's on screen is never a surprise.
     def marked_hidden_count : Int32
       return 0 if @marks.empty?
-      visible = 0
-      @rows.each { |r| visible += 1 if @marks.marked?(r.id) }
-      @marks.size - visible
+      @hidden_marks ||= count_hidden_marks
+    end
+
+    private def count_hidden_marks : Int32
+      # A few marks cost a few binary searches in either chronological
+      # order. Rankings have no id ordering, so always walk those once.
+      if !@rows_rank && @marks.size <= @rows.size // 16
+        @marks.count { |id| index_of(id).nil? }
+      else
+        @marks.hidden_count(@rows, &.id)
+      end
     end
 
     # Marks in DISPLAY order. Flow ids are monotonic with capture time and the list is
@@ -1760,6 +1780,7 @@ module Gori::Tui
     # orders. The anchor lands on the row just toggled, so `t` then ⇧↓ extends from it.
     def toggle_mark : Nil
       return unless id = selected_id
+      @hidden_marks = nil
       @marks.toggle(id)
       if @marks.marked?(id)
         selected_row.try { |r| @mark_stamps[id] = r.created_at }
@@ -1772,11 +1793,16 @@ module Gori::Tui
     # ⇧T — mark every LOADED row in the current filtered list, unioned with what's already
     # marked (so narrowing the filter twice accumulates rather than replaces).
     def mark_all : Nil
-      @rows.each { |r| @mark_stamps[r.id] = r.created_at }
-      @marks.mark_all(@rows.map(&.id), selected_id)
+      ids = @rows.each.map do |row|
+        @mark_stamps[row.id] = row.created_at
+        row.id
+      end
+      @marks.mark_all(ids, selected_id)
+      @hidden_marks = @marks.size - @rows.size
     end
 
     def clear_marks : Nil
+      @hidden_marks = nil
       @marks.clear
       @mark_stamps.clear
     end
@@ -1808,12 +1834,15 @@ module Gori::Tui
     # ("mark this one, skip three, mark that one"). Returns how many marks it gave back, so
     # the caller can say so rather than let a range vanish silently.
     def end_mark_gesture : Int32
-      @marks.end_gesture { |id| @mark_stamps.delete(id) }
+      removed = @marks.end_gesture { |id| @mark_stamps.delete(id) }
+      @hidden_marks = nil if removed > 0
+      removed
     end
 
     # Drop specific marks — the post-batch-delete prune, so a deleted flow's id can't
     # linger in the set and inflate the next count.
     def unmark_ids(ids : Enumerable(Int64)) : Nil
+      @hidden_marks = nil
       ids.each { |id| @marks.delete(id); @mark_stamps.delete(id) }
       @marks.reset_anchor if (a = @marks.anchor) && !@marks.marked?(a) && index_of(a).nil?
     end
@@ -1826,6 +1855,7 @@ module Gori::Tui
       anchor_idx = @marks.anchor.try { |a| index_of(a) }
       from = @selected
       step_cursor(delta)
+      @hidden_marks = nil
       dropped = @marks.extend_range(anchor_idx, from, @selected) { |i| @rows[i]?.try(&.id) }
       # The range's rows are all marked now; stamp the ones that were not, and unstamp what it
       # gave back.
@@ -1898,6 +1928,7 @@ module Gori::Tui
       anchor = selected_id
       previous = @selected
       deleted = ids.to_set
+      @hidden_marks = nil
       @rows.reject! { |row| deleted.includes?(row.id) }
       @selected = (anchor.try { |id| index_of(id) } || @selected).clamp(0, {@rows.size - 1, 0}.max)
       @scroll = (@scroll + @selected - previous).clamp(0, {@rows.size - 1, 0}.max)
@@ -2001,7 +2032,8 @@ module Gori::Tui
           prefix = FilterAst.unquote_prefix(cur.core[(colon + 1)..])
           suggest_values(field, prefix).map { |s| "#{cur.prefix}#{s}" }
         else
-          QL_FIELDS.select(&.starts_with?(cur.core.downcase)).map { |f| "#{cur.prefix}#{f}:" }
+          prefix = cur.core.downcase
+          QL_FIELDS.compact_map { |field| "#{cur.prefix}#{field}:" if field.starts_with?(prefix) }
         end
       # ...then the boolean operators, which no field pool can offer. The whole CURSOR, so an
       # operator candidate carries the token's `(` the way a field one does. See
@@ -3153,16 +3185,15 @@ module Gori::Tui
 
     # The two cards under a split — {left, right}, a column apart like the Repeater's — above
     # the footer, whose rows follow the cards' bottom border with no rule of their own.
-    private def split_cards(inner : Rect) : {Rect, Rect}
-      fh = detail_footer_height(inner)
-      h = inner.h - (fh > 0 ? fh - 1 : 0)
+    private def split_cards(inner : Rect, footer_rows : Int32) : {Rect, Rect}
+      h = inner.h - footer_rows
       dx = split_divider_x(inner)
       {Rect.new(inner.x, inner.y, dx - inner.x, h), Rect.new(dx + 1, inner.y, inner.right - dx - 1, h)}
     end
 
     # {focused card, other card}.
-    private def split_focus_cards(inner : Rect) : {Rect, Rect}
-      left, right = split_cards(inner)
+    private def split_focus_cards(inner : Rect, footer_rows : Int32 = detail_footer_fit(inner).size) : {Rect, Rect}
+      left, right = split_cards(inner, footer_rows)
       split_focus_left? ? {left, right} : {right, left}
     end
 
@@ -3257,11 +3288,11 @@ module Gori::Tui
     # either level, the pane chips on each card's top border (`detail_chip_layout`), and the
     # mode word at the focused card's right end. Returns the focused card's text rect.
     private def render_split_chrome(screen : Screen, rect : Rect, focused : Bool, strip_focused : Bool,
-                                    mode : String) : Rect
-      fc, oc = split_focus_cards(rect)
+                                    mode : String, cards : {Rect, Rect}) : Rect
+      fc, oc = cards
       Frame.card(screen, oc, bg: Theme.bg, border: Theme.border)
       Frame.card(screen, fc, bg: Theme.bg, border: Frame.pane_border(focused || strip_focused))
-      chips_end = render_detail_chips(screen, rect, strip_focused)
+      chips_end, _ = render_detail_chips(screen, rect, strip_focused)
       mx = fc.right - 2 - (mode.size + 2)
       screen.text(mx, rect.y, " #{mode} ", Theme.muted, Theme.bg) if !mode.empty? && mx > chips_end
       card_text(fc) || Rect.new(fc.x + 1, fc.y + 1, 0, 0)
@@ -3270,18 +3301,19 @@ module Gori::Tui
     # Everything a split draws but the focused card's text: both cards, the footer under them,
     # and the other card's read-only view. Returns the focused card's text rect.
     private def render_split(screen : Screen, rect : Rect, focused : Bool, strip_focused : Bool, mode : String) : Rect
-      body = render_split_chrome(screen, rect, focused, strip_focused, mode)
-      render_split_footer(screen, rect)
-      split_companion_rect(rect).try { |other| render_split_companion(screen, other) }
+      lines = detail_footer_fit(rect)
+      cards = split_focus_cards(rect, lines.size)
+      body = render_split_chrome(screen, rect, focused, strip_focused, mode, cards)
+      render_split_footer(screen, rect, lines)
+      card_text(cards[1]).try { |other| render_split_companion(screen, other) }
       body
     end
 
     # The footer under the cards: the same lines as the unsplit strip, across the full width.
-    private def render_split_footer(screen : Screen, rect : Rect) : Nil
+    private def render_split_footer(screen : Screen, rect : Rect, lines : Array(Highlight::Line)) : Nil
       render_detail_stats(screen, rect)
-      return if detail_footer_height(rect) == 0
-      y = split_cards(rect)[0].bottom
-      detail_footer_fit(rect).each_with_index do |line, i|
+      y = rect.bottom - lines.size
+      lines.each_with_index do |line, i|
         Highlight.draw(screen, rect.x + 1, y + i, line, width: {rect.w - 2, 0}.max)
       end
     end
@@ -3520,9 +3552,8 @@ module Gori::Tui
         cluster_w += 6
         spare -= 6
       end
-      view_query = active_view.try(&.query)
-      show_ttfb = spare >= 7 && (@show_ttfb || @rank == Store::Rank::Ttfb ||
-                                 timing_field_used?(@query) || view_query.try { |q| timing_field_used?(q) } == true)
+      fields = spare >= 6 ? list_fields : NO_FIELDS
+      show_ttfb = spare >= 7 && (@show_ttfb || @rank == Store::Rank::Ttfb || fields[:ttfb])
       cluster_w += 7 if show_ttfb
       spare -= 7 if show_ttfb
       # CACHE is granted LAST — lowest priority, so it is the FIRST cluster column to drop on a
@@ -3533,7 +3564,7 @@ module Gori::Tui
       # cells fit the "CACHE" header and the widest cell ("MISS"); the values are abbreviated.
       # CACHE is an opt-in diagnostic column. Reading it requires one response-head lookup per
       # visible row, so only show it when the bar or active saved view asks a cache: question.
-      show_cache = spare >= 6 && (cache_field_used?(@query) || view_query.try { |q| cache_field_used?(q) } == true)
+      show_cache = spare >= 6 && fields[:cache]
       cluster_w += 6 if show_cache
 
       status_x = {rect.right - cluster_w, host_x}.max
@@ -3662,6 +3693,7 @@ module Gori::Tui
       end
 
       marker, mixed_rules = prefetch_colors(list_h)
+      now = relative_now
 
       (0...list_h).each do |i|
         ri = @scroll + i
@@ -3676,7 +3708,7 @@ module Gori::Tui
         marked = @marks.marked?(row.id)
         # PROTO is classified here rather than at its own column below, because Colormarker
         # needs it to build the match subject and classifying twice per row per frame is waste.
-        kind = Proto.classify(row.status, row.content_type, row.request_content_type, row.connect_protocol)
+        kind = list_protocol(row)
         mark = color_for(row, kind, marker, mixed_rules)
         base = if selected
                  focused ? Theme.accent_bg : Theme.selection_dim
@@ -3707,7 +3739,7 @@ module Gori::Tui
         if sw > 0 && (m = mark) && m.style.strip?
           screen.cell(strip_x, y, '█', Theme.mark_color(m.color), bg)
         end
-        screen.text(time_x, y, fmt_time_memo(row.created_at, short_time), Theme.muted, bg)
+        screen.text(time_x, y, fmt_time_memo(row.created_at, short_time, now), Theme.muted, bg)
         # METHOD is a FIXED 8-column cell (method_x .. proto_x), so it needs its own clamp —
         # without a `width:` the limit is the whole SCREEN. RFC 9110 permits any token here and
         # the parser caps nothing, so a long method (`VERSION-CONTROL`, a smuggled
@@ -3741,8 +3773,10 @@ module Gori::Tui
         screen.text(path_x, y, origin_path_memo(row), fg, bg, width: path_w) if path_w > 0
         # Failed flows store status 0 — FlowStatus shows the STATE (ERR/ABT) instead of
         # a cryptic "0" indistinguishable from a still-pending "···".
-        status, scolor = FlowStatus.cell(row)
-        screen.text(status_x, y, status, scolor, bg, width: 3) if show_status
+        if show_status
+          status, scolor = status_cell(row)
+          screen.text(status_x, y, status, scolor, bg, width: 3)
+        end
         # SRC: which gori tool produced this flow. `Gori::FlowSource::Kind#label` owns the
         # spelling — the same single-source-of-truth contract `Proto` keeps for PROTO — and
         # `src:` accepts these tags as well as the long tokens, so what is on screen is
@@ -3819,12 +3853,27 @@ module Gori::Tui
       {n, used}
     end
 
-    private def cache_field_used?(query : String) : Bool
-      QL.fields_used(query).any? { |use| use.name == "cache" && !use.regex }
-    end
+    private NO_FIELDS = {ttfb: false, cache: false}
 
-    private def timing_field_used?(query : String) : Bool
-      QL.fields_used(query).any? { |use| use.name == "ttfb" && !use.regex }
+    @list_field_key : {String, String?}?
+    @list_fields = NO_FIELDS
+
+    # TTFB and CACHE depend on the same parsed fields. Regex terms do not
+    # opt in to either column, even when the name matches.
+    private def list_fields
+      key = {@query, active_view.try(&.query)}
+      return @list_fields if @list_field_key == key
+      ttfb = cache = false
+      key.each do |query|
+        next if !query || query.empty?
+        QL.fields_used(query).each do |field|
+          next if field.regex
+          ttfb ||= field.name == "ttfb"
+          cache ||= field.name == "cache"
+        end
+      end
+      @list_field_key = key
+      @list_fields = {ttfb: ttfb, cache: cache}
     end
 
     # Each column is granted `width + 1` and DRAWN one cell in, so the spare cell is a LEADING
@@ -4002,32 +4051,36 @@ module Gori::Tui
           io << "\n… [truncated]" if shown.size > cap || body.try { |b| b.size > cap }
         end
       end
-      Utf8.text(io.to_slice).split('\n').map(&.rstrip('\r'))
+      Utf8.text(io.to_slice).split('\n').map!(&.rstrip('\r'))
     end
 
-    # The captured-at column: an absolute local MM-DD HH:MM:SS timestamp, or a compact
-    # relative age per Settings.history_time_format. The absolute date makes flows
-    # captured across days/sessions legible at a glance; relative is handier during a
-    # live session. created_at is unix microseconds.
-    # `LocalTime.at`, not `Time.unix`: a `created_at` past year 9999 (an imported or foreign
-    # row) raised on every frame the row was drawn, and the tab never drew again.
-    private def fmt_time(created_at : Int64, short : Bool = false) : String
-      t = LocalTime.at(created_at)
-      return "—" unless t
-      return fmt_time_relative(t) if Settings.history_time_format == "relative"
-      t.to_s(short ? "%H:%M:%S" : LocalTime::LIST)
+    # One clock reading per draw keeps rows in the same second in sync.
+    private def relative_now : Int64?
+      Time.utc.to_unix if Settings.history_time_format == "relative"
     end
 
-    # `fmt_time` through the memo — for the ABSOLUTE format only. A relative age is a
-    # function of now and has to be recomputed each frame (it is `Fmt.ago`, cheap).
-    private def fmt_time_memo(created_at : Int64, short : Bool = false) : String
-      return fmt_time(created_at) if Settings.history_time_format == "relative"
+    @last_age : {Int64, Int64, String}?
+
+    private def fmt_time_memo(created_at : Int64, short : Bool = false, now : Int64? = relative_now) : String
+      # Both layouts stop at seconds, as does LocalTime.at. Floor before
+      # the epoch too so a burst shares one formatted timestamp.
+      second = created_at // 1_000_000
+      if now
+        if (last = @last_age) && last[0] == second && last[1] == now
+          return last[2]
+        end
+        # Imported dates outside Time's range still render as a dash.
+        t = LocalTime.at(created_at)
+        label = t ? Fmt.ago(now - t.to_unix) : "—"
+        @last_age = {second, now, label}
+        return label
+      end
       memo = short ? @short_time_memo : @time_memo
-      memo.fetch(created_at) do
+      memo.fetch(second) do
         # Bounded HERE, at the insert: `trim_window` runs only on the unfiltered live append, so
         # a filtered History (a Scope lens alone is one) would otherwise keep a string per flow.
-        memo.clear if memo.size > @max_rows
-        memo[created_at] = fmt_time(created_at, short)
+        memo.clear if memo.size >= @max_rows
+        memo[second] = LocalTime.format(created_at, short ? "%H:%M:%S" : LocalTime::LIST)
       end
     end
 
@@ -4048,6 +4101,35 @@ module Gori::Tui
       end
     end
 
+    # Classification normalises both MIME types. Consecutive rows often
+    # share them, even when the host, path and port all differ.
+    @protocol_key : {Int32?, String?, String?, String?}?
+    @protocol_kind = Proto::Kind::Http
+
+    private def list_protocol(row : Store::FlowRow) : Proto::Kind
+      key = {row.status, row.content_type, row.request_content_type, row.connect_protocol}
+      return @protocol_kind if @protocol_key == key
+      @protocol_kind = Proto.classify(*key)
+      @protocol_key = key
+      @protocol_kind
+    end
+
+    # Adjacent rows frequently have the same status. Reuse just the
+    # last cell, including the theme and the ERR/ABT distinction.
+    @last_status : {Int32?, Store::FlowState, UInt32, {String, Color}}?
+
+    private def status_cell(row : Store::FlowRow) : {String, Color}
+      if (last = @last_status) && last[0] == row.status && last[1] == row.state && last[2] == Theme.revision
+        return last[3]
+      end
+      cell = FlowStatus.cell(row)
+      @last_status = {row.status, row.state, Theme.revision, cell}
+      cell
+    end
+
+    private HOST_MEMO_CAP = 128
+    @fitted_hosts = {} of {String, String, Int32, Int32} => String
+
     # The HOST cell: the authority, so a non-default port is on the row — `127.0.0.1:19011` and
     # `127.0.0.1:19999` are two services, and a bare `127.0.0.1` made them read identical
     # (#1371). The default port stays elided (`Gori::Url.authority`), so an ordinary row reads
@@ -4057,26 +4139,33 @@ module Gori::Tui
     # the right, which on a long host cut off exactly the `:19011`/`:19999` that tells the two
     # rows apart. (`ProjectPicker.fit_label` is the same rule for the same reason.)
     private def host_cell(row : Store::FlowRow, width : Int32? = nil) : String
+      default_port = row.scheme == "https" ? 443 : 80
+      return Gori::Url.authority(row.scheme, row.host, row.port) if !width || row.port == default_port
+      # A foreign row can hold arbitrarily long strings. Do not keep
+      # those alive just for a short display label.
+      return fit_authority(row, default_port, width) if row.host.bytesize > 1024 || row.scheme.bytesize > 16
+      key = {row.scheme, row.host, row.port, width}
+      @fitted_hosts.fetch(key) do
+        @fitted_hosts.clear if @fitted_hosts.size >= HOST_MEMO_CAP
+        @fitted_hosts[key] = fit_authority(row, default_port, width)
+      end
+    end
+
+    private def fit_authority(row : Store::FlowRow, default_port : Int32, width : Int32) : String
       full = Gori::Url.authority(row.scheme, row.host, row.port)
-      return full if width.nil? || Screen.display_width(full) <= width
-      bare = Gori::Url.authority(row.scheme, row.host, row.scheme == "https" ? 443 : 80)
-      port = full[bare.size..] # ":19011", or "" on the default port
-      return full if port.empty?
+      return full if Screen.display_width(full) <= width
+      bare = Gori::Url.authority(row.scheme, row.host, default_port)
+      port = full.byte_slice(bare.bytesize..)
       room = width - port.size
       room < 2 ? port : "#{Screen.fit(bare, room)}#{port}"
     end
 
     private def origin_path_memo(row : Store::FlowRow) : String
-      @path_memo.fetch(row.id) { @path_memo[row.id] = Url.origin_path(row.target) }
-    end
-
-    # Compact relative age from now: "3s" / "5m" / "2h" / "1d". This said it "mirrors
-    # notifications_overlay#ago" — a copy that no longer exists as one: that overlay and its
-    # two siblings were collapsed into `Fmt.ago` for exactly this reason, and the two methods
-    # right below already delegate to `Fmt`. Byte-identical to the home, so this is the last
-    # copy going home rather than a behaviour change.
-    private def fmt_time_relative(t : Time) : String
-      Fmt.ago(t)
+      return row.target unless Url.absolute_form?(row.target)
+      @path_memo.fetch(row.id) do
+        @path_memo.clear if @path_memo.size >= @max_rows
+        @path_memo[row.id] = Url.origin_path(row.target)
+      end
     end
 
     # Compact flow size (B/KB/MB/GB), bounded to ≤6 cols: request + response bytes, the
@@ -4088,7 +4177,8 @@ module Gori::Tui
     # Through the memo, like the timestamp and the MIME label beside it: the value is a
     # frozen field of a settled flow, so this is the same String every frame it is drawn.
     # Keyed on the value, so a pending row that settles redraws with its new total.
-    private def fmt_size(bytes : Int64) : String
+    private def fmt_size(bytes : Int64?) : String
+      return Fmt.size(nil) unless bytes
       @size_memo.fetch(bytes) do
         @size_memo.clear if @size_memo.size >= @max_rows
         @size_memo[bytes] = Fmt.size(bytes)
@@ -4138,12 +4228,14 @@ module Gori::Tui
     # Each pane chip's {pane, x, width} — ONE layout for render_detail_chips and the click
     # hit-test. A chip is " LABEL " with a 1-col gap after it. Split, the request-side panes
     # start in the left half and the rest at the right half's edge.
-    private def detail_chip_layout(rect : Rect) : Array({Symbol, Int32, Int32})
-      chips = [] of {Symbol, Int32, Int32}
+    private def detail_chip_layout(rect : Rect, panes : Array(Symbol) = detail_panes) : Array({Symbol, Int32, Int32})
+      chips = Array({Symbol, Int32, Int32}).new(panes.size)
       split = split_detail?(rect)
       lx = split ? rect.x + 2 : rect.x + 1 # split: on each card's top border, past its corner
-      rx = split ? split_cards(rect)[1].x + 2 : 0
-      detail_panes.each do |pane|
+      # Only the x origin matters. Computing the card height would wrap
+      # every note in the footer just to place (or hit-test) the tabs.
+      rx = split ? split_divider_x(rect) + 3 : 0
+      panes.each do |pane|
         w = detail_pane_label(pane).size + 2
         if split && !SPLIT_LEFT_PANES.includes?(pane)
           chips << {pane, rx, w}
@@ -4161,15 +4253,11 @@ module Gori::Tui
     # ←/→ still walks every pane and the strip follows. A chip that is not drawn is not in the
     # layout either, so a click cannot land on one.
     # A windowed strip (`fit_detail_chips`) says which way the hidden panes are.
-    private def draw_chip_overflow(screen : Screen, rect : Rect, layout : Array({Symbol, Int32, Int32})) : Nil
-      return if split_detail?(rect) || layout.empty?
-      panes = detail_panes
+    private def draw_chip_overflow(screen : Screen, rect : Rect, layout : Array({Symbol, Int32, Int32}), panes : Array(Symbol)) : Bool
+      return false if layout.empty? || layout.size == panes.size
       screen.text(rect.x, rect.y, "‹", Theme.muted) if layout.first[0] != panes.first?
       screen.text(rect.right - 1, rect.y, "›", Theme.muted) if layout.last[0] != panes.last?
-    end
-
-    private def detail_chips_windowed?(rect : Rect) : Bool
-      !split_detail?(rect) && detail_chip_layout(rect).size < detail_panes.size
+      true
     end
 
     private def fit_detail_chips(chips : Array({Symbol, Int32, Int32}), rect : Rect) : Array({Symbol, Int32, Int32})
@@ -4177,9 +4265,11 @@ module Gori::Tui
       active = chips.index { |c| c[0] == @detail_pane } || 0
       limit = rect.right - 2 # the last column is the `›` that says more panes follow
       room = limit - (rect.x + 1)
-      first = 0
-      while first < active && chips[first..active].sum { |c| c[2] + 1 } - 1 > room
-        first += 1
+      first = active
+      room -= chips[active][2]
+      while first > 0 && (cost = chips[first - 1][2] + 1) <= room
+        room -= cost
+        first -= 1
       end
       x = rect.x + 1
       shown = [] of {Symbol, Int32, Int32}
@@ -4250,17 +4340,17 @@ module Gori::Tui
       end
 
       render_detail_body(screen, body, focused: focused)
-      render_reflect_readout(screen, rect, focused)
+      render_reflect_readout(screen, rect, focused) if Settings.show_reflected?
     end
 
     # The unsplit chrome: the pane strip, the mode word, the rule under them and the footer.
     # Returns the text rect.
     private def render_detail_chrome(screen : Screen, rect : Rect, focused : Bool, strip_focused : Bool,
                                      mode : String) : Rect
-      x = render_detail_chips(screen, rect, strip_focused)
+      x, windowed = render_detail_chips(screen, rect, strip_focused)
       # A windowed strip has no room for the mode word, and one drawn there read as one more
       # chip (`REQUEST RESPONSE ORIGINAL PRETTY`) and sat on the `›` that says panes follow.
-      mode = "" if detail_chips_windowed?(rect)
+      mode = "" if windowed
       # The status word (PRETTY / RAW / HEX / BINARY …) and nothing else: the strip used to
       # carry a keyed chip per toggle plus a nav crib (`^X:hex  b:ws  p:pretty · ↑/↓←/→ · ⇧sel
       # · y · space · esc`), eleven tokens beside three pane tabs. The strip names the panes and
@@ -4271,8 +4361,9 @@ module Gori::Tui
       Frame.inner_divider(screen, rect, rect.y + 1, border: Frame.pane_border(focused))
       # The text rect and the footer strip under it come from ONE derivation
       # (`detail_text_rect`), shared with the controller's click/drag hit-test.
-      body = detail_text_rect(rect) || Rect.new(rect.x + 1, rect.y + 2, {rect.w - 2, 0}.max, 0)
-      render_detail_footer(screen, rect, body, focused)
+      lines = detail_footer_fit(rect)
+      body = full_text_rect(rect, lines.size) || Rect.new(rect.x + 1, rect.y + 2, {rect.w - 2, 0}.max, 0)
+      render_detail_footer(screen, rect, body, focused, lines)
       body
     end
 
@@ -4292,20 +4383,14 @@ module Gori::Tui
       full_text_rect(inner)
     end
 
-    # The text rows across the whole interior, split or not.
-    private def full_text_rect(inner : Rect) : Rect?
+    # Unsplit, the footer also needs a divider. Use the same fitted rows
+    # for layout and paint. Hit tests measure afresh for their own rect.
+    private def full_text_rect(inner : Rect, footer_rows : Int32 = detail_footer_fit(inner).size) : Rect?
       top = inner.y + 2 # pane strip + mode row
       h = inner.bottom - top
       return nil if h <= 0
-      Rect.new(inner.x + 1, top, {inner.w - 2, 0}.max, h - detail_footer_height(inner))
-    end
-
-    # Rows the footer strip takes out of `inner` (divider + lines), or 0 when it does not
-    # fit — the same 0 the render reads, so a footer that is not drawn also does not shrink
-    # the hit-test rect.
-    private def detail_footer_height(inner : Rect) : Int32
-      n = detail_footer_fit(inner).size
-      n == 0 ? 0 : n + 1
+      h -= footer_rows + 1 if footer_rows > 0
+      Rect.new(inner.x + 1, top, {inner.w - 2, 0}.max, h)
     end
 
     # The footer strip: a divider, then gori's own sentences about the flow (provenance,
@@ -4315,9 +4400,9 @@ module Gori::Tui
     # where the request came from. It used to ride the REQUEST pane's trailer, spliced
     # after the wire bytes as if it were part of the message (P7: the panes are the wire's
     # bytes, and a reader copying the pane got gori's sentence with them).
-    private def render_detail_footer(screen : Screen, inner : Rect, body : Rect, focused : Bool) : Nil
+    private def render_detail_footer(screen : Screen, inner : Rect, body : Rect, focused : Bool,
+                                     lines : Array(Highlight::Line)) : Nil
       render_detail_stats(screen, inner)
-      lines = detail_footer_fit(inner)
       return if lines.empty?
       y = body.bottom
       Frame.inner_divider(screen, inner, y, border: Frame.pane_border(focused))
@@ -4333,8 +4418,7 @@ module Gori::Tui
     private def render_detail_stats(screen : Screen, inner : Rect) : Nil
       detail = @detail || return
       return if inner.w < 12
-      pad = Highlight::Span.new(" ", Theme.muted)
-      Highlight.draw(screen, inner.x + 1, inner.bottom, [pad] + detail_stats_line(detail) + [pad], width: inner.w - 2)
+      Highlight.draw(screen, inner.x + 1, inner.bottom, detail_stats_line(detail, padded: true), width: inner.w - 2)
     end
 
     # The footer's rows, top to bottom. Built per call rather than memoised: a handful of
@@ -4346,11 +4430,12 @@ module Gori::Tui
     # `cap` rows at most so one long sentence cannot take the pane from the bytes; a sentence
     # cut at the cap ends in ` …`, so a list of rule names never reads as complete when it
     # is not. `cap` 1 is the old single row, clipped by the draw.
-    private def detail_footer_rows(width : Int32, cap : Int32) : Array(Highlight::Line)
+    private def detail_footer_rows(lines : Array(Highlight::Line), width : Int32, cap : Int32) : Array(Highlight::Line)
+      return lines if cap == 1
       width = {width, 1}.max
-      detail_footer_lines.flat_map do |line|
+      lines.flat_map do |line|
         span = line[0]?
-        next [line] unless cap > 1 && span && line.size == 1 && Screen.display_width(span.text) > width
+        next [line] unless span && line.size == 1 && Screen.display_width(span.text) > width
         rows = NoteDetailOverlay.wrap_text(span.text, width)
         if rows.size > cap
           rows = rows.first(cap)
@@ -4363,13 +4448,16 @@ module Gori::Tui
     DETAIL_FOOTER_WRAP = 3
 
     # The rows the footer is drawn with in `inner`: as many wrap rows as leave the body its
-    # DETAIL_FOOTER_MIN_BODY, down to the one clipped row per line it always had, and none
+    # DETAIL_FOOTER_MIN_BODY, down to one clipped row per line, and none
     # only when even that does not fit. ONE answer for the height and for both renders.
     private def detail_footer_fit(inner : Rect) : Array(Highlight::Line)
-      avail = inner.bottom - (inner.y + 2)
+      budget = inner.h - 2 - 1 - DETAIL_FOOTER_MIN_BODY # two header rows and a divider
+      return EMPTY_LINES if budget <= 0
+      lines = detail_footer_lines
+      return EMPTY_LINES if lines.empty? || lines.size > budget
       DETAIL_FOOTER_WRAP.downto(1) do |cap|
-        rows = detail_footer_rows(inner.w - 2, cap)
-        return rows if rows.empty? || avail - (rows.size + 1) >= DETAIL_FOOTER_MIN_BODY
+        rows = detail_footer_rows(lines, inner.w - 2, cap)
+        return rows if rows.size <= budget
       end
       EMPTY_LINES
     end
@@ -4413,7 +4501,7 @@ module Gori::Tui
           "the origin sent #{n} interim 1xx response#{n == 1 ? "" : "s"} before this one — see INTERIM", Theme.muted)]
       end
       # What gori has to say about this exchange that its bytes cannot (`FlowRow#advisory`).
-      detail.row.advisories.each do |a|
+      detail.row.each_advisory do |a|
         lines << [Highlight::Span.new("! #{a}", Theme.yellow)]
       end
       lines
@@ -4437,28 +4525,32 @@ module Gori::Tui
     # (head + true body size, not the capture-capped blob), and the SIZE column is their sum;
     # latency and `res` read `—` until the response lands, like the list's DUR. The status
     # cell is `FlowStatus.cell` so ERR/ABT here can never disagree with the list.
-    private def detail_stats_line(detail : Store::FlowDetail) : Highlight::Line
+    private def detail_stats_line(detail : Store::FlowDetail, *, padded : Bool = false) : Highlight::Line
       row = detail.row
       sep = Highlight::Span.new(" · ", Theme.muted)
-      status, scolor = FlowStatus.cell(row)
-      line = [Highlight::Span.new(status, scolor, Attribute::Bold)]
+      status, scolor = status_cell(row)
+      line = Highlight::Line.new(21) # all fields, separators and the two border spaces
+      pad = Highlight::Span.new(" ", Theme.muted)
+      line << pad if padded
+      line << Highlight::Span.new(status, scolor, Attribute::Bold)
       line << sep << Highlight::Span.new(row.short_circuited? ? "STUB" : detail.http_version,
         row.short_circuited? ? Theme.yellow : Theme.text_bright)
       req = detail.request_head.size.to_i64 + detail.request_wire_body_size
-      line << sep << Highlight::Span.new("req ", Theme.muted) << Highlight::Span.new(Fmt.size(req), Theme.text_bright)
-      line << sep << Highlight::Span.new("res ", Theme.muted) << Highlight::Span.new(Fmt.size(row.response_size), Theme.text_bright)
-      line << sep << Highlight::Span.new(Fmt.dur(row.duration_us), Theme.text_bright)
-      line << sep << Highlight::Span.new("TTFB #{Fmt.dur(row.ttfb_us)}", Theme.text_bright) if row.ttfb_us
+      line << sep << Highlight::Span.new("req ", Theme.muted) << Highlight::Span.new(fmt_size(req), Theme.text_bright)
+      line << sep << Highlight::Span.new("res ", Theme.muted) << Highlight::Span.new(fmt_size(row.response_size), Theme.text_bright)
+      line << sep << Highlight::Span.new(fmt_dur(row.duration_us), Theme.text_bright)
+      line << sep << Highlight::Span.new("TTFB #{fmt_dur(row.ttfb_us)}", Theme.text_bright) if row.ttfb_us
       if (ct = row.content_type) && !(essence = ct.split(';', 2)[0].strip).empty?
         line << sep << Highlight::Span.new(essence, Theme.muted)
       end
-      line << sep << Highlight::Span.new(fmt_time(row.created_at), Theme.muted)
+      line << sep << Highlight::Span.new(fmt_time_memo(row.created_at), Theme.muted)
       if @detail_frozen > 0
         # The same colour the Issues detail badges a FROZEN row with, so the two read as one
         # fact. `×N` because an issue can hold several copies of one flow (before and after
         # a retest), and "frozen" alone would undersell the second.
         line << sep << Highlight::Span.new("frozen ×#{@detail_frozen}", Theme.syn_header)
       end
+      line << pad if padded
       line
     end
 
@@ -4507,12 +4599,13 @@ module Gori::Tui
 
     # Split, the companion's chip wears the at-rest band (it is on screen, not focused), and
     # the returned x — where the mode word goes — is past the FOCUSED half's last chip.
-    private def render_detail_chips(screen : Screen, rect : Rect, strip_focused : Bool) : Int32
+    private def render_detail_chips(screen : Screen, rect : Rect, strip_focused : Bool) : {Int32, Bool}
       companion = split_detail?(rect) ? split_companion_pane : nil
       focus_left = split_focus_left?
       end_x = rect.x + 1
-      layout = detail_chip_layout(rect)
-      draw_chip_overflow(screen, rect, layout)
+      panes = detail_panes
+      layout = detail_chip_layout(rect, panes)
+      windowed = draw_chip_overflow(screen, rect, layout, panes)
       layout.each do |(pane, cx, _)|
         active = pane == @detail_pane
         shown = active || pane == companion
@@ -4523,7 +4616,7 @@ module Gori::Tui
         same_side = companion.nil? || SPLIT_LEFT_PANES.includes?(pane) == focus_left
         end_x = x if same_side
       end
-      end_x
+      {end_x, windowed}
     end
 
     # The normal (non-hex, non-reveal) detail body: request/response/decoded-pane text,
@@ -4731,29 +4824,49 @@ module Gori::Tui
       end
     end
 
+    # Caret moves and list updates need the same syntax colours. Keep one
+    # ordinary query, not an arbitrarily large pasted colour array.
+    @query_style_key : {String, Bool, UInt32}?
+    @query_colors : Array(Color)?
+
+    private def query_colors : Array(Color)
+      key = {@query, @querying, Theme.revision}
+      if @query_style_key == key && (cached = @query_colors)
+        return cached
+      end
+      base = @querying ? Theme.text_bright : Theme.text
+      colors = Highlight.filter_query(@query, base, known: QL_KNOWN, shaped: QL::FIELD_SHAPED)
+      if colors.size <= 4096
+        @query_style_key = key
+        @query_colors = colors
+      end
+      colors
+    end
+
     private def render_ql_bar(screen : Screen, rect : Rect) : Nil
       state = @searching_shown ? "searching — showing previous results" : @search_error
-      state_width = state ? {Screen.draw_width(state) + 2, rect.w // 2}.min : 0
       if @querying
+        state_width = state ? {Screen.draw_width(state) + 2, rect.w // 2}.min : 0
         screen.text(rect.right - state_width, rect.y, state, Theme.muted, width: state_width) if state
         screen.text(rect.x + 1, rect.y, QUERY_PREFIX, Theme.accent)
         base = rect.x + 1 + QUERY_PREFIX.size
         screen.input_line(base, rect.y, @query, @qcx, @preedit, Theme.text_bright,
           width: rect.w - QUERY_PREFIX.size - 2 - state_width,
-          colors: Highlight.filter_query(@query, Theme.text_bright, known: QL_KNOWN, shaped: QL::FIELD_SHAPED))
+          colors: query_colors)
         return
       end
 
       chips = state ? [{screen.fit(state, {rect.w - 3, 0}.max), Theme.muted}] : ql_bar_chips(rect.w).map { |(_, text, color)| {text, color} }
       lx = Frame.right_text_chain(screen, rect.right - 1, rect.y, rect.x + 2, chips)
 
-      left_w = {lx - (rect.x + 1) - 1, 0}.max
+      left_w = lx - rect.x - 2
+      return if left_w <= 0
       if !@query.blank?
         # The committed query stays highlighted — this readout is what you scan to
         # check how the active filter is actually being read.
         qx = screen.text(rect.x + 1, rect.y, ": ", Theme.muted, width: left_w)
-        screen.styled_text(qx, rect.y, @query, Highlight.filter_query(@query, Theme.text, known: QL_KNOWN, shaped: QL::FIELD_SHAPED),
-          Theme.text, width: {rect.x + 1 + left_w - qx, 0}.max)
+        room = rect.x + 1 + left_w - qx
+        screen.styled_text(qx, rect.y, @query, query_colors, Theme.text, width: room) if room > 0
       else
         # No QL query typed — whether or not a Scope lens is active. The key, not the grammar
         # (that is named once `/` opens), and not "(in-scope only)": the Scope lens is already
@@ -4791,10 +4904,9 @@ module Gori::Tui
       # follow is `space → f` now. A chip that still printed `f:` would name a key nothing
       # answers. The chip stays CLICKABLE and stays accent-when-on, which is the discoverability
       # the `s scope` chip beside it is carrying for its own toggle.
-      unseen = unseen_count
       chips << if @follow
         {:follow, "⌁follow", Theme.accent}
-      elsif unseen == 0
+      elsif (unseen = unseen_count) == 0
         {:follow, "follow:off", Theme.muted}
       else
         {:follow, "follow:off +#{unseen}", Theme.yellow}
@@ -4830,7 +4942,7 @@ module Gori::Tui
     def ql_chip_at(rect : Rect, mx : Int32, my : Int32) : Symbol?
       return nil if @querying || @searching_shown || @search_error
       list_rect, _ = list_split(rect)
-      return nil if list_rect.empty?
+      return nil if list_rect.empty? || my != list_rect.y
       Frame.right_text_chain_hit(mx, my, list_rect.y, list_rect.right - 1, list_rect.x + 2,
         ql_bar_chips(list_rect.w).map { |(tag, text, _)| {tag, text} })
     end
@@ -5061,6 +5173,7 @@ module Gori::Tui
         end
       end
       return if drop <= 0
+      @hidden_marks = nil
       if newest_first?
         @rows.pop(drop)
       else
@@ -5071,11 +5184,6 @@ module Gori::Tui
       @selected = follow_index if released
       @selected = @selected.clamp(0, {@rows.size - 1, 0}.max)
       @scroll = @scroll.clamp(0, {@rows.size - 1, 0}.max)
-      # The colour memo is keyed by flow id and nothing else prunes it, so a long capture would
-      # otherwise accumulate an entry per flow ever seen. Cleared rather than pruned per dropped
-      # id: it refills from a screenful of rows on the next frame.
-      @color_memo.clear if @color_memo.size > @max_rows
-      @path_memo.clear if @path_memo.size > @max_rows
     end
 
     # Moves when what the detail shows may have changed, so a reader of its text (an open ^F

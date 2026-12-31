@@ -4828,3 +4828,144 @@ describe "History list scrollbar" do
     end
   end
 end
+
+private def history_frame(view : HistoryView, width = 160)
+  backend = MemoryBackend.new(width, 12)
+  view.render_list(Screen.new(backend), Rect.new(0, 0, width, 12))
+  backend
+end
+
+describe "HistoryView repeated renders" do
+  it "updates optional columns after a resize, a bar edit and a saved view change" do
+    view = HistoryView.new
+    view.set_query("ttfb:>10ms")
+    view.set_view(Gori::SavedViews::View.new("1", "Recent", "cache:hit", "project"))
+    history_frame(view, 72).row(1).should_not contain("TTFB")
+    header = history_frame(view).row(1)
+    header.should contain("TTFB")
+    header.should contain("CACHE")
+    view.set_query("ttfb~10")
+    history_frame(view).row(1).should_not contain("TTFB")
+    view.set_view(Gori::SavedViews::View.new("1", "Recent", "ttfb:>5ms", "project"))
+    header = history_frame(view).row(1)
+    header.should contain("TTFB")
+    header.should_not contain("CACHE")
+    view.set_view(nil)
+    history_frame(view).row(1).should_not contain("TTFB")
+  end
+
+  it "reuses query colours only while the text, mode and palette match" do
+    old = Theme.active_name
+    begin
+      Theme.apply("goridark")
+      view = HistoryView.new
+      view.set_query("plain")
+      history_frame(view).fg_at(3, 0).should eq(Theme.text)
+      colors = view.@query_colors.not_nil!
+      history_frame(view)
+      view.@query_colors.not_nil!.same?(colors).should be_true
+      view.start_query
+      history_frame(view).fg_at(1 + HistoryView::QUERY_PREFIX.size, 0).should eq(Theme.text_bright)
+      view.stop_query
+      view.set_query("host:example.test")
+      history_frame(view).fg_at(3, 0).should eq(Theme.syn_header)
+      Theme.apply("goriday")
+      history_frame(view).fg_at(3, 0).should eq(Theme.syn_header)
+    ensure
+      Theme.apply(old)
+    end
+  end
+
+  it "recounts hidden marks after a trim, gesture, filter replacement and unmark" do
+    with_store do |store|
+      oldest = add_flow(store, "GET", "/old", 200)
+      add_flow(store, "GET", "/middle", 200)
+      view = HistoryView.new(max_rows: 2, trim_slack: 0)
+      view.reload(store)
+      view.mark_all
+      view.marked_hidden_count.should eq(0)
+      id = add_flow(store, "GET", "/new", 204)
+      view.on_event(Gori::Store::FlowEvent.new(id, :inserted), store)
+      view.marked_hidden_count.should eq(1)
+      view.select_row(0)
+      view.extend_marks(1)
+      view.marked_hidden_count.should eq(1)
+      view.end_mark_gesture
+      view.marked_hidden_count.should eq(1)
+      view.set_query("status:204")
+      view.reload(store)
+      view.marked_hidden_count.should eq(2)
+      view.unmark_ids([oldest])
+      view.marked_hidden_count.should eq(1)
+      view.set_query("")
+      view.reload(store)
+      view.marked_hidden_count.should eq(0)
+    end
+  end
+
+  it "keeps sparse marks by id in either order and after a ranking replaces the page" do
+    previous = Gori::Settings.history_list_order
+    begin
+      rows = Array.new(40) do |i|
+        Gori::Store::FlowRow.new((40 - i).to_i64, 1_i64, "https", "GET", "example.test", 443,
+          "/#{i}", 200, 10_i64, Gori::Store::FlowState::Complete)
+      end
+      view = HistoryView.new
+      %w[newest oldest].each do |order|
+        Gori::Settings.history_list_order = order
+        view.apply_search(HistoryView::SearchResult.new(rows.dup, nil, false, nil))
+        view.select_row(view.row_index(40_i64).not_nil!)
+        view.toggle_mark if view.mark_count == 0
+        view.marked_hidden_count.should eq(0)
+        view.apply_search(HistoryView::SearchResult.new(rows[1..], nil, false, nil))
+        view.marked_hidden_count.should eq(1)
+      end
+      view.set_rank(Gori::Store::Rank::Slowest)
+      view.apply_search(HistoryView::SearchResult.new(rows.rotate(5), nil, false, nil))
+      view.marked_hidden_count.should eq(0)
+    ensure
+      Gori::Settings.history_list_order = previous
+    end
+  end
+
+  it "retains only derived paths and a bounded number of them across page replacements" do
+    view = HistoryView.new(max_rows: 2)
+    5.times do |i|
+      row = Gori::Store::FlowRow.new(i.to_i64, i.to_i64, "https", "GET", "example.test", 443,
+        "HTTPS://example.test/page#{i}", 200, 10_i64, Gori::Store::FlowState::Complete)
+      view.apply_search(HistoryView::SearchResult.new([row], nil, false, nil))
+      history_frame(view).row(3).should contain("/page#{i}")
+      view.@path_memo.size.should be <= 2
+    end
+    view.forget_all_row_memos
+    row = Gori::Store::FlowRow.new(6_i64, 6_i64, "https", "GET", "example.test", 443,
+      "/local", 200, 10_i64, Gori::Store::FlowState::Complete)
+    view.apply_search(HistoryView::SearchResult.new([row], nil, false, nil))
+    history_frame(view).row(3).should contain("/local")
+    view.@path_memo.should be_empty
+  end
+
+  it "shares second-resolution timestamps without crossing the epoch or mixing widths" do
+    prev = Gori::Settings.history_time_format
+    begin
+      Gori::Settings.history_time_format = "absolute"
+      view = HistoryView.new
+      rows = [-1_i64, 0_i64, 999_999_i64].map_with_index do |stamp, i|
+        Gori::Store::FlowRow.new((3 - i).to_i64, stamp, "https", "GET", "example.test", 443,
+          "/#{i}", 200, 10_i64, Gori::Store::FlowState::Complete)
+      end
+      view.apply_search(HistoryView::SearchResult.new(rows, nil, false, nil))
+      {160, 80}.each do |width|
+        frame = history_frame(view, width)
+        format = width == 160 ? Gori::LocalTime::LIST : "%H:%M:%S"
+        view.rows.each_with_index do |row, i|
+          frame.row(3 + i).should contain(Gori::LocalTime.format(row.created_at, format))
+        end
+      end
+      view.@time_memo.size.should eq(2)
+      view.@short_time_memo.size.should eq(2)
+    ensure
+      Gori::Settings.history_time_format = prev
+    end
+  end
+end
