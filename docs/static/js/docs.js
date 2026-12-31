@@ -40,13 +40,16 @@
     table.tHead.setAttribute('role', 'rowgroup');
     table.tHead.rows[0].setAttribute('role', 'row');
     table.tBodies[0].setAttribute('role', 'rowgroup');
-    for (var header of headers) header.setAttribute('role', 'columnheader');
+    var labels = Array.from(headers, function (header) {
+      header.setAttribute('role', 'columnheader');
+      return header.textContent.trim();
+    });
     for (var row of rows) {
       row.setAttribute('role', 'row');
-      Array.from(row.cells).forEach(function (cell, index) {
+      for (var cell of row.cells) {
         cell.setAttribute('role', 'cell');
-        cell.dataset.label = headers[index].textContent.trim();
-      });
+        cell.dataset.label = labels[cell.cellIndex];
+      }
     }
   });
 
