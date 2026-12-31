@@ -2634,7 +2634,7 @@ module Gori::Tui
           screen.text(box.x + 3, list_top + 1, Hotkeys.retag("^F searches every project's flows"),
             Theme.muted, Theme.panel, width: {box.w - 5, 1}.max)
         end
-      else
+      elsif !search_covers_rows?(box, list_top, res_rows, w, h)
         (0...res_rows).each do |vi|
           ri = @results_scroll + vi
           break if ri >= fp.size
@@ -2674,6 +2674,15 @@ module Gori::Tui
           centered(screen, h - 2, label.strip.downcase, Theme.muted, w)
         end
       end
+    end
+
+    # The opaque search card covers the project rows on most screens. Avoid
+    # polling their file sizes, timestamps and running state every 50 ms.
+    # The wordmark, details and notice can still be visible around the card.
+    private def search_covers_rows?(box : Rect, top : Int32, rows : Int32, w : Int32, h : Int32) : Bool
+      return false unless @mode == :global_search
+      return false unless cover = @search.try(&.overlay_box(Rect.new(0, 0, w, h)))
+      cover.contains?(box.x, top) && cover.contains?(box.right - 1, top + rows - 1)
     end
 
     private def space_hints : HintRow
