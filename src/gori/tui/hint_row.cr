@@ -371,8 +371,9 @@ module Gori::Tui
     end
 
     def draw_centered(screen : Screen, y : Int32, width : Int32) : Nil
-      fitted = fit(width)
-      draw(screen, (width - fitted.width) // 2, y, fitted, bg: Theme.bg)
+      fitted = fit(width) if width < @width
+      used = fitted ? fitted.width : @width
+      draw_items(screen, (width - used) // 2, y, fitted, Theme.bg)
     end
 
     def draw(screen : Screen, x : Int32, y : Int32, room : Int32) : Nil
