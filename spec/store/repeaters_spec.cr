@@ -14,6 +14,22 @@ private def with_store(&)
 end
 
 describe "Gori::Store repeater tabs (v9)" do
+  it "replaces the incomplete flag together with the stored body" do
+    with_store do |store|
+      id = store.insert_repeater("https://a.test", "GET / HTTP/1.1\r\n\r\n".to_slice, false, true, nil, 0)
+      store.get_repeater_full(id).not_nil!.response_incomplete.should be_nil
+      head = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n".to_slice
+      [true, false].each do |cut|
+        body = (cut ? "hel" : "hello").to_slice
+        store.update_repeater_response(id, head, body, nil, 9_i64, request_sha256: nil, incomplete: cut).should be_true
+        row = store.get_repeater_full(id).not_nil!
+        row.response_body.should eq(body)
+        row.response_incomplete.should eq(cut)
+        store.repeaters_meta.first.response_incomplete.should eq(cut)
+      end
+    end
+  end
+
   it "distinguishes a missing tab, an unanswered tab and a stored answer" do
     with_store do |store|
       id = store.insert_repeater("https://a.test", "GET / HTTP/1.1\r\n\r\n".to_slice, false, true, nil, 0)

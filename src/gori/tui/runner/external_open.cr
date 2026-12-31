@@ -26,7 +26,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
     # body over that size is a PREFIX, and every other surface says so (`gori history` prints
     # `[response body truncated]`, the MCP serializer and the HAR export both carry the flag).
     # Without it this verb opened the prefix and reported it as the document.
-    preview("flow-#{id}", detail.response_head, detail.response_body, detail.response_body_truncated?)
+    preview("flow-#{id}", detail.response_head, detail.response_body, detail.response_body_truncated?,
+      live: HistoryView.open_stream?(detail.row))
   end
 
   def repeater_open_response_external : Nil
@@ -42,19 +43,22 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
 
   # Write the preview and hand it to the desktop. Every refusal is a status line, never a
   # raise: this is a convenience verb and a missing `xdg-open` must not end the session.
-  private def preview(stem : String, head : Bytes?, body : Bytes?, body_truncated : Bool = false) : Nil
+  private def preview(stem : String, head : Bytes?, body : Bytes?, body_truncated : Bool = false, *, live : Bool = false) : Nil
     result = begin
       ExternalOpen.write(stem, head, body, body_truncated)
     rescue ex : Gori::Error
       return status("open in browser: #{ex.message}")
     end
 
-    dispatch_preview(result, ExternalOpen.opener(result.path))
+    dispatch_preview(result, ExternalOpen.opener(result.path), live: live)
   end
 
-  private def dispatch_preview(result : ExternalOpen::Result, cmd : {String, Array(String)}?) : Nil
+  private def dispatch_preview(result : ExternalOpen::Result, cmd : {String, Array(String)}?, *, live : Bool = false) : Nil
+    # The file exists even if dispatch fails. Keep the same warnings for
+    # someone following the fallback path to open it by hand.
+    warning = preview_warning(result, live)
     unless cmd
-      return status("wrote #{result.path} — no desktop opener on this platform, open it yourself")
+      return status("#{warning}wrote #{result.path} — no desktop opener on this platform, open it yourself", :error)
     end
     program, args = cmd
     begin
@@ -64,14 +68,14 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
         output: Process::Redirect::Close,
         error: Process::Redirect::Close)
     rescue File::NotFoundError
-      return status("open in browser: #{program} is not installed — the file is at #{result.path}", :error)
+      return status("#{warning}open in browser: #{program} is not installed — the file is at #{result.path}", :error)
     rescue ex
-      return status("open in browser: #{program} failed: #{ex.message} — the file is at #{result.path}", :error)
+      return status("#{warning}open in browser: #{program} failed: #{ex.message} — the file is at #{result.path}", :error)
     end
 
     Runner.watch_opener(process, program, result.path, @browser_errors)
-    message = preview_message(result)
-    if result.truncated || ExternalOpen.executes?(result)
+    message = "#{warning}opening #{File.basename(result.path)} · #{result.media || "unknown type"} · #{Fmt.size(result.bytes.to_i64)}"
+    unless warning.empty?
       @notifications.push(:warn, message, source: "browser")
     end
     status(message)
@@ -96,11 +100,11 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
   end
 
   # Warnings come first because the status bar clips whole trailing fields.
-  private def preview_message(result : ExternalOpen::Result) : String
-    kind = result.media || "unknown type"
-    size = Fmt.size(result.bytes.to_i64)
-    warn = ExternalOpen.executes?(result) ? "scripts may run · " : ""
-    cut = result.truncated ? "truncated · " : ""
-    "#{warn}#{cut}opening #{File.basename(result.path)} · #{kind} · #{size}"
+  private def preview_warning(result : ExternalOpen::Result, live : Bool) : String
+    String.build do |io|
+      io << "scripts may run · " if ExternalOpen.executes?(result)
+      io << "live stream snapshot · " if live
+      io << "truncated · " if result.truncated
+    end
   end
 end

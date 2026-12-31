@@ -1631,7 +1631,7 @@ module Gori::Tui
       res = entry.result
       if (id = tab.db_id) && res.ok?
         @host.session.store.update_repeater_response(id, res.head, res.body, res.error, res.duration_us,
-          request_sha256: Evidence.request_digest(view.request_text.to_slice))
+          incomplete: res.incomplete?, request_sha256: Evidence.request_digest(view.request_text.to_slice))
       end
       @host.status("restored the #{entry.at.to_s("%H:%M:%S")} send — undo in the request brings back the text it replaced (not the target)")
     end
@@ -1789,7 +1789,7 @@ module Gori::Tui
       tab.view.apply(result)
       return unless (id = tab.db_id) && result.ok?
       @host.session.store.update_repeater_response(id, result.head, result.body, result.error, result.duration_us,
-        request_sha256: sent_digest)
+        incomplete: result.incomplete?, request_sha256: sent_digest)
       probe_scan_repeater(id, result.head, result.body, result.duration_us, tab.flow_id, tab.view)
     end
 
@@ -1994,7 +1994,7 @@ module Gori::Tui
       # persisted. Same carrier the Fuzzer and Miner tabs restore from. See
       # `RepeaterView#evidence?`.
       view.restore(r.target, request_text, r.http2?, r.auto_content_length?,
-        r.response_head, r.response_body, r.response_error, r.response_duration_us,
+        r.response_head, r.response_body, r.response_error, r.response_duration_us, response_incomplete: r.response_incomplete,
         sni: r.sni || "", ws_messages: ws_msgs, ws_keep_key: r.ws_keep_key?,
         ws_http_only: r.ws_http_only?, tls_preset: r.tls_preset, evidence: r.captured?,
         http3: r.http3?)
@@ -2043,7 +2043,7 @@ module Gori::Tui
     # leaves the operator's answer where it is. A WebSocket tab is left alone: its answer is a
     # transcript, not this pair.
     private def adopt_peer_response(view : RepeaterView, row : Store::RepeaterRecord) : Nil
-      stored = {row.response_request_sha256, row.response_duration_us, row.response_body_size}
+      stored = {row.response_request_sha256, row.response_duration_us, row.response_body_size, row.response_incomplete}
       stored_anew = view.stored_answer != stored
       view.stored_answer = stored
       return if view.ws_mode? || Evidence.drifted?(row)
@@ -2051,7 +2051,7 @@ module Gori::Tui
       # target is the old one.
       return if view.answered? && !(view.follows_peer? && stored_anew && row.response_request_sha256.presence)
       return unless full = answered_row(row)
-      view.adopt_response(full.response_head, full.response_body, full.response_error, full.response_duration_us)
+      view.adopt_response(full.response_head, full.response_body, full.response_error, full.response_duration_us, full.response_incomplete)
     end
 
     # Which handshake a WS tab holds, for the status line that announces the seed. The two
@@ -2361,7 +2361,7 @@ module Gori::Tui
       store = @host.session.store
       view.name.try { |n| store.set_repeater_name(id, n) }
       return unless (res = view.sent_result) && res.ok?
-      store.update_repeater_response(id, res.head, res.body, res.error, res.duration_us, request_sha256: digest)
+      store.update_repeater_response(id, res.head, res.body, res.error, res.duration_us, request_sha256: digest, incomplete: res.incomplete?)
     end
 
     # A tab over the row `persist_new_repeater` just wrote (nil = not saved).

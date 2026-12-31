@@ -35,6 +35,7 @@ describe "repeater response digest schema V28" do
 
       rec = store.get_repeater_full(legacy).not_nil!
       rec.response_request_sha256.should be_nil
+      rec.response_incomplete.should be_nil                  # V66 also leaves older answers unknown
       String.new(rec.response_body.not_nil!).should eq("ok") # byte-preserving, like every ALTER here
 
       # …and NULL is read as an unknown, not as a drift: this is the pre-upgrade freeze that

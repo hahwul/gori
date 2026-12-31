@@ -1008,7 +1008,7 @@ module Gori
         return unless result.ok? && per_send_edit.nil? && digest
         return unless id = int(h, "repeater_id")
         return if store.update_repeater_response(id, result.head, result.body, result.error,
-                    result.duration_us, request_sha256: digest)
+                    result.duration_us, request_sha256: digest, incomplete: result.incomplete?)
         Log.warn { "send_request: repeater #{id}'s response was not written back (store busy or unwritable)" }
       end
 

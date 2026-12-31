@@ -63,14 +63,18 @@ module Gori
         running = started.running
         # Interrupted while the launch was still waiting: the trap found nothing to close yet.
         running.try { |r| r.process.terminate rescue nil } if interrupted.call
-        status = hold_browser(found, target, started)
+        code = hold_browser(found, target, started, interrupted)
         Run.report_interrupted(1, "browser", "closed") if interrupted.call
-        exit(exit_code(status))
+        exit(code)
       end
 
       # A browser killed by a signal has no exit code; that is a failure, not a clean close.
-      private def self.exit_code(status : Process::Status?) : Int32
-        return 0 unless status
+      def self.browser_exit(running : Browser::Running, interrupted : -> Bool, err : IO = STDERR) : Int32
+        status, reason = running.wait_result
+        if reason && !interrupted.call
+          err.puts "gori run browser: #{CLI::Output.term_line(reason)}"
+        end
+        return 1 unless status
         status.exit_code? || 128 + (status.exit_signal?.try(&.value) || 1)
       end
 
@@ -97,17 +101,17 @@ module Gori
       # must not outlive the command that opened it, and the stderr pipe `Browser` drains must
       # not close under a live browser.
       private def self.hold_browser(found : Browser::Found, target : CaptureTarget,
-                                    started : Browser::Started) : Process::Status?
+                                    started : Browser::Started, interrupted : -> Bool) : Int32
         unless running = started.running
           # A launcher that handed off to an instance already open: that window is not ours to
           # wait on, and it keeps the proxy it was started with, which may not be this one.
           STDERR.puts "gori run browser: #{found.name} was already open on this profile and took the " \
                       "launch as a new window; it keeps the proxy it was started with, not necessarily " \
                       "#{target.authority} — close it and retry to be sure"
-          return
+          return 0
         end
         browser_notice(found, target, started)
-        running.exited.receive?
+        browser_exit(running, interrupted)
       end
 
       def self.browser_notice(found : Browser::Found, target : CaptureTarget, started : Browser::Started,

@@ -1405,7 +1405,7 @@ module Gori
       # answers false for both, so this asks `repeater_exists?` to say which.
       private def self.persist_repeater_response(id : Int64, head : Bytes, body : Bytes?, error : String?,
                                                  duration_us : Int64, project : Project,
-                                                 request_sha256 : String?) : String?
+                                                 request_sha256 : String?, *, incomplete : Bool = false) : String?
         store = begin
           open_store(project, abort_on_failure: false)
         rescue ex : Gori::Error | DB::Error | SQLite3::Exception
@@ -1415,7 +1415,7 @@ module Gori
           return "response was NOT saved: #{open_failure_message(ex, project)}"
         end
         begin
-          return nil if store.update_repeater_response(id, head, body, error, duration_us, request_sha256: request_sha256)
+          return nil if store.update_repeater_response(id, head, body, error, duration_us, request_sha256: request_sha256, incomplete: incomplete)
           return "response was NOT saved: session ##{id} no longer exists (deleted by another gori while the send was in flight)" unless store.repeater_exists?(id)
           project_write_failure("response was NOT saved", project)
         rescue Gori::Error | DB::Error | SQLite3::Exception
@@ -2066,7 +2066,7 @@ module Gori
         response_write = nil.as(WriteOutcome?)
         if result.ok? && per_send_edits.empty?
           response_write = WriteOutcome.new(persist_repeater_response(id, result.head, result.body, result.error,
-            result.duration_us, project, Evidence.request_digest(rec.request)))
+            result.duration_us, project, Evidence.request_digest(rec.request), incomplete: result.incomplete?))
         end
         emit_repeater_result(result, new_body, diff, format, recorded_flow_id,
           tls_preset: sent_tls_preset(plan), response_write: response_write, history_write: history_write,

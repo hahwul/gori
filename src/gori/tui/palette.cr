@@ -171,7 +171,9 @@ module Gori::Tui
     # With no such row the scattered ones stay — `stp` still finds what an abbreviation
     # means — but the cursor starts on the first one that destroys nothing.
     def refresh(ctx : Source) : Nil
-      query = @query.strip
+      # Rank and select against the same words even when a pasted title
+      # contains extra spaces. Keep the original input and caret intact.
+      query = @query.split.join(' ')
       tab = query.empty? ? [] of Verb::Definition : @registry.rank(@tab_all, query, titles: @tab_titles)
       app = app_rows(ctx, query)
       q = query.downcase # `cert ` on the way to `cert path` is still `cert`

@@ -12,6 +12,23 @@ end
 describe "gori run browser" do
   detected = [found("chrome"), found("firefox", Gori::Browser::Kind::Firefox), found("brave")]
 
+  it "prints the late failure once and preserves its code, staying quiet on success or interrupt" do
+    posix_only!("local child exit codes")
+    [{17, false}, {0, false}, {17, true}].each do |code, interrupted|
+      process = Process.new("/bin/sh", ["-c", "exit #{code}"])
+      exited = Channel(Process::Status).new(1)
+      exited.send(process.wait)
+      running = Gori::Browser::Running.new(process, exited, ->(s : Process::Status) { "window failed (exit #{s.exit_code})" })
+      err = IO::Memory.new
+      Gori::CLI::Run.browser_exit(running, -> { interrupted }, err).should eq(code)
+      if code == 0 || interrupted
+        err.to_s.should be_empty
+      else
+        err.to_s.lines.should eq(["gori run browser: window failed (exit 17)"])
+      end
+    end
+  end
+
   it "prints a launch warning once, and stays quiet about ordinary success" do
     target = Gori::CLI::Run::CaptureTarget.new("127.0.0.1", 8070, "", "demo", [] of String)
     output = IO::Memory.new
