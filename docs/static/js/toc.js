@@ -34,6 +34,7 @@
   nav.setAttribute('aria-label', title);
   var list = document.createElement('ul');
   var sub = null;
+  var groupCount = 0;
 
   heads.forEach(function (heading) {
     var label = heading.textContent;
@@ -49,6 +50,7 @@
       if (!sub) {
         sub = document.createElement('ul');
         list.lastElementChild.appendChild(sub);
+        if (heads.length >= 12) addToggle(sub);
       }
       sub.appendChild(item);
     } else {
@@ -63,21 +65,19 @@
     group.lastElementChild.hidden = !open;
     group.querySelector('button').setAttribute('aria-expanded', String(open));
   }
-  if (heads.length >= 12) {
-    list.querySelectorAll('ul').forEach(function (children, index) {
-      var group = children.parentElement;
-      group.className = 'toc-group';
-      children.id = 'toc-children-' + index;
-      var toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.setAttribute('aria-label', group.firstElementChild.textContent);
-      toggle.setAttribute('aria-controls', children.id);
-      group.insertBefore(toggle, children);
-      setExpanded(group, false);
-      toggle.addEventListener('click', function () {
-        setExpanded(group, children.hidden);
-        placeBar(false);
-      });
+  function addToggle(children) {
+    var group = children.parentElement;
+    group.className = 'toc-group';
+    children.id = 'toc-children-' + groupCount++;
+    var toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-label', group.firstElementChild.textContent);
+    toggle.setAttribute('aria-controls', children.id);
+    group.insertBefore(toggle, children);
+    setExpanded(group, false);
+    toggle.addEventListener('click', function () {
+      setExpanded(group, children.hidden);
+      placeBar(false);
     });
   }
   nav.appendChild(list);
