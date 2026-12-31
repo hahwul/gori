@@ -235,7 +235,8 @@ module Gori::Tui
     end
 
     def fit(room : Int32) : String?
-      return full if Screen.draw_width(full) <= room
+      return full if room == Int32::MAX || Screen.draw_width(full) <= room
+      return if compact == full
       compact if Screen.draw_width(compact) <= room
     end
   end
