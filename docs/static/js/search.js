@@ -94,8 +94,8 @@
     if (e.isComposing) return;
     var shortcut = (e.metaKey || e.ctrlKey) && e.key === 'k';
     if (!shortcut && !overlay.open) return;
-    if (document.querySelector('.shot-viewer[open]')) return;
     if (shortcut) {
+      if (document.querySelector('.shot-viewer[open]')) return;
       e.preventDefault();
       if (overlay.open) closeSearch();
       else openSearch();
