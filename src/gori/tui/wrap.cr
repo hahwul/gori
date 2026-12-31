@@ -453,6 +453,7 @@ module Gori::Tui
       chars = scan.hit_chars
       k = scan.first_ending_after(lo)
       return unless k
+      plain = (conceal.nil? || conceal.empty?) && scan.src_printable?
       cols = nil.as(ColRun?)   # char index → display column, i.e. `row_col` carried forward
       bytes = nil.as(Offsets?) # char index → the byte offset the drawn slice is cut at
       while k < chars.size
@@ -462,7 +463,8 @@ module Gori::Tui
         ma = {i, lo}.max
         mb = {scan.hit_end(k - 1), hi}.min
         next if ma >= mb # this match doesn't touch the row
-        col = x + (cols ||= ColRun.new(src, conceal, lo, reveal, scan.src_printable?, scan.marks)).col_at(ma) - xoff
+        column = plain ? ma - lo : (cols ||= ColRun.new(src, conceal, lo, reveal, scan.src_printable?, scan.marks)).col_at(ma)
+        col = x + column - xoff
         # `row_col` is monotone in `ma` and `x`/`xoff` are fixed, so `col` only grows: once
         # the band starts at or past the clip, every later match is clipped too. Without
         # this the loop still walked a match-dense line to its end to paint nothing.
