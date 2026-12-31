@@ -86,6 +86,10 @@ module Gori::Tui
     def self.cut(text : String, from : Int32, to : Int32) : String
       if text.bytesize == text.size && (to == text.size || text.byte_at(to) < 0x80)
         text.delete_at(from...to)
+      elsif from.zero?
+        text.byte_slice(Screen.byte_offset(text, to))
+      elsif to == text.size
+        text.byte_slice(0, Screen.byte_offset(text, from))
       else
         text.sub(from...to, "")
       end

@@ -47,3 +47,12 @@ describe LineEdit do
     LineEdit.word_span(line, 7).should eq({7, 10})
   end
 end
+
+describe LineEdit do
+  it "cuts either edge at whole character offsets" do
+    text = "안녕하세요" * 2000
+    LineEdit.cut(text, 0, text.size - 2).should eq("세요")
+    LineEdit.cut(text, text.size - 2, text.size).should eq(text[0...-2])
+    LineEdit.cut(text, 0, text.size).should be_empty
+  end
+end
