@@ -213,6 +213,13 @@ module Gori::Tui
     # paint the same text the base draw put there.
     def self.each_cluster(line : String, a : Int32, b : Int32, & : String ->) : Nil
       return if a >= b
+      if 0 <= a && b <= line.bytesize && line.single_byte_optimizable?
+        bytes = line.to_slice[a, b - a]
+        if Screen.printable_ascii?(bytes)
+          bytes.each { |byte| yield Screen::ASCII_CELL[byte] }
+          return
+        end
+      end
       sub = line[a...b]
       cur = Offsets.new(sub)
       i = 0
