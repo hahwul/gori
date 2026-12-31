@@ -258,3 +258,19 @@ describe "ReadCursor word selection around combining marks" do
     cursor.selection_text(lines).should eq("!")
   end
 end
+
+describe Gori::Tui::ReadCursor do
+  it "reads each selected line once and preserves its original bytes" do
+    source = ["outside", "🙂끝가", "", "one\xfftwo", "👋日abc", "outside"]
+    cursor = ReadCursor.new
+    cursor.select_range(4, 2, 1, 1)
+    expected = "끝가\n\none\xfftwo\n👋日"
+    cursor.selection_text(source).should eq(expected)
+    reads = [] of Int32
+    lazy = ->(i : Int32) { reads << i; source[i] }
+    cursor.selection_text(source.size, lazy).should eq(expected)
+    reads.should eq([1, 2, 3, 4])
+    cursor.select_range(3, 2, 3, 5)
+    cursor.selection_text(source).should eq("e\xfft")
+  end
+end

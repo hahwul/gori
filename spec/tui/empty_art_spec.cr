@@ -189,3 +189,23 @@ describe Gori::Tui::EmptyArt do
     b.contains?(painted(EmptyArt::HISTORY.lines[1]).strip).should be_false # …the figure is not
   end
 end
+
+describe Gori::Tui::EmptyArt do
+  it "preserves ink and empty spaces under horizontal and vertical clipping" do
+    EmptyArt::CATALOG.each_value do |art|
+      actual = MemoryBackend.new(12, 2)
+      reference = MemoryBackend.new(12, 2)
+      EmptyArt.draw(Screen.new(actual), art, -2, -1)
+      expected = Screen.new(reference)
+      art.lines.each_with_index do |line, y|
+        line.each_char_with_index do |ch, x|
+          next if ch == ' '
+          glyph, ink, attr = EmptyArt.ink(ch)
+          expected.cell(x - 2, y - 1, glyph, ink, Theme.bg, attr: attr)
+        end
+      end
+      actual.grid.should eq(reference.grid)
+      actual.fg_grid.should eq(reference.fg_grid)
+    end
+  end
+end

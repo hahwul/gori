@@ -1,12 +1,14 @@
 (function () {
+  var article = document.querySelector('.document-body');
+  if (!article) return;
   // Only convert unambiguous key names and chords. Isolated letters, paths,
   // settings and fenced examples must keep their original code formatting.
   var namedKey = /^(Space|Enter|Esc|Tab|Backspace|Delete|Home|End|PgUp|PgDn|F(?:[1-9]|1[0-2])|[↑↓←→↵])$/;
   var chord = /^(?:(?:Ctrl|Shift|Alt|Cmd|Super)[+-])+(?:[A-Z0-9,.\[\]↑↓←→]|Tab|Enter|Space|Backspace|Delete|Esc)$/;
-  document.querySelectorAll('.document-body code, .document-body kbd').forEach(function (node) {
-    if (node.childElementCount) return;
+  article.querySelectorAll('code, kbd').forEach(function (node) {
+    if (node.childElementCount || node.parentElement.tagName === 'PRE') return;
     var text = node.textContent;
-    var sequence = /^(?:Space|[a-zA-Z0-9])(?: → \S)+$/.test(text);
+    var sequence = text.includes(' → ') && /^(?:Space|[a-zA-Z0-9])(?: → \S)+$/.test(text);
     if (!namedKey.test(text) && !chord.test(text) && !sequence) return;
     if (node.closest('pre, h2, h3')) return;
     var keys = document.createElement('span');
@@ -23,7 +25,9 @@
 
   // Stack simple tables with a prose column. Short lookup tables and
   // wider comparison matrices keep their horizontal layout.
-  document.querySelectorAll('.document-body table').forEach(function (table) {
+  var scrollables = article.querySelectorAll('pre, table');
+  scrollables.forEach(function (table) {
+    if (table.tagName !== 'TABLE') return;
     if (!table.tHead || table.tHead.rows.length !== 1 || table.tBodies.length !== 1) return;
     var headers = table.tHead.rows[0].cells;
     if (headers.length < 2 || headers.length > 4) return;
@@ -46,16 +50,16 @@
     });
     for (row of rows) {
       row.setAttribute('role', 'row');
+      var column = 0;
       for (var cell of row.cells) {
         cell.setAttribute('role', 'cell');
-        cell.dataset.label = labels[cell.cellIndex];
+        cell.dataset.label = labels[column++];
       }
     }
   });
 
   // Only overflowing tables/code join the tab order, so keyboard readers can
   // scroll them without adding dozens of stops to a wide reference page.
-  var scrollables = document.querySelectorAll('.document-body pre, .document-body table');
   function overflowing(element) {
     return element.scrollWidth > element.clientWidth;
   }
@@ -76,7 +80,7 @@
       element.before(hint);
     }
   }
-  if ('ResizeObserver' in window) {
+  if (scrollables.length && 'ResizeObserver' in window) {
     var observer = new ResizeObserver(function (entries) {
       var flags = entries.map(function (entry) { return overflowing(entry.target); });
       entries.forEach(function (entry, i) {
@@ -84,7 +88,7 @@
       });
     });
     scrollables.forEach(function (element) { observer.observe(element); });
-  } else {
+  } else if (scrollables.length) {
     var flags = Array.from(scrollables, overflowing);
     scrollables.forEach(function (element, i) { updateOverflow(element, flags[i]); });
   }

@@ -580,3 +580,17 @@ describe HintRow do
     output.fg_at(4, 1).should eq(Theme.muted)
   end
 end
+
+describe HintRow do
+  it "keeps plain text and full-width layout in sync with later actions" do
+    row = HintRow.new(ascii: false)
+    row.add("Esc", "Close", :exit)
+    row.plain.should eq("Esc:Close")
+    6.times { |i| row.add(i.to_s, "Extra", :extra) }
+    row.plain.should contain("5:Extra")
+    row.navigation!
+    row.plain.should_not contain("5:Extra")
+    output = draw_hints(row, row.width)
+    output.row(0).rstrip.should eq(row.plain)
+  end
+end

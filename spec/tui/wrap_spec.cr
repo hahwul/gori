@@ -384,6 +384,17 @@ describe Gori::Tui::Wrap do
     end
   end
 
+  it "folds ASCII at every position in a word and its trailing bytes" do
+    16.times do |position|
+      128.times do |code|
+        prefix = ("." * position) + code.chr
+        [prefix, prefix + "......."].each do |line|
+          Wrap::SearchLine.new(line).includes?(line.downcase).should be_true
+        end
+      end
+    end
+  end
+
   it "lists each matching line once with the same lowercase semantics as occurrence search" do
     lines = ["İİi", "abc", "ABC" * 1000, "x\xff", "", "가나"]
     ["", "i", "\u0307", "bC", "가", "\xff", "missing"].each do |query|
@@ -492,5 +503,45 @@ describe Gori::Tui::Wrap do
     head = Wrap.layout(line, 15, words: true, limit: 6)
     head.rows.should eq(7)
     6.times { |i| head.end_of(i).should eq(full.end_of(i)) }
+  end
+end
+
+describe Gori::Tui::Wrap do
+  it "keeps the last match after a malformed prepended cluster" do
+    scan = Wrap::SearchScan.new("\u{0600}\xffa", "a")
+    scan.hit_chars.should eq([2])
+    scan.hit_end(0).should eq(3)
+  end
+
+  it "does not lay out unrelated lines when jumping several pages" do
+    calls = [] of Int32
+    layout = Wrap.layout("line", 12)
+    lookup = ->(i : Int32) { calls << i; layout }
+    Wrap.ensure_visible(0, 0, 60, 0, 3, lookup).should eq({58, 0})
+    calls.should eq([59, 58])
+    calls.clear
+    Wrap.ensure_visible(60, 0, 60, 0, 3, lookup).should eq({60, 0})
+    calls.should be_empty
+  end
+
+  it "keeps a zero-width row intact and bounds the plain viewport" do
+    layout = Wrap.layout("한글", 0)
+    layout.rows.should eq(1)
+    layout.end_of(0).should eq(2)
+    layout.row_of(1).should eq(0)
+    Wrap.plain_rows(98, 300, 100, ->(_i : Int32) { "x" }).map(&.li).should eq([98, 99])
+  end
+end
+
+describe Gori::Tui::Wrap do
+  it "keeps the visible part of a match that starts before the pan" do
+    line = "ab" * 10_000 + "XYZ"
+    backend = MemoryBackend.new(8, 1)
+    screen = Screen.new(backend)
+    memo = Wrap::SearchMemo.new
+    Wrap.mark_search(screen, 0, 0, line, 0, line.size, "ab", 5, xoff: 19_995, memo: memo)
+    backend.row(0).should eq("babab   ")
+    Wrap.mark_search(screen, 0, 0, line, 0, line.size, "X", 6, xoff: 19_995, memo: memo)
+    backend.row(0).should eq("bababX  ")
   end
 end

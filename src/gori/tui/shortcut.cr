@@ -60,8 +60,13 @@ module Gori::Tui
       rest = query.downcase
       ctrl = alt = shift = false
       # Keep the last character literal, including +, - and ^.
-      while rest.bytesize > 1
-        prefix, modifier = SEARCH_MODIFIERS.find { |(p, _)| rest.starts_with?(p) } || break
+      offset = 0
+      while rest.bytesize - offset > 1
+        pair = SEARCH_MODIFIERS.find do |p, _|
+          p.bytesize <= rest.bytesize - offset && rest.to_slice[offset, p.bytesize] == p.to_slice
+        end
+        break unless pair
+        prefix, modifier = pair
         case modifier
         when :ctrl
           return if ctrl
@@ -73,8 +78,16 @@ module Gori::Tui
           return if shift
           shift = true
         end
-        rest = rest.byte_slice(prefix.bytesize)
+        offset += prefix.bytesize
       end
+      search_key(rest, offset, ctrl, alt, shift)
+    end
+
+    private def self.search_key(rest, offset, ctrl, alt, shift) : Verb::Chord?
+      if rest.bytesize - offset == 1 && 0x20 <= rest.byte_at(offset) <= 0x7e
+        return Verb::Chord.new(Screen::ASCII_CELL[rest.byte_at(offset)], ctrl, alt, shift)
+      end
+      rest = rest.byte_slice(offset) if offset > 0
       Verb::Chord.from_key(SEARCH_KEYS[rest]? || rest, ctrl, alt, shift)
     end
 
@@ -89,7 +102,27 @@ module Gori::Tui
       "↑" => "up", "↓" => "down", "←" => "left", "→" => "right",
     }
 
+    private def self.named_key(key : String) : String?
+      case key
+      when "escape"    then "Esc"
+      when "enter"     then "Enter"
+      when "tab"       then "Tab"
+      when "space"     then "Space"
+      when "backspace" then "Backspace"
+      when "up"        then "Up"
+      when "down"      then "Down"
+      when "left"      then "Left"
+      when "right"     then "Right"
+      end
+    end
+
     private def self.key_name(key : Verb::Chord, os : Verb::OsProfile::Os) : String
+      modified = key.ctrl || key.alt || key.shift
+      unless modified
+        if name = named_key(key.key)
+          return name
+        end
+      end
       String.build(key.key.bytesize + "Ctrl+Option+Shift+".bytesize) do |io|
         io << "Ctrl+" if key.ctrl
         io << Hotkeys.alt_key_name(os) << '+' if key.alt
@@ -100,7 +133,7 @@ module Gori::Tui
           else
             key.key.capitalize(io)
           end
-        elsif key.ctrl || key.alt || key.shift
+        elsif modified
           key.key.upcase(io)
         else
           io << key.key
@@ -141,7 +174,7 @@ module Gori::Tui
     # palette are not alternatives. Don't paint half a key in the rail.
     def self.direct(registry : Verb::Registry, id : String, room : Int32 = Int32::MAX) : String?
       key = Hotkeys.binding_for(registry, id)
-      chord(key).fit(room) if key
+      fit_chord(key, room, Verb::OsProfile.active) if key
     end
 
     # A filter border names the direct key only. The footer has room for
@@ -174,13 +207,14 @@ module Gori::Tui
     # never substitute a default after a binding has been explicitly cleared.
     def self.reference(registry : Verb::Registry, id : String) : String
       if key = Hotkeys.binding_for(registry, id)
-        return chord(key, false).compact
+        return key.key if key.key.bytesize == 1 && !key.ctrl && !key.alt && !key.shift
+        return compact_name(key)
       end
       Hotkeys.route(registry, id) || "(unbound)"
     end
 
     def self.expand(registry : Verb::Registry, template : String, *, compact : Bool = true) : String
-      return template unless template.valid_encoding? && template.includes?('{')
+      return template unless template.byte_index('{') && template.valid_encoding?
       Hotkeys.expand_menu_paths(registry, template).gsub(Hotkeys::VERB_TOKEN_RE) do |token|
         id = $1
         next token unless registry[id]?
@@ -216,7 +250,8 @@ module Gori::Tui
     end
 
     def fit(room : Int32) : String?
-      return full if Screen.draw_width(full) <= room
+      return full if room == Int32::MAX || Screen.draw_width(full) <= room
+      return if compact == full
       compact if Screen.draw_width(compact) <= room
     end
   end

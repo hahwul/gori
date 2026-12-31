@@ -12,6 +12,10 @@ module Gori::Tui
   #   caret move / wheel scroll / selection paint never materialise every off-screen
   #   line on a multi-MiB body.
   class ReadCursor
+    # Both sources support indexing. Pass arrays directly to avoid a
+    # capturing Proc on each key press, selection read and highlight.
+    private alias Lines = Array(String) | Proc(Int32, String)
+
     getter cy : Int32
     getter cx : Int32
 
@@ -87,14 +91,14 @@ module Gori::Tui
 
     # Select the entire current line (anchor at col 0, caret at EOL).
     def select_line(lines : Array(String)) : Nil
-      select_line(lines.size, ->(i : Int32) { lines[i] })
+      select_line(lines.size, lines)
     end
 
-    def select_line(size : Int32, line_at : Int32 -> String) : Nil
+    def select_line(size : Int32, line_at : Lines) : Nil
       return if size <= 0
       @cy = @cy.clamp(0, size - 1)
       @anchor = {@cy, 0}
-      @cx = line_at.call(@cy).size
+      @cx = line_at[@cy].size
       @linewise = true
     end
 
@@ -120,23 +124,23 @@ module Gori::Tui
     # A pane that wants WHOLE LINES from a vertical step wants `extend_lines`, which does it
     # correctly in both directions rather than as a side effect of an EOL snap.
     def move(dr : Int32, dc : Int32, lines : Array(String), selecting : Bool = false) : Nil
-      move(dr, dc, lines.size, ->(i : Int32) { lines[i] }, selecting)
+      move(dr, dc, lines.size, lines, selecting)
     end
 
-    def move(dr : Int32, dc : Int32, size : Int32, line_at : Int32 -> String, selecting : Bool = false) : Nil
+    def move(dr : Int32, dc : Int32, size : Int32, line_at : Lines, selecting : Bool = false) : Nil
       return if size <= 0
       # Clamp `@cy` into the CURRENT document before anything reads a line off it. The owner
       # swaps the response document under this cursor on a re-send, a diff/hex toggle, a WS
       # transport flip and a reveal, zeroing scroll but NOT the caret — so a caret parked deep
       # in a long response, followed by a `→`/`l` after the reply came back short (or a 1-line
-      # diff), reached the `dc != 0` branches below with a stale `@cy` and `line_at.call(@cy)`
+      # diff), reached the `dc != 0` branches below with a stale `@cy` and `line_at[@cy]`
       # raised `IndexError`. Three such raises inside 10s trip the tick-error limit and take
       # the whole TUI down (`Runner#absorb_tick_error`). The vertical branch already re-clamps;
       # this makes the horizontal one safe too, at the one place every `move` passes through.
       @cy = @cy.clamp(0, size - 1)
       if dr != 0
         cy = (@cy + dr).clamp(0, size - 1)
-        line = line_at.call(cy)
+        line = line_at[cy]
         move_to(cy, Screen.cluster_start(line, @cx.clamp(0, line.size)), selecting)
       elsif dc != 0
         move_horizontal(dc, size, line_at, selecting)
@@ -147,11 +151,11 @@ module Gori::Tui
 
     # A plain arrow may cross a line boundary. Shift stops at the edge,
     # but both gestures step over the entire glyph in their direction.
-    private def move_horizontal(dc : Int32, size : Int32, line_at : Int32 -> String, selecting : Bool) : Nil
-      line = line_at.call(@cy)
+    private def move_horizontal(dc : Int32, size : Int32, line_at : Lines, selecting : Bool) : Nil
+      line = line_at[@cy]
       target = @cx + dc
       if !selecting && target < 0 && @cy > 0
-        move_to(@cy - 1, line_at.call(@cy - 1).size)
+        move_to(@cy - 1, line_at[@cy - 1].size)
       elsif !selecting && target > line.size && @cy + 1 < size
         move_to(@cy + 1, 0)
       else
@@ -169,7 +173,7 @@ module Gori::Tui
     # the end that is the TOP of the selection takes column 0 and the end that is the BOTTOM
     # takes its own line's EOL, so the span is whole lines whichever way the operator travelled
     # and whatever column the caret happened to carry in.
-    def extend_lines(dr : Int32, size : Int32, line_at : Int32 -> String) : Nil
+    def extend_lines(dr : Int32, size : Int32, line_at : Lines) : Nil
       return if size <= 0
       @anchor ||= {@cy, @cx}
       extend_lines_to(@cy + dr, size, line_at)
@@ -178,17 +182,17 @@ module Gori::Tui
     # `extend_lines` for a destination the owner resolved — the row a drag's pointer is over.
     # The anchor's ROW is kept (a drag must grow from where the press landed); only the two
     # columns are re-derived, so calling this per motion event is idempotent.
-    def extend_lines_to(cy : Int32, size : Int32, line_at : Int32 -> String) : Nil
+    def extend_lines_to(cy : Int32, size : Int32, line_at : Lines) : Nil
       return if size <= 0
       a = (@anchor ||= {@cy, @cx})
       ay = a[0].clamp(0, size - 1)
       @cy = cy.clamp(0, size - 1)
       if @cy < ay
-        @anchor = {ay, line_at.call(ay).size} # anchor is the BOTTOM end → its line's EOL
-        @cx = 0                               # caret is the TOP end → its line's start
+        @anchor = {ay, line_at[ay].size} # anchor is the BOTTOM end → its line's EOL
+        @cx = 0                          # caret is the TOP end → its line's start
       else
         @anchor = {ay, 0}
-        @cx = line_at.call(@cy).size
+        @cx = line_at[@cy].size
       end
     end
 
@@ -217,7 +221,7 @@ module Gori::Tui
     # `selecting` is the DRAG half: keep (or plant) the anchor and move the caret, so the
     # selection follows the pointer — the mouse spelling of ⇧arrows.
     def click_to_cursor(rect : Rect, mx : Int32, my : Int32, scroll : Int32,
-                        size : Int32, line_at : Int32 -> String,
+                        size : Int32, line_at : Lines,
                         gutter_w : Int32 = 0, xscroll : Int32 = 0,
                         selecting : Bool = false) : Int32?
       return nil if rect.empty? || size <= 0
@@ -232,7 +236,7 @@ module Gori::Tui
       @linewise = false
       @cy = {scroll + row, size - 1}.min
       cx0 = rect.x + gutter_w
-      line = line_at.call(@cy)
+      line = line_at[@cy]
       hit = Screen.pointer_hit(line, mx - cx0 + xscroll, left: xscroll, width: rect.w - gutter_w)
       @cx = hit.caret
       hit.character if rect.contains?(mx, my) && mx >= cx0 && scroll + row < size
@@ -241,13 +245,13 @@ module Gori::Tui
     # The word half of `select_word_at`, without the hit test — for a caller that has already
     # placed the caret through a layout only IT can invert (a soft-wrapped editor pane).
     def select_word_at_cursor(lines : Array(String), *, character : Int32 = @cx) : Bool
-      select_word_at_cursor(lines.size, ->(i : Int32) { lines[i] }, character: character)
+      select_word_at_cursor(lines.size, lines, character: character)
     end
 
-    def select_word_at_cursor(size : Int32, line_at : Int32 -> String, *, character : Int32 = @cx) : Bool
+    def select_word_at_cursor(size : Int32, line_at : Lines, *, character : Int32 = @cx) : Bool
       return false if size <= 0
       @cy = @cy.clamp(0, size - 1)
-      line = line_at.call(@cy)
+      line = line_at[@cy]
       return false unless span = LineEdit.word_span(line, character)
       a, b = span
       @linewise = false
@@ -284,10 +288,10 @@ module Gori::Tui
     # Plain text for clipboard: line selection copies whole lines; char selection
     # copies the rectangular span from anchor to caret (LF-joined when multi-line).
     def selection_text(lines : Array(String)) : String?
-      selection_text(lines.size, ->(i : Int32) { lines[i] })
+      selection_text(lines.size, lines)
     end
 
-    def selection_text(size : Int32, line_at : Int32 -> String) : String?
+    def selection_text(size : Int32, line_at : Lines) : String?
       a = @anchor
       return nil unless a
       return nil if size <= 0
@@ -301,9 +305,13 @@ module Gori::Tui
       y1 = y1.clamp(0, size - 1)
       if y0 == y1
         x0, x1 = {ax, @cx}.min, {ax, @cx}.max
-        line = line_at.call(y0)
+        line = line_at[y0]
         return "" if x0 >= x1 && x0 >= line.size
-        return line[x0.clamp(0, line.size)...x1.clamp(0, line.size)]
+        left = x0.clamp(0, line.size)
+        right = x1.clamp(0, line.size)
+        return line if left.zero? && right == line.size
+        start = Screen.byte_offset(line, left)
+        return line.byte_slice(start, Screen.byte_offset(line, right) - start)
       end
       # Multi-line char rectangle. Assign the boundary columns to the lines they
       # actually belong to in DOCUMENT order: an upward selection (caret above the
@@ -315,35 +323,47 @@ module Gori::Tui
       # vertical select parks the caret at EOL, which can exceed a shorter neighbour.
       # A clean full-line selection (top col 0, bottom col ≥ EOL) falls out as whole lines.
       top_x, bot_x = @cy < ay ? {@cx, ax} : {ax, @cx}
-      parts = Array(String).new(y1 - y0 + 1)
-      (y0..y1).each do |yi|
-        line = line_at.call(yi)
-        parts << case yi
-        when y0 then line[top_x.clamp(0, line.size)..]
-        when y1 then line[0...bot_x.clamp(0, line.size)]
-        else         line
-        end
+      first = line_at[y0]
+      start = Screen.byte_offset(first, top_x.clamp(0, first.size))
+      # Size resident selections exactly. For a lazy source stream each
+      # line once in document order, including the final boundary.
+      capacity = first.bytesize - start + (y1 - y0)
+      if line_at.is_a?(Array(String))
+        (y0 + 1...y1).each { |i| capacity += line_at[i].bytesize }
+        last = line_at[y1]
+        stop = Screen.byte_offset(last, bot_x.clamp(0, last.size))
+        capacity += stop
       end
-      parts.join("\n")
+      String.build(capacity) do |io|
+        io.write(first.to_slice[start..])
+        (y0 + 1...y1).each { |yi| io << '\n' << line_at[yi] }
+        last ||= line_at[y1]
+        stop ||= Screen.byte_offset(last, bot_x.clamp(0, last.size))
+        io << '\n'
+        io.write(last.to_slice[0, stop])
+      end
     end
 
-    def current_line(size : Int32, line_at : Int32 -> String) : String
+    def current_line(size : Int32, line_at : Lines) : String
       return "" if size <= 0 || @cy < 0 || @cy >= size
-      line_at.call(@cy)
+      line_at[@cy]
     end
 
     # Per-line highlight spans {line_index, x0, x1} for selection painting (x1 exclusive).
     # Only fetches lines in the selected range (lazy-friendly).
     def highlight_spans(lines : Array(String)) : Array({Int32, Int32, Int32})
-      highlight_spans(lines.size, ->(i : Int32) { lines[i] })
+      highlight_spans(lines.size, lines)
     end
 
-    def highlight_spans(size : Int32, line_at : Int32 -> String) : Array({Int32, Int32, Int32})
-      spans = [] of {Int32, Int32, Int32}
+    def highlight_spans(size : Int32, line_at : Lines) : Array({Int32, Int32, Int32})
       range = selected_line_range
-      return spans unless range && size > 0
-      (range[0].clamp(0, size - 1)..range[1].clamp(0, size - 1)).each do |li|
-        if span = highlight_span(li, line_at.call(li).size, size)
+      return [] of {Int32, Int32, Int32} unless range && size > 0
+      first = range[0].clamp(0, size - 1)
+      last = range[1].clamp(0, size - 1)
+      # Lazy sources can contain huge stretches of empty lines.
+      spans = Array({Int32, Int32, Int32}).new({last - first + 1, 4096}.min)
+      (first..last).each do |li|
+        if span = highlight_span(li, line_at[li].size, size)
           spans << {li, span[0], span[1]}
         end
       end

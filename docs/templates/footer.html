@@ -11,69 +11,22 @@
     <span>Apache-2.0 · © HAHWUL</span>
   </p>
 </footer>
-<script>
-  /* Theme toggle: flip data-theme, remember the choice, and swap the TUI
-     screenshots to the matching light/dark capture. */
-  (function () {
-    /* Point every TUI screenshot at its light or dark capture. The light set
-       lives under images/tui/light/; the theme gallery (theme-*.svg) is left
-       alone, and any shot without a light twin falls back to the dark one. */
-    function syncTuiShots() {
-      var light = document.documentElement.getAttribute("data-theme") === "light";
-      var imgs = document.querySelectorAll('img[src*="/images/tui/"]');
-      for (var i = 0; i < imgs.length; i++) {
-        var img = imgs[i];
-        if (img.dataset.noLight === "1") continue;
-        /* Decide from the ORIGINAL dark src, not the live one (which may already
-           be swapped to the light path from a previous toggle). */
-        var orig = img.dataset.darkSrc || img.getAttribute("src");
-        if (orig.indexOf("/images/tui/light/") !== -1 || /\/images\/tui\/theme-/.test(orig)) continue;
-        if (!img.dataset.darkSrc) img.dataset.darkSrc = orig;
-        var want = light ? orig.replace("/images/tui/", "/images/tui/light/") : orig;
-        if (img.getAttribute("src") === want) continue;
-        if (light) {
-          img.onerror = function () { this.onerror = null; this.dataset.noLight = "1"; this.setAttribute("src", this.dataset.darkSrc); };
-        } else {
-          img.onerror = null;
-        }
-        img.setAttribute("src", want);
-      }
-    }
-
-    var btn = document.getElementById("themeToggle");
-    if (btn) {
-      btn.addEventListener("click", function () {
-        var next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
-        document.documentElement.setAttribute("data-theme", next);
-        try { localStorage.setItem("gori-theme", next); } catch (e) {}
-        syncTuiShots();
-      });
-    }
-    syncTuiShots();
-  })();
-
-  /* The search tooltip ships as ⌘K; outside Apple platforms say Ctrl K
-     instead (search.js already answers to both modifiers). */
-  (function () {
-    var st = document.querySelector(".search-trigger");
-    if (st && !/Mac|iPhone|iPad|iPod/.test(navigator.platform || "")) {
-      st.title = st.title.replace("⌘K", "Ctrl K");
-      st.querySelector("kbd").textContent = "Ctrl K";
-    }
-  })();
-</script>
-{% if not page.is_index and page.section != "" %}{{ highlight_js }}{% endif %}
+<script src="{{ base_url }}/js/navigation.js" defer></script>
+{% set has_code = "<pre" in content %}
+{% if has_code and not page.is_index and page.section != "" %}{{ highlight_js }}{% endif %}
 <script src="{{ base_url }}/js/search.js" defer></script>
+{% set article = page.section != "" and page.section != "themes" and not (page.is_index and page.section == "playbooks") %}
+{% if article %}
 <script src="{{ base_url }}/js/toc.js" defer></script>
-{% if page.section != "" %}
 <script src="{{ base_url }}/js/docs.js" defer></script>
-{% if not page.is_index %}
+{% if not page.is_index and ("tui-shot" in content or "tui-gallery" in content) %}
 {% include "partials/shot-viewer.html" %}
 <script src="{{ base_url }}/js/shot-viewer.js" defer></script>
 {% endif %}
 {% endif %}
+{% if has_code %}
 <script src="{{ base_url }}/js/codecopy.js" defer></script>
-<script src="{{ base_url }}/js/logo-menu.js" defer></script>
+{% endif %}
 {{ auto_includes_js }}
 </body>
 </html>

@@ -86,31 +86,35 @@ module Gori::Tui
       return if rows.empty?
       gw = editor.gutter? ? {Gutter.width(lines.size), rect.w}.min : 0
       cw = {rect.w - gw, 0}.max
-      spans = @cursor.highlight_spans(lines)
       cy, cx = editor.cy, editor.cx
+      selecting = @cursor.selection?
       # Never more rows than `rect` has: rows drawn into a taller rect must not paint below this
       # one, and an empty rect (whose render drew no rows) paints none (#1433).
       {rows.size, rect.h}.min.times do |row|
         vr = rows[row]
+        next unless selecting || vr.li == cy
         y = rect.y + row
         line = lines[vr.li]? || ""
         # Every span is clipped to its ROW, so a selection crossing a wrap break is tinted to
         # the end of one row and resumed on the next — clipping to the LINE instead paints it
         # once, at the first row's columns, and the rest reads as unselected.
-        spans.each do |(li, x0, x1)|
-          next unless li == vr.li
-          editor.paint_read_band(screen, rect.x + gw, y, li, x0, x1, vr.a, vr.b, cw)
+        if selecting && (span = @cursor.highlight_span(vr.li, line.size, lines.size))
+          editor.paint_read_band(screen, rect.x + gw, y, vr.li, span[0], span[1], vr.a, vr.b, cw)
         end
         # The caret belongs to exactly one row: the one whose slice contains it, with the end
         # of a wrapped row losing to the row it starts (`Wrap::Layout#row_of`'s rule, spelled
         # out here because `ReadCursor` holds no layout of its own).
-        next unless vr.li == cy && cx >= vr.a && (cx < vr.b || vr.b >= line.size)
+        next unless caret_on_row?(vr, cy, cx, line.size)
         col, ch = editor.read_caret_cell(vr.li, cx, vr.a, cw)
         next unless (0...cw).covers?(col)
         px = rect.x + gw + col
         screen.cell(px, y, ch, Theme.bg, Theme.accent_bg)
         screen.cursor(px, y)
       end
+    end
+
+    private def caret_on_row?(row, cy, cx, length) : Bool
+      row.li == cy && cx >= row.a && (cx < row.b || row.b >= length)
     end
 
     def clear_selection : Nil
@@ -162,7 +166,7 @@ module Gori::Tui
       if dr != 0 && @cursor.linewise? && (selecting || @line_mode)
         # A line selection grows by whole lines, ⇧↑ included. Under `vim` a plain ↑/↓ (`k`/`j`)
         # does it too, which is `V` then `j`: that keyset's select-line is a mode, not a span.
-        @cursor.extend_lines(dr, lines.size, ->(i : Int32) { lines[i] })
+        @cursor.extend_lines(dr, lines.size, lines)
       elsif dr != 0 && (target = editor.visual_row_target(dr))
         @cursor.move_to(target[0], target[1], selecting: selecting)
       else
@@ -236,7 +240,7 @@ module Gori::Tui
       return if lines.empty?
       bind(editor)
       if @cursor.linewise?
-        @cursor.extend_lines_to(dir < 0 ? 0 : lines.size - 1, lines.size, ->(i : Int32) { lines[i] })
+        @cursor.extend_lines_to(dir < 0 ? 0 : lines.size - 1, lines.size, lines)
         apply(editor, lines)
         return
       end

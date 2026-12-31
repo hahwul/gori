@@ -9,10 +9,15 @@
     /* Strip line-number spans (.ln) so gutter digits never land in the
        clipboard; textContent of the highlighted spans is the raw source. */
     if (!code.querySelector('.ln')) return code.textContent.replace(/\n$/, '');
-    var clone = code.cloneNode(true);
-    var lns = clone.querySelectorAll('.ln');
-    for (var i = 0; i < lns.length; i++) lns[i].parentNode.removeChild(lns[i]);
-    return clone.textContent.replace(/\n$/, '');
+    var walker = document.createTreeWalker(code, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        return node.classList.contains('ln') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+      }
+    });
+    var text = '', node;
+    while ((node = walker.nextNode())) text += node.data;
+    return text.replace(/\n$/, '');
   }
 
   function copyLegacy(text) {
@@ -50,14 +55,18 @@
   button.title = 'Copy code';
   button.innerHTML = COPY_ICON + CHECK_ICON;
 
-  var timers = new WeakMap();
+  var timers;
   function copyBlock(event) {
     var btn = event.currentTarget;
     var code = btn.previousElementSibling.querySelector('code');
     copy(codeText(code)).then(function () {
-      btn.classList.add('copied');
-      btn.setAttribute('aria-label', 'Copied');
-      clearTimeout(timers.get(btn));
+      timers ||= new WeakMap();
+      if (timers.has(btn)) {
+        clearTimeout(timers.get(btn));
+      } else {
+        btn.classList.add('copied');
+        btn.setAttribute('aria-label', 'Copied');
+      }
       timers.set(btn, setTimeout(function () {
         btn.classList.remove('copied');
         btn.setAttribute('aria-label', 'Copy code');
@@ -70,9 +79,10 @@
     var pre = code.parentNode;
     var wrap = document.createElement('div');
     wrap.className = 'code-block';
-    pre.parentNode.insertBefore(wrap, pre);
     var btn = button.cloneNode(true);
     btn.addEventListener('click', copyBlock);
-    wrap.append(pre, btn);
+    wrap.appendChild(btn);
+    pre.replaceWith(wrap);
+    wrap.prepend(pre);
   }
 })();

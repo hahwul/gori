@@ -104,10 +104,14 @@ module Gori::Tui
     # What one art cell paints. Bold on the ink so it holds its weight against the frame;
     # the scaffolding stays plain, which is most of what separates the two by eye.
     def ink(ch : Char) : {Char, Color, Attribute}
-      return {SOLID, dim_ink, Attribute::Bold} if ch == DIM
+      ink(ch, dim_ink, scaffold_ink)
+    end
+
+    private def ink(ch : Char, dim : Color, scaffold : Color) : {Char, Color, Attribute}
+      return {SOLID, dim, Attribute::Bold} if ch == DIM
       return {ch, Theme.accent, Attribute::Bold} if ch == SOLID
-      return {ch, dim_ink, Attribute::Bold} if block?(ch)
-      {ch, scaffold_ink, Attribute::None}
+      return {ch, dim, Attribute::Bold} if block?(ch)
+      {ch, scaffold, Attribute::None}
     end
 
     def dim_ink : Color
@@ -369,12 +373,24 @@ module Gori::Tui
     end
 
     def draw(screen : Screen, block : Block, origin_x : Int32, y : Int32) : Nil
+      return if y >= screen.height || y + block.h <= 0
+      return if origin_x + block.left >= screen.width || origin_x + block.left + block.ink_w <= 0
+      dim, scaffold = dim_ink, scaffold_ink
       block.lines.each_with_index do |line, i|
+        next unless 0 <= y + i < screen.height
+        first = 0
+        previous = ' '
         line.each_char_with_index do |ch, col|
-          next if ch == ' '
-          glyph, colour, attr = ink(ch)
-          screen.cell(origin_x + col, y + i, glyph, colour, Theme.bg, attr: attr)
+          next if previous == ch
+          if previous != ' '
+            glyph, colour, attr = ink(previous, dim, scaffold)
+            screen.hline(origin_x + first, y + i, col - first, glyph, colour, Theme.bg, attr: attr)
+          end
+          previous, first = ch, col
         end
+        next if previous == ' '
+        glyph, colour, attr = ink(previous, dim, scaffold)
+        screen.hline(origin_x + first, y + i, line.size - first, glyph, colour, Theme.bg, attr: attr)
       end
     end
   end

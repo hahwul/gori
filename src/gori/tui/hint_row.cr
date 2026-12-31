@@ -33,6 +33,7 @@ module Gori::Tui
 
     @items = [] of Item
     @order : Array(Int32)?
+    @plain : String?
     getter width = 0
     @exit_width = 0
     @instruction_width = 0
@@ -80,6 +81,7 @@ module Gori::Tui
         if index
           @width -= @items.delete_at(index).width + 2
           @order = nil
+          @plain = nil
         end
         return
       end
@@ -104,6 +106,7 @@ module Gori::Tui
         remove
       end
       @order = nil
+      @plain = nil
     end
 
     # A decision row must show all exit choices together or just the warning.
@@ -272,6 +275,7 @@ module Gori::Tui
       end
       @items << item
       @order = nil
+      @plain = nil
     end
 
     def arrows(action : String, priority : Priority = :secondary, *, horizontal : Bool = false) : Nil
@@ -344,6 +348,10 @@ module Gori::Tui
     # Plain projection for status consumers that don't paint a row.
     def plain : String
       return "" if @items.empty?
+      @plain ||= build_plain
+    end
+
+    private def build_plain : String
       # Count UTF-8 bytes here. Display widths include a separate warning
       # and can undercount multibyte labels even when they are short.
       bytes = (@items.size - 1) * 2
@@ -363,19 +371,27 @@ module Gori::Tui
     end
 
     def draw_centered(screen : Screen, y : Int32, width : Int32) : Nil
-      fitted = fit(width)
-      draw(screen, (width - fitted.width) // 2, y, fitted, bg: Theme.bg)
+      fitted = fit(width) if width < @width
+      used = fitted ? fitted.width : @width
+      draw_items(screen, (width - used) // 2, y, fitted, Theme.bg)
     end
 
     def draw(screen : Screen, x : Int32, y : Int32, room : Int32) : Nil
-      draw(screen, x, y, fit(room))
+      draw_items(screen, x, y, room >= @width ? nil : fit(room), Theme.panel)
     end
 
     def draw(screen : Screen, x : Int32, y : Int32, fitted : Fitted, *, bg : Color = Theme.panel) : Nil
-      if warning = fitted.warning
+      draw_items(screen, x, y, fitted, bg)
+    end
+
+    # A nil fit means all items keep their original labels and spacing.
+    private def draw_items(screen, x, y, fitted : Fitted?, bg) : Nil
+      return unless 0 <= y < screen.height && x < screen.width
+      if warning = fitted ? fitted.warning : @warning
         screen.text(x, y, warning, Theme.text_bright, bg, Attribute::Bold)
       end
       each_visible(fitted) do |item, key, offset, _, action|
+        break if x + offset >= screen.width
         unless action
           screen.text(x + offset, y, key, item.warning ? Theme.yellow : Theme.muted, bg)
           next
@@ -398,18 +414,20 @@ module Gori::Tui
       nil
     end
 
-    private def each_visible(fitted : Fitted, &) : Nil
-      start = fitted.warning.try do |warning|
+    private def each_visible(fitted : Fitted?, &) : Nil
+      gap = fitted ? fitted.gap : 2
+      message = fitted ? fitted.warning : @warning
+      start = message.try do |warning|
         warning == @warning ? @warning_width : Screen.draw_width(warning) + 2
       end || 0
       @items.each_with_index do |item, i|
-        form = fitted.forms[i]
+        form = fitted ? fitted.forms[i] : Form::Full
         next if form.hidden?
         key = form.compact? ? item.short : item.key
         action = form.full? ? item.action : item.compact_action || item.action
         item_width = width_for(item, form)
         yield item, key, start, item_width, action
-        start += item_width + fitted.gap
+        start += item_width + gap
       end
     end
 

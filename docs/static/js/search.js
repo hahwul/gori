@@ -7,7 +7,16 @@
   var input = document.getElementById('searchInput');
   var resultsEl = document.getElementById('searchResults');
 
+  // The header ships with the Apple shortcut.
+  if (!/Mac|iPhone|iPad|iPod/.test(navigator.platform || "")) {
+    var trigger = document.querySelector('.search-trigger');
+    if (trigger) {
+      trigger.title = trigger.title.replace('⌘K', 'Ctrl K');
+      trigger.querySelector('kbd').textContent = 'Ctrl K';
+    }
+  }
   if (!overlay) return;
+  var items = resultsEl.getElementsByClassName('search-result-item');
   var hint = overlay.querySelector('.search-hint');
   var error = document.getElementById('searchError');
 
@@ -25,22 +34,30 @@
       var lang = document.documentElement.lang;
       var entries = [];
       var sections = Object.create(null);
+      var titles = new Map();
       for (var item of data) {
         if (!item || (item.lang && item.lang !== lang) ||
             typeof item.title !== 'string' || typeof item.content !== 'string' ||
             typeof item.url !== 'string' || !item.url.startsWith('/') || item.url.startsWith('//')) continue;
         var section = sections[item.section] ||= resultsEl.getAttribute('data-' + item.section) || 'gori';
         var label = item.heading || item.title;
+        var title = titles.get(item.title);
+        if (title === undefined) {
+          title = item.title.toLowerCase();
+          titles.set(item.title, title);
+        }
+        var hash = item.heading ? item.url.indexOf('#') : -1;
         entries.push({
           url: item.url,
-          page: item.heading ? item.url.split('#', 1)[0] : item.url,
+          page: hash < 0 ? item.url : item.url.slice(0, hash),
           heading: Boolean(item.heading),
           content: item.content,
           path: item.heading ? section + ' / ' + item.title : section,
           label: label,
-          name: label.toLowerCase(),
-          parent: item.heading ? item.title.toLowerCase() : '',
-          text: item.content.toLowerCase()
+          name: item.heading ? label.toLowerCase() : title,
+          parent: item.heading ? title : '',
+          text: item.content.toLowerCase(),
+          score: -1
         });
       }
       searchData = entries;
@@ -78,8 +95,8 @@
     if (e.isComposing) return;
     var shortcut = (e.metaKey || e.ctrlKey) && e.key === 'k';
     if (!shortcut && !overlay.open) return;
-    if (document.querySelector('.shot-viewer[open]')) return;
     if (shortcut) {
+      if (document.querySelector('.shot-viewer[open]')) return;
       e.preventDefault();
       if (overlay.open) closeSearch();
       else openSearch();
@@ -109,10 +126,6 @@
 
   function escapeRegExp(s) {
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
-  function terms(query) {
-    return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   }
 
   function highlightMatch(text, re) {
@@ -172,15 +185,25 @@
     return snippet;
   }
 
+  var rendered;
   function search(query) {
+    var normalized = searchData && query.trim().toLowerCase();
+    // Empty-result messages quote the original query, so only reuse hits.
+    if (normalized && normalized === rendered) {
+      resultsEl.scrollTop = 0;
+      activeIndex = 0;
+      updateActive();
+      return;
+    }
+    rendered = null;
     activeRow = null;
-    hint.hidden = true;
-    var ts = terms(query);
-    if (!searchData || !ts.length) {
-      resultsEl.innerHTML = '';
+    if (!normalized) {
+      hint.hidden = true;
+      if (resultsEl.firstChild) resultsEl.replaceChildren();
       activeIndex = -1;
       return;
     }
+    var ts = normalized.split(/\s+/);
     var direct = new Set();
     var matches = [];
     for (var i = 0; i < searchData.length; i++) {
@@ -188,22 +211,26 @@
       var score = scoreItem(item, ts);
       if (score < 0) continue;
       if (item.heading) direct.add(item.page);
-      matches.push({ item: item, score: score });
+      item.score = score;
+      matches.push(item);
     }
     // The full page contains the section text too. Prefer a direct link
     // for a body hit, but retain matches on the page title itself.
     var results = [];
     for (var hit of matches) {
       if (results.length === 10 && hit.score <= results[9].score) continue;
-      if (direct.has(hit.item.url) && !ts.some(function (term) { return hit.item.name.includes(term); })) continue;
+      if (direct.has(hit.url) && !ts.some(function (term) { return hit.name.includes(term); })) continue;
       // Insert after ties to keep the index order of equally ranked hits.
       var at = results.length;
-      while (at > 0 && results[at - 1].score < hit.score) at--;
-      results.splice(at, 0, hit);
-      if (results.length > 10) results.pop();
+      while (at > 0 && results[at - 1].score < hit.score) {
+        if (at < 10) results[at] = results[at - 1];
+        at--;
+      }
+      results[at] = hit;
     }
 
     if (results.length === 0) {
+      hint.hidden = true;
       var empty = document.createElement('div');
       empty.className = 'search-no-results';
       empty.setAttribute('role', 'status');
@@ -216,7 +243,7 @@
     var pattern = new RegExp(ts.map(escapeRegExp).join('|'), 'gi');
     var html = '';
     for (var j = 0; j < results.length; j++) {
-      var r = results[j].item;
+      var r = results[j];
       var snippet = getSnippet(r, ts);
       html += '<a class="search-result-item" href="' + escapeHtml(encodeURI(r.url)) + '" data-index="' + j + '">'
         + '<div class="search-path">' + escapeHtml(r.path) + '</div>'
@@ -224,7 +251,8 @@
         + '<div class="search-result-snippet">' + highlightMatch(snippet, pattern) + '</div>'
         + '</a>';
     }
-    hint.hidden = false;
+    rendered = normalized;
+    if (hint.hidden) hint.hidden = false;
     resultsEl.innerHTML = html;
     resultsEl.scrollTop = 0;
     activeIndex = 0;
@@ -243,7 +271,7 @@
   });
 
   function updateActive() {
-    var row = resultsEl.getElementsByClassName('search-result-item')[activeIndex];
+    var row = items[activeIndex];
     if (row === activeRow) return;
     if (activeRow) activeRow.classList.remove('active');
     activeRow = row;
@@ -261,7 +289,6 @@
     input.addEventListener('keydown', function (e) {
       if (e.isComposing) return;
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return;
-      var items = resultsEl.getElementsByClassName('search-result-item');
       var count = items.length;
       if (e.key === 'ArrowDown') {
         e.preventDefault();

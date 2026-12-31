@@ -2,8 +2,23 @@
   var rail = document.getElementById('tocRail');
   var main = document.getElementById('main');
   if (!rail || !main) return;
-  var heads = Array.prototype.slice.call(main.querySelectorAll('h2[id], h3[id]'));
+  var heads = main.querySelectorAll('h2[id], h3[id]');
   var placeholder = main.querySelector('.toc-placeholder');
+  function addAnchor(heading, href, label) {
+    var anchor = document.createElement('a');
+    anchor.className = 'h-anchor';
+    anchor.href = href;
+    anchor.setAttribute('aria-label', label);
+    anchor.textContent = '#';
+    heading.appendChild(anchor);
+  }
+  if (heads.length < 2) {
+    if (heads.length) addAnchor(heads[0], '#' + heads[0].id, heads[0].textContent);
+    rail.remove();
+    if (placeholder) placeholder.remove();
+    return;
+  }
+
   var title = rail.dataset.title || 'On this page';
   var links = Object.create(null);
   var disclosure = document.createElement('details');
@@ -19,12 +34,15 @@
   nav.setAttribute('aria-label', title);
   var list = document.createElement('ul');
   var sub = null;
+  var groupCount = 0;
 
   heads.forEach(function (heading) {
+    var label = heading.textContent;
+    var href = '#' + heading.id;
     var item = document.createElement('li');
     var link = document.createElement('a');
-    link.href = '#' + heading.id;
-    link.textContent = heading.textContent;
+    link.href = href;
+    link.textContent = label;
     link.dataset.target = heading.id;
     links[heading.id] = link;
     item.appendChild(link);
@@ -32,42 +50,33 @@
       if (!sub) {
         sub = document.createElement('ul');
         list.lastElementChild.appendChild(sub);
+        if (heads.length >= 12) addToggle(sub);
       }
       sub.appendChild(item);
     } else {
       list.appendChild(item);
       sub = null;
     }
-    var anchor = document.createElement('a');
-    anchor.className = 'h-anchor';
-    anchor.href = '#' + heading.id;
-    anchor.setAttribute('aria-label', heading.textContent);
-    anchor.textContent = '#';
-    heading.appendChild(anchor);
+    addAnchor(heading, href, label);
   });
-  if (heads.length < 2) { rail.remove(); if (placeholder) placeholder.remove(); return; }
   // Keep short outlines flat. On long pages, leave the heading link and
   // the disclosure as separate keyboard targets.
   function setExpanded(group, open) {
-    group.lastElementChild.hidden = !open;
-    group.querySelector('button').setAttribute('aria-expanded', String(open));
+    var children = group.lastElementChild;
+    if (children.hidden === !open) return;
+    children.hidden = !open;
+    children.previousElementSibling.setAttribute('aria-expanded', String(open));
   }
-  if (heads.length >= 12) {
-    list.querySelectorAll('ul').forEach(function (children, index) {
-      var group = children.parentElement;
-      group.className = 'toc-group';
-      children.id = 'toc-children-' + index;
-      var toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.setAttribute('aria-label', group.firstElementChild.textContent);
-      toggle.setAttribute('aria-controls', children.id);
-      group.insertBefore(toggle, children);
-      setExpanded(group, false);
-      toggle.addEventListener('click', function () {
-        setExpanded(group, children.hidden);
-        placeBar(false);
-      });
-    });
+  function addToggle(children) {
+    var group = children.parentElement;
+    group.className = 'toc-group';
+    children.id = 'toc-children-' + groupCount++;
+    var toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-label', group.firstElementChild.textContent);
+    toggle.setAttribute('aria-controls', children.id);
+    group.insertBefore(toggle, children);
+    setExpanded(group, false);
   }
   nav.appendChild(list);
   disclosure.appendChild(nav);
@@ -88,7 +97,6 @@
     }
     if (placeholder) placeholder.hidden = true;
     disclosure.open = !compact.matches;
-    placeBar();
   }
   placeContents();
   compact.addEventListener('change', placeContents);
@@ -97,24 +105,38 @@
   // The gold marker on the rail is the list's own ::before, placed from here
   // through two custom properties so it glides between entries instead of
   // jumping; the stylesheet owns the look and the transition.
+  var barTop, barHeight;
   function placeBar(reveal) {
+    if (!disclosure.open) return;
     var link = links[active];
     // A manually collapsed group still marks the parent heading.
     if (link && link.closest('ul[hidden]')) link = link.closest('.toc-group').firstElementChild;
-    if (!link || !link.offsetHeight) return;
-    list.style.setProperty('--toc-y', link.offsetTop + 'px');
-    list.style.setProperty('--toc-h', link.offsetHeight + 'px');
-    list.classList.add('has-bar');
-    if (reveal === false) return;
-    // Scroll only the contents list, never the article behind it.
-    var panel = compact.matches ? nav : rail;
-    var bounds = panel.getBoundingClientRect();
-    var rect = link.getBoundingClientRect();
-    if (rect.top < bounds.top) panel.scrollTop += rect.top - bounds.top - 12;
-    else if (rect.bottom > bounds.bottom) panel.scrollTop += rect.bottom - bounds.bottom + 12;
+    if (!link) return;
+    var height = link.offsetHeight;
+    if (!height) return;
+    var top = link.offsetTop;
+    // Read all positions before writing a style or scrolling the rail.
+    if (reveal !== false) {
+      var panel = compact.matches ? nav : rail;
+      var bounds = panel.getBoundingClientRect();
+      var rect = link.getBoundingClientRect();
+      if (rect.top < bounds.top) panel.scrollTop += rect.top - bounds.top - 12;
+      else if (rect.bottom > bounds.bottom) panel.scrollTop += rect.bottom - bounds.bottom + 12;
+    }
+    if (barTop === undefined) list.classList.add('has-bar');
+    if (barTop !== top) list.style.setProperty('--toc-y', top + 'px');
+    if (barHeight !== height) list.style.setProperty('--toc-h', height + 'px');
+    barTop = top;
+    barHeight = height;
   }
+  var resized = false;
   function activate(id) {
-    if (active === id) return;
+    if (active === id) {
+      if (resized) placeBar();
+      resized = false;
+      return;
+    }
+    resized = false;
     var previous = links[active] && links[active].closest('.toc-group');
     var group = links[id] && links[id].closest('.toc-group');
     if (previous && previous !== group && !previous.contains(document.activeElement)) {
@@ -133,21 +155,35 @@
   // A jump can skip the reading line entirely. Find the last heading above
   // it in the current layout, including after images load or tables reflow.
   var pending = false;
+  var offset;
+  var section = 0;
   function updateSection() {
     pending = false;
     var last = heads.length - 1;
     var root = document.scrollingElement;
     if (root.scrollTop > 0 && root.scrollTop + root.clientHeight >= root.scrollHeight - 1) {
+      section = last;
       activate(heads[last].id);
       return;
     }
-    var offset = parseFloat(getComputedStyle(heads[0]).scrollMarginTop) + 4;
-    var first = 0;
+    if (offset === undefined) offset = parseFloat(getComputedStyle(heads[0]).scrollMarginTop) + 4;
+    // A normal scroll stays between the same two headings. Check both
+    // boundaries in the current layout before searching after a jump.
+    var first = section;
+    if (first > 0 && heads[first].getBoundingClientRect().top > offset) {
+      last = first - 1;
+      first = 0;
+    } else if (first < last && heads[first + 1].getBoundingClientRect().top <= offset) {
+      first++;
+    } else {
+      last = first;
+    }
     while (first < last) {
       var mid = Math.ceil((first + last) / 2);
       if (heads[mid].getBoundingClientRect().top <= offset) first = mid;
       else last = mid - 1;
     }
+    section = first;
     activate(heads[first].id);
   }
   function scheduleUpdate() {
@@ -156,10 +192,21 @@
     requestAnimationFrame(updateSection);
   }
   window.addEventListener('scroll', scheduleUpdate, { passive: true });
-  window.addEventListener('resize', function () { scheduleUpdate(); placeBar(); });
-  if ('ResizeObserver' in window) new ResizeObserver(scheduleUpdate).observe(main);
+  function resize() {
+    offset = undefined;
+    resized = true;
+    scheduleUpdate();
+  }
+  window.addEventListener('resize', resize);
+  if ('ResizeObserver' in window) new ResizeObserver(resize).observe(main);
   disclosure.addEventListener('toggle', placeBar);
   rail.addEventListener('click', function (event) {
+    var toggle = event.target.closest('button');
+    if (toggle) {
+      setExpanded(toggle.parentElement, toggle.nextElementSibling.hidden);
+      placeBar(false);
+      return;
+    }
     var link = event.target.closest('a[data-target]');
     if (!link) return;
     activate(link.dataset.target);

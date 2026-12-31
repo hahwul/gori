@@ -319,7 +319,7 @@ img {
   white-space: nowrap;
 }
 
-/* The loop mark is the PNG used as a mask, filled with --grad-logo so it reads
+/* The loop mark is an alpha mask, filled with --grad-logo so it reads
    as a gilded silhouette. --grad-logo is redefined per theme (light gold leaf
    on dark, deepened gold on light) and is color-picked from the official gori
    artwork, so the mark matches the real logo instead of the deeper
@@ -335,6 +335,13 @@ img {
   mask: var(--logo-src) center / contain no-repeat;
   /* Hint that the mark owns a custom context menu (logo downloads). */
   cursor: context-menu;
+}
+
+/* Both files carry the same alpha channel. Keep PNG for older engines. */
+@supports (mask-image: image-set(url("") type("image/webp"))) {
+  .logo-mark {
+    mask-image: image-set(var(--logo-webp) type("image/webp"), var(--logo-src) type("image/png"));
+  }
 }
 
 /* Brand asset picker: right-click the logo mark (herdr.dev-style). Fixed so it

@@ -52,6 +52,16 @@ def check_header(page, prefix):
     page.goto(prefix + "getting-started/")
     expect(page.locator("h1")).to_have_text("시작하기" if prefix == "/ko/" else "Getting Started")
     check_cover(page, "horizon")
+    logo = page.locator(".logo-mark").first
+    menu = page.locator("#logo-menu")
+    logo.click(button="right")
+    expect(menu).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+    logo.click(button="right")
+    expect(menu).to_be_visible()
+    page.locator("h1").click()
+    expect(menu).to_be_hidden()
     controls = page.locator(".header-right > *")
     expect(controls).to_have_count(4)
     boxes = [control.bounding_box() for control in controls.all()]
@@ -106,7 +116,12 @@ def check_reading(page, prefix):
     expect(links.first).to_have_attribute("aria-current", "location")
     # Skip several headings in a single frame, without a TOC click.
     middle = links.nth(links.count() // 2)
-    middle.evaluate("link => document.getElementById(link.dataset.target).scrollIntoView()")
+    # Let Chromium finish the previous scroll before sending a keyboard jump.
+    # Otherwise it can consume End while committing scrollIntoView on mobile.
+    middle.evaluate("""link => new Promise(done => {
+        document.addEventListener("scrollend", () => requestAnimationFrame(() => done()), {once: true})
+        document.getElementById(link.dataset.target).scrollIntoView()
+    })""")
     expect(middle).to_have_attribute("aria-current", "location")
     page.keyboard.press("End")
     expect(links.last).to_have_attribute("aria-current", "location")
@@ -135,6 +150,10 @@ def check_search_and_contents(page, prefix):
     expect(results.first).to_have_attribute("href", prefix + "guide/mcp/")
     field.press("ArrowDown")
     expect(page.locator(".search-result-item.active")).to_have_attribute("data-index", "1")
+    first = results.first.element_handle()
+    field.fill(" mcp ")
+    expect(page.locator(".search-result-item.active")).to_have_attribute("data-index", "0")
+    assert first.evaluate("row => row === document.querySelector('.search-result-item')")
     heading = page.locator("#palette-search")
     link = page.locator('#tocRail a[data-target="palette-search"]')
     field.fill(link.text_content())
@@ -166,6 +185,8 @@ def check_viewer(page, prefix):
     stage = dialog.locator(".shot-stage")
     page.wait_for_function("document.querySelector('.shot-stage img').naturalWidth > 0")
     assert stage.evaluate("s => s.scrollHeight <= s.clientHeight + 1")
+    page.keyboard.press("-")
+    expect(dialog.locator('[data-zoom="-1"]')).to_be_disabled()
     page.keyboard.press("=")
     expect(dialog.locator("output")).to_have_text("125%")
     assert stage.evaluate("s => s.scrollWidth > s.clientWidth && s.scrollLeft > 0")
@@ -174,6 +195,32 @@ def check_viewer(page, prefix):
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
     expect(opener).to_be_focused()
+    opener.press("Enter")
+    for _ in range(6):
+        page.keyboard.press("+")
+    expect(dialog.locator("output")).to_have_text("400%")
+    expect(dialog.locator('[data-zoom="1"]')).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(opener).to_be_focused()
+    opener.press("Enter")
+    expect(dialog.locator("output")).to_have_text("100%")
+    assert stage.evaluate("s => s.scrollLeft === 0 && s.scrollTop === 0")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+
+
+def check_code_copy(page, prefix):
+    page.goto(prefix + "guide/")
+    code = page.locator("pre > code").first
+    code.evaluate("""node => {
+        Object.defineProperty(navigator, "clipboard", {
+            value: {writeText: async text => { window.copiedText = text }}
+        })
+        node.innerHTML = '<span class="ln"><b>1</b></span><em>Hello</em> &amp; 안녕<br>\\n'
+    }""")
+    page.locator(".code-copy").first.click()
+    page.wait_for_function("window.copiedText === 'Hello & 안녕'")
+    expect(code.locator(".ln")).to_have_text("1")
 
 
 def check_tables(page, prefix):
@@ -211,5 +258,6 @@ if __name__ == "__main__":
                 check_reading(page, prefix)
                 check_search_and_contents(page, prefix)
                 check_viewer(page, prefix)
+            check_code_copy(page, prefix)
             check_tables(page, prefix)
         browser.close()

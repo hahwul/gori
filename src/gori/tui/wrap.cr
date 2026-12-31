@@ -112,7 +112,7 @@ module Gori::Tui
                     *, reveal : Bool = false, words : Bool = false, limit : Int32? = nil) : Layout
       len = line.size
       # A degenerate width can't be divided into; one row, clipped by the drawer as before.
-      return Layout.new(len, 1, [0]) if width <= 0
+      return Layout.new(len, {len, 1}.max, nil) if width <= 0
       ascii = Screen.printable_ascii?(line)
       if ascii && (conceal.nil? || conceal.empty?)
         # A `words` line with no space has nowhere to break but the grid, and one with spaces
@@ -127,10 +127,16 @@ module Gori::Tui
       Layout.new(len, width, wrap_starts(line, width, conceal, reveal, words, limit))
     end
 
+    # Estimate a single column per character. Cap the initial reserve
+    # because a long line can consist of just one compound glyph.
+    private def self.row_capacity(length, width, limit)
+      (limit || 2048).clamp(0, {length // width, 2048}.min) + 1
+    end
+
     # The char index each row of `line` starts at — `layout`'s cluster walk.
     private def self.wrap_starts(line : String, width : Int32, conceal : Array({Int32, Int32})?,
                                  reveal : Bool, words : Bool, limit : Int32? = nil) : Array(Int32)
-      starts = [0]
+      starts = Array(Int32).new(row_capacity(line.size, width, limit)) << 0
       col = 0
       i = 0
       brk = 0     # `words`: char index just past the last space on this row (0 = none yet)
@@ -163,6 +169,9 @@ module Gori::Tui
       # A full grid is a lower bound on the number of word-wrapped
       # rows. Keep one extra boundary for the last requested row.
       rows = (line.bytesize - 1) // width
+      # A few unused columns per row otherwise double the whole table
+      # near its last entry. Bound the extra reserve on very long lines.
+      rows += {rows // 8, 512}.min if width >= 8
       rows = limit.clamp(0, rows) if limit
       starts = Array(Int32).new(rows + 1) << 0
       bytes = line.to_slice
@@ -213,6 +222,13 @@ module Gori::Tui
     # paint the same text the base draw put there.
     def self.each_cluster(line : String, a : Int32, b : Int32, & : String ->) : Nil
       return if a >= b
+      if 0 <= a && b <= line.bytesize && line.single_byte_optimizable?
+        bytes = line.to_slice[a, b - a]
+        if Screen.printable_ascii?(bytes)
+          bytes.each { |byte| yield Screen::ASCII_CELL[byte] }
+          return
+        end
+      end
       sub = line[a...b]
       cur = Offsets.new(sub)
       i = 0
@@ -245,8 +261,11 @@ module Gori::Tui
       while li < size && built.size < h
         lay = layout_at.call(li)
         sub = 0 if sub >= lay.rows # an edit shrank the anchor line under us
+        first = lay.start_of(sub)
         while sub < lay.rows && built.size < h
-          built << Row.new(li, sub, lay.start_of(sub), lay.end_of(sub))
+          last = lay.end_of(sub)
+          built << Row.new(li, sub, first, last)
+          first = last
           sub += 1
         end
         li += 1
@@ -261,9 +280,9 @@ module Gori::Tui
     # consumer of a `Row` (the click inverse, the caret, the band, the search overdraw) stays
     # on one model in both modes instead of growing a second one for the flat case.
     def self.plain_rows(li : Int32, h : Int32, size : Int32, line_at : Int32 -> String) : Array(Row)
-      built = Array(Row).new({h, 0}.max)
-      return built if h <= 0 || size <= 0
+      return [] of Row if h <= 0 || size <= 0
       i = li.clamp(0, size - 1)
+      built = Array(Row).new({h, size - i}.min)
       while i < size && built.size < h
         built << Row.new(i, 0, 0, line_at.call(i).size)
         i += 1
@@ -333,12 +352,14 @@ module Gori::Tui
                             layout_at : Int32 -> Layout) : {Int32, Int32}
       return {li, sub} if h <= 0
       return {cy, csub} if cy < li || (cy == li && csub < sub)
+      # Starting at a logical line boundary, even the shortest possible
+      # intervening lines already put the caret below the viewport.
+      return step_back(cy, csub, h - 1, layout_at) if sub.zero? && cy - li >= h
       n = 0
       at = li
       while at <= cy
-        lay = layout_at.call(at)
         from = at == li ? sub : 0
-        to = at == cy ? csub : lay.rows - 1
+        to = at == cy ? csub : layout_at.call(at).rows - 1
         n += to - from + 1
         break if n > h
         return {li, sub} if at == cy # the caret's row is inside the window
@@ -377,7 +398,12 @@ module Gori::Tui
       lay = layout_at.call(li)
       sub = lay.row_of(cx)
       goal = row_col(line_at.call(li), conceal_at.try &.call(li), lay.start_of(sub), cx, reveal: reveal)
-      dest, sub = dr > 0 ? step_forward(li, sub, dr, size, layout_at) : step_back(li, sub, -dr, layout_at)
+      if -sub <= dr < lay.rows - sub
+        dest = li
+        sub += dr
+      else
+        dest, sub = dr > 0 ? step_forward(li, sub, dr, size, layout_at) : step_back(li, sub, -dr, layout_at)
+      end
       lay = layout_at.call(dest) unless dest == li
       li = dest
       target = line_at.call(li)
@@ -423,16 +449,41 @@ module Gori::Tui
                          a : Int32, b : Int32, query : String, max_x : Int32,
                          conceal : Array({Int32, Int32})? = nil, xoff : Int32 = 0,
                          memo : SearchMemo? = nil, *, reveal : Bool = false) : Nil
-      return if query.empty? || line.empty? || a >= b
+      return if query.empty? || line.empty? || a >= b || x >= max_x
       scan = memo ? memo.scan(line, query) : SearchScan.new(line, query)
+      bytes = nil.as(Offsets?)
+      each_visible_match(scan, a, b, conceal, xoff, reveal) do |ma, mb, index, column, plain|
+        col = x + column - xoff
+        break if col >= max_x
+        if scan.src_ascii?
+          seg = ascii_match(line, ma, mb, plain)
+        else
+          seek = (bytes ||= Offsets.new(line, false))
+          scan.seat(seek, index)
+          seg = seek.slice(line, ma, mb)
+        end
+        seg = strip_hidden(seg, conceal, ma) if conceal && !conceal.empty?
+        shown = reveal ? Reveal.slice_left_text(seg, x - col) : Highlight.slice_left_text(seg, x - col)
+        col = {col, x}.max
+        screen.text(col, y, shown, Theme.bg, Theme.yellow, width: max_x - col) unless shown.empty?
+      end
+    end
+
+    private def self.ascii_match(line, start, stop, plain) : String
+      return Screen::ASCII_CELL[line.byte_at(start)] if plain && stop == start + 1
+      line.byte_slice(start, stop - start)
+    end
+
+    private def self.each_visible_match(scan, lo, hi, conceal, xoff, reveal, &)
       src = scan.line
-      lo, hi = a, b
       # A match crossing a wrap is clipped to this row in original character coordinates.
       chars = scan.hit_chars
-      k = scan.first_ending_after(lo)
+      return if chars.empty?
+      plain = (conceal.nil? || conceal.empty?) && scan.src_printable?
+      cutoff = plain && xoff > 0 ? lo + {xoff, hi - lo}.min : lo
+      k = scan.first_ending_after(cutoff)
       return unless k
-      cols = nil.as(ColRun?)   # char index → display column, i.e. `row_col` carried forward
-      bytes = nil.as(Offsets?) # char index → the byte offset the drawn slice is cut at
+      cols = nil.as(ColRun?) # char index → display column, i.e. `row_col` carried forward
       while k < chars.size
         i = chars[k]
         k += 1
@@ -440,23 +491,10 @@ module Gori::Tui
         ma = {i, lo}.max
         mb = {scan.hit_end(k - 1), hi}.min
         next if ma >= mb # this match doesn't touch the row
-        col = x + (cols ||= ColRun.new(src, conceal, lo, reveal, scan.src_printable?, scan.marks)).col_at(ma) - xoff
-        # `row_col` is monotone in `ma` and `x`/`xoff` are fixed, so `col` only grows: once
-        # the band starts at or past the clip, every later match is clipped too. Without
-        # this the loop still walked a match-dense line to its end to paint nothing.
-        break if {col, x}.max >= max_x
-        # Resume near this hit, keeping any progress made on the same row.
-        seek = (bytes ||= Offsets.new(src, scan.src_ascii?))
-        scan.seat(seek, k - 1)
-        ma_b = seek.byte_at(ma)
-        seg = src.byte_slice(ma_b, seek.byte_at(mb) - ma_b)
-        # Concealed chars inside the match aren't on screen; drop them so the overdraw
-        # reproduces exactly the cells the base draw painted.
-        seg = strip_hidden(seg, conceal, ma) if conceal && !conceal.empty?
-        # Slice the display once so padding for a clipped glyph stays blank.
-        shown = reveal ? Reveal.slice_left_text(seg, x - col) : Highlight.slice_left_text(seg, x - col)
-        col = {col, x}.max
-        screen.text(col, y, shown, Theme.bg, Theme.yellow, width: {max_x - col, 0}.max) unless shown.empty?
+        column = plain ? ma - lo : (cols ||= ColRun.new(src, conceal, lo, reveal, scan.src_printable?, scan.marks)).col_at(ma)
+        # Columns increase monotonically. The drawer can stop at the first
+        # clipped match without walking the rest of a long line.
+        yield ma, mb, k - 1, column, plain
       end
     end
 
@@ -510,10 +548,16 @@ module Gori::Tui
     # the extra lowercase character's position. Both halves belong to the same glyph.
     struct SearchLine
       getter? expanded : Bool
+      getter? ascii : Bool
       @extra : Array(Int32)?
 
       def initialize(line : String)
-        @lower = line.downcase
+        @ascii = line.single_byte_optimizable? && AsciiBytes.ascii_only?(line.to_slice)
+        @lower = if @ascii && lowercase_ascii?(line.to_slice)
+                   line
+                 else
+                   line.downcase
+                 end
         @expanded = @lower.size != line.size
         if @expanded
           extras = [] of Int32
@@ -528,6 +572,18 @@ module Gori::Tui
         end
       end
 
+      # Called only for ASCII, so neither addition carries into adjacent bytes.
+      # The high bits differ exactly when a byte is >= 'A' and < '['.
+      private def lowercase_ascii?(bytes : Bytes) : Bool
+        while bytes.size >= 8
+          word = IO::ByteFormat::SystemEndian.decode(UInt64, bytes)
+          flags = (word &+ 0x3f3f3f3f3f3f3f3f_u64) ^ (word &+ 0x2525252525252525_u64)
+          return false unless (flags & 0x8080808080808080_u64).zero?
+          bytes += 8
+        end
+        bytes.none? { |b| 0x41 <= b <= 0x5a }
+      end
+
       def includes?(needle : String) : Bool
         !@lower.byte_index(needle).nil?
       end
@@ -536,7 +592,7 @@ module Gori::Tui
         return if needle.empty?
         at = @lower.byte_index(needle)
         return unless at
-        chars = @lower.ascii_only? ? nil : Offsets.new(@lower, false)
+        chars = @ascii ? nil : Offsets.new(@lower, false)
         passed = 0
         while at
           start = chars ? chars.char_at(at) : at
@@ -607,7 +663,7 @@ module Gori::Tui
 
       def initialize(@line : String)
         @search_line = SearchLine.new(@line)
-        @src_ascii = @line.ascii_only?
+        @src_ascii = @search_line.ascii?
       end
 
       def for?(line : String) : Bool
@@ -686,8 +742,8 @@ module Gori::Tui
       # expands to whole glyphs so it cannot replace a cluster with a fragment.
       # Matches arrive in order, so walk the source once and paint overlapping
       # bands (e.g. repeated combining marks on one base) just once.
-      private def paint_bands(needle : String, query_length : Int32) : Nil
-        clusters = line.each_grapheme
+      private def paint_bands(needle : String, query_length : Int32, source : String = line) : Nil
+        clusters = nil
         left = right = 0
         @text.search_line.each_match(needle, query_length) do |start, stop|
           previous_end = right
@@ -695,7 +751,18 @@ module Gori::Tui
           while right < stop
             left = right
             first = left if left <= start
-            right += clusters.next.as(String::Grapheme).size
+            cluster = (clusters ||= source.each_grapheme).next
+            if cluster.is_a?(Iterator::Stop)
+              # A prepend character and an invalid byte can masquerade
+              # as a single replacement glyph. Recount on decoded text,
+              # keeping byte offsets on the original line.
+              decoded = source.scrub
+              return if decoded.same?(source)
+              @hit_chars.clear
+              @ends = nil
+              return paint_bands(needle, query_length, decoded)
+            end
+            right += cluster.size
           end
           if first < previous_end
             next if right == previous_end
@@ -718,6 +785,8 @@ module Gori::Tui
       end
 
       def first_ending_after(pos : Int32) : Int32?
+        return nil if @hit_chars.empty? || hit_end(@hit_chars.size - 1) <= pos
+        return 0 if hit_end(0) > pos
         (0...@hit_chars.size).bsearch { |index| hit_end(index) > pos }
       end
 
@@ -1004,6 +1073,7 @@ module Gori::Tui
       hi = cx.clamp(lo, line.size)
       return 0 if lo >= hi
       if conceal.nil? || conceal.empty?
+        return draw_width(line, reveal) if lo.zero? && hi == line.size
         return hi - lo if printable_row_prefix?(line, lo, hi, hi - lo)
         return draw_width(Offsets.at(line, lo).slice(line, lo, hi), reveal) if lo > line.size - lo
         return draw_width(line[lo...hi], reveal)
@@ -1054,6 +1124,11 @@ module Gori::Tui
       hi = b.clamp(lo, line.size)
       return Screen::PointerHit.new(lo, nil) if target < 0
       return Screen::PointerHit.new(lo, nil) if hi == lo
+      if direct_hit?(lo, hi, line.size, reveal, conceal, nearest, width)
+        hit = Screen.pointer_hit(line, target, left: left, width: width)
+        return hit if nearest
+        return Screen::PointerHit.new(hit.character || hit.caret, hit.character)
+      end
       if (conceal.nil? || conceal.empty?) && printable_row_prefix?(line, lo, hi, target)
         if target >= hi - lo
           return Screen::PointerHit.new(past_row_end(line, hi, hi - 1), nil)
@@ -1075,6 +1150,12 @@ module Gori::Tui
         space = glyph.byte_at(0) == 0x20
       end
       Screen::PointerHit.new(target == 0 ? lo : past_row_end(line, hi, last, space), nil)
+    end
+
+    # Whole unmodified lines already have a measured pointer path. A
+    # floor hit needs the character even when clipping would hide it.
+    private def self.direct_hit?(lo, hi, size, reveal, conceal, nearest, width) : Bool
+      !reveal && lo.zero? && hi == size && (conceal.nil? || conceal.empty?) && (nearest || width.nil?)
     end
 
     # Where byte offsets equal character offsets, check only the part up

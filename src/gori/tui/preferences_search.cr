@@ -18,6 +18,18 @@ module Gori::Tui
     getter query = TextField.new
     getter matches : Array(Hit)
     @words = [] of String
+    # Only the result list escapes the search. Reuse the staging indices.
+    @direct = [] of Int32
+    @descriptions = [] of Int32
+    @aliases = [] of Int32
+    # Each label or path is drawn repeatedly until the query changes.
+    # Limit retained labels even when scrolling through many settings.
+    @folded = {} of String => String
+    private record PathLabel, width : Int32, group : String, group_width : Int32
+    @paths = {} of String => PathLabel
+    @match_colors : Array(Color)?
+    @count : String?
+    @preview : {Int32, String}?
     @selected = 0
     @scroll = 0
 
@@ -30,37 +42,54 @@ module Gori::Tui
     end
 
     def move(delta : Int32) : Nil
-      @selected = (@selected + delta).clamp(0, {@matches.size - 1, 0}.max)
+      index = (@selected + delta).clamp(0, {@matches.size - 1, 0}.max)
+      return if index == @selected
+      @selected = index
+      @count = nil
+      @preview = nil
     end
 
     def edit(ev : Termisu::Event::Key) : Nil
       before = @query.value
       @query.handle_edit_key(ev)
       return if before == @query.value
-      @words = @query.value.downcase.split
+      @scroll = @selected = 0
+      @count = nil
+      @preview = nil
+      @folded.clear
+      words = @query.value.downcase.split
+      return if words == @words
+      @words = words
+      @matches = @words.empty? ? @all : ranked_matches
+    end
+
+    private def ranked_matches : Array(Hit)
       # Prefer names and choices, then descriptions, then broad section aliases.
-      direct = [] of Hit
-      descriptions = [] of Hit
-      others = [] of Int32
+      @direct.clear
+      @descriptions.clear
+      @aliases.clear
       @all.each_with_index do |hit, i|
         case match_kind(hit, i)
-        when :direct      then direct << hit
-        when :description then descriptions << hit
-        else                   others << i unless hit.aliases.empty?
+        when :direct      then @direct << i
+        when :description then @descriptions << i
+        when :alias       then @aliases << i
         end
       end
-      direct.concat(descriptions)
-      unless others.empty?
-        paths = Set(String).new
-        direct.each { |hit| paths << hit.path }
-        others.each do |i|
+      direct = Array(Hit).new(@direct.size + @descriptions.size + @aliases.size)
+      @direct.each { |i| direct << @all[i] }
+      @descriptions.each { |i| direct << @all[i] }
+      unless @aliases.empty?
+        unless direct.empty?
+          paths = Set(String).new
+          direct.each { |hit| paths << hit.path }
+        end
+        @aliases.each do |i|
           hit = @all[i]
-          next if paths.includes?(hit.path)
-          direct << hit if @words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
+          next if paths.try &.includes?(hit.path)
+          direct << hit if @words.size == 1 || @words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
         end
       end
-      @matches = direct
-      @scroll = @selected = 0
+      direct
     end
 
     # A description can supply any missing word but never raises the hit
@@ -69,7 +98,9 @@ module Gori::Tui
       kind = :direct
       @words.each do |word|
         next if hit.terms.includes?(word)
-        return :other unless folded_descriptions[i].includes?(word)
+        unless folded_descriptions[i].includes?(word)
+          return hit.aliases.includes?(word) ? :alias : :none
+        end
         kind = :description
       end
       kind
@@ -98,7 +129,7 @@ module Gori::Tui
     def render(screen : Screen, box : Rect, standalone : Bool) : Nil
       rows = results(box)
       separator = @reviewing ? "/" : " / "
-      count = @matches.empty? ? "0" : "#{@selected + 1}#{separator}#{@matches.size}"
+      count = @count ||= @matches.empty? ? "0" : "#{@selected + 1}#{separator}#{@matches.size}"
       if @reviewing
         screen.text(rows.x, box.y + 2, "Ctrl+S Save all", Theme.focus_gold, Theme.panel, width: rows.w - count.size - 1)
       else
@@ -119,21 +150,31 @@ module Gori::Tui
     private def render_preview(screen : Screen, rows : Rect, hit : Hit) : Nil
       screen.hline(rows.x + 1, rows.bottom, rows.w - 2, bg: Theme.panel)
       width = rows.w - 4
-      draw_match(screen, rows.x + 2, rows.bottom + 1, preview(hit, width), width, Theme.text, Theme.panel)
+      cached = @preview
+      unless cached && cached[0] == width
+        cached = @preview = {width, preview(hit, width)}
+      end
+      draw_match(screen, rows.x + 2, rows.bottom + 1, cached[1], width, Theme.text, Theme.panel)
+      preview_hints.draw(screen, rows.x + 2, rows.bottom + 2, width)
+    end
+
+    private getter preview_hints : HintRow do
       hints = HintRow.new
       hints.arrows("Select")
       hints.add("Enter", "Go to setting", :essential, compact: "↵", compact_action: "Go")
-      hints.draw(screen, rows.x + 2, rows.bottom + 2, width)
+      hints
     end
 
     # A description-only hit can be well past the first line. Keep the matching
     # word in view, with a little context and room for the ellipses.
     private def preview(hit : Hit, width : Int32) : String
       text = hit.description
-      return text if Screen.draw_width(text) <= width
-      lead = text.partition(" — ").first
+      return "" if width <= 0
+      return text if Screen.draw_width_upto(text, width + 1) <= width
+      lead = (split = text.byte_index(" — ")) ? text.byte_slice(0, split) : text
       visible = Screen.fit(lead, width)
-      if word = @words.find { |term| !hit.terms.includes?(term) && !visible.downcase.includes?(term) }
+      lower = nil
+      if word = @words.find { |term| !hit.terms.includes?(term) && !(lower ||= visible.downcase).includes?(term) }
         if index = text.downcase.index(word)
           room = (width - Screen.draw_width(word) - 2).clamp(0, width // 4)
           start = Screen.input_start(text, index, "", room + 1)
@@ -144,14 +185,27 @@ module Gori::Tui
     end
 
     private def draw_match(screen, x, y, text, width, fg, bg) : Nil
+      if @words.empty?
+        screen.text(x, y, text, fg, bg, width: width)
+        return
+      end
       visible = Screen.fit(text, width)
       colors = nil
-      unless @words.empty?
-        lower = visible.downcase
+      unless visible.empty?
+        @folded.clear if @folded.size >= 128
+        lower = @folded[visible] ||= visible.downcase
         @words.each do |word|
           start = 0
           while index = lower.index(word, start)
-            colors ||= Array.new(visible.size, fg)
+            unless colors
+              buffer = @match_colors
+              if buffer && buffer.size >= visible.size
+                buffer.fill(fg, 0, visible.size)
+              else
+                buffer = @match_colors = Array.new(visible.size, fg)
+              end
+              colors = buffer
+            end
             colors.fill(Theme.focus_gold, index, word.size)
             start = index + 1
           end
@@ -164,15 +218,27 @@ module Gori::Tui
     private def draw_result(screen, rows, y, hit, fg, bg) : Nil
       width = rows.w - 4
       room = width - Screen.draw_width(hit.label) - 2
-      path = hit.path
-      path = path.partition(" › ").first if Screen.draw_width(path) > room
-      if (size = Screen.draw_width(path)) <= room
-        draw_match(screen, rows.right - 2 - size, y, path, size, Theme.muted, bg)
+      if room > 0
+        path = hit.path
+        label = @paths[path] ||= path_label(path)
+        size = label.width
+        if size > room
+          path = label.group
+          size = label.group_width
+        end
+        draw_match(screen, rows.right - 2 - size, y, path, size, Theme.muted, bg) if size <= room
       end
       draw_match(screen, rows.x + 2, y, hit.label, width, fg, bg)
     end
 
     # Reserve room for each side, even if a path is longer than the card.
+    private def path_label(path : String) : PathLabel
+      size = Screen.draw_width(path)
+      return PathLabel.new(size, path, size) unless split = path.byte_index(" › ")
+      group = path.byte_slice(0, split)
+      PathLabel.new(size, group, Screen.draw_width(group))
+    end
+
     private def draw_change(screen, rect, change, bg) : Nil
       before, after = change
       if before == after
@@ -180,7 +246,9 @@ module Gori::Tui
         return
       end
       room = rect.w - 3
-      left = {Screen.draw_width(before), room - {room // 2, Screen.draw_width(after)}.min}.min
+      half = room // 2
+      budget = room - {half, Screen.draw_width_upto(after, half)}.min
+      left = {Screen.draw_width_upto(before, budget), budget}.min
       screen.text(rect.x, rect.y, before, Theme.muted, bg, width: left)
       screen.text(rect.x + left, rect.y, " → ", Theme.text, bg)
       screen.text(rect.x + left + 3, rect.y, after, Theme.focus_gold, bg, width: room - left)
