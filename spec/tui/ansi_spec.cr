@@ -222,3 +222,10 @@ describe Gori::Tui::Ansi do
     Ansi.parse("A\xffB").map(&.text).should eq(["A�B"])
   end
 end
+
+describe Gori::Tui::Ansi do
+  it "joins runs around ignored controls until a style boundary" do
+    segs = Ansi.parse("a\e[Hb\e]t\ac\e[31m\e[md\e")
+    segs.map(&.text).should eq(["abc", "d"])
+  end
+end

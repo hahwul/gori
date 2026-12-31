@@ -27,14 +27,20 @@ module Gori::Tui
         segments = [] of Segment
         bytes = line.to_slice
         n = bytes.size
-        buf = String::Builder.new
+        buf = nil.as(String::Builder?)
+        run = Bytes.empty
         fg = nil.as(Color?)
         bg = nil.as(Color?)
         attr = Attribute::None
         i = 0
         while i < n
           esc = bytes.index(0x1b_u8, i) || n
-          buf.write(bytes[i, esc - i]) if esc > i
+          if esc > i
+            unless run.empty?
+              (buf ||= String::Builder.new).write(run)
+            end
+            run = bytes[i, esc - i]
+          end
           break if esc >= n - 1
           i = esc + 1
           case bytes[i]
@@ -50,9 +56,10 @@ module Gori::Tui
             end
             break if i == n
             if bytes[i] == 'm'.ord
-              unless buf.empty?
-                segments << Segment.new(buf.to_s, fg, bg, attr)
-                buf = String::Builder.new
+              unless run.empty?
+                segments << Segment.new(finish_run(buf, run), fg, bg, attr)
+                buf = nil
+                run = Bytes.empty
               end
               fg, bg, attr = apply_sgr(line.byte_slice(start, stop - start), fg, bg, attr)
             end
@@ -64,12 +71,20 @@ module Gori::Tui
             i += Char::Reader.new(line, i).current_char_width
           end
         end
-        segments << Segment.new(buf.to_s, fg, bg, attr) unless buf.empty?
+        segments << Segment.new(finish_run(buf, run), fg, bg, attr) unless run.empty?
         segments
       rescue
         # Paranoia backstop: never let a render frame crash on odd input.
         [Segment.new(strip(line), nil, nil, Attribute::None)]
       end
+    end
+
+    # Most spans are contiguous. Only stripped controls between two
+    # pieces of the same span need a builder.
+    private def self.finish_run(buf, tail) : String
+      return String.new(tail) unless buf
+      buf.write(tail)
+      buf.to_s
     end
 
     private def self.osc_end(bytes : Bytes, i : Int32) : Int32
