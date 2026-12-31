@@ -85,9 +85,10 @@
     const resized = renderedSize !== size.value;
     const place = drawing.lines && placement(drawing, w);
     const stars = !!drawing.lines && !place;
-    fit.textContent = drawing.lines
+    const label = drawing.lines
       ? drawing.width + " × " + drawing.height + " · " + fit.dataset[place?.label || "stars"]
       : "";
+    if (fit.textContent !== label) fit.textContent = label;
     if (!resized && stars && showingStars) return;
     showingStars = stars;
     if (resized) {
@@ -134,6 +135,7 @@
   }
 
   function message(key) {
+    if (status.textContent === status.dataset[key] && status.hasAttribute("data-error")) return;
     status.textContent = status.dataset[key];
     status.dataset.error = String(!["privacy", "shared"].includes(key));
   }
@@ -160,7 +162,7 @@
       render(drawing);
       renderedSize = size.value;
     }
-    share.disabled = download.disabled = Boolean(error);
+    if (share.disabled !== Boolean(error)) share.disabled = download.disabled = Boolean(error);
     message(error || "privacy");
   }
 
