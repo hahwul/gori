@@ -451,9 +451,10 @@ module Gori::Tui
       lo, hi = a, b
       # A match crossing a wrap is clipped to this row in original character coordinates.
       chars = scan.hit_chars
-      k = scan.first_ending_after(lo)
-      return unless k
       plain = (conceal.nil? || conceal.empty?) && scan.src_printable?
+      cutoff = plain && xoff > 0 ? lo + {xoff, hi - lo}.min : lo
+      k = scan.first_ending_after(cutoff)
+      return unless k
       cols = nil.as(ColRun?)   # char index → display column, i.e. `row_col` carried forward
       bytes = nil.as(Offsets?) # char index → the byte offset the drawn slice is cut at
       while k < chars.size
