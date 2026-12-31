@@ -51,16 +51,6 @@
     }
     syncTuiShots();
   })();
-
-  /* The search tooltip ships as ⌘K; outside Apple platforms say Ctrl K
-     instead (search.js already answers to both modifiers). */
-  (function () {
-    var st = document.querySelector(".search-trigger");
-    if (st && !/Mac|iPhone|iPad|iPod/.test(navigator.platform || "")) {
-      st.title = st.title.replace("⌘K", "Ctrl K");
-      st.querySelector("kbd").textContent = "Ctrl K";
-    }
-  })();
 </script>
 {% set has_code = "<pre" in content %}
 {% if has_code and not page.is_index and page.section != "" %}{{ highlight_js }}{% endif %}

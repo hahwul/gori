@@ -7,6 +7,14 @@
   var input = document.getElementById('searchInput');
   var resultsEl = document.getElementById('searchResults');
 
+  // The header ships with the Apple shortcut.
+  if (!/Mac|iPhone|iPad|iPod/.test(navigator.platform || "")) {
+    var trigger = document.querySelector('.search-trigger');
+    if (trigger) {
+      trigger.title = trigger.title.replace('⌘K', 'Ctrl K');
+      trigger.querySelector('kbd').textContent = 'Ctrl K';
+    }
+  }
   if (!overlay) return;
   var hint = overlay.querySelector('.search-hint');
   var error = document.getElementById('searchError');
