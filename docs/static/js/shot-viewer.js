@@ -29,7 +29,8 @@
     viewer.style.setProperty('--shot-ratio', image.naturalWidth / image.naturalHeight);
   });
 
-  document.querySelectorAll('.document-body .tui-shot img, .document-body .tui-gallery img').forEach(function (shot) {
+  var article = document.querySelector('.document-body');
+  article.querySelectorAll('.tui-shot img, .tui-gallery img').forEach(function (shot) {
     var button = document.createElement('button');
     button.type = 'button';
     button.className = 'shot-open';
@@ -37,14 +38,17 @@
     button.setAttribute('aria-label', viewer.dataset.open + ' — ' + shot.alt);
     shot.before(button);
     button.appendChild(shot);
-    button.addEventListener('click', function () {
-      opener = button;
-      image.alt = shot.alt;
-      image.src = shot.currentSrc || shot.src;
-      level = 0;
-      viewer.showModal();
-      zoom(0);
-    });
+  });
+  article.addEventListener('click', function (event) {
+    var button = event.target.closest('.shot-open');
+    if (!button) return;
+    var shot = button.firstElementChild;
+    opener = button;
+    image.alt = shot.alt;
+    image.src = shot.currentSrc || shot.src;
+    level = 0;
+    viewer.showModal();
+    zoom(0);
   });
 
   smaller.addEventListener('click', function () { zoom(-1); });
