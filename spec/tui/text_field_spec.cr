@@ -394,3 +394,19 @@ describe Gori::Tui::TextField do
     field.selection_text.should eq("e\u0301cho")
   end
 end
+
+describe Gori::Tui::TextField do
+  it "ignores history commands until the current value has been edited" do
+    field = TextField.new("original")
+    field.undo
+    field.insert('x')
+    field.undo
+    field.set("new")
+    field.redo
+    field.undo
+    field.value.should eq("new")
+    field.insert('!')
+    field.undo
+    field.value.should eq("new")
+  end
+end
