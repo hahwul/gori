@@ -24,11 +24,13 @@ module Gori
         # `encodeURIComponent(…)`.
         ENCODED = " (URI-encoded)"
 
-        NAV_SINKS = {NAV_ASSIGN, NAV_CALL, NAV_OPEN}
+        # Sinks that take the browser to another page, and with them all that take an address.
+        PAGE_NAVIGATION = {NAV_ASSIGN, NAV_CALL, NAV_OPEN}
+        ADDRESS_SINKS   = PAGE_NAVIGATION + {LINK, SCRIPT_SRC, FRAME_SRC, IMPORT, JQUERY_CALL}
 
         # Sinks that run their argument as code. `encodeURIComponent` leaves `'()*` alone, enough to
         # leave a single-quoted string and call something, so it is no defence there.
-        CODE_SINKS = {"eval", "Function", TIMER, "jQuery.globalEval"}
+        CODE_SINKS = {"eval", "Function", TIMER, "jQuery.globalEval", HANDLER, SCRIPT_TEXT}
 
         # Sinks that use every argument. The others use the first alone
         # (`setTimeout(restore, 300, location.pathname)`).
@@ -52,15 +54,17 @@ module Gori
           handed_in(bytes, lo, from, hi, stop).try { |(a, z)| given << {a, z, calls_in(bytes, a, z), z} }
           encoded = nil
           sources.each do |(spans, label)|
+            next if label == MESSAGE_DATA && NO_MESSAGE.includes?(sink)
             each_span_in(spans, lo, from) do |b, e|
-              next unless hands_on?(bytes, twin, before, label, lo, b, e, from, hi, fixed)
+              next if heads_only?(sink)
+              next unless hands_on?(bytes, twin, before, use, label, lo, b, e, from, hi, fixed)
               reach = reach(bytes, twin, before, use, label, lo, b, e, from, carried: true)
               return label if reach.yes?
               encoded ||= label if reach.encoded?
             end
             given.each do |(a, z, calls, limit)|
               each_span_in(spans, a, z) do |b, e|
-                next if b >= limit
+                next if b >= limit || !heads?(bytes, sink, label, to, b)
                 reach = reach(bytes, twin, calls, use, label, a, b, e, z)
                 return label if reach.yes?
                 encoded ||= label if reach.encoded?
@@ -76,7 +80,7 @@ module Gori
         end
 
         private def self.sink_use(sink : String) : Use
-          return Use::Navigation if NAV_SINKS.includes?(sink)
+          return Use::Navigation if ADDRESS_SINKS.includes?(sink)
           CODE_SINKS.includes?(sink) ? Use::Code : Use::Markup
         end
 
@@ -88,6 +92,7 @@ module Gori
           return Reach::No if read_from_name?(label) && goes_elsewhere?(bytes, calls, use, label, lo, b)
           reach = cleaned(bytes, twin, calls, use, lo, b)
           return Reach::No if use.markup? && !reach.no? && no_markup?(bytes, twin, calls, label, lo, b, e, hi, carried)
+          return kept_in(reach, bytes, calls, label, b, e) if use.markup? && twin && !reach.no? && shut_in?(twin, lo, b)
           return reach unless use.navigation? && reach.yes?
           steers?(bytes, twin, calls, label, lo, b, e, hi) ? reach : Reach::No
         end
@@ -118,6 +123,29 @@ module Gori
           calls.any? do |call|
             call.kind.plain? && call.holds?(b) && call.comma.try(&.<(b)) && !JsScan.puts_together.matches?(Utf8.text(call_name(bytes, lo, call.open)))
           end
+        end
+
+        # What is left of a source that stands where only a `"` or a `<` gets out of (`shut_in?`). `encodeURIComponent`
+        # leaves neither, and a browser writes both as `%22` and `%3C` in the path, and in the rest of an address too.
+        private def self.kept_in(reach : Reach, bytes : Bytes, calls : Array(Call), label : String, b : Int32, e : Int32) : Reach
+          return Reach::No if reach.encoded?
+          return reach if calls.any? { |call| call.holds?(b) && call.kind.decoder? } || !WHOLE_URL.includes?(label)
+          word_before?(bytes, b, e, PATHNAME) ? Reach::No : Reach::Encoded
+        end
+
+        # Is the value at `b` put into the text of a page or an attribute in double quotes (`'<a href="'+u`), and not
+        # one that runs?
+        private def self.shut_in?(twin : Twin, lo : Int32, b : Int32) : Bool
+          from = {lo, b - SHUT_IN_WINDOW}.max
+          JsScan.shut_in.matches?(twin.text_at(from, twin.kept_at(b) - twin.kept_at(from)))
+        end
+
+        SHUT_IN_WINDOW = 400
+        class_getter shut_in : Regex do
+          attribute = /(?<![\w\-])(?!on|srcdoc|style)[\w:\-]{1,40}\s*=\s*/i
+          rest = /(?:[^"'`<>\\$]|\$(?!\{)|\$\{[^{}"'`<>]*+\})*+/
+          taken = /(?:[\w$]++(?:\.[\w$]++)*+(?:\(\s*+|\s*+\+\s*+))*+(?:[\w$]++\.)*+/
+          Utf8.tolerant(/(?:#{attribute}(?:\\"#{rest}"\s*+\+\s*+|"#{rest}(?:['`]\s*+\+\s*+|\$\{\s*+))|<\/?+(?!script|style)\w[^<>"'`]*+>#{rest}(?:["'`]\s*+\+\s*+|\$\{\s*+))#{taken}\z/)
         end
 
         class_getter puts_together : Regex { Utf8.tolerant(/\A(?:concat|\w{0,10}(?:format|printf|assign|replace))\z/i) }
@@ -727,8 +755,21 @@ module Gori
           kept = whole_url || put_behind?(bytes, lo, b)
           return true if calls.any? { |call| reads_url?(bytes, lo, b, call) && (!kept || takes_out?(bytes, lo, b, call, hi)) }
           k = skip_space(bytes, e, hi)
+          k = skip_space(bytes, hash_kept(twin, calls, k), hi) if twin && label == "location.hash"
           return false unless k < hi && (bytes[k] == '.'.ord || bytes[k] == '['.ord)
           !whole_url || own_part_taken?(bytes, lo, b, e, k, hi)
+        end
+
+        # Behind the `.replace(…)` at `k` that leaves a hash its `#`, or `k`: `location.hash.replace("/","")` still only
+        # leads to a place on the page, or to an element of it.
+        private def self.hash_kept(twin : Twin, calls : Array(Call), k : Int32) : Int32
+          return k unless found = JsScan.keeps_hash.match(twin.text_at(k, ARGUMENT))
+          open = k + found.byte_end(1) - 1
+          calls.find { |call| call.open == open }.try { |call| call.close + 1 } || k
+        end
+
+        class_getter keeps_hash : Regex do
+          Utf8.tolerant(%r{\A(\.replace(?:All)?\s*\()\s*(?:(["'`])[^"'`\\\#]+\2|/(?:\\/|[\w\-!?=&,])+/[gi]*|(["'`])\#[^"'`\\]*\3\s*,\s*["'`]\#)})
         end
 
         # Is the source at `b` put behind a text that is not empty?
@@ -1084,10 +1125,11 @@ module Gori
         # `fetch(location.hash.slice(1)).then(t=>el.innerHTML=t)`) it counts. In a condition, or
         # behind a `,` or a `?`, it is another expression, whose value goes on only through a name:
         # `e=location.hash.slice(1),el.innerHTML=e`. Never into a sink whose value is a constant (`fixed`).
-        private def self.hands_on?(bytes : Bytes, twin : Twin?, calls : Array(Call), label : String, lo : Int32,
+        private def self.hands_on?(bytes : Bytes, twin : Twin?, calls : Array(Call), use : Use, label : String, lo : Int32,
                                    b : Int32, e : Int32, from : Int32, hi : Int32, fixed : Bool) : Bool
           around = calls.select(&.holds?(b))
-          return !fixed && carried?(bytes, lo, b, e, hi) if around.any?(&.kind.condition?)
+          within = use.navigation? ? twin : nil
+          return !fixed && carried?(bytes, within, lo, b, e, hi) if around.any?(&.kind.condition?)
           return false if around.any? { |call| call.close < from && gives_elements?(bytes, lo, call) }
           if request = around.find(&.kind.request?)
             return false if refreshes?(bytes, twin, calls, request, label, b, e, true)
@@ -1095,7 +1137,7 @@ module Gori
           end
           # `t="#"+hash;$(t).html("x")`: jQuery looks for it.
           return true if joined?(bytes, e, from) && !label.ends_with?(MIXED)
-          !fixed && carried?(bytes, lo, b, e, hi)
+          !fixed && carried?(bytes, within, lo, b, e, hi)
         end
 
         # jQuery's methods that give back elements, whatever they are given:
@@ -1179,14 +1221,15 @@ module Gori
         # Is the source at [b, e) given to a name that the rest of the statement, up to `hi`, reads?
         # Tries each name an `=` in front of it assigns, the variable of a `for(n of …)`, and the
         # array of an `o.push(…)`. All of them, since the first `=` may be one in a regex literal
-        # (`e=/[?&]q=([^&]*)/.exec(location.search)`).
-        private def self.carried?(bytes : Bytes, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
+        # (`e=/[?&]q=([^&]*)/.exec(location.search)`). Of a URL to go to, not one that begins with a path or a host of
+        # the app's own: `n="/list?tab="+tab(location.search),location.href=n`.
+        private def self.carried?(bytes : Bytes, address : Twin?, lo : Int32, b : Int32, e : Int32, hi : Int32) : Bool
           names = 0
           each_around(bytes, lo, b) do |i|
             if bytes[i] == '('.ord
               return true if call_carries?(bytes, lo, i, b, e, hi)
             elsif bytes[i] == '='.ord && (at = operator_start(bytes, lo, i))
-              return true if assigns?(bytes, lo, at, e, hi)
+              return true if assigns?(bytes, lo, at, e, hi) && !address.try { |twin| JsScan.own_host.matches?(twin.text_at(i + 1, OWN_HOST_WINDOW)) }
               return false if (names += 1) == MAX_NAMES
             end
           end

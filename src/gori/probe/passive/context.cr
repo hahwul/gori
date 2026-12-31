@@ -897,6 +897,29 @@ module Gori
           end
         end
 
+        # `client_taint_index` of one script, with the values of the request that the page has in it.
+        def answered_taint_index(i : Int32) : JsScan::SourceIndex
+          index = client_taint_index[i]
+          return index if !html? || asked_values.empty?
+          code, kept = client_code[i], client_scripts_nocomment[i]
+          spans = JsScan.answered_spans(code, kept, asked_values)
+          return index if spans.empty?
+          index + JsScan.with_names(code, kept, [{spans, JsScan::ANSWERED}])
+        end
+
+        MAX_ASKED = 24
+        # Not a number, a word, a short code or the address of a site, which a page has in its scripts on its own.
+        class_getter telling_value : Regex { /\A(?!(?:https?:)?\/\/[^\/?#]*+\/?\z)(?=.*[^\w.\-]|(?=.*[A-Za-z])(?=.*\d).{8}|[A-Za-z]{16}).{6,2000}\z/ }
+
+        private getter asked_values : Array(String) do
+          query_pairs.first(MAX_ASKED).flat_map do |(_, raw)|
+            next [] of String if raw.size < 6
+            value = Utf8.text(URI.decode(raw, plus_to_space: true).to_slice)
+            next [] of String unless Context.telling_value.matches?(value)
+            [value, value.gsub('/', "\\/"), raw].uniq!
+          end
+        end
+
         # The fragments with ONLY comments blanked (string/template CONTENTS kept). The
         # string-literal-keyed rules (postMessage, prototype pollution) scan these so a
         # "message"/"__proto__" inside a live string is still seen, but the same keyword in a

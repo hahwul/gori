@@ -168,7 +168,7 @@ module Gori
             {/\.(?:inner|outer)HTML\s*\+?=(?!=)/, "innerHTML"},
             {/\.insertAdjacentHTML\s*\(/, "insertAdjacentHTML"},
             {/\bdocument\.write(?:ln)?\s*\(/, "document.write"},
-            {/\.srcdoc\s*=(?!=)/, "iframe.srcdoc"},
+            {/\.srcdoc\s*=(?!=)/, SRCDOC},
             {/\beval(?:\s*\)|\s*\?\.)?\s*\(/, "eval"}, # and `(0,eval)(…)`
             {/(?<![\w$.])Function\s*\(/, "Function"},  # with `new` or without
             {/\.globalEval\s*\(/, "jQuery.globalEval"},
@@ -195,10 +195,19 @@ module Gori
             {/\bparseFromString\s*\(/, "DOMParser.parseFromString"},
             # jQuery parses a string of markup; `FormData.append("k",v)` and the DOM's own do not. Opens
             # on `pend(`, a literal PCRE skips ahead on: 12µs a bundle, not 150µs.
-            {/pend\s*\((?=\s*["'`])(?<=\.append\(|\.prepend\()/, JQUERY_INSERT},
-            {/\.replaceWith\s*\((?=\s*["'`])/, JQUERY_INSERT},
+            {/pend\s*\((?=\s*["'`\w$(])(?<=\.append\(|\.prepend\()/, JQUERY_INSERT},
+            {/\.(?:replaceWith|after|before)\s*\((?=\s*["'`\w$(])/, JQUERY_INSERT},
             # The property as a render function gives it, `h("div",{innerHTML:q})`.
             {/\binnerHTML(?<=[{,\s]innerHTML)\s*:/, "innerHTML"},
+            {/\bhref(?<=[{,\s]href)\s*:/, LINK},
+            # What these do is told by the name of the attribute, or by the element (`named_sink`).
+            {/\.(?:setAttribute(?:NS\s*\([^,()]{1,60},|\s*\()|(?:attr|prop)\s*\()\s*["'`] +["'`]\s*,/, ATTRIBUTE},
+            {/\.(?:href|action|formAction|src|text|textContent|innerText)\s*=(?!=)/, PROPERTY},
+            {/(?<![\w$.])import\s*\(/, IMPORT},
+            {/(?<![\w$.])(?:\$|jQuery)\s*\(/, JQUERY_CALL},
+            {/\.parseHTML\s*\(/, "jQuery.parseHTML"},
+            {/\bparseHTMLUnsafe\s*\(/, "parseHTMLUnsafe"},
+            {/\.execCommand\s*\(\s*["'`] {10}["'`]\s*,[^,()]{0,40},/, INSERT_HTML},
           ] of {Regex, String}).map { |(re, label)| {Utf8.tolerant(re), label} }
         end
 
@@ -808,39 +817,30 @@ module Gori
           twin = kept.try { |k| Twin.new(code.to_slice, k.to_slice) }
           judged = walked = 0
           live = LiveSources.new(code, sources, trusted)
+          # Only the code near a source is searched: a bundle has thousands of sinks and tens of sources.
+          near = near(code, sources)
           JsScan.sinks.each do |(sink_re, sink_label)|
             next if absent?(sieve, sink_re)
-            found = Set(String).new
+            found = Set({String, String}).new
             # `scan`, NOT a `while m = sink_re.match(code, pos)` loop: re-entering `match` with a
             # start offset is ~515× slower than one `scan` walk for the SAME matches and the SAME
             # allocation (74.00ms vs 143.64µs over 2448 hits in a 256 KiB body — pure CPU inside
             # the match call; `match_at_byte_index` is just as slow, so it is not char↔byte
             # conversion). `scan` yields the same MatchData, so begin/end are unchanged.
-            free = !NAV_SINKS.includes?(sink_label)
-            code.scan(sink_re) do |m|
-              from, to = m.byte_begin(0), m.byte_end(0)
-              next unless free || navigates?(code.to_slice, from, sink_label, m[0])
+            free = !PAGE_NAVIGATION.includes?(sink_label)
+            each_sink(near, sink_re) do |from, to, text|
+              next unless free || navigates?(code.to_slice, from, sink_label, text)
               # The statement is walked only where a source stands near enough to be in it.
               next unless source_within?(live.index, from - WINDOW, from, to, to + WINDOW)
               return pairs if (walked += 1) > MAX_WALKED
               next unless source_beside?(code, live.index, from, to)
               return pairs if (judged += 1) > MAX_JUDGED
-              next unless src = source_taken(code, twin, live, from, to, sink_label, m)
-              pairs << {src, sink_label} if found.add?(src)
-              break if found.count { |label| !label.ends_with?(ENCODED) } == live.index.size
+              next unless pair = source_taken(code, twin, live, from, to, sink_label, text)
+              pairs << pair if found.add?(pair)
+              break if found.count { |(label, _)| !label.ends_with?(ENCODED) } == live.index.size
             end
           end
           pairs
-        end
-
-        # `.append(` and its like are sinks only with a literal of markup behind them, and `location=` is
-        # none where the name is a variable's.
-        private def self.takes_effect?(code : String, twin : Twin?, label : String, m : Regex::MatchData) : Bool
-          case label
-          when JQUERY_INSERT then twin ? JsScan.markup_literal.matches?(twin.text_at(m.byte_end(0), MARKUP_WINDOW)) : false
-          when NAV_ASSIGN    then !own_location?(code.to_slice, m.byte_begin(0), m[0])
-          else                    true
-          end
         end
 
         # Sinks with a source in their statement that one script has judged. A bundle has tens; a
@@ -852,11 +852,11 @@ module Gori
         DECLARATIONS = {"const", "let", "var"}.map(&.to_slice)
         WINDOW_NAMES = {"window", "$window", "document", "self", "top", "parent", "globalThis", "opener", "contentWindow"}.map(&.to_slice)
 
-        # The source that the sink `m` matched at [from, to) takes, when it does anything with it.
+        # The source that the sink matched at [from, to) takes, when it does anything with it, and what the sink is.
         private def self.source_taken(code : String, twin : Twin?, live : LiveSources, from : Int32, to : Int32,
-                                      sink : String, m : Regex::MatchData) : String?
-          return unless takes_effect?(code, twin, sink, m)
-          live.find { |index| source_reaching(code, twin, index, from, to, sink) }.try { |label| source_name(label) }
+                                      label : String, text : String) : {String, String}?
+          return unless sink = named_sink(code, twin, label, from, to, text)
+          live.find { |index| source_reaching(code, twin, index, from, to, sink) }.try { |source| {source_name(source), sink} }
         end
 
         # Is the `location` at `from` the browser's? A variable of that name is not, nor is a

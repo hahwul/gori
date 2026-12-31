@@ -54,7 +54,7 @@ module Gori
 
         # The sources a link sets. The path is not one: a browser escapes it, and most scripts only look
         # for the page they are on there.
-        FOLLOWED = {"location.hash", "location.search", "location.href", "document.URL", "document.documentURI", "document.location"}
+        FOLLOWED = {"location.hash", "location.search", "location.href", "document.URL", "document.documentURI", "document.location", ANSWERED}
 
         # Behind the label of a value that is taken out of its source already, for `steers?`.
         TAKEN = " value"
@@ -84,7 +84,8 @@ module Gori
             spans.each do |(b, e)|
               break if budget.spent?
               next if word_before?(bytes, b, e, PATHNAME)
-              follow(bytes, twin, Trace.new(b, e, Value.new(Held::Whole, label)), budget, found)
+              held = label == ANSWERED ? Value.new(Held::Part, ASKED) : Value.new(Held::Whole, label)
+              follow(bytes, twin, Trace.new(b, e, held), budget, found)
             end
           end
           return sources if found.empty?
@@ -526,7 +527,7 @@ module Gori
         end
 
         private def self.parameters?(value : Value) : Bool
-          !WHOLE_LINK.includes?(value.label) && (value.held.whole? || value.held.part?)
+          value.held.part? || (value.held.whole? && !WHOLE_LINK.includes?(value.label))
         end
 
         # What the variable holds when the value at [start, k) is not all it is given: one of two
