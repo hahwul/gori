@@ -89,8 +89,8 @@ module Gori
         end
 
         private def session?(cookie : String) : Bool
-          name, _, value = cookie.partition(';')[0].partition('=')
-          SharedCache.session_ish.matches?(Utf8.subject(name.strip)) && !Cookies.state?(value)
+          name = cookie_name(cookie)
+          !name.nil? && SharedCache.session_ish.matches?(name) && !Cookies.state?(cookie.partition(';')[0].partition('=')[2])
         end
 
         # `cart=17` is a setting by its value alone.

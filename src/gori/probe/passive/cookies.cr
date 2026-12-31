@@ -183,12 +183,14 @@ module Gori
           setting_value.matches?(Utf8.subject(pair.partition('=')[2].strip))
         end
 
-        # What a cookie says of a login in words, in the place of one: `auth_status=NOT_AUTHENTICATED`. Or when it ends.
+        # What a cookie says in words of nobody's login, in the place of one: `auth_status=NOT_AUTHENTICATED`. Or when it
+        # ends. Two words alone are a name (`login=ann-smith`), and `LOGGED_IN` is somebody.
         class_getter state : Regex do
-          word = /[A-Z]{2,16}|[a-z]{2,16}|[A-Z][a-z]{1,15}/
-          alone = /(?i:anon(?:ymous)?|guest|none|null|unknown|(?:in)?active|expired|(?:in)?valid|(?:un)?authenticated|logged(?:in|out)|(?:un)?registered|(?:non)?subscriber)/
+          no = /not|anon(?:ymous)?|guest|(?:logged)?out|logout|expired|inactive|invalid|unauth(?:enticated|orized)|unregistered|unknown|none|null/i
+          word = /[A-Za-z]{2,16}/
+          between = /[_\-]|%20/
           day = /(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]{0,6},?(?: |%20)[\w :%\-]{8,40}/
-          /\A"?(?:#{alone}|(?:#{word})(?:(?:[_\-]|%20)(?:#{word})){1,4}|#{day})"?\z/
+          /\A"?(?:(?:(?:#{word})(?:#{between})){0,3}(?:#{no})(?:(?:#{between})(?:#{word})){0,3}|#{day})"?\z/
         end
 
         def self.state?(value : String) : Bool

@@ -375,7 +375,9 @@ describe Gori::Probe::Passive::SharedCache do
       }
       {"auth_status=NOT_AUTHENTICATED", "auth_status=anonymous", "session_state=logged-out", "session_expiry=Thu, 31 Dec 2026 09:00:00 GMT"}
         .each { |cookie| {cookie, severity.call(cookie)}.should_not eq({cookie, Gori::Store::Severity::High}) }
-      {"auth_status=qhvkzmwp", "session=k7Qx2Rv9Lm", "sessionid=abc", "auth_status=anonymous\r\nSet-Cookie: sid=k7Qx2Rv9Lm"}
+      {"auth_status=qhvkzmwp", "session=k7Qx2Rv9Lm", "sessionid=abc", "auth_status=anonymous\r\nSet-Cookie: sid=k7Qx2Rv9Lm",
+      # Somebody's name, and a login that is on.
+       "login=ann-smith", "login_name=Ann%20Smith", "auth_status=LOGGED_IN"}
         .each { |cookie| {cookie, severity.call(cookie)}.should eq({cookie, Gori::Store::Severity::High}) }
     end
   end

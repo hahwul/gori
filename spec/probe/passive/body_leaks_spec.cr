@@ -863,14 +863,19 @@ describe Gori::Probe::Passive::BodyLeaks do
 
   it "passes over the exceptions that a script names in a string" do
     with_store do |store|
-      found = ->(type : String, body : String, status : Int32) do
-        probe_analyze(store, resp_head: "HTTP/1.1 #{status} OK\r\n\r\n", status: status, content_type: type, body: body)
+      found = ->(type : String, body : String, status : Int32, target : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 #{status} OK\r\n\r\n", status: status, content_type: type, body: body, target: target)
           .select(&.code.==("error_stack_leak")).map(&.evidence)
       end
       named = %(var known={"java.lang.NullPointerException: Cannot invoke":1};)
-      found.call("text/javascript", named, 200).should be_empty
-      found.call("text/javascript", named, 500).should eq(["Java exception"])
-      found.call("application/json", %({"error":"java.lang.NullPointerException: Cannot invoke"}), 500).should eq(["Java exception"])
+      found.call("text/javascript", named, 200, "/assets/app-3f2a.js?v=2").should be_empty
+      # What an application answers as a script has no such address.
+      {"/dwr/call/plaincall/Order.find.dwr" => %(dwr.engine._remoteHandleException('0','0',{message:"java.lang.NullPointerException: null"});),
+       "/api/order?callback=cb"             => %(cb({resultCode:"E999",resultMsg:"java.lang.NullPointerException: null"})),
+       "/api/order.js?callback=cb"          => %(cb({resultMsg:"java.lang.NullPointerException: null"})),
+      }.each { |target, body| {target, found.call("text/javascript", body, 200, target)}.should eq({target, ["Java exception"]}) }
+      found.call("text/javascript", named, 500, "/app.js").should eq(["Java exception"])
+      found.call("application/json", %({"error":"java.lang.NullPointerException: Cannot invoke"}), 500, "/api").should eq(["Java exception"])
     end
   end
 end

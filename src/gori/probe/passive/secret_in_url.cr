@@ -142,7 +142,8 @@ module Gori
           name, value = query.norms[idx], query.pairs[idx][1]
           return if no_credential?(query, idx, name, value)
           return Store::Severity::Low if one_file?(query, name, value) || (name == "token" && named_word?(value))
-          name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
+          found = name.in?("sid", "session", "sessionid") ? session_severity(query, name, value, tier) : tier
+          found && signs_media?(query, name) ? {found, Store::Severity::Low}.min : found
         end
 
         private def no_credential?(query : Query, idx : Int32, name : String, value : String) : Bool
@@ -190,7 +191,6 @@ module Gori
         # Whether it opens one file, page or payment and nothing else.
         private def one_file?(query : Query, name : String, value : String) : Bool
           return true if name == "token" && (media_link?(query, value) || form_token?(query, value))
-          return true if FILE_TOKENS.includes?(name) && signed_media?(query)
           meant_for_a_page?(value) || SecretInUrl.payment_secret.matches?(value) || firebase_download?(query) ||
             (name == "authkey" && SecretInUrl.cdn_signature.matches?(value)) || signs_path?(query, value)
         end
@@ -211,10 +211,10 @@ module Gori
         # and the recordings that CloudFront signs for a visit (`?session=…&Policy=…&Signature=…`).
         FILE_TOKENS = {"tokenhash", "refreshtoken", "session"}
 
-        private def signed_media?(query : Query) : Bool
-          return false if !SecretInUrl.media_file.matches?(query.path) || SecretInUrl.document.matches?(query.path)
+        private def signs_media?(query : Query, name : String) : Bool
+          return false if !FILE_TOKENS.includes?(name) || !SecretInUrl.media_file.matches?(query.path) || SecretInUrl.document.matches?(query.path)
           return true if query.named?("policy", "signature")
-          {"tokentime", "xexpires"}.any? { |name| query.values[name]?.try { |at| SecretInUrl.epoch.matches?(at) } }
+          {"tokentime", "xexpires"}.any? { |until_when| query.values[until_when]?.try { |at| SecretInUrl.epoch.matches?(at) } }
         end
 
         # The anti-CSRF token of a shop's cart (PrestaShop) or of Drupal's way out, worth the click it is for.
@@ -664,6 +664,7 @@ module Gori
           return if adobe_target?(ctx, query, name) || bot_check?(ctx, name) || (LOW_PARAMS.includes?(name) && !grants?(ctx, query) && beacon?(ctx))
           value = query.pairs[idx][1]
           sev = severity(query, idx, tier) || (tier if logged_in_by?(ctx, name, value))
+          sev = tier if sev.try(&.low?) && value.size >= 8 && signs_media?(query, name) && ctx.cookie_holds?(value)
           sev.try { |found| sent_by_page(ctx, query, name, value, found) }
         end
 

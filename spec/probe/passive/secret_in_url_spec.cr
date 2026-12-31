@@ -490,7 +490,12 @@ describe Gori::Probe::Passive::SecretInUrl do
        "/account?refresh_token=#{key}&x-expires=1799884800"  => Severity::High,
        "/v/a.webp?refresh_token=#{key}"                      => Severity::High,
        "/bill.pdf?refresh_token=#{key}&x-expires=1799884800" => Severity::High,
+       # The name of a talk.
+       "/v/a.mp4?session=keynote&x-expires=1799884800&x-signature=a1" => nil,
       }.each { |target, severity| {target, rate(store, target)}.should eq({target, severity}) }
+      # A login that the browser holds in a cookie as well.
+      held = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/v/a.webp?refresh_token=#{key}&x-expires=1799884800", req_headers: "Cookie: refresh_token=#{key}\r\n")
+      probe_check(Gori::Probe::Passive::SecretInUrl.new, held).map(&.severity).should eq([Severity::High])
     end
   end
 end

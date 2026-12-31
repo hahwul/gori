@@ -470,10 +470,13 @@ module Gori
           end
         end
 
-        # Is it a name in a string of a script: a library's list of the errors it knows, a site's text about code?
+        # Is it a name in a string of a script file: a library's list of the errors it knows, a site's text about code?
+        # What an application answers as a script (`/dwr/call/…`, `/api/order?callback=cb`) may hold its own.
         private def only_named?(ctx : Context, pat : Regex, text : String, status : Int32) : Bool
-          status < 300 && ctx.js? && quoted?(ctx, pat, text)
+          status < 300 && ctx.js? && BodyLeaks.script_file.matches?(Utf8.subject(ctx.row.target)) && quoted?(ctx, pat, text)
         end
+
+        class_getter script_file : Regex { /\A[^?#]*\.(?:[cm]?jsx?|tsx?|vue|svelte)(?:\?(?!.*(?:callback|jsonp)=)|\z)/i }
 
         # Does a script of the page hold the sentence, or an application say it of its own user?
         private def only_said?(ctx : Context, pat : Regex, text : String, label : String, status : Int32) : Bool
