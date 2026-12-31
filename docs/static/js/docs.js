@@ -6,9 +6,9 @@
   var namedKey = /^(Space|Enter|Esc|Tab|Backspace|Delete|Home|End|PgUp|PgDn|F(?:[1-9]|1[0-2])|[↑↓←→↵])$/;
   var chord = /^(?:(?:Ctrl|Shift|Alt|Cmd|Super)[+-])+(?:[A-Z0-9,.\[\]↑↓←→]|Tab|Enter|Space|Backspace|Delete|Esc)$/;
   article.querySelectorAll('code, kbd').forEach(function (node) {
-    if (node.childElementCount) return;
+    if (node.childElementCount || node.parentElement.tagName === 'PRE') return;
     var text = node.textContent;
-    var sequence = /^(?:Space|[a-zA-Z0-9])(?: → \S)+$/.test(text);
+    var sequence = text.includes(' → ') && /^(?:Space|[a-zA-Z0-9])(?: → \S)+$/.test(text);
     if (!namedKey.test(text) && !chord.test(text) && !sequence) return;
     if (node.closest('pre, h2, h3')) return;
     var keys = document.createElement('span');
