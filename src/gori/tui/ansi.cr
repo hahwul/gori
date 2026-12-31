@@ -123,7 +123,7 @@ module Gori::Tui
       overflow = nil.as(Array(Int32)?)
       start = 0
       loop do
-        stop = params.index(59_u8, start) || params.size
+        stop = params.index(';'.ord.to_u8, start) || params.size
         if code = number(params[start...stop])
           if count < local.size
             local[count] = code
@@ -213,7 +213,7 @@ module Gori::Tui
                                          attr : Attribute) : {Color?, Color?, Attribute}
       start = run = 0
       loop do
-        stop = params.index(59_u8, start) || params.size
+        stop = params.index(';'.ord.to_u8, start) || params.size
         group = params[start...stop]
         if group.includes?(':'.ord)
           if start > run
@@ -238,7 +238,7 @@ module Gori::Tui
       sub = StaticArray(Int32?, 6).new(nil)
       count = start = 0
       while count < sub.size
-        stop = group.index(58_u8, start) || group.size
+        stop = group.index(':'.ord.to_u8, start) || group.size
         sub[count] = number(group[start...stop]) if stop > start || count.zero?
         count += 1
         break if stop == group.size
@@ -252,10 +252,8 @@ module Gori::Tui
           code == 38 ? (fg = col) : (bg = col)
         end
         {fg, bg, attr}
-      elsif code >= 0
-        apply_codes(StaticArray[code], fg, bg, attr)
       else
-        {fg, bg, attr}
+        apply_codes(StaticArray[code], fg, bg, attr)
       end
     end
 
