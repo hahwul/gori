@@ -23,7 +23,7 @@ module Gori::Tui
     @descriptions = [] of Int32
     @aliases = [] of Int32
     # Each label or path is drawn repeatedly until the query changes.
-    # Cache only strings still needed by the current viewport.
+    # Limit retained labels even when scrolling through many settings.
     @folded = {} of String => String
     private record PathLabel, width : Int32, group : String, group_width : Int32
     @paths = {} of String => PathLabel
@@ -60,10 +60,10 @@ module Gori::Tui
       words = @query.value.downcase.split
       return if words == @words
       @words = words
-      if @words.empty?
-        @matches = @all
-        return
-      end
+      @matches = @words.empty? ? @all : ranked_matches
+    end
+
+    private def ranked_matches : Array(Hit)
       # Prefer names and choices, then descriptions, then broad section aliases.
       @direct.clear
       @descriptions.clear
@@ -89,7 +89,7 @@ module Gori::Tui
           direct << hit if @words.size == 1 || @words.all? { |word| hit.terms.includes?(word) || hit.aliases.includes?(word) }
         end
       end
-      @matches = direct
+      direct
     end
 
     # A description can supply any missing word but never raises the hit
