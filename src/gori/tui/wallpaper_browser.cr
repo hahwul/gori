@@ -177,8 +177,10 @@ module Gori::Tui
               else
                 "Resize for art · stars"
               end
-        note = "#{art.width}×#{art.height} · #{fit}"
-        note += " · cropped preview" if cropped
+        note = String.build(56) do |io|
+          io << art.width << '×' << art.height << " · " << fit
+          io << " · cropped preview" if cropped
+        end
         {note, rect ? Theme.muted : Theme.yellow}
       else
         gold = current == "gold"
