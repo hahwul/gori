@@ -65,8 +65,12 @@
     return i;
   }
   var knot = load(cv.getAttribute("data-knot"));
-  var wall = load(cv.getAttribute("data-wall"));
-  var shots = cv.getAttribute("data-shots").split(",").map(load);
+  var wall, shots;
+  function prepareScenes(position) {
+    // Begin loading a chapter early, including on jumps from the rail.
+    if (!shots && position >= 3) shots = cv.getAttribute("data-shots").split(",").map(load);
+    if (!wall && position >= 6) wall = load(cv.getAttribute("data-wall"));
+  }
   function ok(i) { return i.complete && i.naturalWidth > 0; }
 
   function rnd(s) { return function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
@@ -264,6 +268,7 @@
     if (document.hidden) return;
     var dt = Math.min(0.1, (now - last) / 1000); last = now;
     target = scenePos();
+    prepareScenes(Math.max(target, p));
     p = reduced ? target : p + (target - p) * (1 - Math.exp(-dt / 0.22));
     if (Math.abs(target - p) < 0.003) p = target;
     var idx = Math.round(p);
