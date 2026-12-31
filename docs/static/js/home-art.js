@@ -28,7 +28,7 @@
     PAL = next;
   }
   readPalette();
-  new MutationObserver(readPalette).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  new MutationObserver(function () { readPalette(); schedule(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
   var BAYER = (function () {
     var m = [[0, 32, 8, 40, 2, 34, 10, 42], [48, 16, 56, 24, 50, 18, 58, 26], [12, 44, 4, 36, 14, 46, 6, 38], [60, 28, 52, 20, 62, 30, 54, 22], [3, 35, 11, 43, 1, 33, 9, 41], [51, 19, 59, 27, 49, 17, 57, 25], [15, 47, 7, 39, 13, 45, 5, 37], [63, 31, 55, 23, 61, 29, 53, 21]];
@@ -58,7 +58,12 @@
     stars = null;
   }
 
-  function load(src) { var i = new Image(); i.src = src; return i; }
+  function load(src) {
+    var i = new Image();
+    if (reduced) i.onload = schedule;
+    i.src = src;
+    return i;
+  }
   var knot = load(cv.getAttribute("data-knot"));
   var wall = load(cv.getAttribute("data-wall"));
   var shots = cv.getAttribute("data-shots").split(",").map(load);
@@ -246,7 +251,17 @@
   }
 
   var rail = document.querySelectorAll(".home-rail a"), hint = document.querySelector(".home-hint"), railOn = -1;
+  // Coalesce image, scroll and palette changes. Static scenes can stay
+  // on the canvas until one of their inputs changes.
+  var pending = false;
+  function schedule() {
+    if (pending || document.hidden) return;
+    pending = true;
+    requestAnimationFrame(frame);
+  }
   function frame(now) {
+    pending = false;
+    if (document.hidden) return;
     var dt = Math.min(0.1, (now - last) / 1000); last = now;
     target = scenePos();
     p = reduced ? target : p + (target - p) * (1 - Math.exp(-dt / 0.22));
@@ -257,12 +272,15 @@
       for (var i = 0; i < rail.length; i++) rail[i].classList.toggle("is-on", i === idx);
     }
     if (hint) hint.classList.toggle("is-off", scrollY > innerHeight * 0.3);
-    if (!document.hidden) render((now - t0) / 1000);
-    requestAnimationFrame(frame);
+    render(reduced ? 0 : (now - t0) / 1000);
+    if (!reduced) schedule();
   }
 
-  resize(); addEventListener("resize", resize);
-  requestAnimationFrame(frame);
+  addEventListener("resize", function () { resize(); schedule(); });
+  if (reduced) addEventListener("scroll", schedule, { passive: true });
+  document.addEventListener("visibilitychange", schedule);
+  resize();
+  schedule();
 
   /* --- The words: letters settle left to right when a chapter arrives --- */
   var GLYPHS = "@#%&*+=:-.·░▒▓01<>/\\|";
