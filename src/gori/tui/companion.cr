@@ -863,6 +863,10 @@ module Gori::Tui
     # than beside because the body's right edge is a pane border or a scroll gauge, and a
     # side bubble would cover the list rows the user is actually reading.
     def self.bubble_box(body : Rect, plate : Rect, msg : String) : Rect?
+      measure_bubble(body, plate, msg).try(&.first)
+    end
+
+    private def self.measure_bubble(body, plate, msg)
       cap = {bubble_cap(body.w), body.w - 4}.min
       return nil if cap < BUBBLE_MIN_W
       # How many text rows fit ABOVE the sprite, bounded by the three-line ceiling.
@@ -876,7 +880,7 @@ module Gori::Tui
       x = {plate.right - w, body.x + 1}.max
       y = plate.y - h
       return nil if y < body.y
-      Rect.new(x, y, w, h)
+      {Rect.new(x, y, w, h), lines, cap}
     end
 
     # The message split into at most `max` visual rows at `width` columns. Column-aware
@@ -902,8 +906,12 @@ module Gori::Tui
       pal = Mascot.palette(frame.mood, Theme.bg)
 
       if msg = frame.bubble
-        if box = bubble_box(body, rect, msg)
-          draw_bubble(screen, box, msg, rect, pal)
+        if layout = measure_bubble(body, rect, msg)
+          box, lines, cap = layout
+          # Wide glyphs can leave a ragged edge. A tighter box still
+          # needs the original second wrap at its actual width.
+          lines = bubble_lines(msg, box.w - 4, box.h - BUBBLE_CHROME) if box.w != cap
+          draw_bubble(screen, box, lines, rect, pal)
         end
       end
 
@@ -926,11 +934,11 @@ module Gori::Tui
       Mascot.draw(screen, x, rect.y, frame, pal)
     end
 
-    private def self.draw_bubble(screen : Screen, box : Rect, msg : String,
+    private def self.draw_bubble(screen : Screen, box : Rect, lines : Array(String),
                                  plate : Rect, pal : Mascot::Palette) : Nil
       Tui::Frame.card(screen, box, bg: Theme.elevated, border: pal.ring)
       # The same split the box was sized from, so a row can never render wider than it.
-      bubble_lines(msg, box.w - 4, box.h - BUBBLE_CHROME).each_with_index do |line, i|
+      lines.each_with_index do |line, i|
         screen.text(box.x + 2, box.y + 1 + i, line, Theme.text_bright, Theme.elevated,
           width: box.w - 4)
       end
