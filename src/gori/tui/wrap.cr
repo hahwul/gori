@@ -553,7 +553,7 @@ module Gori::Tui
 
       def initialize(line : String)
         @ascii = line.single_byte_optimizable? && AsciiBytes.ascii_only?(line.to_slice)
-        @lower = if @ascii && line.to_slice.none? { |b| 0x41 <= b <= 0x5a }
+        @lower = if @ascii && lowercase_ascii?(line.to_slice)
                    line
                  else
                    line.downcase
@@ -570,6 +570,18 @@ module Gori::Tui
           end
           @extra = extras
         end
+      end
+
+      # Called only for ASCII, so neither addition carries into adjacent bytes.
+      # The high bits differ exactly when a byte is >= 'A' and < '['.
+      private def lowercase_ascii?(bytes : Bytes) : Bool
+        while bytes.size >= 8
+          word = IO::ByteFormat::SystemEndian.decode(UInt64, bytes)
+          flags = (word &+ 0x3f3f3f3f3f3f3f3f_u64) ^ (word &+ 0x2525252525252525_u64)
+          return false unless (flags & 0x8080808080808080_u64).zero?
+          bytes += 8
+        end
+        bytes.none? { |b| 0x41 <= b <= 0x5a }
       end
 
       def includes?(needle : String) : Bool
