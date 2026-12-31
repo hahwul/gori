@@ -451,8 +451,26 @@ module Gori::Tui
                          memo : SearchMemo? = nil, *, reveal : Bool = false) : Nil
       return if query.empty? || line.empty? || a >= b || x >= max_x
       scan = memo ? memo.scan(line, query) : SearchScan.new(line, query)
+      bytes = nil.as(Offsets?)
+      each_visible_match(scan, a, b, conceal, xoff, reveal) do |ma, mb, index, column, plain|
+        col = x + column - xoff
+        break if col >= max_x
+        if scan.src_ascii?
+          seg = plain && mb == ma + 1 ? Screen::ASCII_CELL[line.byte_at(ma)] : line.byte_slice(ma, mb - ma)
+        else
+          seek = (bytes ||= Offsets.new(line, false))
+          scan.seat(seek, index)
+          seg = seek.slice(line, ma, mb)
+        end
+        seg = strip_hidden(seg, conceal, ma) if conceal && !conceal.empty?
+        shown = reveal ? Reveal.slice_left_text(seg, x - col) : Highlight.slice_left_text(seg, x - col)
+        col = {col, x}.max
+        screen.text(col, y, shown, Theme.bg, Theme.yellow, width: max_x - col) unless shown.empty?
+      end
+    end
+
+    private def self.each_visible_match(scan, lo, hi, conceal, xoff, reveal, &)
       src = scan.line
-      lo, hi = a, b
       # A match crossing a wrap is clipped to this row in original character coordinates.
       chars = scan.hit_chars
       return if chars.empty?
@@ -460,8 +478,7 @@ module Gori::Tui
       cutoff = plain && xoff > 0 ? lo + {xoff, hi - lo}.min : lo
       k = scan.first_ending_after(cutoff)
       return unless k
-      cols = nil.as(ColRun?)   # char index → display column, i.e. `row_col` carried forward
-      bytes = nil.as(Offsets?) # char index → the byte offset the drawn slice is cut at
+      cols = nil.as(ColRun?) # char index → display column, i.e. `row_col` carried forward
       while k < chars.size
         i = chars[k]
         k += 1
@@ -470,27 +487,9 @@ module Gori::Tui
         mb = {scan.hit_end(k - 1), hi}.min
         next if ma >= mb # this match doesn't touch the row
         column = plain ? ma - lo : (cols ||= ColRun.new(src, conceal, lo, reveal, scan.src_printable?, scan.marks)).col_at(ma)
-        col = x + column - xoff
-        # `row_col` is monotone in `ma` and `x`/`xoff` are fixed, so `col` only grows: once
-        # the band starts at or past the clip, every later match is clipped too. Without
-        # this the loop still walked a match-dense line to its end to paint nothing.
-        break if {col, x}.max >= max_x
-        # Resume near this hit, keeping any progress made on the same row.
-        if scan.src_ascii?
-          seg = plain && mb == ma + 1 ? Screen::ASCII_CELL[src.byte_at(ma)] : src.byte_slice(ma, mb - ma)
-        else
-          seek = (bytes ||= Offsets.new(src, false))
-          scan.seat(seek, k - 1)
-          ma_b = seek.byte_at(ma)
-          seg = src.byte_slice(ma_b, seek.byte_at(mb) - ma_b)
-        end
-        # Concealed chars inside the match aren't on screen; drop them so the overdraw
-        # reproduces exactly the cells the base draw painted.
-        seg = strip_hidden(seg, conceal, ma) if conceal && !conceal.empty?
-        # Slice the display once so padding for a clipped glyph stays blank.
-        shown = reveal ? Reveal.slice_left_text(seg, x - col) : Highlight.slice_left_text(seg, x - col)
-        col = {col, x}.max
-        screen.text(col, y, shown, Theme.bg, Theme.yellow, width: {max_x - col, 0}.max) unless shown.empty?
+        # Columns increase monotonically. The drawer can stop at the first
+        # clipped match without walking the rest of a long line.
+        yield ma, mb, k - 1, column, plain
       end
     end
 
