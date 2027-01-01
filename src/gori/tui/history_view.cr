@@ -3654,14 +3654,23 @@ module Gori::Tui
       end
     end
 
+    # Share the table geometry and viewport, without entering the preview,
+    # query popup or the ordinary row renderer. The mask owns every data cell.
+    def render_masked_list(screen : Screen, rect : Rect, focused : Bool, mask) : Nil
+      return if !mask || rect.empty? || rect.h < 3
+      render_list_rows(screen, rect, focused, mask: mask)
+    end
+
     private def render_list_rows(screen : Screen, rect : Rect, focused : Bool, *,
-                                 listen : {String, Int32}? = nil, capturing : Bool = true) : Nil
-      sync_seen
-      render_ql_bar(screen, rect)
+                                 listen : {String, Int32}? = nil, capturing : Bool = true, mask = nil) : Nil
       hdr_y = rect.y + 1
-      if @querying
-        render_query_suggestions(screen, rect, hdr_y, QUERY_HINT)
-        hdr_y += 1
+      unless mask
+        sync_seen
+        render_ql_bar(screen, rect)
+        if @querying
+          render_query_suggestions(screen, rect, hdr_y, QUERY_HINT)
+          hdr_y += 1
+        end
       end
 
       # Colormarker's `strip` column: ONE cell of colour between the cursor gutter (rect.x,
@@ -3675,7 +3684,7 @@ module Gori::Tui
       # took; this list already relayouts on width (the STA/TYPE/SIZE/DUR cluster) and on `/`
       # (the suggestion row). It also means a HistoryView with no engine renders exactly as it
       # did before this feature existed.
-      sw = @colormarker.try(&.strip_active?) ? STRIP_W : 0
+      sw = !mask && @colormarker.try(&.strip_active?) ? STRIP_W : 0
       strip_x = rect.x + 1
       time_x = rect.x + 1 + sw
       # TIME gives up its date before PATH gives up cells (#1376): at 80 columns the full
@@ -3726,7 +3735,7 @@ module Gori::Tui
       # and drops the defaults, which are one keystroke away in the detail pane. They are also
       # granted as a PREFIX and never with a gap: the set is read left to right, and a middle
       # column silently missing would make the row lie about which value is which.
-      shown_cols, cols_w = granted_columns(spare)
+      shown_cols, cols_w = mask ? {0, 0} : granted_columns(spare)
       cluster_w += cols_w
       spare -= cols_w
       if show_type = spare >= 7
@@ -3741,8 +3750,8 @@ module Gori::Tui
         cluster_w += 6
         spare -= 6
       end
-      fields = spare >= 6 ? list_fields : NO_FIELDS
-      show_ttfb = spare >= 7 && (@show_ttfb || @rank == Store::Rank::Ttfb || fields[:ttfb])
+      fields = !mask && spare >= 6 ? list_fields : NO_FIELDS
+      show_ttfb = !mask && spare >= 7 && (@show_ttfb || @rank == Store::Rank::Ttfb || fields[:ttfb])
       cluster_w += 7 if show_ttfb
       spare -= 7 if show_ttfb
       # CACHE is granted LAST — lowest priority, so it is the FIRST cluster column to drop on a
@@ -3808,6 +3817,16 @@ module Gori::Tui
       list_h = {rect.bottom - list_top, 0}.max
       @list_last_h = list_h
       ensure_visible(list_h)
+      if mask
+        # Stop before scroll hints, saved-view messages, column reads and colour
+        # rules. No raw value or data-dependent style should reach the screen.
+        mask.draw_rows(screen, self, Rect.new(rect.x, list_top, rect.w, list_h), @scroll, focused,
+          {time: time_x, short_time: short_time, now: relative_now, method: method_x, proto: proto_x,
+           host: host_x, host_w: host_w, path: path_x, path_w: path_w,
+           status: (status_x if show_status), src: (src_x if show_src), type: (type_x if show_type),
+           size: (size_x if show_size), duration: (dur_x if show_dur)})
+        return
+      end
       hint_list_scroll(screen, Rect.new(rect.x, list_top, rect.w, list_h))
 
       if @rows.empty?
@@ -3961,9 +3980,7 @@ module Gori::Tui
         # a marker that lets someone screenshot a finding the server never took part in. The
         # scheme is still on the row's URL and in the detail pane. Yellow, like #507's
         # `bypass:N` chip — "you are not seeing what you think", not a blocked/failed state.
-        stub = row.short_circuited?
-        proto_label = stub ? "STUB" : kind.label(row.scheme)
-        proto_color = stub ? Theme.yellow : (kind.http? ? Theme.muted : Theme.accent)
+        proto_label, proto_color = protocol_cell(row, kind)
         px = screen.text(proto_x, y, proto_label, proto_color, bg)
         screen.cell(px + 1, y, '●', Theme.green, bg) if kind.ws? && px + 1 < host_x - 1 && @ws_open.call(row.id)
         screen.text(host_x, y, host_cell(row, host_w), fg, bg, width: host_w) if host_w > 0
@@ -3991,16 +4008,8 @@ module Gori::Tui
         # reason: the request on this row is the operator's, not the one the client sent — or the
         # response is, not the one the origin sent.
         if show_src
-          src = row.source
-          if row.intercept_edited?
-            screen.text(src_x, y, "EDIT", Theme.yellow, bg, width: 5)
-          elsif row.rewritten?
-            # A Match&Replace rule changed it (#1589): yellow for `EDIT`'s reason.
-            screen.text(src_x, y, "RULE", Theme.yellow, bg, width: 5)
-          else
-            screen.text(src_x, y, src.try(&.label) || "—",
-              src.nil? || src.proxy? ? Theme.muted : Theme.accent, bg, width: 5)
-          end
+          src_label, src_color = source_cell(row)
+          screen.text(src_x, y, src_label, src_color, bg, width: 5)
         end
         screen.text(type_x, y, fmt_mime_memo(row.content_type), Theme.muted, bg, width: 6) if show_type
         screen.text(size_x, y, fmt_size(row.size), Theme.muted, bg, width: 6) if show_size
@@ -4257,7 +4266,7 @@ module Gori::Tui
 
     @last_age : {Int64, Int64, String}?
 
-    private def fmt_time_memo(created_at : Int64, short : Bool = false, now : Int64? = relative_now) : String
+    def fmt_time_memo(created_at : Int64, short : Bool = false, now : Int64? = relative_now) : String
       # Both layouts stop at seconds, as does LocalTime.at. Floor before
       # the epoch too so a burst shares one formatted timestamp.
       second = created_at // 1_000_000
@@ -4289,7 +4298,7 @@ module Gori::Tui
 
     MIME_MEMO_CAP = 256
 
-    private def fmt_mime_memo(ct : String?) : String
+    def fmt_mime_memo(ct : String?) : String
       return "—" unless ct
       @mime_memo.fetch(ct) do
         @mime_memo.clear if @mime_memo.size >= MIME_MEMO_CAP
@@ -4308,6 +4317,20 @@ module Gori::Tui
       @protocol_kind = Proto.classify(*key)
       @protocol_key = key
       @protocol_kind
+    end
+
+    # Fixed labels and colours shared by the ordinary and masked lists.
+    # Never substitute a raw scheme, source reference or rule name here.
+    def protocol_cell(row : Store::FlowRow, kind : Proto::Kind = list_protocol(row)) : {String, Color}
+      return {"STUB", Theme.yellow} if row.short_circuited?
+      {kind.label(row.scheme), kind.http? ? Theme.muted : Theme.accent}
+    end
+
+    def source_cell(row : Store::FlowRow) : {String, Color}
+      return {"EDIT", Theme.yellow} if row.intercept_edited?
+      return {"RULE", Theme.yellow} if row.rewritten?
+      src = row.source
+      {src.try(&.label) || "—", src.nil? || src.proxy? ? Theme.muted : Theme.accent}
     end
 
     # Adjacent rows frequently have the same status. Reuse just the
@@ -4373,7 +4396,9 @@ module Gori::Tui
     # Through the memo, like the timestamp and the MIME label beside it: the value is a
     # frozen field of a settled flow, so this is the same String every frame it is drawn.
     # Keyed on the value, so a pending row that settles redraws with its new total.
-    private def fmt_size(bytes : Int64?) : String
+    # Both History projections share these bounded numeric caches. Neither
+    # formatter needs the row or any of its text fields.
+    def fmt_size(bytes : Int64?) : String
       return Fmt.size(nil) unless bytes
       @size_memo.fetch(bytes) do
         @size_memo.clear if @size_memo.size >= @max_rows
@@ -4383,7 +4408,7 @@ module Gori::Tui
 
     # Compact request→response latency (ms/s/m/h), bounded to ≤6 cols. "—" until the
     # response lands; a minute/hour tier keeps very slow flows from overflowing.
-    private def fmt_dur(us : Int64?) : String
+    def fmt_dur(us : Int64?) : String
       return Fmt.dur(nil) unless us
       @dur_memo.fetch(us) do
         @dur_memo.clear if @dur_memo.size >= @max_rows

@@ -582,6 +582,12 @@ module Gori
       nil
     end
 
+    # A length-only read for a private summary. Do not materialise either
+    # message just to count a stored BLOB. NULL also covers a vanished row.
+    def stored_response_body_size(id : Int64, created_at : Int64) : Int64?
+      @db.query_one?("SELECT length(response_body) FROM flows WHERE id = ? AND created_at = ?", id, created_at, as: Int64?)
+    end
+
     # The same projection for a NAMED SET of ids, in one round trip — the read behind MCP
     # `list_history{ids}`, which hands back the rows an operator marked in the TUI (#1091).
     #

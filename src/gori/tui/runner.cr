@@ -94,6 +94,7 @@ require "./user_agents_overlay"
 require "./env_syntax_seam"
 require "./hotkeys_overlay"
 require "./palette"
+require "./privacy_mode"
 require "./space_menu"
 require "./jobs"
 require "./exit_guard"
@@ -1609,7 +1610,9 @@ module Gori::Tui
         # minutes old — the ordinary way to paste is to go copy something and come back, and a
         # clock left at that keypress declared the paste stalled on its own opening tick.
         @paste_stall.opened(Time.instant)
-        if terminal_usable?
+        if @privacy
+          @paste_dropped = true
+        elsif terminal_usable?
           # Open a READ editor before deciding whether it can take the paste in bulk or by key.
           arm_editor_for_paste
           if begin_bulk_paste?
@@ -1625,6 +1628,15 @@ module Gori::Tui
         close_paste
       end
       return !(was_pasting && @paste_newline.pasting?) if swallowed
+      if privacy = @privacy
+        # A hidden editor, popup or mouse target must never receive this input.
+        # Resize still owns the terminal buffer and the full repaint below.
+        unless ev.is_a?(Termisu::Event::Resize)
+          return false unless ev.is_a?(Termisu::Event::Key) && terminal_usable? && !@paste_newline.pasting?
+          handle_privacy_key(privacy, ev)
+          return true
+        end
+      end
       case ev
       when Termisu::Event::Key
         return false if drop_pasted_key?
@@ -3484,10 +3496,14 @@ module Gori::Tui
               when "tab" then "𝓰𝓸𝓻𝓲 - #{Chrome.tab_label(@active_tab)}"
               else            "𝓰𝓸𝓻𝓲 - #{title_safe(@session.project.name)} - #{Chrome.tab_label(@active_tab)}"
               end
+      write_terminal_title(title)
+    end
+
+    private def write_terminal_title(title : String) : Nil
       return if @title_text == title
+      @term.title = title
       @title_text = title
       @title_written = true
-      @term.title = title
     end
 
     # Project names are user-supplied and go out inside an OSC string, where a raw ESC or
@@ -3500,6 +3516,11 @@ module Gori::Tui
     end
 
     private def render : Nil
+      # Branch before the ordinary window title, reduced error frame and chrome.
+      if privacy = @privacy
+        render_privacy(privacy)
+        return
+      end
       sync_terminal_title
       screen = Screen.new(@backend)
       bars = @scrollbars ||= Scrollbars.new
@@ -4058,6 +4079,7 @@ module Gori::Tui
     # narrowest body it produces is 36, comfortably over Companion::MIN_W — and @body_h being one
     # frame stale is harmless, since the resize that changed it is itself an event.
     private def companion_on_screen? : Bool
+      return false if @privacy
       return companion_in_bar_shown? if @companion.in_bar?
       companion_visible? && @body_h >= Companion::MIN_H
     end
@@ -4570,6 +4592,64 @@ module Gori::Tui
     def refresh_screen : Nil
       @resized = true
       status("screen refreshed")
+    end
+
+    @privacy : PrivacyMode?
+    @privacy_cleared = false
+
+    private def privacy_mode : PrivacyMode
+      @resized = true
+      @title_key = nil
+      cancel_pointer_gesture
+      @privacy ||= PrivacyMode.new(@session.registry, @active_tab == :history)
+    end
+
+    def toggle_privacy : Nil
+      privacy_mode.toggle
+    end
+
+    def configure_privacy : Nil
+      privacy_mode.configure
+    end
+
+    def reset_privacy : Nil
+      privacy_mode.reset
+    end
+
+    private def handle_privacy_key(privacy : PrivacyMode, ev : Termisu::Event::Key) : Nil
+      # A shrink and a grow can arrive in the same batch, back at the old
+      # dimensions. No confirmation is valid until the repaint has flushed.
+      area = PrivacyMode.area(*@backend.size) unless @resized
+      if verb = privacy.handle_key(ev, area, history_controller.view)
+        verb.call(self)
+      end
+      return unless privacy.finished?
+      @privacy = nil
+      @privacy_cleared = false
+      @resized = true
+      status("Privacy settings could not be saved", :error) if privacy.save_failed?
+    end
+
+    private def render_privacy(privacy : PrivacyMode) : Nil
+      screen = Screen.new(@backend)
+      # Terminals without synchronized updates can paint the badge before
+      # the rows below it. Finish erasing the previous screen first.
+      unless @privacy_cleared
+        screen.fill(Rect.new(0, 0, screen.width, screen.height), Theme.bg)
+        flush_screen
+        @privacy_cleared = true
+      end
+      if Settings.terminal_title == "off"
+        # The preference can change in the same event batch as activation.
+        # Release an old gori title without taking ownership of a shell title.
+        write_terminal_title("𝓰𝓸𝓻𝓲") if @title_written
+      else
+        write_terminal_title("gori - Privacy")
+      end
+      privacy.render(screen, history_controller.view, @session.project.name,
+        @notifications.unread, @session.store, failed: !@safe_frame.nil?, body_focused: @focus == :body)
+      @term.hide_cursor
+      flush_screen
     end
 
     def toggle_companion : Nil

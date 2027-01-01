@@ -141,6 +141,26 @@ HTTPS, trust gori's root CA: **Open browser** in the palette (`Ctrl-P`) launches
 already trusts it and is proxied. Captured traffic lands in **History**. `Ctrl-P` opens the
 command palette and `Space` the context actions.
 
+Before sharing your screen, use `Ctrl-P` → **Privacy Mode: Toggle** and check for **PRIVACY ON**.
+History keeps its table layout and colors in read-only mode. By default you see timestamps,
+standard HTTP methods, protocols, host aliases, status codes, source labels, media types,
+response sizes and durations. Dots mask hidden values. The TYPE column shows a short label
+for known media types and `other` for unrecognized ones. It omits header parameters.
+The filter, custom columns, preview and other views stay hidden. Press `H` to see History
+and use the arrow keys to move. Aliases stay stable for the session. After 5,000 distinct
+hosts, additional hosts appear as a dash to keep memory use bounded.
+
+Use `Ctrl-P` → **Privacy Mode: Configure** to toggle fields individually with `Space`, then press
+`Enter` to apply. If you decline additions, fields you removed stay hidden. The checklist is saved
+in `settings.json`. Each sharing session asks again before showing real hosts, paths,
+query strings or the project name.
+The optional Headers summary shows only a known MIME type, bodies only their stored size and
+notifications only an unread count. **Privacy Mode: Reset** restores the current defaults.
+
+Stop sharing before you toggle the mode off and confirm. Protection covers the current
+gori screen and any window title gori controls. Check shell-managed titles, existing terminal
+scrollback and other windows separately. Stored data and exports are unchanged.
+
 ```bash
 gori --listen 0.0.0.0 --port 8080   # global bind for this run only (not persisted)
 ```

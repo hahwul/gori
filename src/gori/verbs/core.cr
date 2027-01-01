@@ -36,6 +36,16 @@ module Gori
         "app.palette", "Command palette", "Open the command palette", Verb::Scope::Global,
         [Verb::Chord.new("p", ctrl: true)], category: Verb::Category::System) { |ctx| ctx.open_palette; nil }
 
+      r.register Verb::Definition.new(
+        "privacy.toggle", "Privacy Mode: Toggle", "Protect the display while sharing your screen",
+        Verb::Scope::Global, category: Verb::Category::System, keywords: %w[mask share presentation]) { |ctx| ctx.toggle_privacy; nil }
+      r.register Verb::Definition.new(
+        "privacy.configure", "Privacy Mode: Configure", "Choose which fields a private screen can show",
+        Verb::Scope::Global, category: Verb::Category::System, keywords: %w[mask fields]) { |ctx| ctx.configure_privacy; nil }
+      r.register Verb::Definition.new(
+        "privacy.reset", "Privacy Mode: Reset", "Restore the default visible fields",
+        Verb::Scope::Global, category: Verb::Category::System) { |ctx| ctx.reset_privacy; nil }
+
       # Notification center (background-job results, alerts). Palette + top-bar
       # `notify:N` badge only by default — a Global bare letter is reserved for
       # L2 session breath (c/i/s). Rebind via settings:hotkeys if you want a chord.
