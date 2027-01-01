@@ -188,9 +188,9 @@ module Gori::Proxy::Codec
       # backend still honours it — a CL/TE request-smuggling primitive. Reject up front,
       # like CL+TE, rather than framing on a header we can't see (RFC 7230 §3.2.4).
       raise Gori::Error.new("obfuscated request header (whitespace before colon, obs-fold, or a bare CR/LF)") if Http1.obfuscated_header?(req.raw_head)
-      te = transfer_coding(req.headers)
+      te, lines, value = framing_fields(req.headers)
       if te.chunked?
-        reject_te_with_cl(req.headers)
+        reject_te_with_cl(lines)
         {BodyFraming::Chunked, 0_i64}
       elsif te.other?
         # A REQUEST whose Transfer-Encoding's final coding isn't `chunked` (e.g.
@@ -201,7 +201,7 @@ module Gori::Proxy::Codec
         # non-final-chunked case. (Responses differ: a non-chunked TE there legitimately
         # means close-delimited, so response_framing keeps that path.)
         raise Gori::Error.new("non-chunked Transfer-Encoding on request")
-      elsif cl = content_length(req.headers)
+      elsif cl = content_length(req.headers, lines, value)
         {BodyFraming::Length, cl}
       else
         {BodyFraming::None, 0_i64}
@@ -256,9 +256,9 @@ module Gori::Proxy::Codec
         return {BodyFraming::None, 0_i64}
       end
 
-      te = transfer_coding(resp.headers)
+      te, lines, value = framing_fields(resp.headers)
       if te.chunked?
-        reject_te_with_cl(resp.headers)
+        reject_te_with_cl(lines)
         {BodyFraming::Chunked, 0_i64}
       elsif te.other?
         # RFC 7230 §3.3.3 rule 3: a response with a non-chunked Transfer-Encoding (e.g.
@@ -269,12 +269,12 @@ module Gori::Proxy::Codec
         # its NEXT request. gori frames it by the length as they do, and `lenient_framing?`
         # has both connections closed behind it, so a reader that takes it to the close sees
         # the body end at the same byte. An unreadable Content-Length is refused as anywhere.
-        if cl = content_length(resp.headers)
+        if cl = content_length(resp.headers, lines, value)
           {BodyFraming::Length, cl}
         else
           {BodyFraming::CloseDelimited, 0_i64}
         end
-      elsif cl = content_length(resp.headers)
+      elsif cl = content_length(resp.headers, lines, value)
         {BodyFraming::Length, cl}
       else
         {BodyFraming::CloseDelimited, 0_i64}
@@ -296,7 +296,7 @@ module Gori::Proxy::Codec
       end
       # Asked of a malformed head too: the length is applied to it just the same.
       return false unless resp.headers.has?("Transfer-Encoding") && resp.headers.has?("Content-Length")
-      transfer_coding(resp.headers).other?
+      framing_fields(resp.headers)[0].other?
     rescue Gori::Error
       false # a non-final `chunked`, which `response_framing` refuses
     end
@@ -314,7 +314,10 @@ module Gori::Proxy::Codec
     # because a body is pumped one direction on one fiber and the buffer never leaves this
     # call (the same argument copy_chunked already uses across its chunks).
     # A body-less frame (None) never touches the buffer, so a bodyless request never allocates.
-    def self.stream(src : IO, dst : IO, framing : BodyFraming, length : Int64, tee : IO, buf : Bytes? = nil) : Bool
+    # Set join_chunks only if the destination and the capture accept combined
+    # writes of a chunk line, available data and its complete terminator.
+    def self.stream(src : IO, dst : IO, framing : BodyFraming, length : Int64, tee : IO,
+                    buf : Bytes? = nil, *, join_chunks : Bool = false) : Bool
       reads = 0_i64 # of the whole body, so a chunked one counts across its chunks
       complete =
         case framing
@@ -323,10 +326,27 @@ module Gori::Proxy::Codec
         in BodyFraming::CloseDelimited
           copy_until_eof(src, dst, tee, buf) { reads &+= 1; TimeSlice.tick(reads) }
           true # EOF is the framing
-        in BodyFraming::Chunked then copy_chunked(src, dst, tee, buf) { reads &+= 1; TimeSlice.tick(reads) }
+        in BodyFraming::Chunked then copy_chunked(src, dst, tee, buf, join_chunks) { reads &+= 1; TimeSlice.tick(reads) }
         end
       dst.flush
       complete
+    end
+
+    # The caller has a fixed-length body and a socket with bytes already
+    # buffered. Prepend the head to the first copy, never waiting for data
+    # to fill the buffer. Only the body belongs in the capture and byte count.
+    def self.stream_prefixed(src : IO, dst : IO, head : Bytes, length : Int64,
+                             tee : IO, buf : Bytes) : Bool
+      buf[0, head.size].copy_from(head)
+      data = buf[head.size, Math.min(length, buf.size - head.size).to_i]
+      read = src.read(data)
+      @@streamed &+= read
+      dst.write(buf[0, head.size + read])
+      dst.flush
+      return false if read == 0
+      tee.write(data[0, read])
+      return true if read == length
+      stream(src, dst, BodyFraming::Length, length - read, tee, buf)
     end
 
     # Reads a message body (by framing) into a single buffer — used by the Repeater
@@ -394,23 +414,32 @@ module Gori::Proxy::Codec
     # isn't `chunked` and yields no body framing here.)
     # Read every line in order. Empty members do not change the last
     # coding, even when they appear on a separate field line.
-    private def self.transfer_coding(headers : HeaderList) : TransferCoding
+    # Collect Content-Length in the same pass, but defer parsing until transfer
+    # coding has been resolved. This preserves error order and repeated fields.
+    private def self.framing_fields(headers : HeaderList) : {TransferCoding, Int32, String}
       last = TransferCoding::Absent
+      lines = 0
+      value = ""
       headers.each do |header|
+        if header.named?("Content-Length")
+          lines += 1
+          value = header.value
+          next
+        end
         next unless header.named?("Transfer-Encoding")
         HeaderList.each_coding(header.value) do |token|
           raise Gori::Error.new("chunked transfer-coding is not final") if last.chunked?
           last = token == "chunked" ? TransferCoding::Chunked : TransferCoding::Other
         end
       end
-      last
+      {last, lines, value}
     end
 
     # RFC 7230 §3.3.3: a message with BOTH Transfer-Encoding and Content-Length is
     # a framing ambiguity (the classic CL.TE / TE.CL smuggling primitive). gori
     # never strips a header (P7), so reject and close instead of choosing one.
-    private def self.reject_te_with_cl(headers : HeaderList) : Nil
-      return unless headers.has?("Content-Length")
+    private def self.reject_te_with_cl(lines : Int32) : Nil
+      return if lines == 0
       raise Gori::Error.new("Transfer-Encoding and Content-Length both present")
     end
 
@@ -423,14 +452,7 @@ module Gori::Proxy::Codec
     # everything else, so every rejection and every raise it makes still happens exactly where
     # it did. That matters more here than the speed: this is the CL half of CL/TE smuggling,
     # and a fast path that answered differently from the strict one WOULD BE the desync.
-    private def self.content_length(headers : HeaderList) : Int64?
-      lines = 0
-      only = ""
-      headers.each do |h|
-        next unless h.named?("Content-Length")
-        lines += 1
-        only = h.value
-      end
+    private def self.content_length(headers : HeaderList, lines : Int32, only : String) : Int64?
       return nil if lines == 0
       if lines == 1
         plain = plain_content_length(only)
@@ -547,54 +569,82 @@ module Gori::Proxy::Codec
 
     # Returns true once the terminating 0-length chunk is seen; false if the
     # source EOF'd mid-stream (a truncated chunked body).
-    private def self.copy_chunked(src : IO, dst : IO, tee : IO, buf : Bytes?, & : -> Nil) : Bool
+    private def self.copy_chunked(src : IO, dst : IO, tee : IO, buf : Bytes?, join_chunks : Bool, & : -> Nil) : Bool
       cbuf = buf
-      # ONE reused scratch for every chunk-size + trailer line of this body: read_crlf_line
-      # fills+returns a view into it instead of a fresh IO::Memory + dup per line (a long
-      # chunked/SSE stream has one size line per chunk). Safe: each line is emitted (and the
-      # size line parsed) before the next read_crlf_line clears+refills the scratch.
-      line_buf = IO::Memory.new
+      # Reuse one scratch for lines that cross windows and for trailers.
+      # Each borrowed line is consumed before the next read clears the scratch.
+      line_buf = nil
       loop do
-        size_line = read_crlf_line(src, line_buf)
-        # EOF before any byte → truncated mid-stream. A line that hit MAX_LINE_BYTES WITHOUT an
-        # LF is also unterminated: parse_chunk_size could still read a valid-looking size from the
-        # partial (all-'0' → 0 terminating chunk; '5;<oversized ext>' → 5), leaving the rest of the
-        # line on the wire to desync the next message. A real chunk-size line always ends in LF.
-        return false if size_line.nil?
-        return false unless size_line[size_line.size - 1] == 0x0a_u8
-        emit(dst, tee, size_line)
-        size = parse_chunk_size(size_line)
-        # A malformed / out-of-range chunk size is NOT a terminating chunk: bailing
-        # out (false → caller closes) avoids reading a fabricated 0 as the end of
-        # the body and leaving the rest on the wire for the next keep-alive message
-        # to misframe (request-smuggling / response-desync).
-        return false if size.nil?
-        if size == 0
-          # consume trailers (header lines) up to and including the blank line,
-          # bounded so a peer that never sends the blank line (or streams endless
-          # trailer lines) can't pin/forward unboundedly — abort (→ close) on overrun.
-          trailer_total = 0_i64
-          loop do
-            trailer = read_crlf_line(src, line_buf)
-            # Clean EOF after the 0-chunk → tolerate (as before). But an unterminated (LF-less,
-            # cap-truncated) trailer line is a framing error: forwarding it and keeping the
-            # connection alive would leak the line remainder onto the wire to misframe the next
-            # message — abort and close instead.
-            break if trailer.nil?
-            return false unless trailer[trailer.size - 1] == 0x0a_u8
-            emit(dst, tee, trailer)
-            trailer_total += trailer.size
-            return false if trailer_total > MAX_TRAILER_BYTES
-            break if blank_line?(trailer)
+        if join_chunks && (chunk = copy_buffered_chunk(src, dst, tee) { yield })
+          size, ready, terminated = chunk
+          if terminated
+            return true if size == 0
+            next
           end
-          return true # terminating chunk reached
+        else
+          line_buf ||= IO::Memory.new
+          size = copy_size_line(src, dst, tee, line_buf)
+          ready = 0
         end
-        # A terminal chunk needs only the line buffer. Allocate the shared
-        # data buffer on the first nonempty chunk, then reuse it to EOF.
+        # An invalid size cannot terminate a body or leave this connection reusable.
+        return false unless size
+        line_buf ||= IO::Memory.new
+        return copy_trailers(src, dst, tee, line_buf) if size == 0
         cbuf ||= Bytes.new(BUFSIZE)
-        return false unless copy_n(src, dst, tee, size, cbuf) { yield }    # truncated mid-chunk
-        return false unless copy_chunk_terminator(src, dst, tee, line_buf) # bad/absent chunk-data terminator → desync
+        return false unless copy_n(src, dst, tee, size - ready, cbuf) { yield }
+        return false unless copy_chunk_terminator(src, dst, tee, line_buf)
       end
+    end
+
+    # A size line is due either way. Send any adjacent data in this window
+    # without waiting for more. Return the declared size, bytes of payload
+    # sent, and whether we also sent its CRLF. Never retain a view past skip.
+    private def self.copy_buffered_chunk(src : IO, dst : IO, tee : IO, & : -> Nil) : {Int64?, Int32, Bool}?
+      return nil unless window = src.peek
+      return nil unless (lf = window.index(0x0a_u8)) && lf < MAX_LINE_BYTES
+      line_end = lf + 1
+      size = parse_chunk_size(window[0, line_end])
+      ready = size ? Math.min(size, window.size - line_end).to_i : 0
+      if ready > 0
+        yield
+        @@streamed &+= ready
+      end
+      stop = line_end + ready
+      # At size zero, an immediate CRLF is the empty trailer section.
+      # Split terminators, bare LF and real trailers use the normal reader.
+      terminated = ready == size && window.size - stop >= 2 &&
+                   window[stop] == 0x0d_u8 && window[stop + 1] == 0x0a_u8
+      stop += 2 if terminated
+      dst.write(window[0, stop])
+      # Keep the size line separate in the capture. Otherwise the first
+      # write reserves exactly one chunk, and even the final zero chunk
+      # forces another allocation and copy of the entire payload.
+      tee.write(window[0, line_end])
+      tee.write(window[line_end...stop]) if stop > line_end
+      src.skip(stop)
+      {size, ready, terminated}
+    end
+
+    private def self.copy_size_line(src : IO, dst : IO, tee : IO, line_buf : IO::Memory) : Int64?
+      size_line = read_crlf_line(src, line_buf)
+      # A partial line at EOF or MAX_LINE_BYTES is not a size line.
+      return nil unless size_line && size_line[size_line.size - 1] == 0x0a_u8
+      emit(dst, tee, size_line)
+      parse_chunk_size(size_line)
+    end
+
+    private def self.copy_trailers(src : IO, dst : IO, tee : IO, line_buf : IO::Memory) : Bool
+      trailer_total = 0_i64
+      while trailer = read_crlf_line(src, line_buf)
+        # Tolerate clean EOF after the zero chunk, never an unterminated
+        # trailer line. Bound the total even for many short lines.
+        return false unless trailer[trailer.size - 1] == 0x0a_u8
+        emit(dst, tee, trailer)
+        trailer_total += trailer.size
+        return false if trailer_total > MAX_TRAILER_BYTES
+        break if blank_line?(trailer)
+      end
+      true
     end
 
     private def self.emit(dst : IO, tee : IO, bytes : Bytes) : Nil

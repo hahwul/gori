@@ -944,3 +944,80 @@ describe Gori::Proxy::Codec::ContentDecode do
     end
   end
 end
+
+private class ForwardingWrites < IO::Memory
+  getter calls = 0
+
+  def write(slice : Bytes) : Nil
+    @calls += 1
+    super
+  end
+end
+
+describe "Body forwarding with buffered data" do
+  it "uses one write for a buffered fixed message and one per complete chunk" do
+    fixed = ForwardingWrites.new
+    Body.stream_prefixed(IO::Memory.new("data"), fixed, "head".to_slice, 4_i64,
+      CaptureBuffer.new(128), Bytes.new(32)).should be_true
+    fixed.calls.should eq(1)
+    fixed.to_s.should eq("headdata")
+
+    chunks = ForwardingWrites.new
+    wire = "3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
+    capture = CaptureBuffer.new(128)
+    Body.stream(IO::Memory.new(wire), chunks, BodyFraming::Chunked, 0_i64, capture, join_chunks: true).should be_true
+    chunks.calls.should eq(3)
+    chunks.to_s.should eq(wire)
+    capture.to_slice.should eq(wire.to_slice)
+  end
+
+  it "counts and captures only body bytes across the first combined write and the remainder" do
+    src = IO::Memory.new("abcdefNEXT")
+    dst = IO::Memory.new
+    capture = CaptureBuffer.new(4)
+    before = Body.streamed
+    Body.stream_prefixed(src, dst, "head".to_slice, 6_i64, capture, Bytes.new(6)).should be_true
+    (Body.streamed - before).should eq(6)
+    dst.to_s.should eq("headabcdef")
+    capture.to_slice.should eq("abcd".to_slice)
+    capture.total.should eq(6)
+    capture.truncated?.should be_true
+    src.gets_to_end.should eq("NEXT")
+  end
+
+  it "reports a truncated fixed body and keeps the bytes that were delivered" do
+    dst = IO::Memory.new
+    capture = CaptureBuffer.new(64)
+    Body.stream_prefixed(IO::Memory.new("ab"), dst, "head".to_slice, 3_i64, capture, Bytes.new(16)).should be_false
+    dst.to_s.should eq("headab")
+    capture.to_slice.should eq("ab".to_slice)
+  end
+
+  it "delivers the same chunk data and trailers at every window boundary" do
+    ["3\r\nabc\r\n0\r\n\r\n", "2;x=1\r\nhi\r\n3\nx\ny\n0\r\nX-End: ok\r\n\r\n", "0\n\n"].each do |wire|
+      (0..(wire.bytesize + 4)).each do |width|
+        src = IO::Memory.new(wire + "NEXT")
+        dst = IO::Memory.new
+        capture = CaptureBuffer.new(256)
+        Body.stream(ChunkReader.new(src, width), dst, BodyFraming::Chunked, 0_i64, capture,
+          Bytes.new(2), join_chunks: true).should be_true
+        dst.to_s.should eq(wire)
+        capture.to_slice.should eq(wire.to_slice)
+        src.gets_to_end.should eq("NEXT")
+      end
+    end
+  end
+
+  it "leaves incomplete chunked transfers incomplete with the same delivered bytes" do
+    ["4\r\nab", "2\r\nhi", "2\r\nhi\r", "0\r\nX-End: torn", "3"].each do |wire|
+      results = [false, true].map do |join|
+        src = IO::Memory.new(wire)
+        dst = IO::Memory.new
+        tee = CaptureBuffer.new(8)
+        Body.stream(src, dst, BodyFraming::Chunked, 0_i64, tee, join_chunks: join).should be_false
+        {src.pos, dst.to_s, tee.to_slice, tee.total}
+      end
+      results.first.should eq(results.last)
+    end
+  end
+end
