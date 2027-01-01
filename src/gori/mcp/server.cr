@@ -93,7 +93,7 @@ module Gori
         # `@batch_fiber` is who owns that collection — the reader answering a `ping` while
         # the worker is mid-batch must write its own frame, not get swept into the array of
         # a batch it was never part of.
-        @batch = nil.as(Array(Reply)?)
+        @batch = nil.as(Batch?)
         @batch_fiber = nil.as(Fiber?)
         @batch_usage = nil.as(Array(Proc(Bool, Nil))?)
         @batch_notes = nil.as(Array(Tools::PendingNote)?)
@@ -513,7 +513,7 @@ module Gori
         # spec's answer here (unlike the case above, where ids existed and were thrown away).
         return write_error(nil, -32600, "Invalid Request: empty batch") if items.empty?
 
-        collected = Array(Reply).new(Math.min(items.size, WORK_QUEUE))
+        collected = Batch.new(items.size)
         batch_usage = [] of Proc(Bool, Nil) if @usage_log
         batch_notes = [] of Tools::PendingNote
         @batch = collected
@@ -1769,22 +1769,26 @@ module Gori
       # point formatting to the same JSON encoder as dynamic replies.
       private def fixed_result(id : JSON::Any, body : String, *, complete : Bool) : String
         String.build(56 + body.bytesize + (id.as_s?.try(&.bytesize) || 0)) do |io|
-          io << %({"jsonrpc":"2.0","id":)
-          case value = id.raw
-          when Int64
-            io << value
-          when String
-            if AsciiBytes.json_string_stop(value.to_slice, 0) == value.bytesize
-              io << '"' << value << '"'
-            else
-              value.to_json(io)
-            end
-          else
-            id.to_json(io)
-          end
-          io << %(,"result":) << body
-          io << '}' if complete
+          emit_fixed_result(io, id, body, complete: complete)
         end
+      end
+
+      private def emit_fixed_result(io : String::Builder, id : JSON::Any, body : String, *, complete : Bool) : Nil
+        io << %({"jsonrpc":"2.0","id":)
+        case value = id.raw
+        when Int64
+          io << value
+        when String
+          if AsciiBytes.json_string_stop(value.to_slice, 0) == value.bytesize
+            io << '"' << value << '"'
+          else
+            value.to_json(io)
+          end
+        else
+          id.to_json(io)
+        end
+        io << %(,"result":) << body
+        io << '}' if complete
       end
 
       @modern_ping : String?
@@ -1796,6 +1800,14 @@ module Gori
                else
                  "{}"
                end
+        # Only the worker owning the batch can append to its buffer.
+        # A concurrent reader ping still gets its own frame.
+        # Check the raw type here. JSON::Any#as_f? also converts integers.
+        # Finish formatting floats before appending a delimiter in case the encoder rejects one.
+        if (batch = @batch) && @batch_fiber == Fiber.current && !id.raw.is_a?(Float64)
+          batch.append { |io| emit_fixed_result(io, id, body, complete: true) }
+          return true
+        end
         send(fixed_result(id, body, complete: true))
       end
 
@@ -1988,32 +2000,74 @@ module Gori
         write_frame { @output.puts(wire_safe(payload)) }
       end
 
-      private def send_batch(members : Array) : Bool
-        return false if @closed
-        # Keep a large member out of the coalesced buffer even when
-        # many short pings pull down the average size. Stop measuring
-        # as soon as we know this batch will stream.
-        bytes = 0_i64
-        small = members.all? do |member|
-          size = member.bytesize
-          bytes += size
-          size < 4096
-        end
-        if small && bytes + members.size < Int32::MAX
-          frame = String.build((bytes + members.size + 1).to_i) do |io|
-            io << '['
-            members.join(io, ',')
-            io << ']'
-          end
-          return send(frame)
+      # Keep the short replies in one buffer, including the brackets.
+      # Large listings remain references to their shared entries. Once
+      # there are multiple parts, no second contiguous frame is needed.
+      private class Batch
+        private PART_SIZE = 4096
+
+        @capacity : Int32
+        @parts : Array(Reply)?
+        @buffer : String::Builder?
+        @started = false
+
+        def initialize(items : Int32)
+          # Allow for a typical ping per member. No buffer at all for
+          # an all-notification batch, and never reserve by unbounded input.
+          @capacity = 2 + Math.min(items, WORK_QUEUE) * 44
         end
 
-        # No client can observe a partial frame due to a validation error.
-        members.map! { |member| wire_safe(member) }
+        def empty? : Bool
+          !@started
+        end
+
+        def append(& : String::Builder ->) : Nil
+          io = @buffer ||= String::Builder.new(@capacity)
+          io << (@started ? ',' : '[')
+          @started = true
+          yield io
+          flush_buffer if io.bytesize >= PART_SIZE
+        end
+
+        def <<(reply : Reply) : Nil
+          if reply.bytesize < PART_SIZE
+            append { |io| io << reply }
+          else
+            flush_buffer
+            parts = @parts ||= [] of Reply
+            parts << (@started ? "," : "[") << reply
+            @started = true
+          end
+        end
+
+        private def flush_buffer : Nil
+          if io = @buffer
+            (@parts ||= [] of Reply) << io.to_s
+            @buffer = nil
+          end
+        end
+
+        def finish : (String | Array(Reply))?
+          if parts = @parts
+            flush_buffer
+            parts << "]"
+          elsif io = @buffer
+            io << ']'
+            io.to_s
+          end
+        end
+      end
+
+      private def send_batch(batch : Batch) : Bool
+        return false if @closed
+        frame = batch.finish || return false
+        return send(frame) if frame.is_a?(String)
+
+        # Validate every fragment before taking the writer lock.
+        frame.map! { |part| wire_safe(part) }
         write_frame do
-          @output << '['
-          members.join(@output, ',')
-          @output.puts(']')
+          frame.each { |part| @output << part }
+          @output.puts
         end
       end
 
