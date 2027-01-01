@@ -1013,3 +1013,48 @@ describe Gori::MCP::UsageLog do
     end
   end
 end
+
+describe Gori::MCP::UsageLog::Summary do
+  it "owns labels across buffer refills, CRLF, long rows, rotation and missing final newlines" do
+    with_usage_file do |path|
+      session = %({"t":"s","at":1,"sid":"1234abcd","client":"terminal","other":"#{"x" * 70000}"})
+      prefix = %({"t":"c","at":10,"sid":"1234abcd","tool":"projects","args":["limit","limit"],)
+      suffix = %(,"bytes":1000,"ms":2})
+      call = prefix + %("result":"BAD","field":"limit") + suffix
+      File.write(path + ".1", session + "\r\n" + (call + "\r\n") * 800 + call)
+      File.write(path, (prefix + %("result":"ok") + suffix + "\n") * 800 + call)
+      summary = Gori::MCP::UsageLog::Summary.read(path, Time.unix(10))
+      summary.clients.should eq({"terminal" => 1})
+      stat = summary.tools["projects"]
+      stat.calls.should eq(1602)
+      stat.args.should eq({"limit" => 3204})
+      stat.error_codes.should eq({"BAD:limit" => 802})
+      stat.ms.should eq(Array.new(1602, 2_i64))
+    end
+  end
+
+  it "fully validates a row before dropping it or recording any fields" do
+    with_usage_file do |path|
+      head = %({"t":"c","at":3,"sid":"abcdef12","tool":"tool","args":["key"],)
+      row = head + %("result":"FAIL","bytes":7,"ms":11)
+      File.write(path, [
+        row + "}",
+        row + %(,"at":5,"tool":"other","result":"ok"}),
+        row + %(,"\\u0061t":5,"field":"a b"}),
+        row.sub(%("at":3), %("at":05)) + "}",
+        row.sub(%("at":3), %("at":5)) + "}trailing",
+        row.sub(%("at":3), %("at":5)) + %(,"at":2}),
+        row.sub(%("at":3), %("at":5)) + %(,"result":"NOT_SERVED"}),
+        %({"t":"c","at":5,"sid":"abcd1234","unknown":"?","result":"UNKNOWN_TOOL"}),
+        %({"t":"c","at":5,"sid":"abcd1234","unknown":"UPPER","result":"UNKNOWN_TOOL"}),
+      ].join('\n'))
+      s = Gori::MCP::UsageLog::Summary.read(path, Time.unix(5))
+      s.calls.should eq(2)
+      s.tools["other"].errors.should eq(0)
+      s.tools["tool"].error_codes.should eq({"FAIL:a b" => 1})
+      s.tools["tool"].args.should eq({"key" => 1})
+      s.not_served.should eq({"tool" => 1})
+      s.unknown.should eq({"?" => 1, "upper" => 1})
+    end
+  end
+end

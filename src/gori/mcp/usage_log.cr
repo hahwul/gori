@@ -176,7 +176,11 @@ module Gori
         # A literal key or an escaped spelling is required. For any
         # candidate, keep JSON.parse's full-document validation, number
         # limits and last-key-wins semantics.
-        return nil unless AsciiBytes.index(text.to_slice, %("error_code").to_slice) || text.byte_index(0x5c_u8)
+        # Without an escape or an underscore the key is impossible.
+        # Both byte checks are linear scans in libc.
+        unless text.byte_index(0x5c_u8)
+          return nil unless text.byte_index('_'.ord.to_u8) && AsciiBytes.index(text.to_slice, %("error_code").to_slice)
+        end
         code = JSON.parse(text).as_h?.try(&.["error_code"]?).try(&.as_s?)
         code if code && CODE.matches?(code)
       rescue
@@ -389,7 +393,7 @@ module Gori
           cutoff = since.try(&.to_unix)
           {"#{path}.1", path}.each do |file|
             next unless File.file?(file)
-            File.each_line(file) { |line| summary.add(line, cutoff) }
+            File.open(file) { |io| summary.read_events(io, cutoff) }
           end
           summary.finish
           summary
@@ -408,10 +412,115 @@ module Gori
         @last_called = false
         @last_tool : Tuple(String, ToolStat)?
 
-        private def note_session(line : String, match : Regex::MatchData, *, called : Bool) : Nil
-          # All canonical event forms have an eight-byte sid in group 2.
-          # The only change possible for a known session is idle -> active.
-          bytes = line.to_slice[match.byte_begin(2), 8]
+        # Most rows fit in the file's current read buffer. Consume them
+        # before the next read. Let gets assemble a row across buffers,
+        # including the final line when it has no newline.
+        protected def read_events(io : File, cutoff : Int64?) : Nil
+          loop do
+            bytes = io.peek
+            break if bytes.empty?
+            start = 0
+            while stop = bytes.index(10_u8, start)
+              size = stop - start
+              size -= 1 if size > 0 && bytes[stop - 1] == 13
+              add(bytes[start, size], cutoff)
+              start = stop + 1
+            end
+            if start > 0
+              io.skip(start)
+            else
+              break unless line = io.gets
+              add(line.to_slice, cutoff, line)
+            end
+          end
+        end
+
+        # A cursor for the writer's exact field order. No slice may
+        # outlive add. Edited, escaped or unfamiliar rows go through
+        # JSON.parse and the regular cleaning and range checks.
+        private struct EventReader
+          getter rest : Bytes
+
+          def initialize(@rest : Bytes)
+          end
+
+          def take?(text : String) : Bool
+            n = text.bytesize
+            return false if @rest.size < n || @rest[0, n] != text.to_slice
+            @rest += n
+            true
+          end
+
+          # Up to ten decimal digits fit in Int64. A leading zero
+          # terminates the number, so 01 fails the next delimiter.
+          def count : Int64?
+            n = 0_i64
+            i = 0
+            while i < @rest.size && i < 10
+              digit = @rest[i]
+              break unless '0'.ord <= digit <= '9'.ord
+              n = n * 10 + (digit - '0'.ord)
+              i += 1
+              break if n == 0
+            end
+            return nil if i == 0
+            @rest += i
+            n
+          end
+
+          def session_id : Bytes?
+            return unless @rest.size >= 10 && @rest[0] == 34 && @rest[9] == 34
+            value = @rest[1, 8]
+            return unless value.all? { |c| '0'.ord <= c <= '9'.ord || 'a'.ord <= c <= 'f'.ord }
+            @rest += 10
+            value
+          end
+
+          # Only short literal identifiers, unchanged by UsageLog.clean.
+          def name : Bytes?
+            return unless @rest[0]? == '"'.ord
+            stop = @rest.index(34_u8, 1) || return
+            return unless 2 <= stop <= NAME_MAX + 1
+            value = @rest[1, stop - 1]
+            return unless value.all? { |c| c.chr.ascii_alphanumeric? || c == '_'.ord }
+            @rest += stop + 1
+            value
+          end
+
+          def args : Bytes?
+            start = @rest
+            return Bytes.empty if take?("]")
+            loop do
+              return unless name
+              break unless take?(",")
+            end
+            names = start[0, start.size - @rest.size]
+            names if take?("]")
+          end
+
+          def outcome : Tuple(Bytes?, Bytes?)?
+            return unless take?(%(,"result":))
+            unless take?(%("ok"))
+              result = name || return
+              return if result == NOT_SERVED.to_slice
+            end
+            if take?(%(,"field":))
+              field = name || return
+            end
+            {result, field}
+          end
+
+          def counters : Tuple(Int64, Int64, Bool)?
+            return unless take?(%(,"bytes":))
+            size = count || return
+            return unless take?(%(,"ms":))
+            elapsed = count || return
+            failed = take?(%(,"undelivered":true))
+            {size, elapsed, failed} if rest == "}".to_slice
+          end
+        end
+
+        private def note_session(bytes : Bytes, *, called : Bool) : Nil
           if bytes == @last_sid.to_slice
             return if @last_called || !called
           else
@@ -420,10 +529,7 @@ module Gori
           @last_called = @active[@last_sid] ||= called
         end
 
-        private def call_stat(line : String, match : Regex::MatchData) : ToolStat
-          note_session(line, match, called: true)
-          first = match.byte_begin(3)
-          name = line.to_slice[first, match.byte_end(3) - first]
+        private def call_stat(name : Bytes) : ToolStat
           if last = @last_tool
             return last[1] if name == last[0].to_slice
           end
@@ -435,120 +541,111 @@ module Gori
 
         private CALL_PREFIX = %({"t":"c","at":)
 
-        # Only discard events with an unambiguous timestamp. A second
-        # "at" or "t" key can override the first one. Escapes can spell a
-        # key too. Session records always reach the regular reader.
-        private def expired_event?(line : String, cutoff : Int64) : Bool
-          from = if line.starts_with?(CALL_PREFIX)
-                   CALL_PREFIX.bytesize
-                 elsif line.starts_with?(LIST_PREFIX)
-                   LIST_PREFIX.bytesize
-                 else
-                   return false
-                 end
-          stop = line.byte_index(0x2c_u8, from) || return false
-          return false unless (stop - from).in?(1..10)
-          at = 0_i64
-          line.to_slice[from, stop - from].each do |c|
-            return false unless '0'.ord <= c <= '9'.ord
-            at = at * 10 + (c - '0'.ord)
-          end
-          at < cutoff && !line.byte_index(0x5c_u8, stop) &&
-            !AsciiBytes.index(line.to_slice, %("at").to_slice, stop) &&
-            !AsciiBytes.index(line.to_slice, %("t").to_slice, stop)
+        # Validate the entire row before changing any counter or
+        # applying the cutoff. Later keys can override the kind or time.
+        private def record_line?(bytes : Bytes, cutoff : Int64?) : Bool
+          return false if bytes.size > 2048
+          reader = EventReader.new(bytes)
+          listing = reader.take?(LIST_PREFIX)
+          return false unless listing || reader.take?(CALL_PREFIX)
+          at = reader.count || return false
+          return false unless reader.take?(%(,"sid":))
+          sid = reader.session_id || return false
+          expired = !cutoff.nil? && at < cutoff
+          return record_list?(reader, sid, expired) if listing
+          return record_unknown?(reader, sid, expired) if reader.take?(%(,"unknown":))
+          record_tool?(reader, sid, expired)
         end
 
-        # The ordinary lines emitted by call, in full and in field order.
-        # Only short literal names (unchanged by clean) and decimal counts.
-        # Escapes, extra fields and newer or edited shapes use record_event.
-        private CALL_LINE = /
-          \A\{"t":"c","at":(0|[1-9][0-9]{0,9}),
-          "sid":"([0-9a-f]{8})","tool":"([A-Za-z0-9_]{1,64})",
-          "args":\[((?:"[A-Za-z0-9_]{1,64}"(?:,"[A-Za-z0-9_]{1,64}")*)?)\],
-          (?:"extra":([1-9][0-9]{0,9}),)?
-          "result":"(ok|error|[A-Z][A-Z0-9_]{0,47})",(?: "field":"([A-Za-z0-9_]{1,64})", )?
-          "bytes":(0|[1-9][0-9]{0,9}),"ms":(0|[1-9][0-9]{0,9})(?:,"undelivered":true)?\}\z
-        /x
+        private def record_tool?(reader : EventReader, sid : Bytes, expired : Bool) : Bool
+          return false unless reader.take?(%(,"tool":))
+          tool = reader.name || return false
+          if reader.rest == %(,"result":"NOT_SERVED"}).to_slice
+            unless expired
+              note_session(sid, called: true)
+              @not_served[String.new(tool)] += 1
+            end
+            return true
+          end
+          record_call?(reader, sid, tool, expired)
+        end
 
-        private LIST_LINE = /
-          \A\{"t":"l","at":(0|[1-9][0-9]{0,9}),"sid":"([0-9a-f]{8})",
-          "bytes":(0|[1-9][0-9]{0,9}),"tools":(?:0|[1-9][0-9]{0,9})\}\z
-        /x
-
-        # Refusals have no arguments or measurements. Only the exact
-        # writer shapes can bypass token cleaning and the general reader.
-        private REFUSAL_LINE = /
-          \A\{"t":"c","at":(0|[1-9][0-9]{0,9}),"sid":"([0-9a-f]{8})",
-          (?:"tool":"([A-Za-z0-9_]{1,64})","result":"NOT_SERVED"|
-             "unknown":"([a-z0-9_]{1,64}|\?)","result":"UNKNOWN_TOOL")\}\z
-        /x
-
-        private def record_refusal?(line : String, cutoff : Int64?) : Bool
-          match = REFUSAL_LINE.match(line) || return false
-          return true if cutoff && count_at(line, match, 1) < cutoff
-          note_session(line, match, called: true)
-          if tool = match[3]?
-            @not_served[tool] += 1
-          else
-            @unknown[match[4]] += 1
+        private def record_list?(reader : EventReader, sid : Bytes, expired : Bool) : Bool
+          return false unless reader.take?(%(,"bytes":))
+          size = reader.count || return false
+          return false unless reader.take?(%(,"tools":)) && reader.count && reader.rest == "}".to_slice
+          unless expired
+            note_session(sid, called: false)
+            @catalogue_bytes << size if size <= Int32::MAX
           end
           true
         end
 
-        private def record_list?(line : String, cutoff : Int64?) : Bool
-          return false unless line.bytesize <= 128 && line.starts_with?(LIST_PREFIX)
-          return false unless AsciiBytes.printable?(line.to_slice)
-          match = LIST_LINE.match(line) || return false
-          return true if cutoff && count_at(line, match, 1) < cutoff
-          note_session(line, match, called: false)
-          bytes = count_at(line, match, 3)
-          @catalogue_bytes << bytes if bytes <= Int32::MAX
+        private def record_unknown?(reader : EventReader, sid : Bytes, expired : Bool) : Bool
+          token = reader.take?(%("?")) ? "?".to_slice : reader.name
+          return false unless token && reader.rest == %(,"result":"UNKNOWN_TOOL"}).to_slice
+          unless expired
+            note_session(sid, called: true)
+            # name has already restricted this to the token alphabet except for case.
+            @unknown[String.new(token).downcase] += 1
+          end
           true
         end
 
-        # The patterns guarantee one to ten ASCII digits. Read the
-        # counter from the original line without making a temporary string.
-        private def count_at(line : String, match : Regex::MatchData, group : Int32) : Int64
-          start = match.byte_begin(group)
-          count = 0_i64
-          line.to_slice[start, match.byte_end(group) - start].each do |byte|
-            count = count * 10 + (byte - '0'.ord)
+        private def record_call?(reader : EventReader, sid : Bytes, tool : Bytes, expired : Bool) : Bool
+          return false unless reader.take?(%(,"args":[))
+          args = reader.args || return false
+          extra = 0_i64
+          if reader.take?(%(,"extra":))
+            extra = reader.count || return false
           end
-          count
-        end
+          outcome = reader.outcome || return false
+          counters = reader.counters || return false
+          return true if expired
 
-        private def record_call?(line : String, cutoff : Int64?) : Bool
-          return false unless line.bytesize <= 2048 && line.starts_with?(CALL_PREFIX)
-          return false unless AsciiBytes.printable?(line.to_slice)
-          match = CALL_LINE.match(line) || return record_refusal?(line, cutoff)
-          return true if cutoff && count_at(line, match, 1) < cutoff
-          # Only "ok" starts with a lowercase o in CALL_LINE.
-          result = line.byte_at(match.byte_begin(6)) == 'o'.ord ? "ok" : match[6]
-          return false if result == NOT_SERVED
-          stat = call_stat(line, match)
-          record_args(line, match, stat)
-          if extra = match[5]?.try(&.to_i64)
-            stat.extra_args += extra if extra <= Int32::MAX
-          end
-          # Only the optional delivery flag can follow the ms counter.
-          stat.undelivered += 1 if line.byte_at(match.byte_end(9)) == ','.ord
-          stat.record(result, match[7]?, count_at(line, match, 8), count_at(line, match, 9))
+          result, field = outcome
+          size, elapsed, failed = counters
+          note_session(sid, called: true)
+          stat = call_stat(tool)
+          record_args(args, stat)
+          stat.extra_args += extra if extra <= Int32::MAX
+          stat.undelivered += 1 if failed
+          stat.record(result ? error_label(result, field) : "ok", nil, size, elapsed)
           true
         end
 
-        # Reuse argument labels by position within the 2 KiB line limit. Repeated calls
-        # often have the same keys but different values, sizes and times.
+        # A run of the same failure needs only the final key stored in
+        # error_codes. Never retain a slice into the file buffer.
+        @last_error = ""
+
+        private def error_label(result : Bytes, field : Bytes?) : String
+          bytes = @last_error.to_slice
+          unless field
+            return @last_error = String.new(result) unless bytes == result
+            return @last_error
+          end
+          n = result.size
+          if bytes.size == n + 1 + field.size && bytes[n] == ':'.ord && bytes[0, n] == result && bytes + (n + 1) == field
+            return @last_error
+          end
+          @last_error = String.build(n + 1 + field.size) do |io|
+            io.write(result)
+            io << ':'
+            io.write(field)
+          end
+        end
+
+        # Reuse argument labels by position within the 2 KiB line limit.
         @arg_labels = [] of String
 
-        private def record_args(line : String, match : Regex::MatchData, stat : ToolStat) : Nil
-          # The match guarantees pairs of quotes separated by one comma.
-          pos = match.byte_begin(4)
-          stop = match.byte_end(4)
+        private def record_args(args : Bytes, stat : ToolStat) : Nil
+          # args has already been validated as comma-separated names.
+          pos = 0
           index = 0
-          while pos < stop
+          while pos < args.size
             from = pos + 1
-            last = line.byte_index(0x22_u8, from) || break
-            bytes = line.to_slice[from, last - from]
+            last = args.index(34_u8, from) || break
+            bytes = args[from, last - from]
             @arg_labels << "" if index == @arg_labels.size
             if @arg_labels[index].to_slice != bytes
               @arg_labels[index] = String.new(bytes)
@@ -559,10 +656,9 @@ module Gori
           end
         end
 
-        protected def add(line : String, cutoff : Int64?) : Nil
-          return if cutoff && expired_event?(line, cutoff)
-          return if record_call?(line, cutoff) || record_list?(line, cutoff)
-          row = (JSON.parse(line) rescue nil).try(&.as_h?)
+        private def add(line : Bytes, cutoff : Int64?, original : String? = nil) : Nil
+          return if record_line?(line, cutoff)
+          row = (JSON.parse(original || String.new(line)) rescue nil).try(&.as_h?)
           record_event(row, cutoff) if row
         end
 
@@ -623,6 +719,7 @@ module Gori
           @last_sid = ""
           @last_called = false
           @last_tool = nil
+          @last_error = ""
           @arg_labels = [] of String
         end
 
@@ -664,8 +761,12 @@ module Gori
             # requested rank lies above the bins, fall back to sorting.
             counts[value.to_i] += 1 if value < counts.size
           end
+          low_byte(counts, rank, 0_i64)
+        end
+
+        private def self.low_byte(counts : StaticArray(Int32, 256), rank : Int32, prefix : Int64) : Int64?
           counts.each_with_index do |count, i|
-            return i.to_i64 if rank < count
+            return (prefix << 8) | i if rank < count
             rank -= count
           end
           nil
@@ -695,7 +796,7 @@ module Gori
               byte += 1
             end
             prefix = (prefix << 8) | byte
-            return prefix if shift == 0
+            break if shift == 8
             shift -= 8
             counts.fill(0)
             values.each do |value|
@@ -703,6 +804,13 @@ module Gori
               counts[(group & 255).to_i] += 1 if group >> 8 == prefix
             end
           end
+          # The final byte always has the same shift. Reuse the
+          # small-counter histogram lookup for this last pass.
+          counts.fill(0)
+          values.each do |value|
+            counts[(value & 255).to_i] += 1 if value >> 8 == prefix
+          end
+          low_byte(counts, rank, prefix)
         end
 
         # The upper median, or nil for no samples.
