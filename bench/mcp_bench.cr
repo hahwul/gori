@@ -71,9 +71,18 @@ private def transport
   rpc("tools/list", 200) { |i| request("tools/list", i) }
   rpc("modern tools/list", 200) { |i| request("tools/list", i, true) }
   rpc("prompts/list", 500) { |i| request("prompts/list", i) }
+  rpc("batch 2 pings", 1500) do |i|
+    "[" + request("ping", i) + "," + request("ping", "id-#{i}") + "]"
+  end
+  rpc("batch 8 pings", 600) { |i| "[" + Array.new(8) { |k| request("ping", i * 8 + k) }.join(",") + "]" }
   rpc("batch 32 pings", 200) { |i| "[" + Array.new(32) { |k| request("ping", i * 32 + k) }.join(",") + "]" }
   rpc("batch notifications", 200, frames: 0) do
     "[" + Array.new(32, %({"jsonrpc":"2.0","method":"notifications/other"})).join(",") + "]"
+  end
+  rpc("first mixed batch", 1) do
+    items = Array.new(32) { |k| request("ping", k) }
+    items.insert(1, request("tools/list", 32))
+    "[" + items.join(",") + "]"
   end
   rpc("batch mixed", 75) do |i|
     items = Array.new(32) { |k| request("ping", i * 33 + k) }
@@ -109,6 +118,9 @@ private def varied_usage(path)
     result = Usage::Summary.read(path, Time.unix(count - 100))
     raise "bad cutoff" unless result.calls == 100
   end
+  short = Array.new(count) { |i| i % 197 == 3 ? 4096_i64 : i.to_i64 % 17 }
+  expected_short = short.sort[count // 2]
+  sample("median outliers", count) { raise "bad median" unless Usage::Summary.median(short) == expected_short }
   narrow = Array.new(count) { |i| (i.to_i64 * 193) % 32768 }
   expected_narrow = narrow.sort[count // 2]
   sample("median narrow", count) { raise "bad median" unless Usage::Summary.median(narrow) == expected_narrow }

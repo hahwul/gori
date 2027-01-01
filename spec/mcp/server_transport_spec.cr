@@ -1044,7 +1044,9 @@ end
 
 class Gori::MCP::Server
   def spec_send_batch(parts : Array(String)) : Bool
-    send_batch(parts)
+    batch = Batch.new(parts.size)
+    parts.each { |part| batch << part }
+    send_batch(batch)
   end
 end
 
@@ -1331,5 +1333,40 @@ describe Gori::MCP::Server do
     output.output.to_s.should eq("[" + members.join(',') + "]\n")
     output.flushes.should eq(1)
     output.largest.should be <= big.bytesize
+  end
+end
+
+describe Gori::MCP::Server do
+  it "keeps ping runs, errors and large listings ordered across multiple buffers" do
+    pings = Array.new(260) { |i| {jsonrpc: "2.0", id: i, method: "ping"}.to_json }
+    pings.insert(120, %({"jsonrpc":"2.0","method":"notifications/other"}))
+    pings.insert(150, %({"jsonrpc":"2.0","id":"missing","method":"no_such_method"}))
+    pings.insert(151, %({"jsonrpc":"2.0","id":"list","method":"tools/list"}))
+    pings.insert(152, %({"jsonrpc":"2.0","id":"again","method":"tools/list"}))
+    big_id = "가\n" * 1500
+    pings << {jsonrpc: "2.0", id: big_id, method: "ping"}.to_json
+    input = IO::Memory.new("[" + pings.join(',') + "]\n")
+    output = BatchWriteSizes.new
+    Gori::MCP::Server.new(nil, allow_actions: false, verify_upstream: true,
+      input: input, output: output).run
+    output.flushes.should eq(1)
+    output.output.to_s.lines.size.should eq(1)
+    replies = JSON.parse(output.output.to_s).as_a
+    replies.map(&.["id"]).should eq(pings.compact_map { |request| JSON.parse(request)["id"]? })
+    replies[149]["error"]["code"].as_i.should eq(-32601)
+    replies[150]["result"]["tools"].as_a.should_not be_empty
+    replies[151]["result"].should eq(replies[150]["result"])
+    replies.last["id"].as_s.should eq(big_id)
+  end
+
+  it "limits coalescing even when every reply is small" do
+    output = BatchWriteSizes.new
+    server = Gori::MCP::Server.new(allow_actions: false, verify_upstream: true,
+      input: IO::Memory.new, output: output)
+    parts = Array.new(3000, &.to_s)
+    server.spec_send_batch(parts).should be_true
+    output.output.to_s.should eq("[" + parts.join(',') + "]\n")
+    output.largest.should be < 8192
+    output.flushes.should eq(1)
   end
 end
