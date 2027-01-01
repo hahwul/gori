@@ -251,3 +251,20 @@ describe "History field projection" do
     end
   end
 end
+
+describe "History detail metadata" do
+  it "checks the actual logs independently of the response status" do
+    with_store do |store|
+      hinted = seed_ranked_flow(store, "hints.test", nil, 0)
+      other = seed_count_flow(store, "plain.test", 200)
+      interims = Gori::Store::Interims.new
+      interims.add(103, "HTTP/1.1 103 Early Hints\r\n\r\n".to_slice)
+      store.update_response(Gori::Store::CapturedResponse.new(flow_id: hinted, status: 200,
+        head: "HTTP/1.1 200 OK\r\n\r\n".to_slice, interims: interims))
+      store.history_detail_info(hinted).should eq(Gori::Store::HistoryDetailInfo.new(0, true, false))
+      store.insert_ws_message(other, "in", 1, "hello".to_slice)
+      store.history_detail_info(other).should eq(Gori::Store::HistoryDetailInfo.new(0, false, true))
+      store.history_detail_info(hinted).messages.should be_false
+    end
+  end
+end

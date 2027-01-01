@@ -138,22 +138,49 @@ module Gori::Tui
         {@starts[i], (i + 1 < @starts.size) ? (@starts[i + 1] - 1) : @bytes.size}
       end
 
-      # Materialise line `i` (0-based). Same scrub/rstrip rules as `to_lines`, unless verbatim.
-      def [](i : Int32) : String
-        if lines = @lines
-          return lines[i]
-        end
-        start = @starts[i]
-        finish = (i + 1 < @starts.size) ? (@starts[i + 1] - 1) : @bytes.size
-        return @memo.line if @memo.i == i
+      # The same CR-trimmed slice as [] before UTF-8 repair. Readers can
+      # use it directly for ASCII. Array-backed lines have no byte range.
+      def line_bytes(i : Int32) : Bytes?
+        trimmed_bytes(i) unless @lines
+      end
+
+      private def trimmed_bytes(i : Int32) : Bytes
+        start, finish = bounds(i)
         # CR cannot be part of a multibyte character. Trim the view before
         # materializing it so a CRLF row only needs one string.
         while finish > start && @bytes[finish - 1] == 0x0d
           finish -= 1
         end
-        len = finish - start
-        return "" if len <= 0
-        line = @verbatim ? String.new(@bytes[start, len]) : Utf8.text(@bytes[start, len])
+        @bytes[start, finish - start]
+      end
+
+      # Same text as joining the materialised lines with LF. A protected
+      # LF inside a line stays in place. Repair invalid bytes as [] does.
+      def write_text(io : IO) : Nil
+        if lines = @lines
+          lines.join(io, '\n')
+          return
+        end
+        direct = @verbatim || Utf8.valid?(@bytes)
+        if direct && !@bytes.includes?(0x0d_u8)
+          io.write(@bytes)
+          return
+        end
+        size.times do |i|
+          io << '\n' if i > 0
+          direct ? io.write(trimmed_bytes(i)) : io << self[i]
+        end
+      end
+
+      # Materialise line `i` (0-based). Same scrub/rstrip rules as `to_lines`, unless verbatim.
+      def [](i : Int32) : String
+        if lines = @lines
+          return lines[i]
+        end
+        return @memo.line if i >= 0 && @memo.i == i
+        bytes = trimmed_bytes(i)
+        return "" if bytes.empty?
+        line = @verbatim ? String.new(bytes) : Utf8.text(bytes)
         @memo.i = i
         @memo.line = line
       end
@@ -830,6 +857,23 @@ module Gori::Tui
       out
     end
 
+    # A single wrapped JSON line can have thousands of spans. Keep the
+    # end offsets of one immutable line so later rows can seek to a span.
+    class SpanIndex
+      getter line : Line
+      @ends : Array(Int32)
+
+      def initialize(@line)
+        offset = 0
+        @ends = @line.map { |span| offset += span.text.size }
+      end
+
+      def start_at(a : Int32) : {Int32, Int32}
+        first = @ends.bsearch_index { |last| last > a } || @ends.size
+        {first, first.zero? ? 0 : @ends[first - 1]}
+      end
+    end
+
     # The styled `[a, b)` CHARACTER slice of a line, keeping every surviving character's
     # exact styling — the soft-wrap counterpart of `conceal`, and the same 1:1 invariant:
     # the result's span texts concatenate to `line`'s text over that range, no more and no
@@ -841,17 +885,17 @@ module Gori::Tui
     # keeps paying for. Because the break is always a cluster boundary, no span can be cut
     # mid-cluster and no straddling-glyph padding is needed (unlike `slice_left`, which cuts
     # at an arbitrary caller-supplied column).
-    def self.slice_chars(line : Line, a : Int32, b : Int32) : Line
+    def self.slice_chars(line : Line, a : Int32, b : Int32, *, index : SpanIndex? = nil) : Line
       # Identity when the slice covers the whole line — the common case for every
       # unwrapped line, and it must not allocate a copy per row per frame. O(spans), and
       # deliberately NOT "materialise the plain text and compare lengths": that would
       # rebuild a multi-MB body line on the hot render path.
-      total = line.sum(&.text.size)
-      return line if a <= 0 && b >= total
+      return line if a <= 0 && b >= line.sum(&.text.size)
       sliced = Line.new
       return sliced if a >= b
-      off = 0 # char offset of the current span's first char within the whole line
-      line.each do |span|
+      first, off = index && index.line.same?(line) ? index.start_at(a) : {0, 0}
+      (first...line.size).each do |i|
+        span = line[i]
         t = span.text
         len = t.size
         if off + len <= a # span entirely before the slice

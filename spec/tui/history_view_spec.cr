@@ -4969,3 +4969,105 @@ describe "HistoryView repeated renders" do
     end
   end
 end
+
+private class DetailScrollBackend < MemoryBackend
+  getter shifts = [] of Int32
+
+  def hint_scroll(top : Int32, height : Int32, lines : Int32) : Nil
+    @shifts << lines unless lines.zero?
+  end
+end
+
+describe "History detail navigation" do
+  it "keeps the evidence count and discards logs from a previously open row" do
+    with_store do |store|
+      first = gauge_flow(store, "hello")
+      second = gauge_flow(store, "world")
+      store.insert_ws_message(first, "out", 1, "sample".to_slice)
+      issue = store.insert_issue("note", Gori::Store::Severity::Low, "h.test", nil)
+      store.freeze_evidence(issue, Gori::Evidence.from_flow(store.get_flow(first).not_nil!))
+      view = HistoryView.new
+      view.open_detail_id(first, store).should be_true
+      view.@detail_frozen.should eq(1)
+      view.@detail_ws_total.should eq(1)
+      view.open_detail_id(second, store).should be_true
+      view.@detail_frozen.should eq(0)
+      view.@detail_ws.should be_nil
+      view.@detail_ws_total.should eq(0)
+      view.@detail_interims.should be_nil
+    end
+  end
+
+  it "matches the displayed line search and copy semantics across mixed bodies" do
+    with_store do |store|
+      view = HistoryView.new
+      view.pretty = false
+      body = "aAaAa\r\r\nxKK İt 한글\n🍵HELLO\n\n" + "AbC" * 30 + "\n"
+      view.open_detail_id(gauge_flow(store, body), store).should be_true
+      view.set_detail_pane_public(:response)
+      text = view.detail_copy_all
+      text.should end_with("aAaAa\nxKK İt 한글\n🍵HELLO\n\n" + "AbC" * 30 + "\n")
+      lines = text.split('\n')
+      {"AA", "K", "i", "t", "한글", "hello", "abC" * 12, "\r", "\n", "absent"}.each do |q|
+        hits = Wrap.search_hits(lines.size, q) { |i| Wrap::SearchLine.new(lines[i]) }
+        view.detail_search_hits(q).should eq(hits)
+        view.detail_search_lines(q).should eq(hits.map(&.[0]).uniq!)
+      end
+      view.reveal = true
+      view.detail_copy_all.should end_with(body)
+      view.detail_search_hits("\r").should_not be_empty
+      view.toggle_detail_hex
+      view.detail_search_lines("hello").should be_empty
+      view.detail_search_hits("hello").should be_empty
+    end
+  end
+
+  it "uses the last painted viewport for wheel shifts and resets it on a pane change" do
+    wrap, split = Gori::Settings.wrap_lines?, Gori::Settings.history_split_detail?
+    begin
+      Gori::Settings.wrap_lines = true
+      Gori::Settings.history_split_detail = false
+      with_store do |store|
+        view = HistoryView.new
+        backend = DetailScrollBackend.new(84, 18)
+        screen = Screen.new(backend)
+        rect = Rect.new(1, 1, 82, 16)
+        draw = -> { view.render_detail(screen, rect) }
+        id = gauge_flow(store, (1..800).join('\n') { |i| "row-#{i} 한글 " + ("x" * 135) })
+        view.open_detail_id(id, store).should be_true
+        view.set_detail_pane_public(:response)
+        view.search_hl = "row"
+        draw.call
+        view.detail_scroll_view(1)
+        view.detail_scroll_view(2)
+        draw.call
+        draw.call
+        view.detail_scroll_view(-1)
+        draw.call
+        backend.shifts.should eq([3, -1])
+        view.@detail_wrap.has_key?(799).should be_false
+        view.@short_scans.should_not be_nil
+        view.search_hl = ""
+        view.@short_scans.should be_nil
+        view.reveal = true
+        draw.call
+        view.detail_scroll_view(1)
+        draw.call
+        view.toggle_detail_hex
+        draw.call
+        view.scroll_detail(2)
+        draw.call
+        backend.shifts.should eq([3, -1, 1, 2])
+        view.set_detail_pane_public(:request)
+        view.@detail_page.should be_nil
+        view.@reveal_lines.should be_nil
+        view.@detail_slices.should be_nil
+        view.@detail_text.should be_empty
+        view.@detail_hex_bytes.should be_nil
+      end
+    ensure
+      Gori::Settings.wrap_lines = wrap
+      Gori::Settings.history_split_detail = split
+    end
+  end
+end

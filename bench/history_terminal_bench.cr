@@ -2,6 +2,7 @@
 # cursor position reports, e.g. a 162x50 tmux pane. Leave stdout on the tty.
 # crystal build --release -Dwithout_http3 bench/history_terminal_bench.cr -o bin/history-terminal
 # bin/history-terminal 2>history-results.txt
+# bin/history-terminal --detail 2>detail-results.txt
 require "../src/gori"
 
 include Gori::Tui
@@ -134,6 +135,97 @@ private def measure(store, term)
   end
 end
 
+# A long document with sparse search hits and a single heavily wrapped line.
+private def seed_details(path)
+  text = String.build do |io|
+    12_000.times do |i|
+      io << "Row " << i << "  " << (i * 317) << "  " << ("abcde " * 8)
+      io << "Needle" if i % 200 == 0
+      io << "\r\n"
+    end
+  end
+  json = "[" + (1..2000).join(',') { |i| %({"row":#{i},"name":"item"}) } + "]"
+  DB.open("sqlite3:#{path}") do |db|
+    {text, json}.each_with_index do |body, i|
+      type = i == 0 ? "text/plain" : "application/json"
+      head = "HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\n\r\n"
+      db.exec "UPDATE flows SET response_head=?, response_body=?, response_size=?, content_type=? WHERE id=?",
+        head.to_slice, body.to_slice, body.bytesize, type, 2000 - i
+    end
+  end
+end
+
+private def measure_details(store, term)
+  Gori::Settings.history_split_detail = false
+  Gori::Settings.default_detail_pane = "response"
+  Gori::Settings.wrap_lines = false
+  backend = TermisuBackend.new(term)
+  screen = Screen.new(backend)
+  rect = Rect.new(0, 0, screen.width, screen.height)
+  STDERR.puts "#{screen.width}x#{screen.height}, detail frames include the terminal reply"
+  view = HistoryView.new
+  view.pretty = false
+  view.reload(store)
+  draw = -> {
+    screen.fill(rect, Theme.bg)
+    BodyChrome.framed(screen, rect, true) { |inner| view.render_drill(screen, inner, true, false) }
+    backend.flush
+    acknowledge(term)
+  }
+  id = 1800_i64
+  sample("open detail", 80) do
+    id += 1
+    raise "missing detail" unless view.open_detail_id(id, store)
+    draw.call
+  end
+  raise "missing document" unless view.open_detail_id(2000_i64, store)
+  draw.call
+  sample("find occurrences", 20) do
+    hits = view.detail_search_hits("needle")
+    raise "unexpected hits" unless hits.size == 60
+    view.goto_detail_line(hits.last[0] + 1, hits.last[1])
+    draw.call
+  end
+  sample("matching lines", 12) do
+    raise "unexpected lines" unless view.detail_search_lines("abc").size == 12_000
+    draw.call
+  end
+  sample("copy text", 20) do
+    raise "empty text" if view.detail_copy_all.empty?
+    draw.call
+  end
+  view.goto_detail_line(100)
+  sample("stationary", 120) { draw.call }
+  {1, -1}.each do |delta|
+    view.goto_detail_line(1000)
+    sample("text #{delta}", 120) do
+      view.detail_scroll_view(delta)
+      draw.call
+    end
+  end
+  view.search_hl = "Row"
+  sample("find overlay", 120) { draw.call }
+  view.search_hl = ""
+  view.reveal = true
+  sample("reveal scroll", 100) do
+    view.detail_scroll_view(1)
+    draw.call
+  end
+  view.reveal = false
+  view.toggle_detail_hex
+  sample("hex scroll", 100) do
+    view.scroll_detail(1)
+    draw.call
+  end
+  Gori::Settings.wrap_lines = true
+  raise "missing JSON" unless view.open_detail_id(1999_i64, store)
+  draw.call
+  sample("wrapped JSON", 80) do
+    view.detail_scroll_view(1)
+    draw.call
+  end
+end
+
 abort "Run in a terminal" unless STDOUT.tty?
 Gori::Settings.history_list_order = "newest"
 Gori::Settings.history_time_format = "absolute"
@@ -141,9 +233,11 @@ Gori::Settings.history_preview = false
 path = File.tempname("history-terminal", ".db")
 begin
   seed(path)
+  details = ARGV.includes?("--detail")
+  seed_details(path) if details
   store = Gori::Store.open(path, retention_flows: 0, background_index: false)
   term = Termisu.new
-  term.with_raw_input { measure(store, term) }
+  term.with_raw_input { details ? measure_details(store, term) : measure(store, term) }
 ensure
   term.try(&.close)
   store.try(&.close)

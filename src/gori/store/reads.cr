@@ -794,6 +794,19 @@ module Gori
       heads.empty? ? nil : Interims.new(heads, omitted)
     end
 
+    record HistoryDetailInfo, frozen : Int32, interims : Bool, messages : Bool
+
+    # History opens ordinary details much more often than it finds a log.
+    # Check for optional rows alongside the evidence badge in one snapshot.
+    def history_detail_info(id : Int64) : HistoryDetailInfo
+      frozen, interims, messages = @db.query_one(<<-SQL, id, as: {Int64, Int64, Int64})
+        SELECT (SELECT COUNT(*) FROM issue_evidence WHERE source_kind = 'flow' AND source_id = ?1),
+               EXISTS(SELECT 1 FROM flow_interims WHERE flow_id = ?1),
+               EXISTS(SELECT 1 FROM ws_messages WHERE flow_id = ?1)
+        SQL
+      HistoryDetailInfo.new(frozen.to_i, interims != 0, messages != 0)
+    end
+
     # Full detail incl. raw BLOBs (the truth) for the detail view.
     # `body_max`, when set, caps request/response body BLOBs via SQLite `substr`
     # (byte-oriented on BLOBs) so list-preview paths never pull multi-MiB bodies
