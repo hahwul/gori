@@ -308,13 +308,28 @@ module Gori::Proxy
       @origin_dst.try(&.[0])
     end
 
-    # `Codec::Body.stream` through a 64 KiB copy buffer LENT for this one body (see
-    # CopyBufPool), so a keep-alive connection pins no buffer between bodies. A bodyless frame
-    # never touches a buffer, so it borrows none.
+    # TCPSocket#read drains the existing window before doing any socket
+    # read. Only join bytes that have already arrived (P6), and leave room
+    # for a normal socket window in the pooled scratch buffer.
+    private def can_join_head?(src : IO, dst : IO, head : Bytes, framing : Codec::BodyFraming, length : Int64) : Bool
+      framing.length? && length > 0 && head.size <= CopyBufPool::SIZE // 2 &&
+        src.is_a?(TCPSocket) && dst.is_a?(TCPSocket) && src.gori_buffered_residue?
+    end
+
+    private def stream_with_head(src : IO, dst : IO, head : Bytes, length : Int64, tee : IO) : Bool
+      CopyBufPool.lend { |buf| Codec::Body.stream_prefixed(src, dst, head, length, tee, buf) }
+    end
+
+    # Lend a copy buffer only while pumping data. Idle connections pin no buffer.
     private def stream_body(src : IO, dst : IO, framing : Codec::BodyFraming, length : Int64,
                             tee : IO) : Bool
-      return Codec::Body.stream(src, dst, framing, length, tee) if framing.none?
-      CopyBufPool.lend { |buf| Codec::Body.stream(src, dst, framing, length, tee, buf) }
+      if framing.none? || (framing.length? && length == 0)
+        dst.flush
+        return true
+      end
+      # Live capture subclasses observe individual writes. Keep those boundaries.
+      join = framing.chunked? && src.is_a?(TCPSocket) && dst.is_a?(TCPSocket) && tee.class == Codec::CaptureBuffer
+      CopyBufPool.lend { |buf| Codec::Body.stream(src, dst, framing, length, tee, buf, join_chunks: join) }
     end
 
     # One-shot teardown claim shared between a relaxed-stream copy and its client-abort watcher
@@ -705,7 +720,7 @@ module Gori::Proxy
       # Repeater-safety keys on the ACTUALLY-SENT method (sent_req): an M&R rule that rewrites
       # the request line GET→POST must not leave a non-idempotent request marked retryable.
       retryable = retryable_request?(sent_req, req_framing.none?)
-      req_capture = Codec::CaptureBuffer.new(Settings.capture_max, capture_hint(req_framing, req_len))
+      req_capture = Codec::CaptureBuffer.new(Settings.capture_max, capture_hint(req_framing, req_len)) unless req_framing.none?
       req_complete = true
       # `Expect: 100-continue` (#728). A client that sends it is WITHHOLDING its body until it
       # is answered, so writing the head and then blocking on `Codec::Body.stream` — which is
@@ -722,7 +737,7 @@ module Gori::Proxy
       # false for every body-declaring request, so `acquire_and_send` can NOT re-run this block.
       # That is what guarantees the origin's interim is relayed to the client at most once and no
       # body is sent twice on a stale-reuse redial.
-      expects_continue = expect_continue?(req) && !req_framing.none?
+      expects_continue = req_capture && expect_continue?(req)
       early_head = nil.as(Bytes?)
       early_head_failure = nil.as(Codec::Http1::HeadReadResult?)
       early_interims = nil.as(Store::Interims?)
@@ -730,16 +745,24 @@ module Gori::Proxy
       forwarding_body = false
       client_gone = false
       upstream, reused, sent = acquire_and_send(host, port, dial_tls?(scheme), retryable) do |up|
+        # A body-bearing request cannot be retried. An Expect exchange
+        # still sends just the head until the origin permits the upload.
+        if req_capture && !expects_continue && can_join_head?(@io, up, sent_head, req_framing, req_len)
+          forwarding_body = true
+          req_complete = stream_with_head(@io, up, sent_head, req_len, req_capture)
+          next true
+        end
         up.write(sent_head)
         if expects_continue
           up.flush # the head must be ON THE WIRE before there is anything to wait for
           early_interims = Store::Interims.new
           early_head, early_head_failure, send_body, client_gone = settle_expectation(up, early_interims)
         end
-        if send_body
-          forwarding_body = !req_framing.none?
-          req_complete = stream_body(@io, up, req_framing, req_len, req_capture)
+        if !req_capture
           up.flush
+        elsif send_body
+          forwarding_body = true
+          req_complete = stream_body(@io, up, req_framing, req_len, req_capture)
         end
         true
       end
@@ -748,9 +771,9 @@ module Gori::Proxy
         release_upstream
         # The body pump can fail on either leg. Keep the bytes it already forwarded.
         error = forwarding_body ? "connection failed while forwarding request body" : upstream_error_message(host, port, upstream)
-        captured = req_capture.total > 0 ? req_capture.to_slice : nil
+        captured = req_capture.to_slice if req_capture && req_capture.total > 0
         record_error(record_req, scheme, host, port, created_at, error, interims: interims,
-          body: captured, body_truncated: req_capture.truncated?, body_size: captured ? req_capture.total : nil)
+          body: captured, body_truncated: req_capture.try(&.truncated?) || false, body_size: captured ? req_capture.try(&.total) : nil)
         write_gateway_error
         return false
       end
@@ -763,10 +786,10 @@ module Gori::Proxy
           "connection closed while answering Expect: 100-continue", interims: interims)
         return false
       end
-      req_body = req_framing.none? ? nil : req_capture.to_slice
+      req_body = req_capture.try(&.to_slice)
       flow_id = capture_request(FlowMapper.request(record_req,
         scheme: scheme, host: host, port: port, created_at: created_at, body: req_body,
-        body_truncated: req_capture.truncated?, body_size: req_capture.total, source: FlowSource::Kind::Proxy))
+        body_truncated: req_capture.try(&.truncated?) || false, body_size: req_capture.try(&.total) || 0_i64, source: FlowSource::Kind::Proxy))
       unless req_complete # client cut the request body short — don't reuse the connection
         release_upstream
         capture_response(FlowMapper.error_response(flow_id, "client truncated request body", interims: interims))
@@ -1448,7 +1471,7 @@ module Gori::Proxy
       # flow. `completed` is true only when the whole body was delivered cleanly; a
       # client abort or upstream truncation is recorded Aborted (see the helper).
       # `relaxed` streams also run a concurrent client-abort watcher (see the helper).
-      resp_capture = response_capture(sent_resp, resp, resp_framing, resp_len, flow_id, ttfb)
+      resp_capture = response_capture(sent_resp, resp, resp_framing, resp_len, flow_id, ttfb, relaxed)
       completed = stream_nonhold_response(upstream, sent_resp, sent_resp_head,
         resp_framing, resp_len, resp_capture, flow_id, ttfb, started, relaxed: relaxed,
         extract_ref: extract_ref, advisory: stream_rule_note(resp, resp_framing, host),
@@ -1524,8 +1547,7 @@ module Gori::Proxy
       # Reuse this upstream for the next request iff the ORIGIN keeps its side
       # open; the return value is the CLIENT keep-alive decision (separate sides).
       # The origin side keys on sent_req (what it received); the client side on req.
-      update_upstream_reuse(origin_keep_alive?(sent_req, resp, resp_framing))
-      client_keep_alive?(req, sent_req, resp, resp_framing)
+      finish_exchange(req, sent_req, resp, resp_framing)
     end
 
     # Interim 1xx (RFC 9110 §15.2): an informational response (100 Continue,
@@ -1845,13 +1867,15 @@ module Gori::Proxy
       backstop = relaxed && resp_framing.close_delimited? && !client_owes_body &&
                  !SocketResidue.pending?(@io)
       begin
-        @io.write(sent_resp_head)
-        @io.flush
-        # The head is on the wire, so a head-scoped extract rule (cookie / header) may bind off
-        # it — this is the streaming path, and P6 keeps it that way: no body is buffered here,
-        # so a body-scoped rule is told it had nothing to read rather than silently missing.
-        observe_delivered(extract_ref, sent_resp_head, nil)
-        resp_complete = stream_response_body(upstream, resp_framing, resp_len, resp_capture, relaxed, backstop)
+        if !relaxed && !extract_ref && can_join_head?(upstream, @io, sent_resp_head, resp_framing, resp_len)
+          resp_complete = stream_with_head(upstream, @io, sent_resp_head, resp_len, resp_capture)
+        else
+          @io.write(sent_resp_head)
+          @io.flush
+          # Extraction must still observe the delivered head before any body reads.
+          observe_delivered(extract_ref, sent_resp_head, nil)
+          resp_complete = stream_response_body(upstream, resp_framing, resp_len, resp_capture, relaxed, backstop)
+        end
         @lf_residue_note = lf_residue_note(upstream) if resp_complete
       rescue ex
         record_streamed_response(sent_resp, resp_framing, resp_capture, flow_id, ttfb, started,
@@ -1869,8 +1893,8 @@ module Gori::Proxy
     # no end to wait for (SSE, a chunked mixed-replace push), or nil. The words HTTP/2 writes
     # for the same skip (`H2::StreamGate#left_streaming?`), so History reads the same on both.
     private def stream_rule_note(resp : Codec::RawResponse, framing : Codec::BodyFraming, host : String) : String?
-      return nil unless unbounded_stream?(resp, framing)
-      return nil unless @rewriter.try(&.rewrites_response_body_for_host?(host))
+      return nil unless (rewriter = @rewriter) && unbounded_stream?(resp, framing)
+      return nil unless rewriter.rewrites_response_body_for_host?(host)
       type = Gori::MediaType.essence(resp.headers.get?("Content-Type"))
       "Match&Replace was NOT applied to this response body: it is a message stream (#{type}), " \
       "which gori leaves streaming. It went through unmodified"
@@ -1974,9 +1998,10 @@ module Gori::Proxy
     # head the flow shows meanwhile is `sent_resp`, as `record_streamed_response` writes it.
     private def response_capture(sent_resp : Codec::RawResponse, resp : Codec::RawResponse,
                                  resp_framing : Codec::BodyFraming, resp_len : Int64,
-                                 flow_id : Int64, ttfb : Int64) : Codec::CaptureBuffer
+                                 flow_id : Int64, ttfb : Int64, relaxed : Bool) : Codec::CaptureBuffer
       hint = capture_hint(resp_framing, resp_len)
-      if !resp_framing.none? && resp.status != 101 && sse?(resp)
+      # Event streams already relaxed the idle timeouts above. Upgrades never do.
+      if relaxed && !resp_framing.none? && sse?(resp)
         head = FlowMapper.response(sent_resp, flow_id: flow_id, ttfb_us: ttfb, state: Store::FlowState::Pending)
         arrivals = Gori::Sse::Arrivals.for(resp.raw_head, resp_framing.chunked?)
         LiveCapture.new(Settings.capture_max, hint, @sink, head, arrivals)
@@ -2194,9 +2219,7 @@ module Gori::Proxy
       record_streamed_response(sent_resp, framing, buf.capture, flow_id, ttfb, started,
         state: complete ? Store::FlowState::Complete : Store::FlowState::Aborted,
         error: error, advisory: advisory)
-      update_upstream_reuse(complete && origin_keep_alive?(sent_req, resp, framing))
-      return false unless complete
-      client_keep_alive?(req, sent_req, resp, framing)
+      finish_exchange(req, sent_req, resp, framing, complete)
     end
 
     # The buffered response-body path (no intercept): buffer the whole body, rewrite the entity,
@@ -2269,9 +2292,7 @@ module Gori::Proxy
       # Reuse iff the origin kept its side AND we read the whole body; a truncated body
       # was forwarded short, so close the client connection (return false) rather than
       # block its next keep-alive request on the missing bytes.
-      update_upstream_reuse(resp_complete && origin_keep_alive?(sent_req, resp, resp_framing))
-      return false unless resp_complete
-      client_keep_alive?(req, sent_req, resp, resp_framing)
+      finish_exchange(req, sent_req, resp, resp_framing, resp_complete)
     end
 
     # Reads the response head, transparently redialing + resending ONCE if a
@@ -2469,7 +2490,8 @@ module Gori::Proxy
       # Reuse the upstream iff we read the WHOLE body cleanly AND the origin kept its
       # side alive. Origin side keys on sent_req (what the origin received); the CLIENT
       # keep-alive (return value) uses the edited resp.
-      update_upstream_reuse(resp_complete && origin_keep_alive?(sent_req, resp, resp_framing))
+      update_upstream_reuse(resp_complete && response_allows_reuse?(resp, resp_framing) &&
+                            !sent_req.headers.lists?("Connection", "close") && origin_keep_alive?(resp))
       return false unless complete
       # The human may have edited the held response into conflicting framing (CL+TE); the
       # response was already forwarded + recorded above, so recompute the client-side framing
@@ -2481,7 +2503,7 @@ module Gori::Proxy
         rescue Gori::Error
           Codec::BodyFraming::CloseDelimited # unknowable framing → don't keep-alive
         end
-      # As `client_keep_alive?`: the body forwarded above was framed by the method that went
+      # As `finish_exchange`: the body forwarded above was framed by the method that went
       # upstream, and a client that sent another method frames the same head its own way.
       if req.method != sent_req.method
         sent_framing = (Codec::Body.response_framing(sent_resp, sent_req.method)[0] rescue nil)
@@ -3386,7 +3408,7 @@ module Gori::Proxy
         scheme = uri.scheme || "http"
         host = uri.host || ""
         port = uri.port || (scheme == "https" ? 443 : 80)
-        {host, port, scheme, Codec::Http1.rewrite_request_line(req, Codec::Http1.origin_form(uri))}
+        {host, port, scheme, Codec::Http1.rewrite_request_line(req, uri)}
       else
         host, port = origin_form_destination(req)
         {host, port, @scheme, req.raw_head}
@@ -4468,12 +4490,17 @@ module Gori::Proxy
 
     private def keep_alive?(req : Codec::RawRequest, resp : Codec::RawResponse,
                             resp_framing : Codec::BodyFraming) : Bool
-      return false if resp_framing.close_delimited? # body ends at close
-      # Framed as a lenient client frames it: only the close makes a strict reader agree.
-      return false if Codec::Body.lenient_framing?(resp)
-      return false if req.headers.lists?("Connection", "close")
-      return false if resp.headers.lists?("Connection", "close")
-      req.version == "HTTP/1.1" || req.headers.lists?("Connection", "keep-alive")
+      response_allows_reuse?(resp, resp_framing) && !req.headers.lists?("Connection", "close") && persistent?(req)
+    end
+
+    # A close-delimited body ends at close. When framed as a lenient client frames
+    # it, only the close makes a strict reader agree. Both legs share these checks.
+    private def response_allows_reuse?(resp : Codec::RawResponse, framing : Codec::BodyFraming) : Bool
+      !framing.close_delimited? && !Codec::Body.lenient_framing?(resp) && !resp.headers.lists?("Connection", "close")
+    end
+
+    private def persistent?(head : Codec::RawRequest | Codec::RawResponse) : Bool
+      head.version == "HTTP/1.1" || head.headers.lists?("Connection", "keep-alive")
     end
 
     # `keep_alive?` for a response framed by `framing`, which the method that went UPSTREAM
@@ -4482,13 +4509,19 @@ module Gori::Proxy
     # to GET forwards a body the HEAD client reads as its next response, GET rewritten to HEAD
     # leaves a GET client waiting for a body that never comes. Where the two framings differ
     # the connection closes after this response; nothing is added to it or stripped from it.
-    private def client_keep_alive?(req : Codec::RawRequest, sent_req : Codec::RawRequest,
-                                   resp : Codec::RawResponse, framing : Codec::BodyFraming) : Bool
+    private def finish_exchange(req : Codec::RawRequest, sent_req : Codec::RawRequest,
+                                resp : Codec::RawResponse, framing : Codec::BodyFraming, complete : Bool = true) : Bool
+      allowed = complete && response_allows_reuse?(resp, framing)
+      upstream_allowed = allowed && !sent_req.headers.lists?("Connection", "close")
+      update_upstream_reuse(upstream_allowed && origin_keep_alive?(resp))
+      return false unless allowed
       if req.method != sent_req.method
         client_framing = (Codec::Body.response_framing(resp, req.method)[0] rescue nil)
         return false unless client_framing == framing
       end
-      keep_alive?(req, resp, framing)
+      # A rewrite can change Connection independently of the method or HTTP version.
+      return upstream_allowed && persistent?(req) if req.headers.entries.same?(sent_req.headers.entries)
+      !req.headers.lists?("Connection", "close") && persistent?(req)
     end
 
     # Whether the ORIGIN will keep its connection open after this response, so its
@@ -4502,20 +4535,14 @@ module Gori::Proxy
     # `sent_req` is the request ACTUALLY forwarded upstream (post Match&Replace /
     # intercept edit), not the client's original — a rule that adds `Connection: close`
     # to the upstream request means the origin closes, even if the client's request didn't.
-    private def origin_keep_alive?(sent_req : Codec::RawRequest, resp : Codec::RawResponse,
-                                   resp_framing : Codec::BodyFraming) : Bool
+    private def origin_keep_alive?(resp : Codec::RawResponse) : Bool
       return false if resp.malformed?
       # A head ended on a bare-LF blank line was framed off the LENIENT reading. Never park
       # the socket behind it: if that framing was wrong, the leftover goes with the closed
       # connection instead of being read as the NEXT request's response (the same rule as
       # `ConnPool.reusable_response?`). Any head of the exchange counts, an interim 1xx too.
       return false if @upstream_lf_framed
-      return false if resp_framing.close_delimited?
-      # Whatever the origin sends past a length only a lenient reading gave goes with the socket.
-      return false if Codec::Body.lenient_framing?(resp)
-      return false if sent_req.headers.lists?("Connection", "close")
-      return false if resp.headers.lists?("Connection", "close")
-      resp.version == "HTTP/1.1" || resp.headers.lists?("Connection", "keep-alive")
+      persistent?(resp)
     end
 
     # Whether a request may be transparently REPLAYED on a fresh connection after a
@@ -4528,6 +4555,7 @@ module Gori::Proxy
     # were streamed from the client and not retained).
     private def retryable_request?(req : Codec::RawRequest, body_less : Bool) : Bool
       return false unless body_less
+      return true if get_or_head?(req)
       case req.method.upcase
       when "GET", "HEAD", "OPTIONS", "TRACE" then true
       else                                        false

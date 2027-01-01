@@ -15,7 +15,7 @@ require "./message"
 # keep-alive loops or the CONNECT->TLS handoff. It takes what the transport's
 # read buffer is already holding (`IO#peek`) and consumes exactly the prefix
 # that belongs to the head, falling back to a byte at a time for an IO with no
-# `peek`; see `consume_peeked` for why the bulk form is worth the scan.
+# `peek`; see `head_span` for why the bulk form is worth the scan.
 module Gori::Proxy::Codec::Http1
   CRLF           = "\r\n"
   MAX_HEAD_BYTES = 1024 * 256
@@ -166,18 +166,41 @@ module Gori::Proxy::Codec::Http1
     # The deadline is armed only when BOTH are provided (proxy client-request and
     # upstream-response readers); every other caller reads on its own baseline timeout, and
     # ignores `detect_non_http`, which only the deadline path's callers set.
-    sock = timeout_sock if deadline
-    buf = IO::Memory.new(512) # presized: covers a typical head without regrowing
-    saved_timeout = sock.try(&.read_timeout)
+    clock = HeadDeadline.new(timeout_sock, deadline)
+    bytes = Bytes.empty
+    buf = nil.as(IO::Memory?)
     # Non-HTTP detection (#729): a binary-preface protocol (MQTT/AMQP/TLS-in-TLS) never sends
     # CRLFCRLF, so waiting for one blocks to the deadline with nothing recorded. The decision is
     # made on the FIRST non-blank byte and never revisited — see `looks_like_http_request?` for
     # why it is only that byte — so it costs one scan for that byte until it fires, and nothing
     # after. Gated on `detect_non_http` because the deadline path also reads RESPONSE heads
     # (`safe_read_head`), where the first byte is the caller's business and not a request line.
-    settled = sock.nil? || !detect_non_http
+    settled = !clock.enabled? || !detect_non_http
     begin
-      fill_head(io, buf, max_bytes, sock, deadline || Time::Span.zero, settled, lf_terminator)
+      content = false
+      fills = 0
+      while bytes.size < max_bytes
+        fills += 1
+        TimeSlice.tick(fills)
+        before = bytes.size
+        clock.arm
+        if chunk = io.peek
+          break if chunk.empty?
+          take, stop, settled = head_span(bytes, chunk, max_bytes, settled, lf_terminator, content)
+          bytes, buf = append_window(buf, chunk[0, take], stop)
+          io.skip(take)
+        else
+          buf ||= IO::Memory.new(512)
+          taken = consume_byte(io, buf, settled, lf_terminator, content)
+          break unless taken
+          bytes = buf.to_slice
+          stop, settled = taken
+        end
+        break if stop || bytes.size == max_bytes
+        # A complete first window never needs a second blocking read.
+        clock.start
+        content ||= !first_verdict_byte(bytes[before..]).nil? if lf_terminator
+      end
     rescue ex : IO::TimeoutError
       # `read_head` raises `HeadTimeout` and nothing else, armed or not. That uniformity is what
       # lets `ClientConn#read_client_head` rescue the narrow type without depending on an
@@ -192,15 +215,14 @@ module Gori::Proxy::Codec::Http1
       # at all; after the first byte it was the shrunk remainder of `deadline`, i.e. a partial
       # head that stalled. `received` is that distinction. Rebuilding the exception costs one
       # allocation on a path that has just spent 30 s waiting.
-      bytes = captured_head(buf)
-      timeout = HeadTimeout.new(ex.message || "head read timed out", buf.bytesize, bytes)
+      timeout = HeadTimeout.new(ex.message || "head read timed out", bytes.size, bytes)
       return HeadReadResult.new(HeadReadResult::State::TimedOut, bytes, timeout)
     rescue ex
-      return HeadReadResult.new(HeadReadResult::State::Failed, captured_head(buf), ex)
+      return HeadReadResult.new(HeadReadResult::State::Failed, bytes, ex)
     ensure
-      sock.read_timeout = saved_timeout if sock # restore the baseline for the following body read
+      clock.restore
     end
-    finalize_head(buf, max_bytes, lf_terminator)
+    finalize_head(bytes, max_bytes, lf_terminator)
   end
 
   # THE reader for a RESPONSE head off an upstream socket — the proxy's, the Repeater engine's
@@ -226,41 +248,17 @@ module Gori::Proxy::Codec::Http1
     read_head_result(io, max_bytes, deadline: deadline, timeout_sock: timeout_sock, lf_terminator: true)
   end
 
-  # The read loop of `read_head_result`: append head octets from `io` to `buf` until the head
-  # ends, EOF, or `max_bytes`. With `sock` it re-arms the drip-feed bound before each read
-  # that can block, counting from the head's first received byte.
-  private def self.fill_head(io : IO, buf : IO::Memory, max_bytes : Int32, sock : ::Socket?,
-                             deadline : Time::Span, settled : Bool, lf_terminator : Bool) : Nil
-    head_started = nil.as(Time::Instant?)
-    idle = sock.try(&.read_timeout)
-    # Whether a byte other than CR/LF has arrived (`scan_head_end`). Carried across reads: a peer
-    # that sends nothing but blank lines must not have them all read again for each new one.
-    content = false
-    fills = 0
-    while buf.bytesize < max_bytes
-      fills += 1
-      TimeSlice.tick(fills)
-      before = buf.bytesize
-      if sock && (hs = head_started)
-        arm_remaining(sock, deadline - (Time.instant - hs), idle)
-      end
-      if chunk = io.peek
-        break if chunk.empty? # EOF
-        taken = consume_peeked(io, buf, chunk, max_bytes, settled, lf_terminator, content)
-      else
-        taken = consume_byte(io, buf, settled, lf_terminator, content)
-        break if taken.nil? # EOF
-      end
-      head_started ||= Time.instant if sock # start the head clock at the first received byte
-      stop, settled = taken
-      break if stop
-      content ||= !first_verdict_byte(buf.to_slice[before..]).nil? if lf_terminator
-    end
+  # A head that fits in one window needs only an owned copy before skip
+  # invalidates the view. Only fragmented reads need growable storage.
+  private def self.append_window(buf : IO::Memory?, part : Bytes, stop : Bool) : {Bytes, IO::Memory?}
+    return {part.dup, nil} if stop && !buf
+    buf ||= IO::Memory.new(Math.max(512, part.size))
+    buf.write(part)
+    {buf.to_slice, buf}
   end
 
-  # Move the bytes of `chunk` (a VIEW into `io`'s own read buffer) that belong to this head
-  # into `buf`, consume exactly those from `io`, and say whether the read loop is done with
-  # them. Returns `{stop?, settled?}`; `settled` never goes back to false once true.
+  # How much of this window belongs to the head. Returns the byte
+  # count, whether to stop and whether the protocol check is settled.
   #
   # ## Why a chunk at all
   #
@@ -285,10 +283,9 @@ module Gori::Proxy::Codec::Http1
   # a socket with read buffering turned off this would fill the user-space buffer where the
   # old loop did not. Nothing in gori turns it off, and leftovers stay readable through the
   # same wrapper either way, but the contract above now leans on that.
-  private def self.consume_peeked(io : IO, buf : IO::Memory, chunk : Bytes, max_bytes : Int32,
-                                  settled : Bool = true, lf_terminator : Bool = false,
-                                  content : Bool = false) : {Bool, Bool}
-    avail = Math.min(chunk.size, max_bytes - buf.bytesize)
+  private def self.head_span(taken : Bytes, chunk : Bytes, max_bytes : Int32,
+                             settled : Bool, lf_terminator : Bool, content : Bool) : {Int32, Bool, Bool}
+    avail = Math.min(chunk.size, max_bytes - taken.size)
     chunk = chunk[0, avail]
     stop = false
     take = avail
@@ -309,17 +306,15 @@ module Gori::Proxy::Codec::Http1
     # terminator won whenever it came first: a head of nothing but blank lines ("\r\n\r\n")
     # COMPLETES on its fourth byte, so the octet after it — the one the verdict scan above
     # reaches — was never read, let alone judged. `head_end <= take` keeps that order.
-    if (head_end = scan_head_end(buf.to_slice, chunk, lf_terminator, content)) && head_end <= take
-      head_end = strict_reading_end(buf.to_slice, chunk, head_end) if lf_terminator
+    if (head_end = scan_head_end(taken, chunk, lf_terminator, content)) && head_end <= take
+      head_end = strict_reading_end(taken, chunk, head_end) if lf_terminator
       take = head_end
       stop = true
     end
-    buf.write(chunk[0, take])
-    io.skip(take)
-    {stop, settled}
+    {take, stop, settled}
   end
 
-  # The no-`peek` fallback, one byte at a time: the same two questions `consume_peeked` asks of
+  # The no-`peek` fallback, one byte at a time: the same two questions `head_span` asks of
   # a whole buffer, so the two paths answer identically. nil is EOF. `PrefixIO` and the spec
   # doubles are the IOs that land here.
   private def self.consume_byte(io : IO, buf : IO::Memory, settled : Bool = true,
@@ -435,36 +430,55 @@ module Gori::Proxy::Codec::Http1
     back >= 0 ? taken.unsafe_fetch(back) : 0_u8
   end
 
-  # Shrink `sock`'s read_timeout toward what is LEFT of the head deadline, raising when it is
-  # spent — the drip-feed bound, re-armed before every read so a trickle cannot keep resetting it.
-  # One caller; a method rather than inline so the loop above reads as the four steps it is.
-  #
-  # Never ABOVE the caller's own idle bound: a 1 s Repeater timeout used to become up to the
-  # whole head deadline once the first head byte had arrived.
-  private def self.arm_remaining(sock : ::Socket, remaining : Time::Span, idle : Time::Span?) : Nil
-    raise IO::TimeoutError.new("request head incomplete before deadline") if remaining <= Time::Span.zero
-    sock.read_timeout = idle && idle < remaining ? idle : remaining
+  # Start the assembly deadline after the first non-final fill. A complete
+  # first window never changes the socket timeout or reads the clock.
+  private struct HeadDeadline
+    @sock : ::Socket?
+    @idle : Time::Span?
+    @started : Time::Instant?
+
+    def initialize(sock : ::Socket?, deadline : Time::Span?)
+      @sock = sock if deadline
+      @deadline = deadline || Time::Span.zero
+      @idle = @sock.try(&.read_timeout)
+    end
+
+    def enabled? : Bool
+      !@sock.nil?
+    end
+
+    def start : Nil
+      @started ||= Time.instant if @sock
+    end
+
+    # Never raise the caller's own idle bound to the remaining deadline.
+    def arm : Nil
+      return unless (sock = @sock) && (started = @started)
+      remaining = @deadline - (Time.instant - started)
+      raise IO::TimeoutError.new("request head incomplete before deadline") if remaining <= Time::Span.zero
+      idle = @idle
+      sock.read_timeout = idle && idle < remaining ? idle : remaining
+    end
+
+    def restore : Nil
+      if (sock = @sock) && @started
+        sock.read_timeout = @idle
+      end
+    end
   end
 
-  # Turn a read head buffer into the returned bytes (or nil). A `buf` that hit the cap without a
-  # terminator is an oversized/hostile head — returning it would misframe the body (the real
-  # CRLFCRLF is still on the wire), so drop it. Otherwise the view (length = bytesize) is the
-  # head's sole owner: it becomes an immutable `raw_head` (P7), so no defensive copy is made.
-  private def self.finalize_head(buf : IO::Memory, max_bytes : Int32,
+  # An exact-cap head with a terminator is complete. A partial head
+  # that reached the cap cannot safely frame a body.
+  private def self.finalize_head(bytes : Bytes, max_bytes : Int32,
                                  lf_terminator : Bool = false) : HeadReadResult
-    return HeadReadResult.new(HeadReadResult::State::Empty, Bytes.new(0)) if buf.bytesize == 0
-    bytes = captured_head(buf)
-    unless ends_with_crlf_crlf?(buf) || (lf_terminator && lf_terminated_head?(bytes))
-      if buf.bytesize >= max_bytes
+    return HeadReadResult.new(HeadReadResult::State::Empty, bytes) if bytes.empty?
+    unless ends_with_crlf_crlf?(bytes) || (lf_terminator && lf_terminated_head?(bytes))
+      if bytes.size >= max_bytes
         return HeadReadResult.new(HeadReadResult::State::TooLarge, bytes)
       end
       return HeadReadResult.new(HeadReadResult::State::Incomplete, bytes)
     end
     HeadReadResult.new(HeadReadResult::State::Complete, bytes)
-  end
-
-  private def self.captured_head(buf : IO::Memory) : Bytes
-    buf.bytesize == 0 ? Bytes.new(0) : buf.to_slice
   end
 
   # Did the byte just written to `buf` complete the head? CRLFCRLF ends in LF, so only a
@@ -782,7 +796,7 @@ module Gori::Proxy::Codec::Http1
   # the proxy really matches it on.
   def self.origin_form_head(req : RawRequest) : Bytes
     return req.raw_head unless Gori::Url.absolute_form?(req.target)
-    rewrite_request_line(req, origin_form(URI.parse(req.target)))
+    rewrite_request_line(req, URI.parse(req.target))
   end
 
   def self.origin_form(uri : URI) : String
@@ -791,24 +805,37 @@ module Gori::Proxy::Codec::Http1
     uri.query ? "#{path}?#{uri.query}" : path
   end
 
+  # Keep the URI parser's spelling of the path and query, including a
+  # present but empty query. Copy both directly into the outgoing head.
+  def self.rewrite_request_line(req : RawRequest, uri : URI) : Bytes
+    rewrite_request_line(req, uri.path.empty? ? "/" : uri.path, uri.query)
+  end
+
   # Splices `origin_target` over the request-target's own bytes and copies everything else
   # verbatim (P7): the method, the version, and whatever the client put after them. Rebuilding
   # the line as `method SP target SP version CRLF` kept only the first three space-separated
   # tokens, so `GET http://h/p?a b HTTP/1.1` went upstream as `GET /p?a b` — the space-in-URL
   # payload lost its version — and `… HTTP/1.1 INJECTED` lost the trailing token, while History
   # kept the client's bytes and no longer matched what was sent.
-  def self.rewrite_request_line(req : RawRequest, origin_target : String) : Bytes
+  def self.rewrite_request_line(req : RawRequest, origin_target : String, query : String? = nil) : Bytes
     raw = req.raw_head
     start = req.method.bytesize + 1
     target = req.target.to_slice
     # `parse_request_head` split the line on single spaces, so the target sits right after
     # the method and its separator. Anything else is a head this was not parsed from.
     return raw unless raw.size >= start + target.size && raw[start, target.size] == target
-    io = IO::Memory.new(raw.size) # origin-form is usually shorter: one allocation
-    io.write(raw[0, start])
-    io << origin_target
-    io.write(raw[(start + target.size)..])
-    io.to_slice
+    tail = raw[(start + target.size)..]
+    pos = start + origin_target.bytesize
+    head = Bytes.new(pos + (query ? query.bytesize + 1 : 0) + tail.size)
+    head[0, start].copy_from(raw[0, start])
+    head[start, origin_target.bytesize].copy_from(origin_target.to_slice)
+    if query
+      head[pos] = 0x3f_u8 # ?
+      head[pos + 1, query.bytesize].copy_from(query.to_slice)
+      pos += 1 + query.bytesize
+    end
+    head[pos..].copy_from(tail)
+    head
   end
 
   # Read the request-TARGET off the request line — but from the first NON-BLANK line, not
@@ -1264,51 +1291,42 @@ module Gori::Proxy::Codec::Http1
   # VCHAR/obs-text), so this can't false-positive on conformant traffic. A CR as the very
   # last byte counts as bare: a genuine head always ends CRLFCRLF, never a dangling CR.
   def self.obfuscated_header?(raw : Bytes) : Bool
-    return true if bare_cr_or_lf?(raw)
-    start_crlf = index_crlf(raw, 0)
-    return false if start_crlf.nil?
-    pos = start_crlf + 2 # first byte after the start-line's CRLF
+    pos = 0
+    fields = true
     while pos < raw.size
-      crlf = index_crlf(raw, pos)
-      line_end = crlf || raw.size
-      break if line_end == pos # empty line → end of headers
-      first = raw.unsafe_fetch(pos)
-      return true if first == 0x20_u8 || first == 0x09_u8 # obs-fold continuation line
-      return true if space_before_colon?(raw, pos, line_end)
-      break if crlf.nil?
-      pos = crlf + 2
+      lf = raw.index(0x0a_u8, pos)
+      if lf
+        return true if lf == pos || raw[lf - 1] != 0x0d_u8
+        line_end = lf - 1
+      else
+        line_end = raw.size
+      end
+      # Any CR before the terminator is unpaired. Check the whole
+      # input, even past a blank line, as the separate byte pass did.
+      return true if raw[pos...line_end].includes?(0x0d_u8)
+      if fields && pos > 0
+        if line_end == pos
+          fields = false
+        else
+          return true if obfuscated_field?(raw, pos, line_end)
+        end
+      end
+      break unless lf
+      pos = lf + 1
     end
     false
   end
 
-  # Whitespace between field-name and colon on the header line spanning [pos, line_end):
+  # A continuation line or whitespace between field-name and colon:
   # the byte just before the first ':' is SP/HTAB (`Transfer-Encoding : chunked`), which the
   # exact-match framing lookups cannot see but a lenient backend still reads.
-  private def self.space_before_colon?(raw : Bytes, pos : Int32, line_end : Int32) : Bool
-    i = pos
-    while i < line_end && raw.unsafe_fetch(i) != 0x3a_u8 # ':'
-      i += 1
-    end
-    return false unless i < line_end && i > pos
-    prev = raw.unsafe_fetch(i - 1)
+  private def self.obfuscated_field?(raw : Bytes, pos : Int32, line_end : Int32) : Bool
+    first = raw[pos]
+    return true if first == 0x20_u8 || first == 0x09_u8
+    colon = raw[pos...line_end].index(0x3a_u8)
+    return false unless colon && colon > 0
+    prev = raw[pos + colon - 1]
     prev == 0x20_u8 || prev == 0x09_u8
-  end
-
-  # Any LF not immediately preceded by CR, or CR not immediately followed by LF — either
-  # one lets a recipient that ends a line on it see a header this CRLF-only codec cannot
-  # (see obfuscated_header?, whose contract this implements).
-  private def self.bare_cr_or_lf?(raw : Bytes) : Bool
-    i = 0
-    while i < raw.size
-      b = raw.unsafe_fetch(i)
-      if b == 0x0a_u8
-        return true if i == 0 || raw.unsafe_fetch(i - 1) != 0x0d_u8
-      elsif b == 0x0d_u8
-        return true if i + 1 >= raw.size || raw.unsafe_fetch(i + 1) != 0x0a_u8
-      end
-      i += 1
-    end
-    false
   end
 
   # The only header names body framing ever reads (see Body.request_framing /
@@ -1492,20 +1510,32 @@ module Gori::Proxy::Codec::Http1
     list
   end
 
-  # One header line (terminator already cut off) into `list`; a colon-less line is skipped.
+  # A small fixed set avoids a per-message name allocation. Match
+  # exact octets only, since HeaderList exposes the original spelling.
+  private def self.header_name(name : Bytes) : String
+    case name
+    when "Host".to_slice              then "Host"
+    when "Content-Length".to_slice    then "Content-Length"
+    when "Content-Type".to_slice      then "Content-Type"
+    when "Connection".to_slice        then "Connection"
+    when "Accept".to_slice            then "Accept"
+    when "User-Agent".to_slice        then "User-Agent"
+    when "Accept-Encoding".to_slice   then "Accept-Encoding"
+    when "Transfer-Encoding".to_slice then "Transfer-Encoding"
+    else                                   String.new(name)
+    end
+  end
+
+  # A line without a colon is skipped.
   private def self.add_header(list : HeaderList, line : Bytes) : Nil
     return unless colon = line.index(0x3a_u8) # ':'
-    name = String.new(line[0, colon])
-    # Trim the BYTES, then `strip` the String that survives. `String#strip` returns `self`
-    # when there is nothing left to take off, so the common header — every one of them
-    # carries the SP after its colon — now costs ONE String instead of a full-width one
-    # plus its stripped copy. `strip` still runs, because it
-    # also removes the Unicode whitespace a byte scan cannot see, and this projection feeds
-    # the framing lookups: answering differently from `strip` there is a desync, not a
-    # rounding error. `AsciiBytes.trim` takes exactly the octets `strip` treats as ASCII
-    # whitespace (`Char#ascii_whitespace?`, VT and FF included — wider than the RFC's OWS on
-    # purpose), so what reaches `strip` is what it would have produced anyway.
-    value = String.new(AsciiBytes.trim(line[colon + 1, line.size - colon - 1])).strip
+    name = header_name(line[0, colon])
+    # AsciiBytes.trim covers the same ASCII whitespace as String#strip
+    # (including VT and FF). Only a non-ASCII edge can still need Unicode
+    # trimming. These values also feed framing lookups.
+    bytes = AsciiBytes.trim(line[colon + 1..])
+    value = String.new(bytes)
+    value = value.strip unless bytes.empty? || (bytes.first < 0x80 && bytes.last < 0x80)
     list << Header.new(name, value)
   end
 end

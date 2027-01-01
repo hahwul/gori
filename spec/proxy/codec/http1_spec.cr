@@ -1003,3 +1003,37 @@ describe Gori::Proxy::Codec::Http1 do
     end
   end
 end
+
+describe "HTTP/1.1 forwarding heads" do
+  it "owns the exact head when the socket refills a complete or split window" do
+    head = "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 4\r\n\r\n"
+    [1, 8, head.bytesize - 1, head.bytesize + 4].each do |width|
+      storage = (head + "body").to_slice.dup
+      io = WindowedIO.new(storage, width)
+      result = Http1.read_head_result(io, max_bytes: head.bytesize)
+      io.pos.should eq(head.bytesize)
+      storage.fill(0_u8)
+      result.head?.should eq(head.to_slice)
+    end
+  end
+
+  it "keeps the exact spelling of the path, query, fields and saved request" do
+    fields = " HTTP/1.1\r\nHost: example.org\r\nhOsT: \u00a0second\u3000\r\nAccept: */*\r\n\r\n"
+    {"?" => "/?", "/p%20x?q=a+b&x=%2F#anchor" => "/p%20x?q=a+b&x=%2F", "" => "/"}.each do |suffix, expected|
+      raw = "GET http://example.org#{suffix}#{fields}"
+      req = Http1.parse_request_head(raw.to_slice)
+      Http1.origin_form_head(req).should eq("GET #{expected}#{fields}".to_slice)
+      req.raw_head.should eq(raw.to_slice)
+      req.headers.entries.map(&.name).should eq(["Host", "hOsT", "Accept"])
+      req.headers.get?("host").should eq("second")
+    end
+  end
+
+  it "checks line endings throughout the head and field syntax only before the blank line" do
+    head = "GET / HTTP/1.1\r\nX: a : b\r\n"
+    Http1.obfuscated_header?((head + "\r\n trailing").to_slice).should be_false
+    ["X : a", "X\t: x", "\ty", "X: a\rb", "X: a\nb", "\r\n\r", "\r\n\n"].each do |tail|
+      Http1.obfuscated_header?((head + tail).to_slice).should be_true
+    end
+  end
+end
