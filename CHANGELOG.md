@@ -15,7 +15,7 @@
 
 ### Changes
 
-- The proxy allocates less memory when processing HTTP/1 and HTTP/2 headers. Checking chunk boundaries no longer copies the entire body (#2523)
+- The proxy forwards buffered HTTP/1.1 data with fewer writes and allocates less memory for HTTP/1 and HTTP/2 headers. Checking chunk boundaries no longer copies the entire body (#2523, #2531)
 - A divider now separates the tab bar from horizontal sub-tabs and underlines the active tab without taking a row from the workspace (#2510)
 - The TUI skips unchanged cells, redraws only visible rows in long selections and reuses text widths and layouts across tabs, settings, project pickers and wallpaper previews. History batches visible column reads, sends less terminal output when scrolling and redraws filtered lists, marked rows and split details faster, while text selection, search, previews and coloured statuslines allocate less memory (#2502, #2504, #2513, #2515, #2517, #2524)
 - Help and version commands, local History, note and saved-view listings and MCP usage reports do less work at startup (#2504)
