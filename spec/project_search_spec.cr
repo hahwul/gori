@@ -98,12 +98,78 @@ private def search_all(projects : Array(Gori::Project), needle : String,
   out
 end
 
+module Gori::ProjectSearch
+  # Exercise the actual statement, including its bindings and registered functions.
+  def self.explain_search(project : Project, needle : String) : String
+    handle = Handle.open(project.db_path, immutable: true)[0].not_nil!
+    control = Store::QueryControl.new
+    handle.guard(control)
+    sql, args = Query.new(needle, DEFAULT_CAP).statement(handle, check_schema(handle))
+    steps = [] of String
+    handle.each_row("EXPLAIN QUERY PLAN #{sql}", args, control) { |row| steps << row.text(3) }
+    steps.join(" | ")
+  ensure
+    handle.try(&.close)
+  end
+end
+
 private def open_fds : Int32
   posix_only!("/dev/fd")
   Dir.children("/dev/fd").size
 end
 
 describe Gori::ProjectSearch do
+  it "scans the covering list index and probes bodies by id without sorting" do
+    with_dir do |dir|
+      proj = project_in(dir, "wide")
+      conn = build_db(proj.db_path)
+      add_flow(conn, "docs.test", "/items", resp: "sample" * 2000)
+      conn.close
+      delete_sidecars(proj.db_path)
+      plan = PS.explain_search(proj, "catalogue")
+      plan.should contain("COVERING INDEX idx_flows_list")
+      plan.should contain("SEARCH detail USING INTEGER PRIMARY KEY")
+      plan.should_not contain("TEMP B-TREE")
+    end
+  end
+
+  it "keeps missing signatures, checks candidates and works without the list index" do
+    with_dir do |dir|
+      proj = project_in(dir, "mixed")
+      conn = build_db(proj.db_path)
+      missing = add_flow(conn, "docs.test", "/one", resp: "CATALOGUE")
+      conn.exec("DELETE FROM body_signatures WHERE flow_id = ?", missing)
+      pending = add_flow(conn, "docs.test", "/two", req: "catalogue", indexed: false)
+      candidate = add_flow(conn, "docs.test", "/three", resp: "unrelated")
+      conn.exec("UPDATE body_signatures SET sig = x'01' WHERE flow_id = ?", candidate)
+      both = add_flow(conn, "docs.test", "/catalogue", resp: "catalogue")
+      conn.close
+      [true, false].each do |list_index|
+        unless list_index
+          DB.open("sqlite3:#{proj.db_path}") { |db| db.exec("DROP INDEX idx_flows_list") }
+        end
+        result = search_all([proj], "catalogue").first
+        result.skipped.should be_nil
+        result.hits.map(&.flow_id).should eq([both, pending, missing])
+        result.hits.map(&.match).should eq([PS::Match::Url, PS::Match::Body, PS::Match::Body])
+      end
+    end
+  end
+
+  it "uses the exact predicates for terms without an indexable trigram or with LIKE escapes" do
+    with_dir do |dir|
+      proj = project_in(dir, "text")
+      conn = build_db(proj.db_path)
+      literal = add_flow(conn, "docs.test", "/a_b", resp: "a b")
+      plain = add_flow(conn, "docs.test", "/A-B.C")
+      encoded = add_flow(conn, "docs.test", "/a%20b")
+      conn.close
+      search_all([proj], "a b").first.hits.map(&.flow_id).should eq([encoded, literal])
+      search_all([proj], "A_B").first.hits.map(&.flow_id).should eq([literal])
+      search_all([proj], "a-b.c").first.hits.map(&.flow_id).should eq([plain])
+    end
+  end
+
   it "uses the right query for each schema even when they alternate in one pass" do
     with_dir do |dir|
       projects = [64, 2, 62, 63, 64, 62, 2].map_with_index do |version, i|

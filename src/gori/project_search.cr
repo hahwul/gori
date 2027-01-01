@@ -321,7 +321,7 @@ module Gori
       # Rows it had not reached (fts_dirty) still need a direct read.
       private def body_cond(kind : Symbol) : QL::SqlTerm?
         return nil if kind == :url
-        return QL.body_text_cond(@needle, indexed: kind == :indexed) if kind.in?(:indexed, :scan)
+        return QL.body_text_cond(@needle, indexed: false) if kind.in?(:indexed, :scan)
         phrase = %("#{@needle.gsub('"', %(""))}")
         found = "id IN (SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?)"
         return {found, [phrase] of DB::Any} if kind == :fts
@@ -329,23 +329,51 @@ module Gori
         {"(CASE WHEN fts_dirty = 0 THEN #{found} ELSE #{read[0]} END)", [phrase] of DB::Any + read[1]}
       end
 
-      # Use History's folding and spelling rules. Walk the primary key backwards,
-      # one past the cap so exactly cap matches never reports a truncated list.
-      private def build(kind : Symbol) : QL::SqlTerm
+      # Check the signature outside the exact QL predicate. This lets SQLite
+      # scan idx_flows_list in id order without touching the much wider flows
+      # rows. Only possible matches need a primary-key probe into the bodies.
+      # A missing signature joins as NULL, which gori_body_maybe accepts, just
+      # like a pending one. See bench/project_search_bench.cr --first.
+      private def lookup(kind : Symbol) : Bytes?
+        return unless kind == :indexed
+        Store::BodySignature.lookup([@needle], binary: false, spelled: true)
+      end
+
+      # Plain words share one pattern. SQLite checks the ESCAPE argument on
+      # every LIKE call, twice per row. Keep the full predicates for literal
+      # underscores, encoded spellings and Unicode folding.
+      private def url_cond : QL::SqlTerm
+        if @needle.each_char.none? { |c| c == '_' || Spelling.encoded?(c) }
+          pattern = QL.like(@needle)
+          return {"(host LIKE ? OR target LIKE ?)", [pattern, pattern] of DB::Any}
+        end
         host, args = QL.contains_cond("host", @needle)
         target, target_args = QL.url_text_cond("target", @needle)
-        url = "(#{host} OR #{target})"
-        args.concat(target_args)
+        {"(#{host} OR #{target})", args.concat(target_args)}
+      end
+
+      # Walk newest first, one past the cap so exactly cap matches never
+      # reports a truncated list.
+      private def build(kind : Symbol) : QL::SqlTerm
+        url, args = url_cond
+        from = "flows"
         where = url
         tag = "1"
         if body = body_cond(kind)
           tag = url
-          where = "#{url} OR #{body[0]}"
           args = args + args
+          test = body[0]
+          if key = lookup(kind)
+            from = "flows LEFT JOIN (SELECT flow_id, sig FROM body_signatures) AS s ON s.flow_id = flows.id"
+            test = "(CASE WHEN gori_body_maybe(s.sig, ?) " \
+                   "THEN EXISTS (SELECT 1 FROM flows AS detail WHERE detail.id = flows.id AND #{test}) ELSE 0 END)"
+            args << key
+          end
+          where = "#{url} OR #{test}"
           args.concat(body[1])
         end
         args << @cap.to_i64 + 1
-        {"SELECT #{HIT_COLUMNS}, #{tag} FROM flows WHERE #{where} ORDER BY id DESC LIMIT ?", args}
+        {"SELECT #{HIT_COLUMNS}, #{tag} FROM #{from} WHERE #{where} ORDER BY id DESC LIMIT ?", args}
       end
     end
 
