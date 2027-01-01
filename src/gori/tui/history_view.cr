@@ -406,8 +406,7 @@ module Gori::Tui
       @search_hl = ""        # active ^F query → highlight in the detail body
       @reveal = false        # 'w' shows whitespace/CR/LF as glyphs (smuggling)
       @detail_revision = 0_i64
-      @reveal_lines = nil.as(Array(String)?) # cached revealed lines, keyed on the pane bytes ptr
-      @reveal_lines_src = Pointer(UInt8).null
+      @reveal_lines = nil.as(Array(String)?)
       @detail_hex_cols = HexView::COLS         # bytes per hex row, as the last frame drew them
       @detail_hex = false                      # 'x' toggles a raw hex dump of the current pane (req/resp)
       @detail_hex_bytes = nil.as(Bytes?)       # cached combined head+body for the current pane (hex source)
@@ -634,6 +633,7 @@ module Gori::Tui
         j = i - head.size
         if j < body.size
           line = Highlight.body_styled(body[j], kind)
+          return line if decoded_ranges.empty?
           ranges = Highlight.decoded_ranges_for(decoded_ranges, j)
           return Highlight.emphasize(line, ranges) unless ranges.empty?
           return line
@@ -644,10 +644,54 @@ module Gori::Tui
       # Plain text of line `i` for searching — joins head/trailer spans and returns
       # body lines raw (lazy materialise), so it never re-styles (keeps ^F cheap on a huge body).
       def line_text(i : Int32) : String
-        return head[i].map(&.text).join if i < head.size
+        return Highlight.plain(head[i]) if i < head.size
         j = i - head.size
         return body[j] if j < body.size
-        trailer[j - body.size].map(&.text).join
+        Highlight.plain(trailer[j - body.size])
+      end
+
+      # Copy the displayed text without allocating a string per line.
+      # Invalid UTF-8 still goes through the same scrubber as the screen.
+      def copy_text : String
+        String.build(body.bytes.size) do |io|
+          head.each_with_index do |line, i|
+            io << '\n' if i > 0
+            line.each { |span| io << span.text }
+          end
+          io << '\n' unless head.empty? || body.size.zero?
+          body.write_text(io)
+          trailer.each_with_index do |line, i|
+            io << '\n' if i > 0 || !head.empty? || body.size > 0
+            line.each { |span| io << span.text }
+          end
+        end
+      end
+
+      # Display offsets are character offsets. On ASCII body lines they
+      # equal byte offsets, so no string or lowercase copy is needed.
+      # Keep longer queries on String's substring search.
+      def each_match(query : String, first_only : Bool, & : Int32, Int32 ->) : Nil
+        return if query.empty?
+        needle = query.downcase
+        length = needle.size
+        total.times do |i|
+          j = i - head.size
+          if needle.bytesize <= 32 && 0 <= j < body.size && (raw = body.line_bytes(j)) && AsciiBytes.ascii_only?(raw)
+            pos = 0
+            while at = AsciiBytes.index_ci(raw, needle.to_slice, pos)
+              yield i, at
+              break if first_only
+              pos = at + needle.bytesize
+            end
+          else
+            line = Wrap::SearchLine.new(line_text(i))
+            if first_only
+              yield i, 0 if line.includes?(needle)
+            else
+              line.each_match(needle, length) { |start, _| yield i, start }
+            end
+          end
+        end
       end
     end
 
@@ -2149,14 +2193,15 @@ module Gori::Tui
       @detail_updated = false
       @ws_narrow = nil # a narrow belongs to the flow it was made on, and so does its query
       @last_search = ""
-      @detail_frozen = store.evidence_count_for(Store::LinkRefKind::Flow, id)
+      info = store.history_detail_info(id)
+      @detail_frozen = info.frozen
       # A deep-linked OLDER flow must survive a live reload — otherwise follow mode snaps
       # @selected back to the tail on the next data_version tick, losing the anchor.
       select_flow(id) unless from
       # WebSocket flows (101) carry a captured message log; h2 flows link to their
       # connection's raw frame log. Both are loaded as a bounded most-recent window
       # (DETAIL_LOG_CAP) with the full count kept for the "older not loaded" note.
-      load_detail_logs(store)
+      load_detail_logs(store, info: info)
       @detail_scroll = 0
       detail_wrap_reset
       @split_marks.clear
@@ -2166,7 +2211,7 @@ module Gori::Tui
       @detail_focus = :strip # open lands on the strip (sub-tabs/chips); down-arrow enters the body
       drop_detail_cache
       @detail_hex = false # hex is a deliberate per-open peek — don't carry it into the next flow
-      @detail_hex_bytes = nil
+      drop_detail_bytes
       @detail_read.reset
       true
     end
@@ -2215,17 +2260,20 @@ module Gori::Tui
       @detail_llm = nil
       @detail_rpc_summary = nil
       @decoded_id = nil
-      @detail_hex_bytes = nil
-      @reveal_lines = nil # one String per line of the body
-      @reveal_lines_src = Pointer(UInt8).null
+      drop_detail_bytes
       @detail_read.reset
     end
 
     # Load @detail's WS/h2 logs as a bounded most-recent window + record full counts.
     # Reads @detail (both callers set it first); a frame/message-less flow → nil.
-    private def load_detail_logs(store : Store, *, refresh_ws : Bool = false) : Nil
+    private def load_detail_logs(store : Store, *, refresh_ws : Bool = false, info : Store::HistoryDetailInfo? = nil) : Nil
       detail = @detail
-      load_detail_ws(store, detail.row.id, refresh_ws) if detail
+      if info && !info.messages
+        replace_detail_ws(nil)
+        @detail_ws_total = @ws_narrow_of = 0
+      elsif detail
+        load_detail_ws(store, detail.row.id, refresh_ws)
+      end
       if detail
         load_detail_frames(store, detail, refresh: refresh_ws)
       else
@@ -2236,8 +2284,9 @@ module Gori::Tui
       @detail_original = detail.try { |d| Gori::Interceptor.original(store, d, Store::RuleTarget::Request) }
       @detail_original_resp = detail.try { |d| Gori::Interceptor.original(store, d, Store::RuleTarget::Response) }
       @detail_rewrite_note = detail.try { |d| d.row.rewritten_by.try { |refs| rewrite_note(store, d.row.id, refs) } }
-      # A primary-key range read that finds nothing for almost every flow.
-      @detail_interims = detail.try { |d| store.interims(d.row.id) }
+      @detail_interims = if detail && (!info || info.interims)
+                           store.interims(detail.row.id)
+                         end
       # SSE events are a derived view (parsed from the stored response body at
       # render time — no table), so here we only flag whether to offer the pane.
       @detail_sse = !!(detail && sse_response?(detail))
@@ -2269,12 +2318,16 @@ module Gori::Tui
       if window.append && previous
         append_detail_ws(previous, window.messages) unless window.messages.empty?
       else
-        @detail_ws = window.total > 0 ? window.messages : nil
-        @ws_message_lines = nil
-        @graphql_ws_transcript.clear
+        replace_detail_ws(window.total > 0 ? window.messages : nil)
       end
       @detail_ws_total = window.matches
       @ws_narrow_of = window.total
+    end
+
+    private def replace_detail_ws(messages : Array(Store::WsMessage)?) : Nil
+      @detail_ws = messages
+      @ws_message_lines = nil
+      @graphql_ws_transcript.clear
     end
 
     private def append_detail_ws(previous : Array(Store::WsMessage), added : Array(Store::WsMessage)) : Nil
@@ -2447,7 +2500,7 @@ module Gori::Tui
       @detail_stale = false
       load_detail_logs(store, refresh_ws: true)
       drop_detail_cache # content changed → rebuild (windowed) on next render
-      @detail_hex_bytes = nil
+      drop_detail_bytes
       @detail_scroll = @detail_scroll.clamp(0, detail_scroll_max) # content may have shrunk
       true
     end
@@ -2589,10 +2642,14 @@ module Gori::Tui
                                              else
                                                Wrap.step_forward(@detail_scroll, @detail_scroll_sub, step, size, fn)
                                              end
-        mli, msub = Wrap.max_anchor(size, @detail_last_h, fn)
-        if @detail_scroll > mli || (@detail_scroll == mli && @detail_scroll_sub > msub)
-          @detail_scroll = mli
-          @detail_scroll_sub = msub
+        # Every remaining line takes at least one row. Only the last
+        # screen can need the expensive layout walk back from EOF.
+        if size - @detail_scroll <= @detail_last_h
+          mli, msub = Wrap.max_anchor(size, @detail_last_h, fn)
+          if @detail_scroll > mli || (@detail_scroll == mli && @detail_scroll_sub > msub)
+            @detail_scroll = mli
+            @detail_scroll_sub = msub
+          end
         end
       end
       # Pull the caret into the window, compared in VISUAL rows: a caret on the anchor LINE
@@ -2698,14 +2755,8 @@ module Gori::Tui
     # Off the hot path by construction — one keypress, never a frame — so the lazy line source
     # is walked once here rather than being kept lazy for a caller that needs all of it.
     def detail_copy_all : String
-      size, line_at = detail_line_source
-      return "" if size <= 0
-      expand_jwt_previews(String.build do |io|
-        (0...size).each do |i|
-          io << '\n' if i > 0
-          io << line_at.call(i)
-        end
-      end)
+      text = shown_reveal_lines.try(&.join('\n')) || detail_view.copy_text
+      expand_jwt_previews(text)
     end
 
     # The JWT pane draws a long token cut in the middle; what leaves the pane is the token.
@@ -2761,8 +2812,12 @@ module Gori::Tui
     # index would otherwise be handed the old line's text — and then the old line's breaks.
     private def detail_line_text(dv : DetailView, i : Int32) : String
       return @detail_text if @detail_text_i == i
+      # Plain body lines already keep their exact string in the styled
+      # window. Reuse it without retaining a second window of body text.
+      styled = @detail_styled_cache[i]?
+      text = styled && styled.size == 1 ? styled[0].text : dv.line_text(i)
       @detail_text_i = i
-      @detail_text = dv.line_text(i)
+      @detail_text = text
     end
 
     private def detail_gutter_w(body : Rect, total : Int32) : Int32
@@ -2877,8 +2932,19 @@ module Gori::Tui
       @detail_word_press = nil
       @detail_scroll_sub = 0
       @detail_xscroll = 0
+      clear_detail_lines
+    end
+
+    private def clear_detail_lines : Nil
       @detail_wrap.clear
-      @detail_text_i = -1 # keyed by line index like the wrap memo — see `detail_line_text`
+      @detail_text_i = -1
+      @detail_text = ""
+      @detail_page = nil
+      @drawn_rows = nil
+      @drawn_hex_top = nil
+      @detail_span_index = nil
+      @detail_slices = nil
+      clear_search_scans
     end
 
     # Publish the geometry the active detail pane just drew with, so hit-testing and the
@@ -2907,6 +2973,11 @@ module Gori::Tui
       ->(i : Int32) { detail_layout(i, cw, line_at) }
     end
 
+    # A wheel event, hit test and render can all ask for the same
+    # mapping. It stores indices only and expires with the line source.
+    private record PageKey, top : Int32, sub : Int32, width : Int32, height : Int32, total : Int32, wrap : Bool
+    @detail_page : {PageKey, Array(Wrap::Row)}?
+
     # The detail pane's drawn rows for an `h`-row viewport at content width `cw`. Without wrap
     # this is the identity the pane had before it learned to wrap — one row per logical line
     # from the anchor, holding the WHOLE line — and the horizontal offset is applied at the
@@ -2915,12 +2986,19 @@ module Gori::Tui
     private def detail_rows(cw : Int32, h : Int32, size : Int32,
                             line_at : Int32 -> String) : Array(Wrap::Row)
       return [] of Wrap::Row if size <= 0 || h <= 0 || cw <= 0
-      @detail_scroll = @detail_scroll.clamp(0, size - 1)
-      unless detail_wrap?
-        @detail_scroll = @detail_scroll.clamp(0, {size - h, 0}.max)
-        return Wrap.plain_rows(@detail_scroll, h, size, line_at)
+      wrap = detail_wrap?
+      @detail_scroll = @detail_scroll.clamp(0, wrap ? size - 1 : {size - h, 0}.max)
+      key = PageKey.new(@detail_scroll, wrap ? @detail_scroll_sub : 0, cw, h, size, wrap)
+      if cached = @detail_page
+        return cached[1] if cached[0] == key
       end
-      Wrap.rows(@detail_scroll, @detail_scroll_sub, h, size, detail_layout_fn(cw, line_at))
+      rows = if wrap
+               Wrap.rows(@detail_scroll, @detail_scroll_sub, h, size, detail_layout_fn(cw, line_at))
+             else
+               Wrap.plain_rows(@detail_scroll, h, size, line_at)
+             end
+      @detail_page = {key, rows}
+      rows
     end
 
     # ^G go-to-line in the detail view: scroll so 1-based line `n` is at the top
@@ -2949,9 +3027,24 @@ module Gori::Tui
       end
     end
 
-    # ^F search: 0-based indices of the detail text lines containing `query` (case-
-    # insensitive). Empty in hex mode (the hex view has no text lines).
+    # The two-slot memo covers a single wrapped line. A viewport of
+    # short lines would evict each one before the next frame.
+    @short_scans : Hash(Int32, Wrap::SearchMemo)?
+
+    private def search_scan(li : Int32, text : String) : Wrap::SearchMemo
+      return @detail_search_memo if text.bytesize > 256 || @search_hl.bytesize > 256
+      scans = @short_scans ||= {} of Int32 => Wrap::SearchMemo
+      scans.clear if scans.size >= 128 && !scans.has_key?(li)
+      scans[li] ||= Wrap::SearchMemo.new
+    end
+
+    private def clear_search_scans : Nil
+      @detail_search_memo.clear
+      @short_scans = nil
+    end
+
     def search_hl=(q : String) : Nil
+      clear_search_scans if q.empty?
       @search_hl = q
       @last_search = q unless q.empty? # the prompt clears to "" on close; a narrow wants the query
     end
@@ -3049,19 +3142,26 @@ module Gori::Tui
       @detail_read.reset
     end
 
-    # Revealed (whitespace-visible) lines of the current pane, cached + rebuilt only
-    # when the pane bytes change (compared by pointer — detail_pane_bytes memoizes).
+    # The combined bytes and their whitespace view have the same lifetime.
+    # Release both as soon as the pane or its source changes.
+    private def drop_detail_bytes : Nil
+      @detail_hex_bytes = nil
+      @reveal_lines = nil
+    end
+
     private def reveal_lines : Array(String)?
-      bytes = detail_pane_bytes
-      return nil unless bytes
-      cached = @reveal_lines
-      return cached if cached && @reveal_lines_src == bytes.to_unsafe
-      @reveal_lines_src = bytes.to_unsafe
-      @reveal_lines = Reveal.lines(bytes)
+      @reveal_lines ||= detail_pane_bytes.try { |bytes| Reveal.lines(bytes) }
     end
 
     def detail_search_lines(query : String) : Array(Int32)
-      detail_search_hits(query).map(&.[0]).uniq!
+      return detail_search_hits(query).map(&.[0]).uniq! if query.empty?
+      return [] of Int32 if hex_view?
+      if rl = shown_reveal_lines
+        return Wrap.search_lines(rl.size, query) { |i| Wrap::SearchLine.new(rl[i]) }
+      end
+      lines = [] of Int32
+      detail_view.each_match(query, first_only: true) { |i, _| lines << i }
+      lines
     end
 
     # ^F hits per occurrence as `{line, char index}` (see `Wrap.search_hits`).
@@ -3078,8 +3178,9 @@ module Gori::Tui
       if rl = shown_reveal_lines
         return Wrap.search_hits(rl.size, query) { |i| Wrap::SearchLine.new(rl[i]) }
       end
-      dv = detail_view
-      Wrap.search_hits(dv.total, query) { |i| Wrap::SearchLine.new(dv.line_text(i)) }
+      hits = [] of {Int32, Int32}
+      detail_view.each_match(query, first_only: false) { |i, at| hits << {i, at} }
+      hits
     end
 
     private def detail_scroll_max : Int32
@@ -3454,8 +3555,8 @@ module Gori::Tui
       @detail_pane = pane
       @detail_scroll = 0
       detail_wrap_reset
-      drop_detail_cache       # pane switch changes the content
-      @detail_hex_bytes = nil # …and the hex source bytes
+      drop_detail_cache # pane switch changes the content
+      drop_detail_bytes
       if arriving && shown
         @detail_cache = arriving
         @split_companion = {left, shown}
@@ -4421,12 +4522,7 @@ module Gori::Tui
       mode = "#{mode}   REFLECTED" if reflect_marks
       body = split_detail?(rect) ? render_split(screen, rect, focused, strip_focused, mode) : render_detail_chrome(screen, rect, focused, strip_focused, mode)
       if hex && (bytes = detail_pane_bytes)
-        @detail_last_h = body.h # the page step (detail_page_rows) reads it in hex too
-        cols = HexView.cols(body.w)
-        @detail_scroll = @detail_scroll * @detail_hex_cols // cols # a resize keeps the same bytes on top
-        @detail_hex_cols = cols
-        HexView.render(screen, body, bytes, @detail_scroll)
-        Frame.scroll_gauge(screen, body, HexView.rows(bytes.size, cols), @detail_scroll, focused) { |pos| @detail_scroll = pos.top }
+        render_detail_hex(screen, body, bytes, focused)
         return
       end
       if ws && (rl = reveal_lines)
@@ -4436,6 +4532,19 @@ module Gori::Tui
 
       render_detail_body(screen, body, focused: focused)
       render_reflect_readout(screen, rect, focused) if Settings.show_reflected?
+    end
+
+    private def render_detail_hex(screen : Screen, body : Rect, bytes : Bytes, focused : Bool) : Nil
+      @detail_last_h = body.h # the page step (detail_page_rows) reads it in hex too
+      cols = HexView.cols(body.w)
+      @detail_scroll = @detail_scroll * @detail_hex_cols // cols # a resize keeps the same bytes on top
+      if (top = @drawn_hex_top) && @detail_hex_cols == cols
+        screen.hint_scroll(body, @detail_scroll - top)
+      end
+      @drawn_hex_top = @detail_scroll
+      @detail_hex_cols = cols
+      HexView.render(screen, body, bytes, @detail_scroll)
+      Frame.scroll_gauge(screen, body, HexView.rows(bytes.size, cols), @detail_scroll, focused) { |pos| @detail_scroll = pos.top }
     end
 
     # The unsplit chrome: the pane strip, the mode word, the rule under them and the footer.
@@ -4714,6 +4823,48 @@ module Gori::Tui
       {end_x, windowed}
     end
 
+    # Input can move several times between draws. Compare with the last
+    # painted rows, independently of the map used by clicks and wheels.
+    @drawn_rows : Array(Wrap::Row)?
+    @drawn_hex_top : Int32?
+
+    private def hint_detail_scroll(screen : Screen, body : Rect, rows : Array(Wrap::Row)) : Nil
+      old, @drawn_rows = @drawn_rows, rows
+      return unless old && !old.empty? && !rows.empty? && old.first != rows.first
+      if down = old.index(rows.first)
+        screen.hint_scroll(body, down)
+      elsif up = rows.index(old.first)
+        screen.hint_scroll(body, -up)
+      end
+    end
+
+    # Keep only short visual slices. A long unwrapped row could otherwise
+    # pin an entire body. Width is significant for clipped whitespace marks.
+    @detail_slices : Hash({Wrap::Row, Int32}, Highlight::Line)?
+
+    private def detail_slice(vr : Wrap::Row, width : Int32 = 0, & : -> Highlight::Line) : Highlight::Line
+      return yield if vr.b - vr.a > 512
+      slices = @detail_slices ||= {} of {Wrap::Row, Int32} => Highlight::Line
+      key = {vr, width}
+      if hit = slices[key]?
+        return hit
+      end
+      slices.clear if slices.size >= 128
+      slices[key] = yield
+    end
+
+    @detail_span_index : Highlight::SpanIndex?
+
+    private def wrapped_line(styled : Highlight::Line, vr : Wrap::Row) : Highlight::Line
+      if vr.a > 0 && styled.size >= 64
+        index = @detail_span_index
+        unless index && index.line.same?(styled)
+          index = @detail_span_index = Highlight::SpanIndex.new(styled)
+        end
+      end
+      Highlight.slice_chars(styled, vr.a, vr.b, index: index)
+    end
+
     # The normal (non-hex, non-reveal) detail body: request/response/decoded-pane text,
     # windowed + soft-wrapped. Split out of render_detail to keep that dispatch's
     # cyclomatic complexity under ameba's threshold.
@@ -4733,21 +4884,23 @@ module Gori::Tui
       # The wrap is computed on the PLAIN text (`line_text`) and the styled overlay is then
       # sliced to the same char range — Highlight is a 1:1 colour overlay, so one layout
       # describes both and the colours cannot land a column off the glyphs.
-      rows = detail_rows(cw, body.h, total, ->(i : Int32) { detail_line_text(dv, i) })
+      line_at = ->(i : Int32) { detail_line_text(dv, i) }
+      rows = detail_rows(cw, body.h, total, line_at)
+      hint_detail_scroll(screen, body, rows)
       xs = detail_xscroll
+      wrapped = detail_wrap?
       marks = reflect_marks
       # The search band scans the whole logical line, and under wrap one minified body line
       # can fill the viewport — so the scan is kept per pane across rows and frames
       # (`Wrap::SearchMemo`), not redone per drawn row.
       searching = !@search_hl.empty?
-      @detail_search_memo.clear unless searching
       rows.each_with_index do |vr, i|
         li = vr.li
         y = body.y + i
         draw_detail_gutter(screen, body.x, y, gw, vr, focused)
-        row = Highlight.slice_chars(styled_detail_line(dv, li), vr.a, vr.b)
-        shown = xs > 0 ? Highlight.slice_left(row, xs) : row
-        Highlight.draw(screen, body.x + gw, y, shown, width: cw)
+        styled = styled_detail_line(dv, li)
+        row = wrapped ? detail_slice(vr) { wrapped_line(styled, vr) } : styled
+        Highlight.draw(screen, body.x + gw, y, row, width: cw, start_col: xs)
         marks.try { |m| m.paint(screen, body.x + gw, y, row, li, vr.a, vr.b, cw, xs) { detail_line_text(dv, li) } }
         need_plain = (focused && detail_navigable? && (li == @detail_read.cy || selecting)) || searching
         plain = need_plain ? detail_line_text(dv, li) : nil
@@ -4755,10 +4908,10 @@ module Gori::Tui
         # The plain-text line feeds ONLY the search overlay, so skip it when no query is
         # active (else every frame builds/scans discarded strings per row).
         if (text = plain) && searching
-          Wrap.mark_search(screen, body.x + gw, y, text, vr.a, vr.b, @search_hl, body.x + gw + cw, xoff: xs, memo: @detail_search_memo)
+          Wrap.mark_search(screen, body.x + gw, y, text, vr.a, vr.b, @search_hl, body.x + gw + cw, xoff: xs, memo: search_scan(li, text))
         end
       end
-      draw_detail_gauge(screen, body, total, cw, ->(i : Int32) { detail_line_text(dv, i) }, focused)
+      draw_detail_gauge(screen, body, total, cw, line_at, focused)
     end
 
     # The detail body scrolls (`@detail_scroll`) and had no gauge, while the Repeater's
@@ -4811,10 +4964,11 @@ module Gori::Tui
       # Reveal substitutes a 1-column marker for every control char (tab → '→', CR → '␍'),
       # which is exactly what `Screen.grapheme_cols` already scores them, so the wrap of the
       # RAW line and the wrap of the revealed line are the same break — no second layout.
-      rows = detail_rows(cw, body.h, total, ->(i : Int32) { lines[i] })
+      line_at = ->(i : Int32) { lines[i] }
+      rows = detail_rows(cw, body.h, total, line_at)
+      hint_detail_scroll(screen, body, rows)
       xs = detail_xscroll
       searching = !@search_hl.empty?
-      @detail_search_memo.clear unless searching
       rows.each_with_index do |vr, i|
         y = body.y + i
         line = lines[vr.li]
@@ -4822,16 +4976,18 @@ module Gori::Tui
         # `last` only on the row that actually ends the line — the ␊ marker belongs at the
         # true end of the line, not at every wrap break inside it.
         eol = vr.b >= line.size && vr.li < total - 1
-        styled = Reveal.styled(line[vr.a...vr.b], eol, cw + xs)
-        styled = Highlight.slice_left(styled, xs) if xs > 0
-        Highlight.draw(screen, body.x + gw, y, styled, width: cw)
+        styled = detail_slice(vr, cw + xs) do
+          text = vr.a == 0 && vr.b == line.size ? line : line[vr.a...vr.b]
+          Reveal.styled(text, eol, cw + xs)
+        end
+        Highlight.draw(screen, body.x + gw, y, styled, width: cw, start_col: xs)
         paint_detail_line_chrome(screen, body.x + gw, y, vr.li, line, focused, total, vr.a, vr.b,
           reveal: true)
         next unless searching
         Wrap.mark_search(screen, body.x + gw, y, line, vr.a, vr.b, @search_hl, body.x + gw + cw,
-          xoff: xs, memo: @detail_search_memo, reveal: true)
+          xoff: xs, memo: search_scan(vr.li, line), reveal: true)
       end
-      draw_detail_gauge(screen, body, total, cw, ->(i : Int32) { lines[i] }, focused)
+      draw_detail_gauge(screen, body, total, cw, line_at, focused)
     end
 
     # Detail-pane gutter: the line number rides the FIRST visual row of a logical line only
@@ -5323,8 +5479,7 @@ module Gori::Tui
       # here without touching the anchor (by design — it must not scroll a live-updating
       # flow), so the anchor is deliberately left alone; `Wrap.rows` re-clamps a sub-row that
       # the new content made too large.
-      @detail_wrap.clear
-      @detail_text_i = -1 # same keying, same hazard — see `detail_line_text`
+      clear_detail_lines
     end
 
     # Ceiling on the styled-body memo (a visible window is ~tens of lines, so this covers many

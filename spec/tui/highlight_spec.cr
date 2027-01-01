@@ -1060,3 +1060,42 @@ describe Gori::Tui::Highlight do
     end
   end
 end
+
+describe "History detail text access" do
+  it "streams exactly the displayed lines, including protected LF, CR runs and repaired UTF-8" do
+    lines = Highlight::BodyLines
+    sources = [
+      lines.empty,
+      lines.from_array(["a\r", "b", ""]),
+      lines.from_bytes("\nfirst\n\nlast\n".to_slice),
+      lines.from_bytes("a\r\nb\r\r\n\r\nc\rd\r".to_slice),
+      lines.from_bytes("a\r\nb\nc".to_slice, [2]),
+      lines.from_bytes("a\n한글\n👋".to_slice),
+      lines.from_bytes(Bytes[0xff, 0x0d, 0x0a, 0x61, 0xc3]),
+      lines.from_bytes(Bytes[0xff, 0x0d, 0x0a, 0x61, 0xc3], verbatim: true),
+    ]
+    sources.each do |source|
+      expected = Array.new(source.size) { |i| source[i] }.join('\n')
+      String.build { |io| source.write_text(io) }.should eq(expected)
+    end
+    sources[1].line_bytes(0).should be_nil
+    sources[3].line_bytes(1).should eq("b".to_slice)
+    sources[4].line_bytes(0).should eq("a\r\nb".to_slice)
+  end
+
+  it "seeks styled slices by character across empty spans and ignores an unrelated index" do
+    line = Array.new(250) do |i|
+      Highlight::Span.new({"", "한글", "abc", "e\u0301", "👩‍💻"}[i % 5], i.even? ? Theme.text : Theme.muted)
+    end
+    index = Highlight::SpanIndex.new(line)
+    other = Highlight::SpanIndex.new(line.reverse)
+    {0, 1, 4, 25, 100, 245, 499, 700}.each do |a|
+      {0, 1, 20, 400}.each do |length|
+        b = a + length
+        expected = Highlight.slice_chars(line, a, b)
+        Highlight.slice_chars(line, a, b, index: index).should eq(expected)
+        Highlight.slice_chars(line, a, b, index: other).should eq(expected)
+      end
+    end
+  end
+end
