@@ -60,15 +60,26 @@ end
 
 private def transport
   rpc("ping", 5000) { |i| request("ping", i) }
+  rpc("string ping", 3000) { |i| request("ping", "req-#{i}") }
   rpc("modern ping", 3000) { |i| request("ping", "req-#{i}", true) }
   rpc("unknown method", 3000) { |i| request("absent", "req-#{i}") }
   rpc("notifications", 5000, frames: 0) { %({"jsonrpc":"2.0","method":"notifications/other"}) }
+  rpc("first initialize", 1) { |i| request("initialize", i) }
+  rpc("first tools/list", 1) { |i| request("tools/list", i) }
   rpc("initialize", 300) { |i| request("initialize", i) }
   rpc("discover", 300) { |i| request("server/discover", i, true) }
   rpc("tools/list", 200) { |i| request("tools/list", i) }
   rpc("modern tools/list", 200) { |i| request("tools/list", i, true) }
   rpc("prompts/list", 500) { |i| request("prompts/list", i) }
   rpc("batch 32 pings", 200) { |i| "[" + Array.new(32) { |k| request("ping", i * 32 + k) }.join(",") + "]" }
+  rpc("batch notifications", 200, frames: 0) do
+    "[" + Array.new(32, %({"jsonrpc":"2.0","method":"notifications/other"})).join(",") + "]"
+  end
+  rpc("batch mixed", 75) do |i|
+    items = Array.new(32) { |k| request("ping", i * 33 + k) }
+    items.insert(1, request("tools/list", i * 33 + 32))
+    "[" + items.join(",") + "]"
+  end
   rpc("batch 4 listings", 50) { |i| "[" + Array.new(4) { |k| request("tools/list", i * 4 + k) }.join(",") + "]" }
 end
 
@@ -80,15 +91,64 @@ private def report(path, label, line, count = 8000)
   end
 end
 
+private def varied_usage(path)
+  count = 8000
+  File.open(path, "w") do |io|
+    count.times do |i|
+      sid = (i // 16).to_s(16).rjust(8, '0')
+      tool = i.even? ? "list_notes" : "list_projects"
+      args = i % 3 == 0 ? ["limit", "fields"] : ["limit"]
+      io.puts({t: "c", at: i, sid: sid, tool: tool, args: args, result: "ok", bytes: i * 123, ms: i % 17}.to_json)
+    end
+  end
+  sample("usage varied", count) do
+    result = Usage::Summary.read(path)
+    raise "lost calls" unless result.calls == count && result.sessions == count // 16
+  end
+  sample("usage recent", count) do
+    result = Usage::Summary.read(path, Time.unix(count - 100))
+    raise "bad cutoff" unless result.calls == 100
+  end
+  narrow = Array.new(count) { |i| (i.to_i64 * 193) % 32768 }
+  expected_narrow = narrow.sort[count // 2]
+  sample("median narrow", count) { raise "bad median" unless Usage::Summary.median(narrow) == expected_narrow }
+  sizes = Array.new(count) { |i| (i.to_i64 * 99991) % 500_000 }
+  expected = sizes.sort[count // 2]
+  sample("median wide", count) do
+    raise "bad median" unless Usage::Summary.median(sizes) == expected
+  end
+end
+
+private def refusals(path)
+  count = 4000
+  prefix = %({"t":"c","at":1234567890,"sid":"1234abcd",)
+  pair = prefix + %("tool":"list_notes","result":"NOT_SERVED"}\n) +
+         prefix + %("unknown":"no_such_tool","result":"UNKNOWN_TOOL"}\n)
+  File.write(path, pair * count)
+  sample("usage refusals", count * 2) do
+    result = Usage::Summary.read(path)
+    raise "lost refusals" unless result.not_served["list_notes"] == count && result.unknown["no_such_tool"] == count
+  end
+end
+
 private def usage(path)
   prefix = %({"t":"c","at":1234567890,"sid":"1234abcd","tool":"list_notes","args":["limit","fields"],)
   report(path, "usage calls", prefix + %("result":"ok","bytes":120,"ms":1}))
   report(path, "usage extras", prefix + %("extra":2,"result":"ok","bytes":120,"ms":1,"undelivered":true}))
   report(path, "usage errors", prefix + %("result":"INVALID_ARGUMENT","field":"limit","bytes":120,"ms":1}))
-  report(path, "usage listings", %({"t":"l","at":1234567890,"sid":"1234abcd","bytes":102400,"tools":100}))
+  listings = 8000
+  report(path, "usage listings", %({"t":"l","at":1234567890,"sid":"1234abcd","bytes":102400,"tools":100}), listings)
+  sample("usage old listings", listings) do
+    result = Usage::Summary.read(path, Time.unix(1234567891))
+    raise "bad listing cutoff" unless result.empty?
+  end
+  varied_usage(path)
+  refusals(path)
   log = Usage.new(path, "1234abcd")
   log.session(Usage::Session.new("local", nil, nil, 100, true))
   sample("append event", 500) { 500.times { log.list(102400, 100) } }
+  args = %w[limit fields]
+  sample("append call", 500) { 500.times { log.call("list_notes", args, 0, "ok", nil, 120, 1_i64, true) } }
   large = {error_code: "INVALID_ARGUMENT", details: Array.new(1000, "sample")}.to_json
   no_code = {details: Array.new(1000, "sample")}.to_json
   sample("no error code", 100) do
