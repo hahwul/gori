@@ -55,6 +55,7 @@ require "./settings/env"
 require "./settings/scan_rules"
 require "./settings/oast_providers"
 require "./settings/display"
+require "./settings/privacy"
 require "./settings/companion"
 require "./settings/mcp"
 require "./settings/tabs"
@@ -503,6 +504,7 @@ module Gori
       parse_layout(root["layout"]?)
       parse_statusline(root["statusline"]?)
       parse_display(root["display"]?)
+      parse_privacy(root["privacy"]?)
       parse_companion(root["companion"]?)
       parse_notifications(root["notifications"]?)
       parse_general(root["general"]?)
@@ -1395,7 +1397,7 @@ module Gori
     # The `document_keys - SECTION_KEYS` guard in spec/settings/profile_spec.cr catches a
     # rename, and catches an addition as soon as any example populates the new section.
     SECTION_KEYS = %w[
-      theme mouse mouse_drag pretty_bodies layout statusline display companion notifications general update
+      theme mouse mouse_drag pretty_bodies layout statusline display privacy companion notifications general update
       network upstream_rules outbound_tls retention listeners editor tabs subtab_sidebars hostname_overrides
       env scan_rules oast_providers hotkeys mine fuzzer probe discover decoder rewriter
       hooks colormarker saved_views redaction mcp mcp_permissions mcp_features user_agents
@@ -1985,6 +1987,7 @@ module Gori
       reset_layout
       reset_statusline
       reset_display
+      reset_privacy
       reset_companion
       reset_notifications
       reset_general
@@ -2033,6 +2036,7 @@ module Gori
           serialize_layout(j)
           serialize_statusline(j)
           serialize_display(j)
+          serialize_privacy(j)
           serialize_companion(j)
           serialize_notifications(j)
           serialize_general(j)

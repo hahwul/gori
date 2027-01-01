@@ -94,6 +94,10 @@ module Gori
       # accidental wide/emoji graphemes left behind by desyncing cursor tracking.
       abstract def refresh_screen : Nil
 
+      abstract def toggle_privacy : Nil
+      abstract def configure_privacy : Nil
+      abstract def reset_privacy : Nil
+
       # Show/hide Miss Ring (settings:companion → Companion). Persists, so the toggle survives a
       # restart exactly like the checkbox it mirrors.
       abstract def toggle_companion : Nil

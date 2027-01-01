@@ -13,6 +13,7 @@ private RESET_FIXTURE = <<-JSON
     "layout": { "history_preview": true, "history_list_order": "oldest" },
     "statusline": { "command": "echo hi" },
     "display": { "history_time_format": "relative", "wrap_lines": false },
+    "privacy": { "visible_fields": ["host"] },
     "companion": { "enabled": true, "notices": false },
     "notifications": { "bell": true, "toast": false },
     "general": { "confirm_quit": true, "clipboard_osc52": false },
@@ -108,6 +109,7 @@ describe "Settings.reset_to_factory" do
       Gori::Settings.document_keys.sort.should eq(Gori::Settings::SECTION_KEYS.sort)
 
       Gori::Settings.reset_to_factory.should eq(Gori::Settings::ResetResult::Saved)
+      Gori::Settings.privacy_fields.should eq(Gori::Settings::DEFAULT_PRIVACY_FIELDS)
 
       # What is left is the handful of sections a fresh install writes anyway — every optional
       # one omits itself at its default, which is how the key disappears — plus `rewriter`,

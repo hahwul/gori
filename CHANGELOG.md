@@ -4,6 +4,7 @@
 
 ### New features
 
+- Privacy Mode masks hosts and paths in the read-only History table. Choose which fields to share, including time, protocol, source and media type (#2533)
 - Trusted Unix hosts can review pending MCP approvals alongside the TUI. You can allow Match & Replace edits for one project and session while keeping global rules and other writes separate (#2503)
 
 - Linux releases now include DEB and RPM packages for x86_64 and ARM64. `gori update` explains how to upgrade from a downloaded package (#2471)

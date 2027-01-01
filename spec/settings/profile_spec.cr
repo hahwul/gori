@@ -6,6 +6,7 @@ private def with_config_home(&)
   Dir.mkdir_p(dir)
   prev_home = ENV["GORI_HOME"]?
   prev_cfg = ENV["GORI_CONFIG"]?
+  privacy_fields = Gori::Settings.privacy_fields
   begin
     ENV["GORI_HOME"] = dir
     ENV.delete("GORI_CONFIG")
@@ -15,6 +16,7 @@ private def with_config_home(&)
     prev_home ? (ENV["GORI_HOME"] = prev_home) : ENV.delete("GORI_HOME")
     prev_cfg ? (ENV["GORI_CONFIG"] = prev_cfg) : ENV.delete("GORI_CONFIG")
     Gori::Settings.path_override = nil
+    Gori::Settings.privacy_fields = privacy_fields
     Gori::Settings.upstream_proxy = ""
     Gori::Settings.bind_port = 8070
     # Through the setter, so the COMPILED pattern cache goes back with it — a leaked rule
@@ -47,6 +49,7 @@ private MAXIMAL_PROFILE = <<-JSON
     "layout": { "history_preview": true, "history_list_order": "oldest" },
     "statusline": { "command": "echo hi" },
     "display": { "history_time_format": "relative" },
+    "privacy": { "visible_fields": ["status"] },
     "companion": { "enabled": true, "notices": false },
     "notifications": { "bell": true, "toast": false },
     "general": { "confirm_quit": false, "clipboard_osc52": false },
@@ -192,6 +195,19 @@ private def with_every_section_populated(&)
 end
 
 describe "settings profiles" do
+  it "retains an empty privacy allowlist and ignores duplicate, unknown and malformed fields" do
+    with_config_home do
+      File.write(Gori::Settings.path, %({"privacy":{"visible_fields":["query_string","status",true,"status","unknown"]}}))
+      Gori::Settings.load
+      Gori::Settings.privacy_fields.should eq(%w[query_string status])
+      Gori::Settings.privacy_fields = [] of String
+      Gori::Settings.save.should be_true
+      Gori::Settings.privacy_fields = Gori::Settings::DEFAULT_PRIVACY_FIELDS.dup
+      Gori::Settings.load
+      Gori::Settings.privacy_fields.should be_empty
+    end
+  end
+
   describe ".path resolution" do
     it "prefers --config over $GORI_CONFIG over GORI_HOME" do
       with_config_home do |dir|
