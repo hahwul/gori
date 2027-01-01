@@ -1165,3 +1165,58 @@ end
     end
   end
 {% end %}
+
+describe Gori::MCP::Server do
+  it "keeps string, numeric and null cancellation ids distinct" do
+    input = IO::Memory.new
+    [1, "1", 1.0, nil, "null", -0.0, 0.0, "한\n글", "1.0"].each do |id|
+      input.puts({jsonrpc: "2.0", id: id, method: "unimplemented"}.to_json)
+    end
+    ["1", nil, 1.0, -0.0, "한\n글"].each do |id|
+      input.puts({jsonrpc: "2.0", method: "notifications/cancelled", params: {requestId: id}}.to_json)
+    end
+    output = IO::Memory.new
+    Gori::MCP::Server.new(allow_actions: false, verify_upstream: true,
+      input: input.rewind, output: output).run
+    output.to_s.lines.map { |line| JSON.parse(line)["id"].to_json }.should eq(["1", %("null"), "0.0", %("1.0")])
+  end
+
+  it "orders malformed envelopes and parse errors among queued requests" do
+    frames = mcp_drive(nil,
+      %({"jsonrpc":"2.0","id":1,"method":"missing"}),
+      %({"jsonrpc":"1.0","id":2,"method":"ping"}),
+      %({"jsonrpc":"2.0","id":3,"method":),
+      %({"jsonrpc":"1.0","method":"notifications/initialized"}),
+      %({"jsonrpc":"2.0","id":4,"method":"missing"}))
+    frames.map(&.["id"].raw).should eq([1_i64, 2_i64, 3_i64, nil, 4_i64])
+    frames.map(&.["error"]["code"].as_i).should eq([-32601, -32600, -32700, -32600, -32601])
+  end
+end
+
+describe Gori::MCP::Server do
+  it "reuses only the list data across eras, escaped ids and mixed batches" do
+    meta = {"io.modelcontextprotocol/protocolVersion"    => Gori::MCP::Protocol::LATEST,
+            "io.modelcontextprotocol/clientCapabilities" => {} of String => String}
+    %w[tools prompts].each do |field|
+      method = "#{field}/list"
+      long_id = "한글\n\"\\" * 150
+      legacy = {jsonrpc: "2.0", id: long_id, method: method}
+      modern = {jsonrpc: "2.0", id: 42, method: method, params: {_meta: meta}}
+      other = {jsonrpc: "2.0", id: 55, method: "missing"}
+      batch = [legacy, other, legacy.merge({id: 56})]
+      replies = mcp_drive(nil, modern.to_json, legacy.to_json, batch.to_json, modern.merge({id: 57}).to_json)
+      replies.size.should eq(4)
+      replies[0]["id"].as_i.should eq(42)
+      replies[1]["id"].as_s.should eq(long_id)
+      replies[2].as_a.map(&.["id"].raw).should eq([long_id, 55_i64, 56_i64])
+      replies[2][1]["error"]["code"].as_i.should eq(-32601)
+      replies[3]["id"].as_i.should eq(57)
+      replies[3]["result"].should eq(replies[0]["result"])
+      replies[0]["result"]["cacheScope"].as_s.should eq("private")
+      replies[1]["result"].as_h.keys.should eq([field])
+      replies[1]["result"][field].should eq(replies[0]["result"][field])
+      replies[2][0].should eq(replies[1])
+      replies[2][2]["result"].should eq(replies[1]["result"])
+    end
+  end
+end

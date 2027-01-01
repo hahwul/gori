@@ -34,11 +34,34 @@ module Gori
       # tools can answer SHOULD feel. Deep enough that no ordinary burst reaches it.
       WORK_QUEUE = 64
 
+      # Keep common ids in their parsed form. Float equality would merge
+      # 1.0 with 1 and -0.0 with 0.0, so preserve the original JSON key
+      # for those and keep it distinct from a literal string id.
+      private record EncodedId, json : String
+      private alias RequestKey = String | Int64 | EncodedId
+
+      # A parsed document can travel by value. Only the private review
+      # channel and exceptional replies need a closure over other state.
+      private record Queued, document : JSON::Any, key : RequestKey?
+      private alias Work = Queued | Proc(Nil)
+
+      private def request_key(id : JSON::Any) : RequestKey
+        case value = id.raw
+        when String, Int64 then value
+        else                    EncodedId.new(id.to_json)
+        end
+      end
+
       # WHICH revisions this server speaks lives in `mcp/protocol.cr`, one home for a set
       # that is now read from three places — the handshake, `server/discover`, and the
       # per-request gate below. Three copies would be three answers.
 
       EMPTY_ARGS = JSON::Any.new({} of String => JSON::Any)
+
+      # Process constants shared by the handshake and modern envelopes.
+      private IMPLEMENTATION = {name: "gori", version: Gori::VERSION}
+      private SERVER_META    = {Protocol::META_SERVER_INFO => IMPLEMENTATION}.to_json
+      private VERSIONS       = Protocol::SUPPORTED_VERSIONS.to_json
 
       # The project arguments are handed STRAIGHT to `Tools` and not kept here. Tools owns the
       # binding — `switch_project` rewrites it — and a copy on this side is a copy that goes
@@ -69,7 +92,7 @@ module Gori
         # `@batch_fiber` is who owns that collection — the reader answering a `ping` while
         # the worker is mid-batch must write its own frame, not get swept into the array of
         # a batch it was never part of.
-        @batch = nil.as(Array(String)?)
+        @batch = nil.as(Array(Reply)?)
         @batch_fiber = nil.as(Fiber?)
         @batch_usage = nil.as(Array(Proc(Bool, Nil))?)
         @batch_notes = nil.as(Array(Tools::PendingNote)?)
@@ -84,8 +107,8 @@ module Gori
         # `-Dpreview_mt`, so the two fibers interleave only at yield points and neither a
         # `Set#add` nor a `Set#delete` contains one — the same single-threaded-scheduler
         # assumption `Tools::FuzzJob` documents for its own cross-fiber fields.
-        @pending = Set(String).new
-        @cancelled = Set(String).new
+        @pending = Set(RequestKey).new
+        @cancelled = Set(RequestKey).new
         # The operator-message courier (#1090), started when the client says `initialized`,
         # and whether THIS session's handshake declared the channel capability — the courier
         # keys off that, never off the live setting: a toggle after the handshake cannot
@@ -131,7 +154,7 @@ module Gori
         # the write raises IO::Error, which `send` turns into `@closed` and a clean shutdown.
         # Crystal 1.22+ only: 1.21 has no such exit, and no setter (the Docker build compiles on it).
         {% if IO::FileDescriptor.has_method?(:exit_on_broken_pipe=) %} @output.as?(IO::FileDescriptor).try(&.exit_on_broken_pipe = false) {% end %}
-        work = Channel(Proc(Nil)).new(WORK_QUEUE)
+        work = Channel(Work).new(WORK_QUEUE)
         drained = Channel(Nil).new(1)
         spawn(name: "mcp-worker") { work_loop(work, drained) }
         stopped = Channel(Nil).new
@@ -175,7 +198,7 @@ module Gori
       # Only the private socket reader touches this IO. A stalled host must not
       # block the worker or mix a review response into MCP stdout. Losing the
       # review channel ends the hosted session, including queued actions.
-      private def review_loop(socket : UNIXSocket, work : Channel(Proc(Nil)), stopped : Channel(Nil)) : Nil
+      private def review_loop(socket : UNIXSocket, work : Channel(Work), stopped : Channel(Nil)) : Nil
         while line = socket.gets(4096)
           break unless line.ends_with?('\n') && line.valid_encoding?
           reply = Channel(String).new(1)
@@ -222,13 +245,13 @@ module Gori
       #
       # The reader handles parsing errors before dispatch. The worker still guards each
       # queued write and dispatch so a failure cannot stop it from draining the queue.
-      private def work_loop(work : Channel(Proc(Nil)), drained : Channel(Nil)) : Nil
+      private def work_loop(work : Channel(Work), drained : Channel(Nil)) : Nil
         while job = work.receive?
           # Drained, not run, once the client is gone: a queued `create_*` would otherwise
           # take effect with nobody left to tell.
           next if @closed
           begin
-            job.call
+            job.is_a?(Queued) ? dispatch(job) : job.call
           rescue ex
             Log.error(exception: ex) { "mcp: request handler raised; keeping the session" }
           end
@@ -237,10 +260,19 @@ module Gori
         drained.send(nil)
       end
 
-      # The reader's whole job: parse, answer the two things that must not queue, and hand
-      # everything else to the worker AS A CLOSURE — so ordering, batching and every error
-      # path stay exactly the code they were, just running one fiber over.
-      private def read_line(line : String, work : Channel(Proc(Nil))) : Nil
+      private def dispatch(job : Queued) : Nil
+        key = job.key
+        # Cancellation before dispatch must also suppress side effects.
+        handle_document(job.document) unless key && @cancelled.includes?(key)
+      ensure
+        if key
+          @pending.delete(key)
+          @cancelled.delete(key)
+        end
+      end
+
+      # The reader parses each line and answers only time-critical messages.
+      private def read_line(line : String, work : Channel(Work)) : Nil
         # Crystal accepts invalid bytes inside quoted strings. Reject the frame
         # before dispatch so a write cannot persist text the client can't read back.
         unless Utf8.valid?(line.to_slice)
@@ -264,26 +296,10 @@ module Gori
           return work.send(-> { write_error(id, -32700, message) })
         end
 
-        if fast_path(root)
-          return
-        end
-
-        if id = single_request_id(root)
-          key = id.to_json
-          @pending << key
-          return work.send(-> do
-            begin
-              # Cancelled while still queued: nothing has run, so nothing runs. Only the
-              # reply was suppressed before, and a `create_*` or `*_start` then took effect
-              # with no answer to tell the client it had — not even a job id to stop.
-              handle_document(root) unless @cancelled.includes?(key)
-            ensure
-              @pending.delete(key)
-              @cancelled.delete(key)
-            end
-          end)
-        end
-        work.send(-> { handle_document(root) })
+        return if fast_path(root)
+        key = single_request_id(root).try { |id| request_key(id) }
+        @pending << key if key
+        work.send(Queued.new(root, key))
       rescue ex
         # Same guarantee as the worker's, for the reader's own half of the work.
         Log.error(exception: ex) { "mcp: reader raised on a line; keeping the session" }
@@ -303,14 +319,16 @@ module Gori
         # A malformed envelope is never answered here. `handle_message` owns the -32600, and
         # the reader declining sends the line down the ordinary path to get it — the reader
         # must not be a second place that decides what a valid request looks like.
-        return false if envelope_error(obj)
-        return false unless method = obj["method"]?.try(&.as_s?)
         id = obj["id"]?
+        method = obj["method"]?.try(&.as_s?)
+        # Queued methods are validated by the worker. In particular, avoid
+        # constructing a potentially large error message twice.
+        return false unless method && (id.nil? || method == "ping")
+        return false if envelope_error(obj)
         if id.nil?
           handle_notification(method, obj["params"]?)
           return true
         end
-        return false unless method == "ping"
         # Through the same gate as every other request: a liveness probe that names a
         # revision we do not speak deserves the same answer a tool call would get, and the
         # `resultType` a modern client parses is owed here too. `ping` itself was REMOVED in
@@ -388,7 +406,7 @@ module Gori
           write_error(id, Protocol::UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version",
             data: ->(j : JSON::Builder) do
               j.object do
-                j.field("supported") { j.array { Protocol::SUPPORTED_VERSIONS.each { |v| j.string v } } }
+                j.field("supported") { j.raw(VERSIONS) }
                 j.field "requested", requested
               end
             end)
@@ -483,7 +501,7 @@ module Gori
         # spec's answer here (unlike the case above, where ids existed and were thrown away).
         return write_error(nil, -32600, "Invalid Request: empty batch") if items.empty?
 
-        collected = [] of String
+        collected = Array(Reply).new(Math.min(items.size, WORK_QUEUE))
         batch_usage = [] of Proc(Bool, Nil) if @usage_log
         batch_notes = [] of Tools::PendingNote
         @batch = collected
@@ -635,7 +653,7 @@ module Gori
           # to suppress, and recording it would let a client grow this set for the life of
           # the session by cancelling ids it never sent.
           if req = obj_field(params, "requestId")
-            key = req.to_json
+            key = request_key(req)
             @cancelled << key if @pending.includes?(key)
           end
         end
@@ -663,11 +681,12 @@ module Gori
         # here: a toggle afterwards cannot register a channel with a client that already did not
         # take one, and cannot withdraw one it did.
         @channel_declared = Settings.mcp_channels?
-        write_result(id) do |j|
+        instructions = instructions_text
+        write_result(id, capacity: instructions.bytesize + 256) do |j|
           j.field "protocolVersion", version
           j.field("capabilities") { emit_capabilities(j, channel: @channel_declared) }
           j.field("serverInfo") { emit_implementation(j) }
-          j.field "instructions", instructions_text
+          j.field "instructions", instructions
         end
       end
 
@@ -682,10 +701,11 @@ module Gori
       # reason. A version it names that we do not speak is still refused, by the gate above
       # — which is exactly how that client learns we are modern.
       private def handle_discover(id : JSON::Any) : Nil
-        write_result(id, Protocol::LATEST) do |j|
-          j.field("supportedVersions") { j.array { Protocol::SUPPORTED_VERSIONS.each { |v| j.string v } } }
+        instructions = instructions_text
+        write_result(id, Protocol::LATEST, capacity: instructions.bytesize + 384) do |j|
+          j.field("supportedVersions") { j.raw(VERSIONS) }
           j.field("capabilities") { emit_capabilities(j, channel: false) }
-          j.field "instructions", instructions_text
+          j.field "instructions", instructions
           j.field "ttlMs", Protocol::DISCOVER_TTL_MS
           j.field "cacheScope", Protocol::CACHE_SCOPE
         end
@@ -765,7 +785,7 @@ module Gori
       # `Implementation`: who this is. The handshake carries it as `serverInfo`, the modern
       # revision as `_meta["io.modelcontextprotocol/serverInfo"]` on every result.
       private def emit_implementation(j : JSON::Builder) : Nil
-        {name: "gori", version: Gori::VERSION}.to_json(j)
+        IMPLEMENTATION.to_json(j)
       end
 
       # Surfaced at the handshake so the client/model knows up front what this server
@@ -790,19 +810,20 @@ module Gori
         ql = @tools.advertises?("ql_reference") ? " Call ql_reference before writing " \
                                                   "#{advertised("list_history", "list_sitemap") || "filter"} queries." : ""
         decoder = @tools.advertises?("decode") ? ", plus the `decode` tool for encoding, decoding and hashing" : ""
-        base = "gori MCP exposes the selected project's captured HTTP traffic " \
-               "(#{traffic_surfaces})" \
-               "#{decoder}.#{ql} Timestamps include unix " \
-               "microseconds plus *_iso RFC3339 fields where available.#{failure}#{operator_messages_head}#{binding_note}"
         # The backstop for every name in this text, and for any added later without this treatment:
         # when a filter is in force at all, say so and name the authority. A sentence that
         # survives a future edit while its tool does not is then at least contradicted. In the
         # head, like the poll sentence: a client that keeps only a prefix would lose the names of
         # the features the filter left out.
-        base += filter_note || ""
-        text = @allow_actions ? "#{base}#{actions_note}#{projects_note}" : "#{base}#{read_only_note}#{projects_note}"
-        text += UNTRUSTED_BYTES_NOTE + REPLY_BUDGET_NOTE + operator_messages_note
-        text + permissions_note + features_note
+        String.build(2048) do |io|
+          io << "gori MCP exposes the selected project's captured HTTP traffic ("
+          io << traffic_surfaces << ')' << decoder << '.' << ql
+          io << " Timestamps include unix microseconds plus *_iso RFC3339 fields where available."
+          io << failure << operator_messages_head << binding_note << filter_note
+          io << (@allow_actions ? actions_note : read_only_note) << projects_note
+          io << UNTRUSTED_BYTES_NOTE << REPLY_BUDGET_NOTE << operator_messages_note
+          io << permissions_note << features_note
+        end
       end
 
       # A client limited to local project metadata and notes has no access to individual captures.
@@ -1196,18 +1217,10 @@ module Gori
             "tools/list: unknown cursor #{cursor.to_json} — this server returns the whole " \
             "catalogue in one page and never issues a nextCursor")
         end
-        written = write_result(id, era, capacity: catalogue_bytes + 256) do |j|
-          j.field("tools") { @tools.list(j) }
-          # Cache hints are REQUIRED on a modern `tools/list`. A flat constant is honest only
-          # because the catalogue cannot move: it is a function of `--read-only` and `--tools`
-          # and of nothing a call can reach, which the spec states as a MUST NOT ("the set …
-          # MUST NOT vary per-connection or as a side effect of other requests on the
-          # connection") and which `spec/mcp/protocol_spec.cr` asserts rather than claims.
-          if era
-            j.field "ttlMs", Protocol::TOOLS_LIST_TTL_MS
-            j.field "cacheScope", Protocol::CACHE_SCOPE
-          end
-        end
+        # The immutable catalogue belongs to this server's startup flags.
+        # Validate it once, retaining the existing string for valid UTF-8.
+        entries = @catalogue ||= wire_safe(@tools.catalogue_json)
+        written = write_list(id, era, "tools", entries)
         if @usage_log
           record_usage_delivery(written) do |delivered|
             note_usage_list if delivered
@@ -1224,26 +1237,30 @@ module Gori
             "prompts/list: unknown cursor #{cursor.to_json} — this server returns every " \
             "prompt in one page and never issues a nextCursor")
         end
-        write_result(id, era) do |j|
-          j.field("prompts") do
-            j.array do
-              Prompts.all.each do |pb|
-                j.object do
-                  j.field "name", pb.name
-                  j.field "title", pb.title
-                  j.field "description", pb.description
-                  j.field("arguments") do
-                    j.array { j.object { j.field "name", "focus"; j.field "description", "A host, path or flow id to start from"; j.field "required", false } }
-                  end
+        write_list(id, era, "prompts", prompts_json)
+      end
+
+      @catalogue : String?
+
+      # Descriptors are compiled in. Keep only their array, since the
+      # request id, cache hints and metadata belong to each request.
+      @prompts_json : String?
+
+      private def prompts_json : String
+        @prompts_json ||= wire_safe(JSON.build do |j|
+          j.array do
+            Prompts.all.each do |pb|
+              j.object do
+                j.field "name", pb.name
+                j.field "title", pb.title
+                j.field "description", pb.description
+                j.field("arguments") do
+                  j.array { j.object { j.field "name", "focus"; j.field "description", "A host, path or flow id to start from"; j.field "required", false } }
                 end
               end
             end
           end
-          if era
-            j.field "ttlMs", Protocol::TOOLS_LIST_TTL_MS # compiled in: moves only on an upgrade
-            j.field "cacheScope", Protocol::CACHE_SCOPE
-          end
-        end
+        end)
       end
 
       private def handle_prompts_get(id : JSON::Any, era : String?, params : JSON::Any?) : Nil
@@ -1293,9 +1310,9 @@ module Gori
         args = tool_arguments(params)
         return write_error(id, -32602,
           "tools/call: 'arguments' must be an object (or a JSON-encoded one)") unless args
-        started = Time.instant
+        started = Time.instant if @usage_log
         result = @tools.call(name, args, cancelled: cancel_probe(id), buffered_notes: @batch_notes)
-        elapsed = Time.instant - started
+        elapsed = started.try { |start| Time.instant - start }
         # "Protocol Errors indicate issues with the request structure itself that models are
         # less likely to be able to fix: Unknown tool …" — the spec names this one and gives
         # the code. A name that is not in `tools/list` is not a tool that ran and failed, and
@@ -1327,7 +1344,7 @@ module Gori
         buffered = @batch_notes.try(&.reverse_each.find(&.cursor))
         pending = result.operator_note || @tools.pending_operator_note(name, buffered: buffered)
         delivered = emit_tool_result(id, era, result, pending)
-        note_usage_call(name, args, result, elapsed, delivered)
+        note_usage_call(name, args, result, elapsed, delivered) if elapsed
       end
 
       # The one door to the usage log (`Settings.mcp_usage_log?`, off by default; nil here
@@ -1369,17 +1386,18 @@ module Gori
       # what the model reads, not the frame around it. See `UsageLog` for what is never written.
       private def note_usage_call(name : String, args : JSON::Any, result : Tools::Result,
                                   elapsed : Time::Span, delivered : Bool) : Nil
-        return unless @usage_log
+        # Defer only the small accounting fields. Capturing args and
+        # result would keep every original payload alive until batch flush.
+        named, extra = @tools.usage_args(name, args)
+        field = result.field.try { |f| f if @tools.declares_arg?(name, f) }
+        outcome = UsageLog.outcome(result.is_error, result.error_code, result.text)
+        bytes = result.text.bytesize
+        ms = elapsed.total_milliseconds.to_i64
         record_usage_delivery(delivered) do |sent|
-          usage do |log|
-            named, extra = @tools.usage_args(name, args)
-            field = result.field.try { |f| f if @tools.declares_arg?(name, f) }
-            outcome = UsageLog.outcome(result.is_error, result.error_code, result.text)
-            bytes = result.text.bytesize
-            ms = elapsed.total_milliseconds.to_i64
-            log.call(name, named, extra, outcome, field, bytes, ms, sent)
-          end
+          usage(&.call(name, named, extra, outcome, field, bytes, ms, sent))
         end
+      rescue ex
+        Log.warn { "usage log: #{ex.class}: #{ex.message}" }
       end
 
       # A result's `text` as the client shows it. An error is prose, not JSON, and it can quote
@@ -1681,41 +1699,87 @@ module Gori
 
       # `true` when the frame was written or accepted into a batch. A cancelled request
       # or closed stream answers `false`. Batch receipts wait for the outer frame's write.
-      #
+      private def write_result(id : JSON::Any?, era : String? = nil,
+                               meta : Proc(JSON::Builder, Nil)? = nil, *, capacity : Int32 = 64,
+                               &block : JSON::Builder, String::Builder ->) : Bool
+        return false if cancelled?(id)
+        # Even an empty modern result carries the server identity.
+        capacity = Math.max(capacity, 192) if era
+        send(String.build(capacity) do |io|
+          result_envelope(io, id, era, meta) { |j| block.call(j, io) }
+        end)
+      end
+
       # The block writes the result's FIELDS; the envelope is this method's, because the
       # envelope is where the two eras differ. `era` non-nil means the request named a
       # modern revision, and the result then carries `resultType` and the server's identity
       # — which a legacy result must NOT, and does not need to: the spec's own rule is that
       # a missing `resultType` reads as `complete`.
-      private def write_result(id : JSON::Any?, era : String? = nil,
-                               meta : Proc(JSON::Builder, Nil)? = nil, *, capacity : Int32 = 64,
-                               &block : JSON::Builder, String::Builder ->) : Bool
-        return false if cancelled?(id)
-        send(String.build(capacity) do |io|
-          JSON.build(io) do |j|
-            j.object do
-              j.field "jsonrpc", "2.0"
-              emit_id(j, id)
-              j.field("result") do
-                j.object do
-                  # First, because it is what a client reads to decide how to parse the rest.
-                  j.field "resultType", Protocol::RESULT_COMPLETE if era
-                  block.call(j, io)
-                  # ONE `_meta`, whoever contributes to it: two `j.field("_meta")` calls would
-                  # emit a duplicate key, which is a frame some clients reject outright.
-                  if era || meta
-                    j.field("_meta") do
-                      j.object do
-                        meta.try(&.call(j))
-                        j.field(Protocol::META_SERVER_INFO) { emit_implementation(j) } if era
-                      end
+      private def result_envelope(io : IO, id : JSON::Any?, era : String?,
+                                  meta : Proc(JSON::Builder, Nil)? = nil, & : JSON::Builder ->) : Nil
+        JSON.build(io) do |j|
+          j.object do
+            j.field "jsonrpc", "2.0"
+            emit_id(j, id)
+            j.field("result") do
+              j.object do
+                # First, because it is what a client reads to decide how to parse the rest.
+                j.field "resultType", Protocol::RESULT_COMPLETE if era
+                yield j
+                # ONE `_meta`, whoever contributes to it: two `j.field("_meta")` calls would
+                # emit a duplicate key, which is a frame some clients reject outright.
+                if meta
+                  j.field("_meta") do
+                    j.object do
+                      meta.call(j)
+                      j.field(Protocol::META_SERVER_INFO) { emit_implementation(j) } if era
                     end
                   end
+                elsif era
+                  j.field("_meta") { j.raw(SERVER_META) }
                 end
               end
             end
           end
-        end)
+        end
+      end
+
+      # Keep the array shared between requests. The builder owns the
+      # brackets, so only their contents go between the two fragments.
+      private class Listing
+        def initialize(@head : String, @entries : String, @tail : String)
+        end
+
+        def bytesize : Int64
+          @head.bytesize.to_i64 + @entries.bytesize + @tail.bytesize - 2
+        end
+
+        def to_s(io : IO) : Nil
+          io << @head
+          io.write(@entries.to_slice[1, @entries.bytesize - 2])
+          io << @tail
+        end
+      end
+
+      private def write_list(id : JSON::Any, era : String?, field : String, entries : String) : Bool
+        return false if @closed || cancelled?(id)
+        io = IO::Memory.new(192)
+        head = ""
+        result_envelope(io, id, era) do |j|
+          j.field(field) do
+            j.array do
+              head = wire_safe(io.to_s)
+              io.clear
+            end
+          end
+          # Both lists are fixed for this server. Only modern clients
+          # receive the private cache hints.
+          if era
+            j.field "ttlMs", Protocol::TOOLS_LIST_TTL_MS
+            j.field "cacheScope", Protocol::CACHE_SCOPE
+          end
+        end
+        send(Listing.new(head, entries, wire_safe(io.to_s)))
       end
 
       # `data` is the error's machine-readable half — what `UnsupportedProtocolVersionError`
@@ -1736,15 +1800,17 @@ module Gori
       private def write_error(id : JSON::Any?, code : Int32, message : String,
                               data : Proc(JSON::Builder, Nil)? = nil) : Bool
         return false if cancelled?(id)
-        send(JSON.build do |j|
-          j.object do
-            j.field "jsonrpc", "2.0"
-            emit_id(j, id)
-            j.field("error") do
-              j.object do
-                j.field "code", code
-                j.field "message", message
-                j.field("data") { data.call(j) } if data
+        send(String.build(96 + message.bytesize) do |io|
+          JSON.build(io) do |j|
+            j.object do
+              j.field "jsonrpc", "2.0"
+              emit_id(j, id)
+              j.field("error") do
+                j.object do
+                  j.field "code", code
+                  j.field "message", message
+                  j.field("data") { data.call(j) } if data
+                end
               end
             end
           end
@@ -1764,7 +1830,7 @@ module Gori
       # A batch member always reads false, and correctly: `@pending` does not track member
       # ids (their responses have to leave as one array), so `@cancelled` never holds one.
       private def cancel_probe(id : JSON::Any) : Proc(Bool)
-        key = id.to_json
+        key = request_key(id)
         -> { !@cancelled.empty? && @cancelled.includes?(key) }
       end
 
@@ -1774,7 +1840,7 @@ module Gori
       # genuinely outstanding. The empty check is the ordinary case and costs nothing.
       private def cancelled?(id : JSON::Any?) : Bool
         return false if @cancelled.empty? || id.nil?
-        return false unless @cancelled.delete(id.to_json)
+        return false unless @cancelled.delete(request_key(id))
         Log.info { "mcp: dropped the response to a cancelled request (id=#{id})" }
         true
       end
@@ -1825,9 +1891,16 @@ module Gori
         Utf8.scrub(payload.to_slice)
       end
 
+      private alias Reply = String | Listing
+
+      # Each fragment is validated before the listing enters the batch.
+      private def wire_safe(payload : Listing) : Listing
+        payload
+      end
+
       # `true` when the payload was written (or buffered into an open batch), `false` when the
       # stream is already closed or the write failed. Callers that only emit ignore it.
-      private def send(payload : String) : Bool
+      private def send(payload : Reply) : Bool
         return false if @closed
         # Inside a batch this is one member's response, not a frame: buffer it for
         # handle_batch. Validation waits until the worker sends the batch, as `[`, `,` and `]`
@@ -1843,7 +1916,7 @@ module Gori
         write_frame { @output.puts(wire_safe(payload)) }
       end
 
-      private def send_batch(members : Array(String)) : Bool
+      private def send_batch(members : Array) : Bool
         return false if @closed
         bytes = members.sum(0_i64, &.bytesize)
         # Coalesce small replies for synchronous pipes. With large members
