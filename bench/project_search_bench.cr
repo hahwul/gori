@@ -1,14 +1,15 @@
 # Synthetic, local databases only. Build once per revision with
 # crystal build --release --no-debug bench/project_search_bench.cr -o bin/project_search_bench
+# Run bin/project_search_bench --first for fresh searches over larger files.
 # Times exclude setup and debounce. Bytes count Crystal allocations, not SQLite's heap.
 require "../src/gori"
 
 private alias Search = Gori::ProjectSearch
 
-private def database(path, count)
+private def database(path, count, repeats = 1)
   DB.open("sqlite3:#{path}?journal_mode=wal") do |db|
     Gori::Store::Schema.migrate!(db)
-    text = "A short description of the sample product."
+    text = "A short description of the sample product." * repeats
     sig = Gori::Store::BodySignature.build([{Bytes.empty, text.to_slice, "text/plain"}] of Gori::Store::BodySignature::Side)
     db.exec <<-SQL, count, text.to_slice
       WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n WHERE x < ?)
@@ -63,6 +64,29 @@ private def run(projects, needle, expected)
   raise "wrong hit count: #{n}" unless n == expected
 end
 
+# Each run opens a fresh handle, with no previous search to narrow. The OS
+# page cache may be warm. Exercise both full scans and early exits at the cap.
+private def first_search(dir)
+  [{100_000, 1}, {50_000, 45}, {30_000, 200}].each do |count, repeats|
+    path = File.join(dir, "first-#{count}.db")
+    database(path, count, repeats)
+    label = "#{count // 1000}k (#{File.size(path) // 1_000_000} MB)"
+    DB.open("sqlite3:#{path}?journal_mode=wal") do |db|
+      db.exec("UPDATE flows SET target = '/catalogue' WHERE id = 1")
+    end
+    projects = [Gori::Project.new(label, path)]
+    sample("#{label} miss") { run(projects, "absentword", 0) }
+    sample("#{label} short") { run(projects, "zz", 0) }
+    sample("#{label} oldest") { run(projects, "catalogue", 1) }
+    sample("#{label} body") { run(projects, "sample", Search::DEFAULT_CAP) }
+    sample("#{label} url") { run(projects, "docs", Search::DEFAULT_CAP) }
+    DB.open("sqlite3:#{path}?journal_mode=wal") do |db|
+      db.exec("UPDATE body_signatures SET sig = NULL WHERE flow_id % 10 = 0")
+    end
+    sample("#{label} 10% pending") { run(projects, "absentword", 0) }
+  end
+end
+
 class Gori::Tui::ProjectSearchOverlay
   def bench_search(needle : String, expected = 0)
     @field.value = needle
@@ -94,9 +118,7 @@ private def bench_rows
   end
 end
 
-dir = File.tempname("gori-picker-bench")
-Dir.mkdir(dir)
-begin
+private def bench_overlay(dir)
   many = projects(dir, 150, 40)
   large = projects(dir, 3, 20_000)
   sample("150 projects, short") { run(many, "zz", 0) }
@@ -117,6 +139,12 @@ begin
     %w[cata catal catalo catalog].each { |term| overlay.bench_search(term, 15) }
   end
   bench_rows
+end
+
+dir = File.tempname("gori-picker-bench")
+Dir.mkdir(dir)
+begin
+  ARGV.includes?("--first") ? first_search(dir) : bench_overlay(dir)
 ensure
   FileUtils.rm_rf(dir)
 end
