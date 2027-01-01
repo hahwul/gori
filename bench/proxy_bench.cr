@@ -8,6 +8,8 @@
 #
 # Build: crystal build bench/proxy_bench.cr -o bin/proxy_bench --release
 # Run:   bin/proxy_bench
+# Run with --isolated [profile substring] to measure just the proxy's
+# process CPU and allocations over real TCP. BENCH_N sets requests per case.
 require "socket"
 
 module Gori
@@ -38,12 +40,28 @@ class NullSink < Gori::Proxy::FlowSink
   end
 end
 
+# Keep the proxy on its own event loop. The control pipe is idle throughout
+# a timed run, so CPU and allocations exclude the client and origin.
+if ARGV.first? == "--worker"
+  proxy = Gori::Proxy::Server.new("127.0.0.1", 0, NullSink.new)
+  proxy.start
+  puts proxy.port
+  STDOUT.flush
+  while STDIN.gets
+    cpu = Process.times
+    puts "#{cpu.utime} #{cpu.stime} #{GC.stats.total_bytes}"
+    STDOUT.flush
+  end
+  proxy.stop
+  exit
+end
+
 # Minimal HTTP/1.1 keep-alive origin. Serves a fixed-size body (Content-Length
 # or chunked), consuming any request body first so keep-alive stays framed.
 class Backend
   getter port : Int32
 
-  def initialize(@body_size : Int32, @chunked : Bool = false)
+  def initialize(@body_size : Int32, @chunked : Bool = false, *, @coalesce : Bool = false)
     @server = TCPServer.new("127.0.0.1", 0)
     @port = @server.local_address.port
     @body = Bytes.new(@body_size) { |i| (65 + (i % 26)).to_u8 }
@@ -62,7 +80,7 @@ class Backend
   end
 
   private def handle(sock : TCPSocket) : Nil
-    sock.sync = true
+    sock.sync = !@coalesce
     sock.tcp_nodelay = true
     loop do
       cl = read_head_and_cl(sock)
@@ -78,10 +96,9 @@ class Backend
   # Reads the request head; returns the request Content-Length (0 if none),
   # or nil on clean EOF.
   private def read_head_and_cl(sock : TCPSocket) : Int32?
-    buf = IO::Memory.new
     cl = 0
     line = String.build do |io|
-      while (b = sock.read_byte)
+      while b = sock.read_byte
         io << b.unsafe_chr
         break if b == 0x0a_u8
       end
@@ -89,7 +106,7 @@ class Backend
     return nil if line.empty?
     loop do
       hline = String.build do |io|
-        while (b = sock.read_byte)
+        while b = sock.read_byte
           io << b.unsafe_chr
           break if b == 0x0a_u8
         end
@@ -141,31 +158,20 @@ end
 def read_full_response(sock : IO) : Int32
   cl = nil.as(Int32?)
   chunked = false
-  # status line
-  read_line(sock)
+  raise "unexpected response" unless read_line(sock).try(&.starts_with?("HTTP/1.1 200 "))
   loop do
     line = read_line(sock)
-    break if line.nil? || line == "\r\n" || line == "\n" || line.empty?
+    raise "missing end of head" unless line
+    break if line == "\r\n"
     lower = line.downcase
     if lower.starts_with?("content-length:")
-      cl = line.split(':', 2)[1].strip.to_i? || 0
+      cl = line.split(':', 2)[1].strip.to_i
     elsif lower.starts_with?("transfer-encoding:") && lower.includes?("chunked")
       chunked = true
     end
   end
   if chunked
-    total = 0
-    loop do
-      size_line = read_line(sock) || break
-      size = size_line.strip.to_i?(base: 16) || 0
-      break if size == 0
-      buf = Bytes.new(size)
-      sock.read_fully(buf)
-      total += size
-      read_line(sock) # trailing CRLF
-    end
-    read_line(sock) # final CRLF after 0-chunk
-    total
+    read_chunks(sock)
   elsif c = cl
     if c > 0
       buf = Bytes.new(c)
@@ -173,13 +179,28 @@ def read_full_response(sock : IO) : Int32
     end
     c
   else
-    0
+    raise "missing length"
   end
+end
+
+def read_chunks(sock : IO) : Int32
+  total = 0
+  loop do
+    size_line = read_line(sock) || raise "missing chunk size"
+    size = size_line.strip.to_i(base: 16)
+    break if size == 0
+    buf = Bytes.new(size)
+    sock.read_fully(buf)
+    total += size
+    raise "missing chunk end" unless read_line(sock) == "\r\n" # trailing CRLF
+  end
+  raise "missing final CRLF" unless read_line(sock) == "\r\n"
+  total
 end
 
 def read_line(sock : IO) : String?
   s = String.build do |io|
-    while (b = sock.read_byte)
+    while b = sock.read_byte
       io << b.unsafe_chr
       break if b == 0x0a_u8
     end
@@ -200,28 +221,31 @@ end
 
 # Drives `n` requests over `conc` keep-alive connections; returns {wall_seconds, sorted_latencies_us}.
 def drive(host : String, port : Int32, target : String, req_host : String,
-          n : Int32, conc : Int32, req_body : Bytes? = nil) : {Float64, Array(Float64)}
-  per = n // conc
+          n : Int32, conc : Int32, req_body : Bytes? = nil, *, expected : Int32? = nil) : {Float64, Array(Float64)}
+  per, extra = n.divmod(conc)
   results = Channel(Array(Float64)).new(conc)
   req = build_request(target, req_host, req_body)
   t0 = Time.instant
-  conc.times do
+  conc.times do |index|
     spawn do
-      lat = Array(Float64).new(per)
+      count = per + (index < extra ? 1 : 0)
+      lat = Array(Float64).new(count)
       begin
         sock = TCPSocket.new(host, port)
         sock.sync = true
         sock.tcp_nodelay = true
-        per.times do
+        count.times do
           s = Time.instant
           sock.write(req)
           sock.flush
-          read_full_response(sock)
+          received = read_full_response(sock)
+          raise "incorrect response length" if expected && received != expected
           lat << (Time.instant - s).total_microseconds
         end
-        sock.close rescue nil
       rescue ex
         STDERR.puts "client error: #{ex.message}"
+      ensure
+        sock.try(&.close) rescue nil
       end
       results.send(lat)
     end
@@ -261,6 +285,59 @@ end
 # request; the default stays modest only to keep a run short. Raise BENCH_N freely.
 REQUESTS = (ENV["BENCH_N"]? || "5000").to_i
 WARMUP   = 500
+
+def counters(worker : Process) : {Float64, Float64, UInt64}
+  worker.input.puts "sample"
+  worker.input.flush
+  sample = worker.output.gets || raise "Proxy worker did not return counters"
+  user, system, bytes = sample.split
+  {user.to_f, system.to_f, bytes.to_u64}
+end
+
+def measure_forward(worker : Process, port : Int32, name : String, size : Int32, concurrent : Int32,
+                    upload = 0, chunked = false, coalesce = true) : Nil
+  return unless name.includes?(ARGV[1]? || "")
+  backend = Backend.new(size, chunked, coalesce: coalesce)
+  backend.start
+  begin
+    host = "127.0.0.1:#{backend.port}"
+    target = "http://#{host}/catalog/item?q=small"
+    body = Bytes.new(upload, 65_u8) if upload > 0
+    _, warmup = drive("127.0.0.1", port, target, host, WARMUP, concurrent, body, expected: size)
+    raise "Incomplete #{name} warmup" unless warmup.size == WARMUP
+    user, system, bytes = counters(worker)
+    wall, latency = drive("127.0.0.1", port, target, host, REQUESTS, concurrent, body, expected: size)
+    user_end, system_end, bytes_end = counters(worker)
+    raise "Incomplete #{name} run" unless latency.size == REQUESTS
+    cpu = (user_end - user + system_end - system) * 1e6 / REQUESTS
+    printf "%-18s %9.1f req/s %8.3f cpu_us/req %8.3f user_us/req %9.1f B/req %8.1f p50_us %8.1f p99_us (ok=%d)\n",
+      name, REQUESTS / wall, cpu, (user_end - user) * 1e6 / REQUESTS,
+      (bytes_end - bytes) / REQUESTS, pct(latency, 0.50), pct(latency, 0.99), latency.size
+  ensure
+    backend.stop
+  end
+end
+
+if ARGV.first? == "--isolated"
+  raise "BENCH_N must be positive" unless REQUESTS > 0
+  executable = Process.executable_path || raise "Missing benchmark executable path"
+  worker = Process.new(executable, ["--worker"], input: :pipe, output: :pipe, error: :inherit)
+  begin
+    port = (worker.output.gets || raise "Proxy worker did not start").to_i
+    measure_forward(worker, port, "empty", 0, 1)
+    measure_forward(worker, port, "get-1k", 1024, 1)
+    measure_forward(worker, port, "get-1k-c8", 1024, 8)
+    measure_forward(worker, port, "get-1k-c32", 1024, 32)
+    measure_forward(worker, port, "split-1k-c8", 1024, 8, coalesce: false)
+    measure_forward(worker, port, "get-64k-c8", 65536, 8)
+    measure_forward(worker, port, "post-64k", 0, 1, upload: 65536)
+    measure_forward(worker, port, "chunked-64k", 65536, 1, chunked: true)
+  ensure
+    worker.input.close
+    raise "Proxy worker failed" unless worker.wait.success?
+  end
+  exit
+end
 
 sink = NullSink.new
 # Proxy with NO TLS MITM, NO rewriter, NO interceptor — pure forward path.
