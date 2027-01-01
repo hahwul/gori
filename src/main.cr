@@ -39,6 +39,18 @@ exit if Gori::CLI.try_local_usage(ARGV)
 # Exact help and section listings can use their own parsers here.
 exit if Gori::CLI.try_local_reference(ARGV)
 
+# A direct MCP command can run after the shared runtime has loaded.
+# Keep the regular dispatcher for config, errors and protocol setup.
+# Other argument orders continue through full application startup.
+require "./gori/runtime"
+require "./gori/cli/mcp"
+
+if ARGV.first? == "mcp"
+  Gori::OpenFiles.raise_limit
+  Gori::CLI.run
+  exit
+end
+
 require "./gori"
 
 Gori::OpenFiles.raise_limit
