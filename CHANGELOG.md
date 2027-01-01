@@ -20,7 +20,7 @@
 - The TUI skips unchanged cells, redraws only visible rows in long selections and reuses text widths and layouts across tabs, settings, project pickers and wallpaper previews. History batches visible column reads, opens details with fewer queries, sends less terminal output when scrolling and redraws filtered lists, marked rows and split details faster, while text selection, search, copying, previews and coloured statuslines allocate less memory (#2502, #2504, #2513, #2515, #2517, #2524, #2526)
 - Help and version commands, local History, note and saved-view listings and MCP usage reports do less work at startup (#2504)
 - Comparing long documents and JSON bodies uses less working memory in the Comparer, `gori run compare` and MCP while preserving folded output and size limits (#2504)
-- MCP reuses output buffers for large lists and uses fewer temporary objects for usage summaries (#2504)
+- MCP reuses tool and prompt lists and allocates less memory during handshakes. Usage logging makes fewer file system calls and usage reports create fewer temporary objects (#2504, #2528)
 - Large notes reuse UTF-8 validation and SQLite change counters when checking for edits. Previews, searches and sorting do less repeated work (#2504)
 - Project searches narrow matching rows as you type, and project and saved-view listings avoid duplicate reads. Search All Projects scans large projects faster on the first search, uses less memory and skips unchanged projects with no matches as you extend a plain search (#1229, #2504, #2525)
 - The notification centre avoids repeated list copies and wraps long messages at the visible width. Help and shortcut searches reuse their display data (#2504)

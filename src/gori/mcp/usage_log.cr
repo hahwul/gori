@@ -83,7 +83,6 @@ module Gori
         return if @started
         @started = true
         @session = s
-        rotate
         session_line(s)
       end
 
@@ -110,7 +109,6 @@ module Gori
 
       # A `tools/list` answer: what the catalogue cost this session before a question was asked.
       def list(bytes : Int32, tools : Int32) : Nil
-        roll
         write("l") do |j|
           j.field "bytes", bytes
           j.field "tools", tools
@@ -121,7 +119,6 @@ module Gori
       # undeclared ones (see `Tools#usage_args`); `field` is nil unless it is a declared name.
       def call(tool : String, args : Array(String), extra : Int32, result : String,
                field : String?, bytes : Int32, ms : Int64, delivered : Bool) : Nil
-        roll
         write("c") do |j|
           j.field "tool", tool
           j.field "args", args
@@ -139,7 +136,6 @@ module Gori
       # is gori's own and is written as it is, while a name nobody declared is the model's
       # text and is reduced to a `token` first.
       def refused(name : String, known : Bool) : Nil
-        roll
         write("c") do |j|
           if known
             j.field "tool", name
@@ -167,6 +163,10 @@ module Gori
 
       private def self.envelope_code(text : String) : String?
         return nil unless text.starts_with?('{')
+        # A literal key or an escaped spelling is required. For any
+        # candidate, keep JSON.parse's full-document validation, number
+        # limits and last-key-wins semantics.
+        return nil unless text.byte_index(%("error_code")) || text.byte_index(0x5c_u8)
         code = JSON.parse(text).as_h?.try(&.["error_code"]?).try(&.as_s?)
         code if code && CODE.matches?(code)
       rescue
@@ -222,15 +222,15 @@ module Gori
       private def write(kind : String, & : JSON::Builder ->) : Nil
         return if @dead
         line = entry(kind) { |j| yield j }
-        Dir.mkdir_p(File.dirname(@path))
-        File.open(@path, "a", perm: 0o600) do |file|
-          now = file.info
+        with_log do |file, now|
           session = @session
           if kind != "s" && session && moved?(now)
             line = entry("s") { |j| session_fields(j, session) } + line
           end
+          # One complete line per open. Bypass IO::Buffered's 32 KiB
+          # buffer, which would be flushed and discarded immediately.
+          file.sync = true
           file.print(line)
-          file.flush
           @written = now
           @written_end = now.size + line.bytesize
         end
@@ -239,6 +239,31 @@ module Gori
         # exception that escaped it would cost the client the answer to a call that succeeded.
         @dead = true
         Log.warn { "usage log switched off for this session: cannot write #{@path} (#{ex.message})" }
+      end
+
+      # Avoid walking the parent directories on every append. Only
+      # retry the open, never an event that may already be on disk.
+      private def open_log : File
+        File.new(@path, "a", perm: 0o600)
+      rescue File::NotFoundError
+        Dir.mkdir_p(File.dirname(@path))
+        File.new(@path, "a", perm: 0o600)
+      end
+
+      # The descriptor identity check already needs the size. Only an
+      # oversized file needs another lookup, under the rotation lock.
+      private def with_log(& : File, File::Info ->) : Nil
+        file = open_log
+        now = file.info
+        if now.size > MAX_BYTES
+          file.close
+          rotate
+          file = open_log
+          now = file.info
+        end
+        yield file, now
+      ensure
+        file.try(&.close)
       end
 
       private def entry(kind : String, & : JSON::Builder ->) : String
@@ -268,42 +293,26 @@ module Gori
         !now.same_file?(last) || now.size < @written_end
       end
 
-      # A session that outlives the bound. Asked before every line, at the price of one
-      # `stat`: a server an agent keeps for days would otherwise grow the file without limit,
-      # since nothing else looks at its size once the session line is out. The fresh file
-      # names this session again at its next line (`write`).
-      private def roll : Nil
-        rotate unless @dead
-      end
-
-      # Whether the file was moved aside. The size is read again UNDER the lock: a second
+      # The size is read again UNDER the lock: a second
       # server that got here late finds the file already rotated and leaves the fresh one
       # alone, where a check-then-rename would have moved it over the history just saved.
       # The lock is a sidecar, not the log itself, so the file being renamed is one this
       # process does not hold open — and it is never WAITED for: this runs inside a request,
       # and a lock another server holds means that server is doing the rotation.
-      private def rotate : Bool
-        return false unless oversized?
+      private def rotate : Nil
         File.open("#{@path}.lock", "w", perm: 0o600) do |lock|
           begin
             lock.flock_exclusive(blocking: false)
           rescue IO::Error
-            return false
+            return
           end
-          return false unless oversized?
-          File.rename(@path, "#{@path}.1")
-          true
+          File.rename(@path, "#{@path}.1") if (File.info?(@path).try(&.size) || 0_i64) > MAX_BYTES
         end
       rescue ex
         # Once: the size is asked again before every line, and a rename that cannot happen
         # (a read-only directory) would otherwise say so on every tool call.
         Log.warn { "usage log not rotated: #{ex.message}" } unless @rotation_warned
         @rotation_warned = true
-        false
-      end
-
-      private def oversized? : Bool
-        (File.info?(@path).try(&.size) || 0_i64) > MAX_BYTES
       end
 
       # The file read back and added up — what `gori mcp --usage` prints. Pure: it takes
@@ -379,6 +388,23 @@ module Gori
         # each session called anything, including unknown and refused tools.
         @active = {} of String => Bool
 
+        # A call marks a session active for the entire report. Reuse the
+        # last lookup while this session keeps calling the same tool.
+        @last_call : Tuple(String, ToolStat)?
+
+        private def call_stat(line : String, match : Regex::MatchData) : ToolStat
+          # These captures are adjacent except for a fixed JSON separator.
+          first = match.byte_begin(2)
+          key = line.to_slice[first, match.byte_end(3) - first]
+          if last = @last_call
+            return last[1] if key == last[0].to_slice
+          end
+          @active[match[2]] = true
+          stat = @tools[match[3]]
+          @last_call = {String.new(key), stat}
+          stat
+        end
+
         private CALL_PREFIX = %({"t":"c","at":)
 
         # Only discard calls with an unambiguous timestamp. A second
@@ -405,11 +431,28 @@ module Gori
           \A\{"t":"c","at":(0|[1-9][0-9]{0,9}),
           "sid":"([0-9a-f]{8})","tool":"([A-Za-z0-9_]{1,64})",
           "args":\[((?:"[A-Za-z0-9_]{1,64}"(?:,"[A-Za-z0-9_]{1,64}")*)?)\],
+          (?:"extra":([1-9][0-9]{0,9}),)?
           "result":"(ok|error|[A-Z][A-Z0-9_]{0,47})",(?: "field":"([A-Za-z0-9_]{1,64})", )?
-          "bytes":(0|[1-9][0-9]{0,9}),"ms":(0|[1-9][0-9]{0,9})\}\z
+          "bytes":(0|[1-9][0-9]{0,9}),"ms":(0|[1-9][0-9]{0,9})(,"undelivered":true)?\}\z
         /x
 
-        # CALL_LINE already guarantees one to ten ASCII digits. Read the
+        private LIST_LINE = /
+          \A\{"t":"l","at":(0|[1-9][0-9]{0,9}),"sid":"([0-9a-f]{8})",
+          "bytes":(0|[1-9][0-9]{0,9}),"tools":(?:0|[1-9][0-9]{0,9})\}\z
+        /x
+
+        private def record_list?(line : String, cutoff : Int64?) : Bool
+          return false unless line.bytesize <= 128 && line.starts_with?(%({"t":"l",))
+          return false unless AsciiBytes.printable?(line.to_slice)
+          match = LIST_LINE.match(line) || return false
+          return true if cutoff && count_at(line, match, 1) < cutoff
+          @active[match[2]] ||= false
+          bytes = count_at(line, match, 3)
+          @catalogue_bytes << bytes if bytes <= Int32::MAX
+          true
+        end
+
+        # Both patterns guarantee one to ten ASCII digits. Read the
         # counter from the original line without making a temporary string.
         private def count_at(line : String, match : Regex::MatchData, group : Int32) : Int64
           start = match.byte_begin(group)
@@ -425,29 +468,34 @@ module Gori
           return false unless AsciiBytes.printable?(line.to_slice)
           match = CALL_LINE.match(line) || return false
           return true if cutoff && count_at(line, match, 1) < cutoff
-          result = match[5]
+          # Only "ok" starts with a lowercase o in CALL_LINE.
+          result = line.byte_at(match.byte_begin(6)) == 'o'.ord ? "ok" : match[6]
           return false if result == NOT_SERVED
-          @active[match[2]] = true
-          stat = @tools[match[3]]
+          stat = call_stat(line, match)
+          record_args(line, match, stat)
+          if extra = match[5]?.try(&.to_i64)
+            stat.extra_args += extra if extra <= Int32::MAX
+          end
+          stat.undelivered += 1 if match[10]?
+          stat.record(result, match[7]?, count_at(line, match, 8), count_at(line, match, 9))
+          true
+        end
+
+        private def record_args(line : String, match : Regex::MatchData, stat : ToolStat) : Nil
           # The match guarantees pairs of quotes separated by one comma.
           pos = match.byte_begin(4)
           stop = match.byte_end(4)
           while pos < stop
             from = pos + 1
-            last = from
-            until line.byte_at(last) == '"'.ord
-              last += 1
-            end
+            last = line.byte_index(0x22_u8, from) || break
             stat.args[line.byte_slice(from, last - from)] += 1
             pos = last + 2
           end
-          stat.record(result, match[6]?, count_at(line, match, 7), count_at(line, match, 8))
-          true
         end
 
         protected def add(line : String, cutoff : Int64?) : Nil
           return if cutoff && expired_call?(line, cutoff)
-          return if record_call?(line, cutoff)
+          return if record_call?(line, cutoff) || record_list?(line, cutoff)
           row = (JSON.parse(line) rescue nil).try(&.as_h?)
           record_event(row, cutoff) if row
         end
@@ -502,6 +550,11 @@ module Gori
                        names(meta, "denied").sort!.uniq!, names(meta, "disabled_features").sort!.uniq!}
             @profiles[profile] += 1
           end
+          # The report only exposes aggregates. Drop the parse tables,
+          # including retained JSON rows and their backing hash buffers.
+          @meta = {} of String => Hash(String, JSON::Any)
+          @active = {} of String => Bool
+          @last_call = nil
         end
 
         # A string as gori would have written it, which is all the report prints: cleaned and

@@ -836,3 +836,92 @@ describe Gori::MCP::UsageLog::Summary do
     end
   end
 end
+
+describe Gori::MCP::UsageLog do
+  it "recreates a missing parent and repeats the session before the next event" do
+    with_usage_file do |path|
+      nested = File.join(path, "child", "usage.jsonl")
+      log = Gori::MCP::UsageLog.new(nested, "deadbeef")
+      log.session(usage_session)
+      log.list(42, 1)
+      FileUtils.rm_rf(path)
+      log.list(84, 2)
+      rows = usage_rows(nested)
+      rows.map(&.["t"].as_s).should eq(%w[s l])
+      rows.last["bytes"].as_i.should eq(84)
+    end
+  end
+end
+
+describe Gori::MCP::UsageLog do
+  it "only keeps the last top-level error code from a complete envelope" do
+    nested = %({"details":[{"error_code":"INNER"}],"error_code":"OUTER"})
+    Gori::MCP::UsageLog.outcome(true, nil, nested).should eq("OUTER")
+    Gori::MCP::UsageLog.outcome(true, nil, %({"error_code":"A","error_code":false})).should eq("error")
+    Gori::MCP::UsageLog.outcome(true, nil, %({"error_code":false,"error_code":"B"})).should eq("B")
+    Gori::MCP::UsageLog.outcome(true, nil, nested + "{}").should eq("error")
+    Gori::MCP::UsageLog.outcome(true, nil, %({"error_code":"OK","n":9223372036854775808})).should eq("error")
+    Gori::MCP::UsageLog.outcome(true, nil, %({"error_code":"OK","data":[1,:2]})).should eq("error")
+    Gori::MCP::UsageLog.outcome(true, nil, %q({"err\u006fr_code":"OK"})).should eq("OK")
+    Gori::MCP::UsageLog.outcome(true, nil, %({"error_code":"OK","rest":[})).should eq("error")
+  end
+end
+
+describe Gori::MCP::UsageLog::Summary do
+  it "counts optional call fields independently and bounds extra argument counts" do
+    with_usage_file do |path|
+      log = Gori::MCP::UsageLog.new(path, "abcd0001")
+      log.call("list_notes", ["limit"], 2, "ok", nil, 8, 1_i64, true)
+      log.call("list_notes", [] of String, 3, "INVALID_ARGUMENT", "limit", 9, 2_i64, false)
+      log.call("list_notes", [] of String, 0, "ok", nil, 10, 3_i64, false)
+      File.open(path, "a") do |io|
+        io.puts File.read_lines(path).first.sub(%("extra":2), %("extra":2147483648))
+      end
+      stat = Gori::MCP::UsageLog::Summary.read(path).tools["list_notes"]
+      stat.extra_args.should eq(5)
+      stat.undelivered.should eq(2)
+      stat.error_codes.should eq({"INVALID_ARGUMENT:limit" => 1})
+      stat.bytes.should eq([8, 9, 10, 8])
+      stat.ms.should eq([1, 2, 3, 1])
+    end
+  end
+end
+
+describe Gori::MCP::UsageLog::Summary do
+  it "filters listings by time and keeps sessions with earlier calls active" do
+    with_usage_file do |path|
+      File.write(path, <<-JSONL)
+        {"t":"l","at":9,"sid":"00000000","bytes":3,"tools":2}
+        {"t":"l","at":10,"sid":"00000001","bytes":0,"tools":0}
+        {"t":"c","at":10,"sid":"00000002","tool":"test"}
+        {"t":"l","at":11,"sid":"00000002","bytes":2147483647,"tools":1}
+        {"t":"l","at":12,"sid":"00000003","bytes":2147483648,"tools":1}
+        {"t":"l","at":13,"sid":"00000003","bytes":8,"tools":1,"bytes":4}
+        {"t":"l","at":13,"sid":"00000003","bytes":8,"tools":1}!
+        JSONL
+      summary = Gori::MCP::UsageLog::Summary.read(path, Time.unix(10))
+      summary.catalogue_bytes.should eq([0_i64, 2147483647_i64, 4_i64])
+      {summary.sessions, summary.idle_sessions}.should eq({3, 2})
+    end
+  end
+end
+
+describe Gori::MCP::UsageLog::Summary do
+  it "aggregates recurring labels across many distinct sessions and a rotation" do
+    with_usage_file do |path|
+      File.open("#{path}.1", "w") do |file|
+        2500.times do |i|
+          sid = i.to_s(16).rjust(8, '0')
+          file.puts %({"t":"l","at":1,"sid":"#{sid}","bytes":8,"tools":1})
+        end
+      end
+      log = Gori::MCP::UsageLog.new(path, "00000000")
+      log.session(usage_session("editor"))
+      log.call("list_notes", ["limit"], 0, "ok", nil, 1, 0_i64, true)
+      summary = Gori::MCP::UsageLog::Summary.read(path)
+      {summary.sessions, summary.idle_sessions}.should eq({2500, 2499})
+      summary.clients["editor"].should eq(1)
+      summary.tools["list_notes"].args["limit"].should eq(1)
+    end
+  end
+end
