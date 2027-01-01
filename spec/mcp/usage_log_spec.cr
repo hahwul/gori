@@ -925,3 +925,91 @@ describe Gori::MCP::UsageLog::Summary do
     end
   end
 end
+
+describe Gori::MCP::UsageLog::Summary do
+  it "keeps the last session active across tool changes, alternate spellings and a rotation" do
+    with_usage_file do |path|
+      File.write("#{path}.1", <<-JSONL)
+        {"t":"l","at":1,"sid":"00000001","bytes":10,"tools":2}
+        {"t":"l","at":2,"sid":"00000001","bytes":11,"tools":2}
+        {"t":"c","at":2,"sid":"00000001","tool":"first","args":["a","a","b"],"result":"ok","bytes":5,"ms":2}
+        JSONL
+      File.write(path, <<-JSONL)
+        {"t":"l","at":3,"sid":"00000001","bytes":12,"tools":2}
+        {"t":"c","at":4,"sid":"00000001","tool":"second","args":["a","b"],"result":"ok","bytes":7,"ms":3,"undelivered":true}
+        {"t":"c","at":4,"sid":"00000002","tool":"second","args":[],"result":"ok","bytes":8,"ms":4}
+        {"t":"c","at":5,"sid":"00000002","tool":"first","args":["b","a","c"],"result":"ok","bytes":9,"ms":5}
+        {"t":"l","at":6,"sid":"00000003","bytes":13,"tools":2}
+        {"sid":"00000003","at":7,"t":"c","tool":"first"}
+        {"t":"l","at":8,"sid":"00000003","bytes":14,"tools":2}
+        {"t":"l","at":9,"sid":"00000004","bytes":15,"tools":2}
+        JSONL
+      summary = Gori::MCP::UsageLog::Summary.read(path)
+      {summary.sessions, summary.idle_sessions}.should eq({4, 1})
+      summary.catalogue_bytes.should eq([10, 11, 12, 13, 14, 15])
+      summary.tools["first"].args.should eq({"a" => 3, "b" => 2, "c" => 1})
+      summary.tools["second"].args.should eq({"a" => 1, "b" => 1})
+      summary.tools["second"].undelivered.should eq(1)
+      summary.tools["first"].bytes.should eq([5, 9])
+    end
+  end
+
+  it "keeps refusals separate and honors later timestamp and kind keys on edited lines" do
+    with_usage_file do |path|
+      File.write(path, <<-'JSONL')
+        {"t":"c","at":9,"sid":"11111111","unknown":"past","result":"UNKNOWN_TOOL"}
+        {"t":"c","at":10,"sid":"22222222","unknown":"?","result":"UNKNOWN_TOOL"}
+        {"t":"c","at":11,"sid":"22222222","unknown":"bad_2","result":"UNKNOWN_TOOL"}
+        {"t":"c","at":12,"sid":"33333333","tool":"list_notes","result":"NOT_SERVED"}
+        {"t":"c","at":12,"sid":"44444444","unknown":"BAD-!_2","result":"UNKNOWN_TOOL"}
+        {"t":"l","at":1,"sid":"55555555","bytes":11,"tools":2,"at":13}
+        {"t":"l","at":1,"sid":"66666666","bytes":12,"tools":2,"t":"s","client":"editor"}
+        {"t":"l","at":10,"sid":"66666666","bytes":13,"tools":2}
+        {"t":"l","at":1,"sid":"77777777","bytes":14,"tools":2,"a\u0074":12}
+        {"t":"l","at":2,"sid":"88888888","bytes":15,"tools":2}
+        JSONL
+      summary = Gori::MCP::UsageLog::Summary.read(path, Time.unix(10))
+      summary.unknown.should eq({"?" => 1, "bad_2" => 2})
+      summary.not_served.should eq({"list_notes" => 1})
+      summary.catalogue_bytes.should eq([11, 13, 14])
+      summary.clients["editor"].should eq(1)
+      {summary.sessions, summary.idle_sessions, summary.calls}.should eq({6, 3, 0})
+    end
+  end
+
+  it "selects exact upper medians across all four counter bytes without mutating inputs" do
+    rng = Random.new(431)
+    [65536_i64, 1_i64 << 24, Int32::MAX.to_i64].each do |top|
+      [256, 257, 4096].each do |n|
+        [0_i64, top - 512].each do |bottom|
+          values = Array.new(n) { rng.rand(bottom..top) }
+          values[0] = top
+          values[1] = bottom
+          original = values.dup
+          Gori::MCP::UsageLog::Summary.median(values).should eq(original.sort[n // 2])
+          values.should eq(original)
+        end
+      end
+    end
+  end
+end
+
+describe Gori::MCP::UsageLog do
+  it "encodes a listing exactly once with the original session id and current counters" do
+    with_usage_file do |path|
+      sid = "q\"\n한글\\\u0001"
+      now = 1_i64
+      log = Gori::MCP::UsageLog.new(path, sid, -> { Time.unix(now) })
+      log.list(0, 11)
+      now = 2147483648_i64
+      log.list(Int32::MAX, 12)
+      log.refused("list_notes", true)
+      expected = [
+        {t: "l", at: 1, sid: sid, bytes: 0, tools: 11}.to_json,
+        {t: "l", at: now, sid: sid, bytes: Int32::MAX, tools: 12}.to_json,
+        {t: "c", at: now, sid: sid, tool: "list_notes", result: "NOT_SERVED"}.to_json,
+      ]
+      File.read(path).should eq(expected.join('\n') + "\n")
+    end
+  end
+end
