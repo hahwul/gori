@@ -1220,3 +1220,116 @@ describe Gori::MCP::Server do
     end
   end
 end
+
+class Gori::MCP::Server
+  def spec_courier_started? : Bool
+    !@courier.nil?
+  end
+
+  def spec_handshake(id : Int64) : Nil
+    handle_initialize(JSON::Any.new(id), nil)
+  end
+end
+
+describe Gori::MCP::Server do
+  it "encodes ping ids like the JSON writer on both paths" do
+    ids = [Int64::MIN, Int64::MAX, 0_i64, -0.0, 1.25, nil, "", "123", "한글", "a" * 1024,
+           "pre\u007fpost", "tab\tquote\"slash\\", "\u0000\r\n", "☀️\u2028🧊"]
+    requests = ids.map { |id| {jsonrpc: "2.0", id: id, method: "ping"} }
+    input = IO::Memory.new
+    requests.each { |request| input.puts(request.to_json) }
+    input.puts(requests.to_json)
+    output = IO::Memory.new
+    Gori::MCP::Server.new(allow_actions: false, verify_upstream: true,
+      input: input.rewind, output: output).run
+    replies = ids.map { |id| {jsonrpc: "2.0", id: id, result: NamedTuple.new}.to_json }
+    output.to_s.lines.should eq(replies + ["[" + replies.join(",") + "]"])
+  end
+
+  it "keeps the modern ping result separate from legacy replies and invalid requests" do
+    version = Gori::MCP::Protocol::LATEST
+    meta = {"io.modelcontextprotocol/protocolVersion"    => version,
+            "io.modelcontextprotocol/clientCapabilities" => NamedTuple.new}
+    modern = {jsonrpc: "2.0", id: "id\n1", method: "ping", params: {_meta: meta}}
+    replies = mcp_drive(nil, modern.to_json, modern.merge({id: 2, params: nil}).to_json,
+      modern.merge({id: 3, params: {"_meta" => 1}}).to_json,
+      modern.merge({id: 4}).to_json)
+    replies.map(&.["id"].raw).should eq(["id\n1", 2_i64, 3_i64, 4_i64])
+    result = replies[0]["result"]
+    result["resultType"].as_s.should eq("complete")
+    result["_meta"][Gori::MCP::Protocol::META_SERVER_INFO]["version"].as_s.should eq(Gori::VERSION)
+    replies[1]["result"].as_h.should be_empty
+    replies[2]["error"]["code"].as_i.should eq(-32602)
+    replies[3]["result"].should eq(result)
+  end
+
+  it "keeps channel declarations live across repeated unbound handshakes" do
+    previous = Gori::Settings.mcp_channels?
+    output = IO::Memory.new
+    server = Gori::MCP::Server.new(allow_actions: false, verify_upstream: true,
+      input: IO::Memory.new, output: output)
+    begin
+      Gori::Settings.mcp_channels = false
+      server.spec_handshake(1_i64)
+      Gori::Settings.mcp_channels = true
+      server.spec_handshake(2_i64)
+      # Legacy clients still have to send notifications/initialized.
+      server.spec_courier_started?.should be_false
+    ensure
+      Gori::Settings.mcp_channels = previous
+    end
+    results = output.to_s.lines.map { |line| JSON.parse(line)["result"] }
+    results.first["instructions"].should eq(results.last["instructions"])
+    results.first["capabilities"]["experimental"]?.should be_nil
+    results.last["capabilities"]["experimental"]["claude/channel"].as_h.should be_empty
+  end
+
+  it "refreshes bound project descriptions on the same connection" do
+    with_store do |store|
+      output = IO::Memory.new
+      server = Gori::MCP::Server.new(store, allow_actions: false, verify_upstream: true,
+        project_name: "Test", input: IO::Memory.new, output: output)
+      server.spec_handshake(1_i64)
+      store.set_setting(Gori::Project::DESCRIPTION_KEY, "Local notes")
+      server.spec_handshake(2_i64)
+      text = output.to_s.lines.map { |line| JSON.parse(line)["result"]["instructions"].as_s }
+      text.first.should_not contain("engagement description")
+      text.last.should contain("engagement description")
+      text.last.should_not contain("Local notes")
+    end
+  end
+end
+
+private class BatchWriteSizes < IO
+  getter largest = 0
+  getter output = IO::Memory.new
+  getter flushes = 0
+
+  def read(slice : Bytes) : Int32
+    0
+  end
+
+  def write(slice : Bytes) : Nil
+    @largest = Math.max(@largest, slice.size)
+    @output.write(slice)
+  end
+
+  def flush : Nil
+    @flushes += 1
+  end
+end
+
+describe Gori::MCP::Server do
+  it "streams a large member even when the other responses are very small" do
+    output = BatchWriteSizes.new
+    server = Gori::MCP::Server.new(allow_actions: false, verify_upstream: true,
+      input: IO::Memory.new, output: output)
+    big = ("x" * 8192).to_json
+    members = Array.new(32, "1")
+    members.insert(1, big)
+    server.spec_send_batch(members).should be_true
+    output.output.to_s.should eq("[" + members.join(',') + "]\n")
+    output.flushes.should eq(1)
+    output.largest.should be <= big.bytesize
+  end
+end
