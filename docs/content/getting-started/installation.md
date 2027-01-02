@@ -334,6 +334,10 @@ cp bin/gori /usr/local/bin/
 
 For a debug build, run `ruto build` after cloning. If `pkg-config` cannot find all three HTTP/3 libraries, the recipe downloads the pinned sources, checks their SHA256 hashes and builds them in `.quic-deps`. Install CMake first. The [HTTP/3 libraries](#http3-libraries-ngtcp2-nghttp3) section lists the packages. Both `ruto build` and `ruto test` reuse that directory without a manual `export`. To prepare the libraries alone, run `ruto quic-deps`.
 
+### Optional UTF-8 validation for note exports {#simdutf}
+
+By default, gori uses Crystal to validate UTF-8 in note bodies when exporting JSON. For large exports, `shards build -Dwith_simdutf` enables [simdutf](https://github.com/simdutf/simdutf)'s experimental C API. Install the full shared library so the linker and runtime loader can find `simdutf_validate_utf8` (tested with simdutf 9.6.0). Both builds use Crystal to replace invalid bytes.
+
 ### Building without Brotli / Zstd
 
 If those libraries are unavailable, build without them. Gzip and deflate decoding (from the Crystal standard library) keep working. Brotli and Zstd bodies show a "decoder not built in" note:
