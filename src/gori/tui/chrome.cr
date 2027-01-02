@@ -171,7 +171,7 @@ module Gori::Tui
 
     WORDMARK = "𝓰𝓸𝓻𝓲"
 
-    # Within panels (sidebars and cards) keep the stronger selection band.
+    # Keep the stronger selection band for horizontal strips inside cards.
     PANEL_DIM_GOLD  =  0.7
     SUBTAB_DIM_GOLD = 0.22
 
@@ -997,24 +997,48 @@ module Gori::Tui
       start
     end
 
-    # Use the strip's index, tag, status and selection styling. Reserve the
-    # right edge for a marked answer even when a long tag would push it out.
+    # Separate gutters keep the selection mark and the current row visible
+    # together. The status stays pinned to the right even on a clipped row.
     def self.render_sidebar_row(screen : Screen, row : Rect, label : String, active : Bool, focused : Bool, marked : Bool) : Nil
+      ink = focused ? Theme.focus_gold : Theme.text_bright
+      screen.cell(row.x, row.y, MARK, Theme.accent, Theme.bg) if marked
+      screen.cell(row.x + 1, row.y, active ? '┃' : '│', active ? ink : Theme.border, Theme.bg)
       num, tags = chip_zones(label)
+      num = Screen.cluster_end(label, num)
       cut = chip_status_start(label)
-      status = label[cut..]
-      prefix = label[0, num]
-      room = row.w - 2 - Screen.display_width(prefix) - Screen.display_width(status)
-      tag = clip_name(label[tags...cut], (room // 3).clamp(1, 12))
-      text = prefix + clip_name(label[num...tags], {room - Screen.display_width(tag), 1}.max) + tag
-      unless status.empty?
-        text += " " * {row.w - 2 - Screen.display_width(text) - Screen.display_width(status), 0}.max + status
+      x = row.x + 3
+      stop = row.right - 1
+      if cut < label.size
+        status = label[cut + 1..]
+        width = Screen.draw_width_upto(status, stop - x)
+        if width + num + 1 < stop - x
+          stop -= width
+          screen.text(stop, row.y, status, chip_status_color(status), width: width)
+          stop -= 1
+        else
+          # A literal separator in a title can look like an oversized status.
+          tags = cut = label.size
+        end
       end
-      if active
-        paint_active_chip(screen, row, text, row.right - 1, focused, marked, Theme.panel)
-      else
-        paint_inactive_chip(screen, row, text, row.right - 1, marked, Theme.panel)
-      end
+      x = screen.text(x, row.y, label[0, num], Theme.muted, width: stop - x) if num > 0
+      room = stop - x
+      return if room <= 0
+      name = label[num...tags]
+      tag = sidebar_tag(label[tags...cut], name, room)
+      name = clip_name(name, room - Screen.draw_width(tag))
+      attr = active ? Attribute::Bold : Attribute::None
+      x = screen.text(x, row.y, name, active ? ink : Theme.text, attr: attr, width: room)
+      screen.text(x, row.y, tag, Theme.syn_header, width: stop - x) unless tag.empty?
+    end
+
+    # Let a short name lend its spare columns to the tag. If only " #…"
+    # would fit, give that space back to the name.
+    private def self.sidebar_tag(tags : String, name : String, room : Int32) : String
+      return "" if tags.empty?
+      budget = {room // 3, room - Screen.draw_width_upto(name, room)}.max
+      return "" if budget < 3
+      tag = clip_name(tags, budget)
+      tag == " #…" && tags != tag ? "" : tag
     end
 
     # Use the chip's ink for its mark too, so a mark never cuts a hole in the fill.

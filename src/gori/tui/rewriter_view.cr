@@ -183,7 +183,7 @@ module Gori::Tui
     private def render_sub_strip(screen : Screen, rect : Rect, active : Symbol) : Nil
       if sidebar = SubtabSidebar.layout(:rewriter, rect)
         sidebar.render(screen, SUB_LABELS, SUBS.index(active) || 0, false, 0)
-        screen.text(sidebar.rect.x + 1, sidebar.rect.bottom - 1, "↹ switch", Theme.muted, Theme.panel)
+        screen.text(sidebar.rect.x + 1, sidebar.rect.bottom - 1, "↹ switch", Theme.muted, Theme.bg)
         return
       end
       strip, _ = sub_layout(rect, rules: active == :rules)

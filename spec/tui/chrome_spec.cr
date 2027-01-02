@@ -26,7 +26,7 @@ describe Gori::Tui::Chrome do
     end
   end
 
-  it "keeps panel selections distinct from the horizontal strip on both themes" do
+  it "keeps the horizontal tint and uses only ink for sidebar selections on both themes" do
     previous = Theme.active_name
     begin
       {"goridark", "goriday"}.each do |name|
@@ -38,12 +38,59 @@ describe Gori::Tui::Chrome do
         tint = backend.bg_at(2, 0)
         tint.should eq(Theme.blend(Theme.focus_gold, Theme.bg, Chrome::SUBTAB_DIM_GOLD))
         (Theme.luma(backend.fg_at(2, 0)) - Theme.luma(tint)).abs.should be > 0.5
-        backend.bg_at(2, 1).should eq(Theme.blend(Theme.focus_gold, Theme.panel, 0.7))
-        backend.fg_at(2, 1).should eq(Theme.text_bright)
+        backend.bg_at(5, 1).should eq(Theme.bg)
+        backend.fg_at(5, 1).should eq(Theme.text_bright)
+        backend.grid[1][1].should eq('┃')
+        backend.fg_at(1, 1).should eq(Theme.text_bright)
       end
     ensure
       Theme.apply(previous)
     end
+  end
+
+  it "keeps selection, tags and right-aligned status legible in the sidebar" do
+    backend = MemoryBackend.new(28, 2)
+    screen = Screen.new(backend)
+    label = "2:이름 #ui#{Chrome::CHIP_STATUS_SEP}200"
+    2.times do |y|
+      row = Rect.new(1, y, 26, 1)
+      screen.fill(row, Theme.bg)
+      Chrome.render_sidebar_row(screen, row, label, y == 0, true, true)
+      backend.grid[y][1].should eq(Chrome::MARK)
+      backend.grid[y][2].should eq(y == 0 ? '┃' : '│')
+      backend.fg_at(6, y).should eq(y == 0 ? Theme.focus_gold : Theme.text)
+      backend.fg_at(11, y).should eq(Theme.syn_header)
+      backend.row(y)[23, 3].should eq("200")
+      backend.fg_at(23, y).should eq(Theme.green)
+      (row.x...row.right).each do |x|
+        backend.bg_at(x, y).should eq(Theme.bg) unless backend.cont_grid[y][x]
+      end
+    end
+  end
+
+  it "avoids a bare tag ellipsis at the minimum sidebar width" do
+    backend = MemoryBackend.new(20, 2)
+    screen = Screen.new(backend)
+    {"Profile", "Me"}.each_with_index do |name, y|
+      Chrome.render_sidebar_row(screen, Rect.new(0, y, 19, 1), "1:#{name} #app#{Chrome::CHIP_STATUS_SEP}200", true, true, false)
+    end
+    backend.row(0).should contain("1:Profile   200")
+    backend.row(1).should contain("1:Me #app   200")
+  end
+
+  it "gives the name the extra columns when a wide tag would show only its hash" do
+    backend = MemoryBackend.new(23, 1)
+    row = Rect.new(0, 0, 22, 1)
+    Chrome.render_sidebar_row(Screen.new(backend), row, "1:Preferences #화면#{Chrome::CHIP_STATUS_SEP}200", true, true, false)
+    backend.row(0).should contain("1:Preferences  200")
+  end
+
+  it "keeps the title when a literal separator looks like a status wider than the row" do
+    backend = MemoryBackend.new(20, 1)
+    row = Rect.new(0, 0, 19, 1)
+    Chrome.render_sidebar_row(Screen.new(backend), row, "1:Notes␠this-is-a-long-title", true, true, false)
+    backend.row(0).should contain("1:Notes␠this-i…")
+    backend.grid[0][19].should eq(' ')
   end
 
   it "keeps a long active menu label visible and clickable beside the Tabs button" do

@@ -219,8 +219,9 @@ module Gori::Tui
 
     # Solid cell on the existing border. Matching ink and paper keeps the
     # handle continuous across font line gaps and on ASCII-only consoles.
+    # A line-only sidebar uses the heavy stroke on the canvas instead.
     def self.scroll_gauge(screen : Screen, content : Rect, total : Int32, top : Int32,
-                          focused : Bool, bg : Color = Theme.bg) : Scrollbars::Track?
+                          focused : Bool, bg : Color = Theme.bg, *, solid : Bool = true) : Scrollbars::Track?
       return nil unless 0 <= content.right < screen.width
       track = Scrollbars::Track.for(content, total, top) || return nil
       thumb = focused ? Theme.focus_gold : Theme.muted
@@ -229,15 +230,15 @@ module Gori::Tui
       first = content.y + track.offset
       last = first + track.length
       screen.rule_column(content.right, content.y, track.offset, rail, bg)
-      screen.rule_column(content.right, first, track.length, thumb, thumb, heavy: true)
+      screen.rule_column(content.right, first, track.length, thumb, solid ? thumb : bg, heavy: true)
       screen.rule_column(content.right, last, content.bottom - last, rail, bg)
       track
     end
 
     def self.scroll_gauge(screen : Screen, content : Rect, total : Int32, top : Int32,
-                          focused : Bool, bg : Color = Theme.bg, *, native_click : Bool = false,
+                          focused : Bool, bg : Color = Theme.bg, *, native_click : Bool = false, solid : Bool = true,
                           &seek : Scrollbars::Position ->) : Nil
-      if track = scroll_gauge(screen, content, total, top, focused, bg)
+      if track = scroll_gauge(screen, content, total, top, focused, bg, solid: solid)
         screen.scrollbars.try(&.add(track, native_click, seek))
       end
     end
