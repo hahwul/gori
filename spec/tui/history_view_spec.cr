@@ -1982,8 +1982,7 @@ describe Gori::Tui::HistoryView do
       # Names WHERE you are, WHICH row of it, and WHAT is open — the three facts the old
       # ` ‹ list ` marker left off, and the reason the drill-in read as a different screen.
       row.includes?("‹ HISTORY").should be_true
-      row.includes?("1/1").should be_true
-      row.includes?("GET").should be_true
+      row.should contain("1/1 · Flow ID #{view.detail_flow_id} · GET")
     end
   end
 
@@ -2013,7 +2012,7 @@ describe Gori::Tui::HistoryView do
       backend.row(0).includes?("‹ HISTORY").should be_false
       # The rail's lit row, directly above, already names the open flow: the crumb keeps to
       # where you are and how to step, and does not print the request a second time.
-      backend.row(rail.bottom).should match(/‹ HISTORY · \d+\/\d+ ─/)
+      backend.row(rail.bottom).should contain("‹ HISTORY · 3/5 · Flow ID #{view.detail_flow_id} ─")
       view.detail_crumb.not_nil!.subject.should be_empty
       # The hit-test rect is the one the detail was drawn into.
       view.detail_body_rect(inner).y.should eq(rail.bottom + 1)
@@ -2037,6 +2036,7 @@ describe Gori::Tui::HistoryView do
       view.detail_flow_id.should eq(opened)
       view.detail_row_index.should eq(2)
       view.detail_crumb.not_nil!.pos.should eq("3/3")
+      view.detail_crumb.not_nil!.text.should contain("3/3 · Flow ID #{opened} · GET")
       # …including the band: the row it lands on is the one the crumb names, not the cursor's.
       view.rail_rows[view.rail_cursor].text.should eq(view.detail_crumb.not_nil!.subject)
     end
@@ -2056,6 +2056,7 @@ describe Gori::Tui::HistoryView do
       view.detail_row_index.should be_nil
       view.rail_count.should eq(0)
       view.detail_crumb.not_nil!.pos.should be_nil
+      view.detail_crumb.not_nil!.text.should contain("‹ HISTORY · Flow ID #{other} · GET")
     end
   end
 

@@ -57,6 +57,24 @@ describe Gori::Tui::Frame do
     Frame::Crumb.new("Notes", "한글").text.should eq(" ‹ Notes · 한글 ")
   end
 
+  it "keeps the badge whole and outside the back button on a narrow border" do
+    b = MemoryBackend.new(40, 2)
+    inner = Rect.new(1, 1, 38, 1)
+    crumb = Frame::Crumb.new("HISTORY", "GET /", "4999/5000", "Flow ID 12345678")
+    Frame.crumb(Screen.new(b), inner, crumb)
+    b.row(0).should contain("‹ HISTORY · Flow ID 12345678 · GET")
+    x = b.row(0).index("Flow ID").not_nil!
+    b.fg_at(x, 0).should eq(Theme.focus_gold)
+    Frame.crumb_hit_rect(inner, crumb).not_nil!.right.should be <= x
+  end
+
+  it "omits a badge that cannot fit even without a position" do
+    b = MemoryBackend.new(24, 2)
+    crumb = Frame::Crumb.new("HISTORY", "", "1/2", "Flow ID 12345678")
+    Frame.crumb(Screen.new(b), Rect.new(1, 1, 22, 1), crumb)
+    b.row(0).strip.should eq("‹ HISTORY · 1/2")
+  end
+
   it "clamps breadcrumb geometry even when a wide glyph straddles the edge" do
     inner = Rect.new(1, 2, 12, 1)
     crumb = Frame::Crumb.new("한" * 1000, "한글")
