@@ -1,4 +1,4 @@
-# just docs-samples — draw the playground with the real TUI, without a TTY,
+# ruto docs-samples — draw the playground with the real TUI, without a TTY,
 # live traffic or a user's project. Each run is [style index, text].
 require "file_utils"
 

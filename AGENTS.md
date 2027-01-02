@@ -206,51 +206,51 @@ key grammar, the 2026-09-25 #1274 entries and the 2026-09-26 #1295 entries).
 
 ## Commands
 
-Use `just` 1.45 or newer for argument validation. Run `just` or `just --list` to see the available tasks.
+Use Ruto 0.1.0 or newer. Task helpers validate arguments. Run `ruto` or `ruto --list` to see the available tasks.
 
 | Task | Command |
 | --- | --- |
-| Build (debug, → `bin/gori`) | `just build` (prepares missing HTTP/3 libraries with cmake, then runs `shards build`) |
-| Build with less memory | `just build light` omits debug info and prepares the shared compiler on supported Linux hosts. `just dev light` also launches the TUI. |
-| QUIC libraries for HTTP/3 | `just quic-deps` (`scripts/build-quic-deps.sh` into `.quic-deps`; needs cmake, curl, and tar with xz; a later `just build` or `just test` sees it) |
-| Full suite | `just test` uses sequential batches. Rerun a crashing file with `just test-file` for a line-numbered backtrace. |
-| Local iteration with limited memory | `just test-light` selects changes against `origin/main`. Use `just test-light HEAD` for uncommitted edits or `just test-light spec/local_time_spec.cr` for one file. |
-| Isolated specs only | `just test-isolated store`, `just test-isolated settings` or `just test-isolated all` selects specs that directly require a unit, store or settings helper. |
-| Include integration specs in batches | `just test-batched tui 10` runs up to 10 files at a time. Use `root` for top-level specs or `all` for the whole tree. |
-| Specs mirroring your change | `just test-changed` uses the same change selector as `just test-light` without the file limit. Shared files can select the entire suite. |
-| One file or dir with debug info | `just test-file spec/gori_spec.cr` |
-| One area | `just test AREA` runs `spec/AREA/`, e.g. `just test tui` or `just t store` |
-| One CI shard | `just test-shard 2` runs the third of nine Linux shards |
-| Format + lint check | `just check` (`crystal tool format --check src spec bench scripts eval`, `scripts/nix_shards_check.cr`, then the ameba diff gate; `just check REF` selects the base) |
-| Full lint report (includes existing findings) | `just lint all` |
-| Lint diff gate | `just lint` (`scripts/ameba_gate.sh`, fails when a changed file gained ameba findings) |
-| Format + autofix | `just fix` |
-| All type checks | `just typecheck` runs both checks below |
-| Type-check `bench/` | `just typecheck bench` (`scripts/bench_check.sh`) |
-| Type-check `scripts/` and `eval/` | `just typecheck scripts` (`scripts/script_check.sh`) |
-| Local image | `just image-build` and `just image-run` default to Docker and `gori:dev`. Pass `container` for Apple container, then an optional tag. |
-| Docs screenshots | `just docs-shots` captures both themes. Pass `dark` or `light` to select one. |
-| Proxy benchmark | `just benchmark` |
-| Seed a demo project | `just seed-demo` (`scripts/seed_demo.cr`) |
-| Agent eval (by hand, costs money) | `just eval-fixtures`, then `just eval` (`eval/README.md`) |
-| Version consistency | `just vc` |
-| packaging/nix/shards.nix drift | `just nix-shards-check` (`scripts/nix_shards_check.cr`) |
+| Build (debug, → `bin/gori`) | `ruto build` (prepares missing HTTP/3 libraries with cmake, then runs `shards build`) |
+| Build with less memory | `ruto build -- light` omits debug info and prepares the shared compiler on supported Linux hosts. `ruto dev -- light` also launches the TUI. |
+| QUIC libraries for HTTP/3 | `ruto quic-deps` (`scripts/build-quic-deps.sh` into `.quic-deps`; needs cmake, curl, and tar with xz; a later `ruto build` or `ruto test` sees it) |
+| Full suite | `ruto test` uses sequential batches. Rerun a crashing file with `ruto test-file` for a line-numbered backtrace. |
+| Local iteration with limited memory | `ruto test-light` selects changes against `origin/main`. Use `ruto test-light -- HEAD` for uncommitted edits or `ruto test-light -- spec/local_time_spec.cr` for one file. |
+| Isolated specs only | `ruto test-isolated -- store`, `ruto test-isolated -- settings` or `ruto test-isolated -- all` selects specs that directly require a unit, store or settings helper. |
+| Include integration specs in batches | `ruto test-batched -- tui 10` runs up to 10 files at a time. Use `root` for top-level specs or `all` for the whole tree. |
+| Specs mirroring your change | `ruto test-changed` uses the same change selector as `ruto test-light` without the file limit. Shared files can select the entire suite. |
+| One file or dir with debug info | `ruto test-file -- spec/gori_spec.cr` |
+| One area | `ruto test -- AREA` runs `spec/AREA/`, e.g. `ruto test -- tui` or `ruto t -- store` |
+| One CI shard | `ruto test-shard -- 2` runs the third of nine Linux shards |
+| Format + lint check | `ruto check` (`crystal tool format --check src spec bench scripts eval`, `scripts/nix_shards_check.cr`, then the ameba diff gate; `ruto check -- REF` selects the base) |
+| Full lint report (includes existing findings) | `ruto lint -- all` |
+| Lint diff gate | `ruto lint` (`scripts/ameba_gate.sh`, fails when a changed file gained ameba findings) |
+| Format + autofix | `ruto fix` |
+| All type checks | `ruto typecheck` runs both checks below |
+| Type-check `bench/` | `ruto typecheck -- bench` (`scripts/bench_check.sh`) |
+| Type-check `scripts/` and `eval/` | `ruto typecheck -- scripts` (`scripts/script_check.sh`) |
+| Local image | `ruto image-build` and `ruto image-run` default to Docker and `gori:dev`. Pass `container` for Apple container, then an optional tag. |
+| Docs screenshots | `ruto docs-shots` captures both themes. Pass `dark` or `light` to select one. |
+| Proxy benchmark | `ruto benchmark` |
+| Seed a demo project | `ruto seed-demo` (`scripts/seed_demo.cr`) |
+| Agent eval (by hand, costs money) | `ruto eval-fixtures`, then `ruto eval` (`eval/README.md`) |
+| Version consistency | `ruto vc` |
+| packaging/nix/shards.nix drift | `ruto nix-shards-check` (`scripts/nix_shards_check.cr`) |
 
-`just test`, `just test-changed` and `just test-shard` use the CI runner.
+`ruto test`, `ruto test-changed` and `ruto test-shard` use the CI runner.
 Builds under `spec/tui/` normally take up to 88 files or 1.75 MiB of spec source.
 When combining controllers with other TUI integrations saves a build across
 three or more batches, each can take 120 files. With controllers in a
 separate batch of at most 44 files, the other integrations can take 108.
 Separate isolated batches can take 192 files under the same 1.75 MiB limit.
 Other builds take up to 176 files or 3.5 MiB. Oversized files build alone.
-Use `GORI_SPEC_BATCH_FILES=64 just test` to reduce compiler load further.
+Use `GORI_SPEC_BATCH_FILES=64 ruto test` to reduce compiler load further.
 Stock builds use `--no-debug --single-module --threads 1`. Linux CI
-and x86-64 Linux checkouts prepared with `just build light` or `just spec-compiler` use up to four
+and x86-64 Linux checkouts prepared with `ruto build -- light` or `ruto spec-compiler` use up to four
 LLVM workers for batches over 20 files. See `.github/CONTRIBUTING.md` for
 setup and use `GORI_SPEC_COMPILER=0` to compare with stock Crystal.
 The compiler exits before the tests run. A direct `crystal spec` bypasses these limits.
 
-On memory-constrained machines, start with `just test-light`. It stops before compilation
+On memory-constrained machines, start with `ruto test-light`. It stops before compilation
 if more than 20 files match. Narrow the path or use `test-isolated` or `test-batched`.
 Both batch commands run sequentially with one compiler thread and accept a batch size
 of 1–20 files (default 20). Smaller batches can save memory but repeat compilation.
@@ -270,7 +270,7 @@ What CI gates, and what it does not:
 
 - **Gated:** `scripts/build-light.sh --production`, `scripts/run_specs.sh`,
   `crystal tool format --check src spec bench scripts eval`,
-  `scripts/bench_check.sh` and `scripts/script_check.sh` (both run by `just typecheck`),
+  `scripts/bench_check.sh` and `scripts/script_check.sh` (both run by `ruto typecheck`),
   `scripts/nix_shards_check.cr` (packaging/nix/shards.nix against
   shard.lock), and the native Windows build in `windows.yml`. On a pull request CI
   runs only the specs mirroring your change (`test-scope` → `changed-tests`) unless the change
@@ -279,15 +279,15 @@ What CI gates, and what it does not:
   workflow and scripts). Each Windows shard builds one static runner per batch.
   `ci.yml` and `windows.yml` have `paths:` filters, so a
   docs-only PR may get no checks at all.
-  Format, bench, scripts and the shards gate are real gates — `just test` touches none of them, so a green
+  Format, bench, scripts and the shards gate are real gates — `ruto test` touches none of them, so a green
   suite is not a green CI.
 - **Gated as a diff, on pull requests:** ameba. The full run is not a gate — it carries a
   large pre-existing backlog, mostly `Metrics/CyclomaticComplexity` in the TUI (the
   reasoning is in `.ameba.yml` and above the `lint-gate` job in `ci.yml`) — but
   `scripts/ameba_gate.sh` fails when any file you changed has MORE findings than it had on
-  `main`, and a new file starts from zero. `just check` includes that gate; `just lint`
-  runs it alone. Use `just check REF` or `just lint gate REF` to override `origin/main`.
-  `just lint all` reports the full backlog and exits nonzero while findings remain; dependencies and generated
+  `main`, and a new file starts from zero. `ruto check` includes that gate; `ruto lint`
+  runs it alone. Use `ruto check -- REF` or `ruto lint -- gate REF` to override `origin/main`.
+  `ruto lint -- all` reports the full backlog and exits nonzero while findings remain; dependencies and generated
   `eval/out/` files are excluded.
 - On `pull_request` CI checks out `refs/pull/N/merge`, so it tests the merge result (the
   `merge_group` trigger is what stays inert until a merge queue is enabled). A local run on your
@@ -364,9 +364,9 @@ type(scope): what changed, imperative (#123)
 
 ### Before you commit
 
-- Use `just test-light` or `just test-changed` while iterating. Before committing, ensure
-  `just check`, `just test` and `just typecheck bench` are green.
-  If you touched `scripts/`, use `just typecheck` to cover both benchmarks and scripts.
+- Use `ruto test-light` or `ruto test-changed` while iterating. Before committing, ensure
+  `ruto check`, `ruto test` and `ruto typecheck -- bench` are green.
+  If you touched `scripts/`, use `ruto typecheck` to cover both benchmarks and scripts.
 - **Format only the files you changed** (`crystal tool format <files>`). A whole-tree format
   rewrites 100+ unrelated files due to Crystal version drift.
 - Add or update specs mirroring the source you touched. For isolated units, require
@@ -382,7 +382,7 @@ type(scope): what changed, imperative (#123)
 - A user-visible change gets its CHANGELOG line, in the shape above.
 - If your change makes a `DESIGN.md` section wrong, fix that section in the same PR, and
   append to the §7 decision log instead of quietly widening a principle to fit.
-- Changing `shard.lock` means regenerating `packaging/nix/shards.nix` (`just nix-shards`) in the same commit. CI enforces it (`just nix-shards-check`); skipping it is otherwise silent, since the flake keeps building the old revisions.
+- Changing `shard.lock` means regenerating `packaging/nix/shards.nix` (`ruto nix-shards`) in the same commit. CI enforces it (`ruto nix-shards-check`); skipping it is otherwise silent, since the flake keeps building the old revisions.
 
 ## Traps
 
@@ -396,7 +396,7 @@ type(scope): what changed, imperative (#123)
 - Adding a `PlanError::Reason` member: three surfaces `case` it exhaustively.
 - Crystal has no `override`, so a subclass silently shadows a base-class contract method.
   Audit overlay and controller subclasses for accidental shadowing.
-- Shipping a green `just test` without `just check` and `just typecheck bench`: CI gates both.
+- Shipping a green `ruto test` without `ruto check` and `ruto typecheck -- bench`: CI gates both.
 - Picking a free-looking menu letter by hand, or copying one from an issue's "free letters" list
   (those go stale within days). Use the lexicon or a family, and let the boot checks and the R1
   guard decide.

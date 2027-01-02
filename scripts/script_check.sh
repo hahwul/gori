@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Type-checks every program in scripts/ and eval/ and reports the ones that no longer compile.
 #
-# Usage: scripts/script_check.sh   (just typecheck scripts, and the CI `benchmarks` job)
+# Usage: scripts/script_check.sh   (ruto typecheck -- scripts, and the CI `benchmarks` job)
 #
 # The sibling of `scripts/bench_check.sh` (and runs its loop), for the same reason and
 # against the same failure mode: nothing else in CI compiles these files, so one rots
@@ -15,7 +15,7 @@
 # describes the API it calls.
 #
 # eval/ rides along for the same reason: `eval/fixtures.cr` requires `src` and inserts flows
-# through the Store API, and nothing else compiles it either (`just eval` is run by hand).
+# through the Store API, and nothing else compiles it either (`ruto eval` is run by hand).
 set -uo pipefail
 
 cd "$(dirname "$0")/.."

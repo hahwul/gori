@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use Ruto for development tasks. Pass task arguments after `--`.
+
 ### New features
 
 - Privacy Mode masks hosts and paths in the read-only History table. Choose which fields to share, including time, protocol, source and media type (#2533)

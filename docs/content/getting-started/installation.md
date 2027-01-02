@@ -159,7 +159,7 @@ Unlike the other channels this one builds from source. nixpkgs is still a Crysta
 
 The flake covers Linux (x86_64 and arm64) and Apple Silicon macOS. nixpkgs has dropped Intel macOS, so on those machines use [Homebrew](#homebrew) or a [pre-built binary](#pre-built-binary).
 
-`nix develop` gives you a shell with Crystal, shards, `just` and the linked libraries, which is all you need to [hack on gori](https://github.com/hahwul/gori/blob/main/.github/CONTRIBUTING.md).
+`nix develop` gives you a shell with Crystal, shards, `ruto` and the linked libraries, which is all you need to [hack on gori](https://github.com/hahwul/gori/blob/main/.github/CONTRIBUTING.md).
 
 ## Docker
 
@@ -301,7 +301,7 @@ By default gori links against native decoders so it can display HTTP bodies sent
 
 HTTP/3 links two more native libraries: **ngtcp2**, with its OpenSSL adapter `libngtcp2_crypto_ossl`, and **nghttp3**. They need **OpenSSL 3.5 or newer**.
 
-`scripts/build-quic-deps.sh` builds ngtcp2 1.26.0 and nghttp3 1.19.0 as static libraries in `.quic-deps` against the OpenSSL found by `pkg-config`. `just quic-deps` runs that script. `just build` runs it when `pkg-config` cannot find all three HTTP/3 libraries. The build needs CMake, curl, and tar with xz support.
+`scripts/build-quic-deps.sh` builds ngtcp2 1.26.0 and nghttp3 1.19.0 as static libraries in `.quic-deps` against the OpenSSL found by `pkg-config`. `ruto quic-deps` runs that script. `ruto build` runs it when `pkg-config` cannot find all three HTTP/3 libraries. The build needs CMake, curl, and tar with xz support.
 
 | Platform | Command |
 |----------|---------|
@@ -332,7 +332,7 @@ The release binary is written to `bin/gori`. Move it somewhere on your `PATH`:
 cp bin/gori /usr/local/bin/
 ```
 
-For a debug build, run `just build` after cloning. If `pkg-config` cannot find all three HTTP/3 libraries, the recipe downloads the pinned sources, checks their SHA256 hashes and builds them in `.quic-deps`. Install CMake first. The [HTTP/3 libraries](#http3-libraries-ngtcp2-nghttp3) section lists the packages. Both `just build` and `just test` reuse that directory without a manual `export`. To prepare the libraries alone, run `just quic-deps`.
+For a debug build, run `ruto build` after cloning. If `pkg-config` cannot find all three HTTP/3 libraries, the recipe downloads the pinned sources, checks their SHA256 hashes and builds them in `.quic-deps`. Install CMake first. The [HTTP/3 libraries](#http3-libraries-ngtcp2-nghttp3) section lists the packages. Both `ruto build` and `ruto test` reuse that directory without a manual `export`. To prepare the libraries alone, run `ruto quic-deps`.
 
 ### Building without Brotli / Zstd
 

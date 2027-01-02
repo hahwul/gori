@@ -1,7 +1,7 @@
 # The version-bearing markers, and the two things done with them.
 #
-# Usage: crystal run scripts/version.cr            (just vc) verify every marker agrees
-#        crystal run scripts/version.cr -- update  (just vu) show the current version, prompt
+# Usage: crystal run scripts/version.cr            (ruto vc) verify every marker agrees
+#        crystal run scripts/version.cr -- update  (ruto vu) show the current version, prompt
 #          for a new one (blank keeps it), then write it to every marker. Resets
 #          packaging/aur/PKGBUILD's pkgrel to 1 on every bump.
 #
@@ -93,7 +93,7 @@ def update : Nil
   end
 
   # Verify EVERY marker before writing ANY: a half-applied bump leaves the tree in a
-  # state `just vc` rejects, and the operator has to work out which files got written.
+  # state `ruto vc` rejects, and the operator has to work out which files got written.
   MARKERS.each do |marker|
     next if File.read(marker.path).matches?(marker.pattern)
     STDERR.puts "✗ no version marker in #{marker.name}"

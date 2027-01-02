@@ -6,7 +6,7 @@
 #                              [--baseline eval/out/runs/<stamp>]
 #   crystal run eval/run.cr -- --report eval/out/runs/<stamp> [--baseline <older stamp dir>]
 #
-# Build the fixtures first (`just eval-fixtures`) and gori itself (`just build`). Every run
+# Build the fixtures first (`ruto eval-fixtures`) and gori itself (`ruto build`). Every run
 # gets its own copy of the fixture db, its own GORI_HOME and an empty cwd OUTSIDE the repo,
 # so neither the operator's gori settings nor the repo's AGENTS.md and Claude Code project
 # memory leak in (a cwd under eval/out/ inherited both); `--setting-sources ""` and
@@ -193,7 +193,7 @@ end
 model ||= "sonnet" if agent == "claude"
 abort "#{agent} missing from PATH" unless Process.find_executable(agent)
 abort "unknown profile in #{profiles}" unless !profiles.empty? && profiles.all? { |pr| PROFILES.has_key?(pr) }
-abort "#{GORI_BIN} missing: run `just build`" unless File.exists?(GORI_BIN)
+abort "#{GORI_BIN} missing: run `ruto build`" unless File.exists?(GORI_BIN)
 
 tasks = Dir.glob(File.join(EVAL, "tasks", "#{task_glob}.yml")).sort.map do |f|
   y = YAML.parse(File.read(f))
@@ -203,7 +203,7 @@ abort "no tasks match #{task_glob}" if tasks.empty?
 
 truths = tasks.map(&.fixture).uniq!.to_h do |fx|
   path = File.join(EVAL, "out", "fixtures", "#{fx}.truth.json")
-  abort "#{path} missing: run `just eval-fixtures`" unless File.exists?(path)
+  abort "#{path} missing: run `ruto eval-fixtures`" unless File.exists?(path)
   {fx, JSON.parse(File.read(path))}
 end
 

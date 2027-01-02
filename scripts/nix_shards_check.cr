@@ -1,7 +1,7 @@
 # Verifies that packaging/nix/shards.nix still describes the dependency set shard.lock
 # pins.
 #
-# `just nix-shards` regenerates that file with crystal2nix, and AGENTS.md asks for
+# `ruto nix-shards` regenerates that file with crystal2nix, and AGENTS.md asks for
 # it in the same commit as the dependency change — but nothing enforced it, and the
 # failure is silent in the worst way: bump a shard, forget the regeneration, and
 # `nix build` stays green while linking the OLD revisions. The flake produces a
@@ -11,7 +11,7 @@
 # network — which is the point. CI has no Nix job (the flake pins its own compiler,
 # several minutes cold), so the check that would catch this by building does not run.
 #
-# Usage: crystal run scripts/nix_shards_check.cr  (just nix-shards-check)
+# Usage: crystal run scripts/nix_shards_check.cr  (ruto nix-shards-check)
 
 require "yaml"
 
@@ -170,7 +170,7 @@ unless problems.empty?
   problems.each { |p| STDERR.puts "✗ #{p}" }
   STDERR.puts
   STDERR.puts "#{NIX_PATH} is out of step with #{LOCK_PATH}. Regenerate it:"
-  STDERR.puts "  just nix-shards"
+  STDERR.puts "  ruto nix-shards"
   exit 1
 end
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Type-checks every harness in bench/ and reports the ones that no longer compile.
 #
-# Usage: scripts/bench_check.sh   (just typecheck bench)
+# Usage: scripts/bench_check.sh   (ruto typecheck -- bench)
 #        scripts/bench_check.sh --ci   (bench, scripts and eval on two workers)
 #        scripts/bench_check.sh WHAT UNIT FILE...   (how scripts/script_check.sh reuses it)
 #
-# ONE implementation with two callers on purpose. The justfile recipe is the local entry
+# ONE implementation with two callers on purpose. The Rutofile recipe is the local entry
 # point and CI runs the same script, so the two cannot drift into checking different things —
 # which matters here more than usual, because the failure this guards against is silent by
 # construction: nothing else in CI compiles bench/, so a rotted harness stays green until

@@ -1,0 +1,165 @@
+# @group build
+# @alias d
+# Build and launch the TUI. Use light to omit debug info.
+dev [bash]:
+    bash scripts/ruto-tasks.sh dev "$@"
+
+# @group build
+# @alias b
+# Build bin/gori and any missing HTTP/3 libraries (cmake). Use light to reduce compiler memory.
+build [bash]:
+    bash scripts/ruto-tasks.sh build "$@"
+
+# @group build
+# Build pinned ngtcp2 and nghttp3 for HTTP/3. Needs cmake.
+quic-deps [bash]:
+    bash scripts/ruto-tasks.sh quic-deps "$@"
+
+# @group build
+# Pack a release binary or macOS tarball for Claude Desktop.
+package-mcpb [bash]:
+    bash scripts/ruto-tasks.sh package-mcpb "$@"
+
+# @group build
+# Build gori with the Nix flake.
+nix-build [bash]:
+    bash scripts/ruto-tasks.sh nix-build "$@"
+
+# @group build
+# Regenerate packaging/nix/shards.nix from shard.lock.
+nix-shards [bash]:
+    bash scripts/ruto-tasks.sh nix-shards "$@"
+
+# @group build
+# Check Nix dependency pins against shard.lock.
+nix-shards-check [bash]:
+    bash scripts/ruto-tasks.sh nix-shards-check "$@"
+
+# @group docker
+# Build with docker (ruto db -- [tag]) or Apple container.
+image-build [bash]:
+    bash scripts/ruto-tasks.sh image-build "$@"
+
+# Keep the original `ruto db -- [tag]` shorthand with Docker as the engine.
+db [bash]:
+    bash scripts/ruto-tasks.sh db "$@"
+
+# @group docker
+# Run the TUI or pass a command after the engine and tag.
+image-run [bash]:
+    bash scripts/ruto-tasks.sh image-run "$@"
+
+# @group development
+# @alias t
+# Run all specs or one area in sequential batches, e.g. ruto test -- tui.
+test [bash]:
+    bash scripts/ruto-tasks.sh test "$@"
+
+# @group development
+# Prepare the Linux compiler for light builds and large spec batches.
+spec-compiler [bash]:
+    bash scripts/ruto-tasks.sh spec-compiler "$@"
+
+# @group development
+# Run specs for changes against a Git ref.
+test-changed [bash]:
+    bash scripts/ruto-tasks.sh test-changed "$@"
+
+# @group development
+# Run up to 20 changed specs or one small spec path with one compiler thread.
+test-light [bash]:
+    bash scripts/ruto-tasks.sh test-light "$@"
+
+# @group development
+# Run all specs in an area, root or all in batches of 1 to 20 files.
+test-batched [bash]:
+    bash scripts/ruto-tasks.sh test-batched "$@"
+
+# @group development
+# Run only specs using a unit, settings or store helper in an area, root or all.
+test-isolated [bash]:
+    bash scripts/ruto-tasks.sh test-isolated "$@"
+
+# @group development
+# Run one CI test shard by zero-based index.
+test-shard [bash]:
+    bash scripts/ruto-tasks.sh test-shard "$@"
+
+# @group development
+# Run a spec file or directory with debug info.
+test-file [bash]:
+    bash scripts/ruto-tasks.sh test-file "$@"
+
+# @group development
+# Check formatting, Nix pins, and new lint findings.
+check [bash]:
+    bash scripts/ruto-tasks.sh check "$@"
+
+# @group development
+# Check new lint findings (gate) or list all findings (all).
+lint [bash]:
+    bash scripts/ruto-tasks.sh lint "$@"
+
+# @group development
+# Format code and apply automatic lint fixes.
+fix [bash]:
+    bash scripts/ruto-tasks.sh fix "$@"
+
+# @group version
+# @alias vc
+# Check that version numbers agree across files.
+version-check [bash]:
+    bash scripts/ruto-tasks.sh version-check "$@"
+
+# @group version
+# @alias vu
+# Prompt for a version and update all version markers.
+version-update [bash]:
+    bash scripts/ruto-tasks.sh version-update "$@"
+
+# @group development
+# Type-check all, bench, or scripts (including eval).
+typecheck [bash]:
+    bash scripts/ruto-tasks.sh typecheck "$@"
+
+# @group benchmark
+# @alias bm
+# Build and run the release proxy benchmark.
+benchmark [bash]:
+    bash scripts/ruto-tasks.sh benchmark "$@"
+
+# @group demo
+# Populate the local demo project.
+seed-demo [bash]:
+    bash scripts/ruto-tasks.sh seed-demo "$@"
+
+# @group eval
+# Build evaluation databases and answer keys.
+eval-fixtures [bash]:
+    bash scripts/ruto-tasks.sh eval-fixtures "$@"
+
+# @group eval
+# Run the agent evaluation with Claude Code or Codex (paid).
+eval [bash]:
+    bash scripts/ruto-tasks.sh eval "$@"
+
+# @group development
+# Start a local mock release server for update tests.
+update-mock [bash]:
+    bash scripts/ruto-tasks.sh update-mock "$@"
+
+# @group documents
+# @alias ds
+# Serve the docs at http://localhost:3000.
+docs-serve [bash]:
+    bash scripts/ruto-tasks.sh docs-serve "$@"
+
+# @group documents
+# Capture TUI screenshots for all themes, dark, or light.
+docs-shots [bash]:
+    bash scripts/ruto-tasks.sh docs-shots "$@"
+
+# @group documents
+# Render the Theme Playground samples from offline TUI fixtures.
+docs-samples [bash]:
+    bash scripts/ruto-tasks.sh docs-samples "$@"

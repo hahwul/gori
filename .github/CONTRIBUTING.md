@@ -20,28 +20,28 @@ Install [Crystal](https://crystal-lang.org) `>= 1.21.0`, the native libraries an
 - Nix: `nix develop` sets all of it up, pinned to the compiler CI builds with
 
 HTTP/3 also links **ngtcp2** (with its OpenSSL adapter `libngtcp2_crypto_ossl`) and
-**nghttp3**, which need **OpenSSL 3.5 or newer**. On a fresh checkout, `just build`
+**nghttp3**, which need **OpenSSL 3.5 or newer**. On a fresh checkout, `ruto build`
 uses the system libraries if `pkg-config` finds all three. Otherwise it downloads,
 verifies and builds ngtcp2 1.26.0 and nghttp3 1.19.0 in `.quic-deps`. Later builds
 reuse that directory until the pins or OpenSSL version change.
 
-Run `just quic-deps` to prepare the pinned libraries separately, for example before
-running `just test` on a fresh checkout without system libraries.
+Run `ruto quic-deps` to prepare the pinned libraries separately, for example before
+running `ruto test` on a fresh checkout without system libraries.
 For `shards build` or `crystal build`, repeat the `export PKG_CONFIG_PATH=…` line
-printed by `just quic-deps` in each new shell. On macOS,
+printed by `ruto quic-deps` in each new shell. On macOS,
 `brew install libngtcp2 libnghttp3` also works when Crystal links the same OpenSSL
 those were built against. The snap uses core26's OpenSSL 3.5, and the Windows
 build selects one vcpkg OpenSSL for Crystal and ngtcp2. Both include HTTP/3.
 
-Use [just](https://just.systems/) 1.45 or newer for task argument validation.
+Use [Ruto](https://github.com/hahwul/ruto/) 1.45 or newer for task argument validation.
 
 ```sh
 shards install   # fetch dependencies (incl. ameba, into lib/)
-just build       # → bin/gori
-just test        # run the spec suite
+ruto build       # → bin/gori
+ruto test        # run the spec suite
 ```
 
-`just --list` shows every task. Build without the native codecs (gzip/deflate still
+`ruto --list` shows every task. Build without the native codecs (gzip/deflate still
 work via stdlib) with `crystal build -Dwithout_native_codecs`, and without HTTP/3 (neither
 QUIC library linked; every HTTP/3 entry point says it is not built in) with
 `-Dwithout_http3`.
@@ -50,28 +50,28 @@ QUIC library linked; every HTTP/3 entry point says it is not built in) with
 
 | Task | Examples |
 | --- | --- |
-| Build with less memory | `just build light` writes `bin/gori`. Use `just dev light` to build and launch it. |
-| Limit local compiler load | `just test-light` selects changes against `origin/main`. Use `just test-light HEAD` for uncommitted changes or `just test-light spec/local_time_spec.cr` for one file. |
-| Run isolated specs | `just test-isolated tui`, `just test-isolated settings`, or `just test-isolated all` includes only files using the smaller test helpers. |
-| Bound the number of files per compile | `just test-batched store 10` includes integration specs. Use `root` for the files directly under `spec/`, or `all` for the whole tree. |
-| Run a test area | `just test tui` or `just t store` runs the specs under `spec/tui/` or `spec/store/`. |
-| Select tests by change, file or shard | `just test-changed HEAD` checks uncommitted changes. `just test-file spec/gori_spec.cr` keeps debug info. `just test-shard 0` runs the first Linux CI shard. |
-| Build and run a local image | `just image-build` and `just image-run` use Docker and `gori:dev`. For Apple container, use `just image-build container` and `just image-run container`. |
-| Choose a tag and pass arguments | `just image-build docker gori:local` (or `just db gori:local`), then `just image-run docker gori:local --version`. |
-| Refresh docs screenshots | `just docs-shots` captures both themes. Use `just docs-shots dark` or `just docs-shots light` for one theme. |
+| Build with less memory | `ruto build -- light` writes `bin/gori`. Use `ruto dev -- light` to build and launch it. |
+| Limit local compiler load | `ruto test-light` selects changes against `origin/main`. Use `ruto test-light -- HEAD` for uncommitted changes or `ruto test-light -- spec/local_time_spec.cr` for one file. |
+| Run isolated specs | `ruto test-isolated -- tui`, `ruto test-isolated -- settings`, or `ruto test-isolated -- all` includes only files using the smaller test helpers. |
+| Bound the number of files per compile | `ruto test-batched -- store 10` includes integration specs. Use `root` for the files directly under `spec/`, or `all` for the whole tree. |
+| Run a test area | `ruto test -- tui` or `ruto t -- store` runs the specs under `spec/tui/` or `spec/store/`. |
+| Select tests by change, file or shard | `ruto test-changed -- HEAD` checks uncommitted changes. `ruto test-file -- spec/gori_spec.cr` keeps debug info. `ruto test-shard -- 0` runs the first Linux CI shard. |
+| Build and run a local image | `ruto image-build` and `ruto image-run` use Docker and `gori:dev`. For Apple container, use `ruto image-build -- container` and `ruto image-run -- container`. |
+| Choose a tag and pass arguments | `ruto image-build -- docker gori:local` (or `ruto db -- gori:local`), then `ruto image-run -- docker gori:local --version`. |
+| Refresh docs screenshots | `ruto docs-shots` captures both themes. Use `ruto docs-shots -- dark` or `ruto docs-shots -- light` for one theme. |
 
 ### Build memory
 
 On x86-64 Debian or Ubuntu with Crystal 1.22.3, install `llvm-19`,
-`libjemalloc2` and `patch` for the low-memory compiler. Use `just build light` to build
-`bin/gori` or `just dev light` to build and launch it. Both keep the same
-HTTP/3 libraries as `just build` and omit debug info.
+`libjemalloc2` and `patch` for the low-memory compiler. Use `ruto build -- light` to build
+`bin/gori` or `ruto dev -- light` to build and launch it. Both keep the same
+HTTP/3 libraries as `ruto build` and omit debug info.
 
 The first light build spends a few minutes preparing a compiler from a
 temporary copy of the installed Crystal sources. It patches that copy to
 store empty and single-entry type inference lists more compactly. The
 installed toolchain stays unchanged. The compiler is cached under `bin/spec-compiler` for later
-builds and large test batches. Run `just spec-compiler` to do only this setup.
+builds and large test batches. Run `ruto spec-compiler` to do only this setup.
 The compiler writes up to four bitcode files, then releases the typed program
 before LLVM compiles them in parallel. The temporary files are removed after
 linking. Linux CI shares this compiler and the native libraries across jobs.
@@ -83,12 +83,12 @@ The prepared compiler uses `GC_FREE_SPACE_DIVISOR=4` for type inference
 and raises it to 12 when LLVM starts generating code. Stock Crystal uses 8.
 An explicit divisor applies to the whole build.
 
-Use the default `just build` for line numbers in backtraces or to reuse
+Use the default `ruto build` for line numbers in backtraces or to reuse
 unchanged object files between source edits. Both modes write `bin/gori`.
 
 ### Full runs and compiler memory
 
-`just test`, `just test AREA`, `just test-changed` and `just test-shard` use the same
+`ruto test`, `ruto test -- AREA`, `ruto test-changed` and `ruto test-shard` use the same
 runner as CI. It expands directories, removes duplicate paths and groups
 neighbouring files by path. TUI specs compile more shared UI code, so larger
 selections normally build them separately. A mixed selection that fits the TUI
@@ -129,17 +129,17 @@ memory, so these limits cannot guarantee a particular RAM usage.
 
 For a smaller build, set `GORI_SPEC_BATCH_FILES` to a number from 1 to 256.
 The path-specific limits still apply.
-For example, `GORI_SPEC_BATCH_FILES=64 just test-shard 2` still runs every file
+For example, `GORI_SPEC_BATCH_FILES=64 ruto test-shard -- 2` still runs every file
 in shard 2. The runner applies the lower limit after assigning batches to CI.
 Use `scripts/spec_shard.sh --batches spec` to see the local plan without compiling.
 Inspect the third Linux shard with `scripts/spec_shard.sh --plan 2 9` or the third
 Windows CI shard with
 `RUNNER_ENVIRONMENT=github-hosted scripts/spec_shard.sh --windows --plan 2 10`.
 
-Batches over 20 files can use the compiler prepared by `just build light`
-or `just spec-compiler`. Test runs only look for an existing installation.
+Batches over 20 files can use the compiler prepared by `ruto build -- light`
+or `ruto spec-compiler`. Test runs only look for an existing installation.
 Run the setup again after changes to the tool or its dependencies.
-Use `GORI_SPEC_COMPILER=0 just test` to compare against stock Crystal.
+Use `GORI_SPEC_COMPILER=0 ruto test` to compare against stock Crystal.
 
 Small batches, debug builds, custom `CRYSTAL_OPTS` and machines
 without a matching installation use `--single-module --threads 1`. Stock
@@ -207,7 +207,7 @@ The batch fails if any worker reports a different number of examples at
 any file and line, including repeated locations.
 
 Local execution defaults to one process. On Linux with Python 3, use
-`GORI_SPEC_WORKERS=4 just test` or `GORI_SPEC_WORKERS=2 just test-shard 2` to
+`GORI_SPEC_WORKERS=4 ruto test` or `GORI_SPEC_WORKERS=2 ruto test-shard -- 2` to
 opt in. This works on cache hits and misses. Debug and small batches stay
 serial. When GNU time is installed the runner logs the sum of the parallel
 workers' individual peak RSS values, which can occur at different times.
@@ -300,15 +300,15 @@ by the batch's slot count to account for work outside the JUnit timer.
 The on-disk file list determines which specs run.
 
 Compiling shared code several times can take longer. To diagnose an unexpected
-exception, use `just test-file spec/path/to/file_spec.cr` for debug info. Normal
+exception, use `ruto test-file -- spec/path/to/file_spec.cr` for debug info. Normal
 local and CI builds skip it. Failed assertions still report their source line.
 A bare `crystal spec` compiles the entire suite at once.
 
-On machines with limited memory, start with `just test-light`. It uses one compiler
+On machines with limited memory, start with `ruto test-light`. It uses one compiler
 thread and stops before compiling if the selection exceeds 20 spec files, including
 files under selected directories. Pick a smaller path if it stops. A single file can
 still pull in many dependencies, so this does not guarantee a memory limit.
-`just test-changed` can select the entire suite when a shared file changes.
+`ruto test-changed` can select the entire suite when a shared file changes.
 
 ### Keeping individual specs small
 
@@ -335,15 +335,15 @@ when changing project variables or the environment layer. For TUI controllers,
 `TuiContract.with_session` yields a fresh session and its temporary root.
 Open a new database directly to test initial creation or migrations.
 
-`just test-isolated AREA` selects files that directly require the unit, settings
-or store helper. `just test-isolated settings` also includes the top-level
-settings specs that use those helpers. `just test-batched AREA` includes all
+`ruto test-isolated -- AREA` selects files that directly require the unit, settings
+or store helper. `ruto test-isolated -- settings` also includes the top-level
+settings specs that use those helpers. `ruto test-batched -- AREA` includes all
 spec files under the chosen directory. Both accept `root` and `all`.
 
 The two commands group files by helper and run one compiler at a time, stopping
 on the first failed batch. The optional second argument sets the batch size
 from 1 to 20 files (default 20). Smaller batches can lower peak memory and
-increase total time because Crystal recompiles shared code. Use `just test AREA`
+increase total time because Crystal recompiles shared code. Use `ruto test -- AREA`
 to pick the batch count automatically.
 
 With Python 3 installed, the batch commands use shared imports and source sizes
@@ -351,7 +351,7 @@ to group files within each helper and start with lighter batches. This estimate
 only affects grouping. Without Python 3 they use alphabetical order within each
 helper. The compiler still exits before each batch runs.
 
-Run each new unit spec on its own with `just test-light` to catch missing imports.
+Run each new unit spec on its own with `ruto test-light` to catch missing imports.
 Crystal compiles all selected files together, so including an integration spec
 also loads the full application.
 
@@ -366,7 +366,7 @@ shard manifests and file contents under `src`, `spec`, `lib`, `scripts`, `eval`
 Repeat the same command and batch size to reuse executables. On a cache miss
 the runner can ask `crystal tool dependencies` which files each batch imports.
 
-- `just test-light` and multi-batch runs of `just test`, `test-changed` and
+- `ruto test-light` and multi-batch runs of `ruto test`, `test-changed` and
   `test-shard` can reuse a binary after edits to unrelated `*_spec.cr` files.
   When Crystal lists `spec/support/unit.cr` and omits `src/gori.cr`, edits
   to unrelated `src/**/*.cr` files can also reuse the binary. This decision
@@ -381,7 +381,7 @@ invalidates all batches. So do changes to shared helpers, shards, embedded asset
 and programs under `scripts/` or `eval/`.
 
 CI bypasses this cache. To compare against a regular compile, run
-`GORI_SPEC_CACHE=0 just test-isolated tui 10`. After replacing system libraries or
+`GORI_SPEC_CACHE=0 ruto test-isolated -- tui 10`. After replacing system libraries or
 editing a toolchain in place, clear `${XDG_CACHE_HOME:-$HOME/.cache}/gori/spec`.
 The disk cache retains up to 640 MiB of compressed binaries and dependency lists.
 The runner unpacks one executable at a time and removes it after the run.
@@ -441,24 +441,24 @@ refresh. Updating the snapshot triggers full CI on both platforms.
 ## Before you open a PR
 
 - **`crystal tool format --check src spec bench scripts eval`** must pass, and no file you
-  changed may gain ameba findings (`just lint`, the diff gate CI runs; a full ameba
-  run carries a pre-existing backlog). `just check` runs the format check, the
-  `shards.nix` drift check and that diff gate. Both `just check REF` and `just lint gate REF`
-  accept a base ref (default `origin/main`). `just lint all` reports the full backlog and
+  changed may gain ameba findings (`ruto lint`, the diff gate CI runs; a full ameba
+  run carries a pre-existing backlog). `ruto check` runs the format check, the
+  `shards.nix` drift check and that diff gate. Both `ruto check -- REF` and `ruto lint -- gate REF`
+  accept a base ref (default `origin/main`). `ruto lint -- all` reports the full backlog and
   exits nonzero while findings remain; dependencies and generated `eval/out/` are excluded.
   Format only the files you changed (`crystal tool format <files>`); never run a whole-tree
   format (it reformats dozens of unrelated files due to Crystal version drift).
-- Run `just typecheck` for both CI type checks. Use `just typecheck bench` for `bench/`
-  or `just typecheck scripts` for `scripts/` and `eval/`.
-- **`just test`** must be green. Add or update specs under `spec/` mirroring the source
-  you touched. Use `just test AREA` for a single subdirectory while iterating.
+- Run `ruto typecheck` for both CI type checks. Use `ruto typecheck -- bench` for `bench/`
+  or `ruto typecheck -- scripts` for `scripts/` and `eval/`.
+- **`ruto test`** must be green. Add or update specs under `spec/` mirroring the source
+  you touched. Use `ruto test -- AREA` for a single subdirectory while iterating.
 - Never build or benchmark with `-Dpreview_mt` — gori assumes the single-threaded fiber
   scheduler.
 - If you change `shard.lock`, regenerate the Nix dependency set in the same commit:
-  `just nix-shards` runs `crystal2nix` and puts the result at `packaging/nix/shards.nix`,
-  and `just nix-shards-check` (which CI also runs) confirms the two agree — forget the
+  `ruto nix-shards` runs `crystal2nix` and puts the result at `packaging/nix/shards.nix`,
+  and `ruto nix-shards-check` (which CI also runs) confirms the two agree — forget the
   regeneration and the flake goes on building the old revisions without complaining.
-  `just vu` keeps `flake.nix`'s version in step with `shard.yml`.
+  `ruto vu` keeps `flake.nix`'s version in step with `shard.yml`.
 - Keep changes scoped and behavior-preserving unless the PR is explicitly a behavior
   change; note any intentional behavior change in the PR description.
 - Add a `CHANGELOG.md` line under `## Unreleased` for anything a user would notice, in
