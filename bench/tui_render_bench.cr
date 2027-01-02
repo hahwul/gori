@@ -85,3 +85,18 @@ measure("fit hints", 50_000) { hints.fit(56) }
 measure("footer", 10_000) { Chrome.render_status(screen, row, focus: "BODY", hints: hints, time: "12:00", resource: "CPU 1%") }
 measure("status line", 5_000) { Chrome.render_statusline(screen, row, segments) }
 puts "terminal writes: #{term.calls}"
+
+# Exercise the same viewport on repeated paints and one-row scrolls.
+{"short" => "Saved project settings", "long" => "Updated  settings\n프로젝트 " * 120}.each do |label, message|
+  activity = ActivityView.new
+  1000.times do |i|
+    id = (1000 - i).to_i64
+    activity.activity_rows << Gori::Store::EventRow.new(id, 1_700_000_000_000_000_i64 + id * 1_000_000,
+      "config", "edit", "info", "#{id} #{message}", actor: "tui")
+  end
+  measure("activity #{label}") { activity.render(screen, card, focused: true) }
+  measure("scroll #{label}") do
+    activity.activity_select(1)
+    activity.render(screen, card, focused: true)
+  end
+end

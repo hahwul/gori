@@ -474,6 +474,46 @@ describe "ActivityView Activity tab" do
     end
   end
 
+  it "matches a fresh paint after scrolling, changing width and receiving new rows" do
+    view = ActivityView.new
+    30.times do |i|
+      id = 100_i64 - i * 2
+      view.activity_rows << Gori::Store::EventRow.new(id, 0_i64, "config", "edit", "info",
+        "row #{id}  " + "한글\ntext " * 100, actor_label: "client #{id}")
+    end
+
+    # Reuse the same slots with gaps in ids, including a narrow preview
+    # that would truncate too soon after widening the card.
+    [{0, 32}, {0, 32}, {0, 156}, {8, 156}, {9, 156}, {29, 70}, {0, 70}].each do |index, width|
+      rect = Rect.new(0, 0, width, 12)
+      fresh = ActivityView.new
+      fresh.activity_rows.concat(view.activity_rows)
+      fresh.activity_select_at(index)
+      view.activity_select_at(index)
+      screen_rows(view, rect).should eq(screen_rows(fresh, rect))
+    end
+
+    view.activity_rows.unshift(Gori::Store::EventRow.new(101_i64, 0_i64, "config", "edit", "info", "newest"))
+    rows = screen_rows(view, Rect.new(0, 0, 70, 12))
+    rows[1].should contain("newest")
+    rows[2].should contain("row 100")
+    rows[-4].should contain("newest")
+  end
+
+  it "drops cached list and detail text on reload even if event ids repeat" do
+    with_store do |store|
+      store.insert_event("config", "edit", "info", "current project")
+      store.flush
+      id = store.events_recent(1).rows.first.id
+      view = ActivityView.new
+      view.activity_rows << Gori::Store::EventRow.new(id, 0_i64, "config", "edit", "info", "previous project")
+      rect = Rect.new(0, 0, 80, 12)
+      screen_rows(view, rect).count(&.includes?("previous project")).should eq(2)
+      view.reload_activity(store)
+      screen_rows(view, rect).count(&.includes?("current project")).should eq(2)
+    end
+  end
+
   # The draw reads only the head of a long message. What it shows must be what the whole one
   # would have shown, the `…` included.
   it "shows the same rows from a message's head as from all of it" do
