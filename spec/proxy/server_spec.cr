@@ -541,6 +541,94 @@ describe Gori::Proxy::Server do
     end
   {% end %}
 
+  it "recognizes an OS-assigned port without treating a later zero as the fixed port" do
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, RecordingSink.new(Channel(Nil).new(1)))
+    proxy.start
+    proxy.matches_bind?("127.0.0.1", 0).should be_true
+    proxy.matches_bind?("0.0.0.0", 0).should be_false
+    port = proxy.port
+    proxy.matches_bind?("127.0.0.1", port).should be_false
+    proxy.rebind("127.0.0.1", port)
+    proxy.matches_bind?("127.0.0.1", 0).should be_false
+    proxy.rebind("0.0.0.0", port)
+    proxy.matches_bind?("0.0.0.0", 0).should be_false
+    proxy.matches_bind?("0.0.0.0", port).should be_true
+    proxy.stop
+    proxy.rebind("127.0.0.1", 0)
+    proxy.start
+    proxy.matches_bind?("127.0.0.1", 0).should be_true
+  ensure
+    proxy.try(&.stop)
+  end
+
+  it "changes between loopback and wildcard on the same port" do
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, RecordingSink.new(Channel(Nil).new(1)))
+    proxy.start
+    port = proxy.port
+    proxy.rebind("0.0.0.0", port)
+    proxy.host.should eq("0.0.0.0")
+    proxy.port.should eq(port)
+    tcp_port_accepts?("127.0.0.1", port).should be_true
+    proxy.rebind("127.0.0.1", port)
+    proxy.host.should eq("127.0.0.1")
+    tcp_port_accepts?("127.0.0.1", port).should be_true
+  ensure
+    proxy.try(&.stop)
+  end
+
+  it "keeps an accepted keep-alive connection working across a same-port IP change" do
+    seen = Channel(String).new(2)
+    done = Channel(Nil).new(2)
+    origin_port = start_keepalive_origin("still connected", seen)
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, RecordingSink.new(done))
+    proxy.start
+    client = TCPSocket.new("127.0.0.1", proxy.port)
+    client.read_timeout = 5.seconds
+    2.times do |i|
+      proxy.rebind("0.0.0.0", proxy.port) if i == 1
+      client << "GET /#{i} HTTP/1.1\r\nHost: 127.0.0.1:#{origin_port}\r\n\r\n"
+      client.flush
+      head = String.build do |io|
+        while line = client.gets("\r\n", chomp: false)
+          io << line
+          break if line == "\r\n"
+        end
+      end
+      head.should contain("200 OK")
+      String.new(Bytes.new(15).tap { |bytes| client.read_fully(bytes) }).should eq("still connected")
+      done.receive
+      seen.receive
+    end
+  ensure
+    client.try(&.close)
+    proxy.try(&.stop)
+  end
+
+  it "keeps the old listener when another process prevents a same-port wildcard bind" do
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, RecordingSink.new(Channel(Nil).new(1)))
+    proxy.start
+    port = proxy.port
+    occupied = TCPServer.new("127.0.0.2", port)
+    expect_raises(Socket::BindError) { proxy.rebind("0.0.0.0", port) }
+    proxy.host.should eq("127.0.0.1")
+    proxy.port.should eq(port)
+    proxy.listening?.should be_true
+    tcp_port_accepts?("127.0.0.1", port).should be_true
+  ensure
+    occupied.try(&.close)
+    proxy.try(&.stop)
+  end
+
+  it "leaves an identical fixed bind alone" do
+    proxy = Gori::Proxy::Server.new("127.0.0.1", 0, RecordingSink.new(Channel(Nil).new(1)))
+    proxy.start
+    proxy.rebind(proxy.host, proxy.port)
+    proxy.listening?.should be_true
+    tcp_port_accepts?(proxy.host, proxy.port).should be_true
+  ensure
+    proxy.try(&.stop)
+  end
+
   it "rebind moves the listener to a new port, keeping the proxy functional" do
     seen = Channel(String).new(2)
     done = Channel(Nil).new(2)

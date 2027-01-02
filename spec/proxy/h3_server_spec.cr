@@ -188,6 +188,44 @@ describe Gori::Proxy::H3Server do
     end
   end
 
+  it "restores TCP and HTTP/3 when the new UDP port is occupied" do
+    H3ProxyRig.with_rig do |rig, _origin|
+      old_port = rig.server.port
+      reservation = TCPServer.new("127.0.0.1", 0)
+      port = reservation.local_address.port
+      occupied = UDPSocket.new
+      occupied.bind("127.0.0.1", port)
+      reservation.close
+      expect_raises(Gori::Error, /could not be bound for HTTP\/3/) do
+        rig.server.rebind("127.0.0.1", port)
+      end
+      rig.server.host.should eq("127.0.0.1")
+      rig.server.port.should eq(old_port)
+      rig.server.listening?.should be_true
+      rig.server.http3_listening?.should be_true
+      conn = rig.dial
+      H3ProxyRig.exchange(conn, H3ProxyRig.get("/after-failed-rebind")).status.should eq("200")
+      conn.close
+    ensure
+      reservation.try(&.close)
+      occupied.try(&.close)
+    end
+  end
+
+  it "rebinds TCP and HTTP/3 between loopback and wildcard on the same port" do
+    H3ProxyRig.with_rig do |rig, _origin|
+      port = rig.server.port
+      ["0.0.0.0", "127.0.0.1"].each do |host|
+        rig.server.rebind(host, port)
+        rig.server.port.should eq(port)
+        rig.server.http3_listening?.should be_true
+        conn = rig.dial
+        H3ProxyRig.exchange(conn, H3ProxyRig.get("/after-rebind")).status.should eq("200")
+        conn.close
+      end
+    end
+  end
+
   it "stops with its TCP listener and frees the UDP port" do
     H3ProxyRig.with_rig do |rig, _origin|
       port = rig.server.port

@@ -1784,8 +1784,12 @@ module Gori::Tui
       subject = crumb_subject("#{row.method} #{host_cell(row)}#{origin_path_memo(row)}")
       # The name beside the `‹` is where it goes. The place in the list is still History's,
       # which is what ⇧N/⇧P step through, so a guest detail says whose count it is.
-      return Frame::Crumb.new("HISTORY", subject, pos) unless from = @detail_from
-      Frame::Crumb.new(from.upcase, subject, pos.try { |p| "HISTORY #{p}" })
+      tab = "HISTORY"
+      if from = @detail_from
+        tab = from.upcase
+        pos = "HISTORY #{pos}" if pos
+      end
+      Frame::Crumb.new(tab, subject, pos, badge: "Flow ID #{row.id}")
     end
 
     # The tab an open detail was opened from, nil for one opened on History itself. While it

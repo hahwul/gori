@@ -19,9 +19,10 @@
 
 ### Changes
 
-- Sub-tab sidebars use a heavier line beside the current tab and keep tags and status codes in their own colors.
+- History details show the Flow ID beside the list position. Enter that number in Ctrl-P → Go to flow… to reopen the request (#2065)
 - The Fuzzer uses about half the processor time on large pages that echo the payload or carry a new token, because it compares each response only where it differs from earlier ones. Cluster ids no longer match those of runs saved by older versions (#2546)
 - The proxy forwards buffered HTTP/1.1 data with fewer writes and allocates less memory for HTTP/1 and HTTP/2 headers. Checking chunk boundaries no longer copies the entire body (#2523, #2531)
+- Sub-tab sidebars use a heavier line beside the current tab and keep tags and status codes in their own colors (#2555)
 - A divider now separates the tab bar from horizontal sub-tabs and underlines the active tab without taking a row from the workspace (#2510)
 - The TUI skips unchanged cells, redraws only visible rows in long selections and reuses text widths and layouts across tabs, settings, project pickers and wallpaper previews. Intercept reuses wrapped previews of held messages. History batches visible column reads, opens details with fewer queries, sends less terminal output when scrolling and redraws filtered lists, marked rows and split details faster, while text selection, search, copying, previews and coloured statuslines allocate less memory. DOM reuses unchanged lists on tab entry and caches normalized search text while filtering. Decoder displays long lines faster and allocates less memory when scrolling or rendering tab characters. Activity scrolls long messages faster and reuses memory when new events arrive. Text panes draw and select text deep in a very long line without slowing down (#2502, #2504, #2513, #2515, #2517, #2524, #2526, #2540, #2541, #2545, #2547, #2549)
 - Help and version commands, local History, note and saved-view listings and MCP usage reports do less work at startup (#2504)
@@ -39,6 +40,8 @@
 - `gori run repeater <flow-id> --target` no longer sends the captured SNI to the new target. Pass `--sni` to set one (#2544)
 
 ### Fixes
+
+- Bind IP changes work on the same port, failed TCP or HTTP/3 changes restore the previous listener, and saving settings keeps an OS-assigned port and unrelated launch overrides (#2553)
 
 - “Open browser” accepts extra spaces, shows launch progress and supports Home, End and page keys. The TUI and `gori run browser` report final browser errors and Firefox setup warnings, and the TUI checks capture status before announcing success (#2509, #2512, #2514, #2516)
 - Response previews keep the TUI responsive, use separate files across windows and preserve recent files when timestamps tie or the clock changes. History and Repeater flag partial responses, copied tabs retain errors, and viewer failures keep preview warnings and show only available files (#2509, #2512, #2514, #2516)
