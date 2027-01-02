@@ -256,7 +256,8 @@ module Gori
                       timeout : Time::Span?, overrides : Gori::HostOverrides?,
                       tls_preset : String?, cancel : Proc(Bool)? = nil) : {Conn?, String?}
           quic, err = Proxy::Upstream.dial_quic_result(host, port, verify, sni,
-            timeout || Settings.connect_timeout, overrides: overrides, tls_preset: tls_preset)
+            timeout || Settings.connect_timeout, overrides: overrides, tls_preset: tls_preset,
+            cancel: cancel)
           return {nil, connect_error(host, port, verify, err)} unless quic
           h3 = Proxy::H3::Conn.new(quic, server: false)
           begin
@@ -324,7 +325,9 @@ module Gori
           event_times : Array(Int64)? = nil,
           # The request was refused in a way that promises it was not processed
           # (H3_REQUEST_REJECTED, RFC 9114 §8.1): safe to send again.
-          rejected : Bool = false
+          rejected : Bool = false,
+          # Why the request did not go out whole, when it did not.
+          unsent : String? = nil
 
         # `IO#close` is what `Upstream::CancelWatch` knows how to do to stop an exchange, so
         # this is a request stream wearing that one method.
@@ -363,17 +366,19 @@ module Gori
           request.write_timeout = patience
           sent = false
           reply = Proxy::Upstream.with_cancel(Abortable.new(request), cancel) do
-            write_error = begin
+            unsent = begin
               write_request(conn, request, headers, body)
               sent = true
               nil
             rescue ex : IO::Error
               # The origin may answer a request it stopped reading (a 413 mid-upload sends
               # STOP_SENDING and a response): the read below still runs, and reports both.
+              # After a write that ran out its own timeout, only what has already arrived is
+              # worth waiting for, or the send takes its timeout twice.
+              budget = {budget, Engine::EARLY_ANSWER_WAIT}.min if ex.is_a?(IO::TimeoutError)
               ex.message || "the request could not be written"
             end
-            read = read_response(request, Time.instant + budget, patience, sse, cancel)
-            write_error && read.reason.nil? && !read.final_seen ? read.copy_with(reason: write_error) : read
+            read_response(request, Time.instant + budget, patience, sse, cancel).copy_with(unsent: unsent)
           end
           conn.poisoned = true if conn.h3.dead?
           request.abort unless reply.clean_eos
@@ -671,6 +676,7 @@ module Gori
         # alongside the head and body instead of being dropped because bytes came back.
         private def self.response_reason(reply : Reply) : String?
           parts = [] of String
+          reply.unsent.try { |text| parts << "the origin answered before the request was fully sent (#{text})" }
           reply.reason.try { |text| parts << "h3 response cut short: #{text}" }
           reply.late_interim.try do |status|
             parts << "the origin sent an interim #{status} response after the final one (RFC 9110 §15.2); it was dropped"
@@ -683,6 +689,9 @@ module Gori
 
         private def self.no_response(reply : Reply, host : String, port : Int32) : String
           where = "#{host}:#{port}"
+          if unsent = reply.unsent
+            return "no h3 response from #{where} — #{reply.reason || unsent}"
+          end
           if reply.timed_out
             interim = reply.status == 0 ? "" : " after an interim #{reply.status}"
             return "no h3 response from #{where}#{interim} — the origin kept the stream open and sent no final response before the timeout"

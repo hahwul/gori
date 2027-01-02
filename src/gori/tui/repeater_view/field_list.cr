@@ -16,7 +16,7 @@ class Gori::Tui::RepeaterView
 
   # Fill this tab from `list`, taking the dial tuple of the tab it was opened from.
   def load_field_list(list : Repeater::FieldList, src : RepeaterView) : Nil
-    @flow = nil
+    @flow_id = nil
     @evidence = false
     @markers_declared = false
     @http3 = src.http3?

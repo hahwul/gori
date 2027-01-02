@@ -67,10 +67,11 @@ module Gori
         i ? i + 1 : nil
       end
 
-      # The same, for a caller with no ordered list already in hand. `repeaters_meta` carries
-      # no response BLOBs, which is what makes this cheap enough to put on every reply.
+      # The same, for a caller with no ordered list already in hand. Only the ids are read, which
+      # is what makes this cheap enough to put on every reply: `repeaters_meta`'s columns sit
+      # behind the stored answer, so reading them walks every tab's response.
       private def repeater_tui_index(id : Int64) : Int32?
-        repeater_tui_index(id, store.repeaters_meta)
+        store.repeater_ids.index(id).try(&.+(1))
       end
 
       # A `tags` argument, normalised through the ONE grammar that owns it
@@ -1105,7 +1106,8 @@ module Gori
             http3: seed.http3,
             auto_cl: true,
             flow_id: fid,
-            position: pos
+            position: pos,
+            sni: Repeater::FlowRequest.seed_sni(flow) # as `create_repeater{flow_id}` seeds it
           )
           next failed << {fid, "store busy or unwritable"} if id == 0
           # Saturating, for the same reason `next_repeater_position` saturates: a base already

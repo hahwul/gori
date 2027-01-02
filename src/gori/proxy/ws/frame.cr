@@ -347,10 +347,18 @@ module Gori::Proxy::WS
   # Reads only a frame header (RFC 6455 §5.2). Returns nil on EOF / truncated
   # header. Does NOT bound `len` — a big advertised length is the caller's call
   # (buffer up to the cap, or stream past it for byte-exact forwarding).
-  def self.read_header(io : IO) : Header?
+  #
+  # `first` is the header's first byte when the caller has already taken it off `io`, as one
+  # does to time the wait for a frame apart from the read of it.
+  def self.read_header(io : IO, first : UInt8? = nil) : Header?
     hdr = uninitialized UInt8[14]
     hs = hdr.to_slice
-    return nil unless io.read_fully?(hs[0, 2])
+    if first
+      hs[0] = first
+      return nil unless io.read_fully?(hs[1, 1])
+    else
+      return nil unless io.read_fully?(hs[0, 2])
+    end
     b0 = hs[0]
     b1 = hs[1]
     fin = (b0 & 0x80_u8) != 0

@@ -108,7 +108,8 @@ class Gori::Tui::RepeaterView
         @scx = 0
       end
     end
-    @editor.replace_all(String.new(hop.request), 0)
+    # Built from the request as it was sent, so its `§` are what they were in that send.
+    replace_with_sent(String.new(hop.request), @sent_request ? @sent_markers : @markers_declared)
     @dirty = true
     @redirect_note = note
     @redirect_slot_off = slot_withheld ? @target : nil

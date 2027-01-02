@@ -16,10 +16,10 @@ module Gori
     # exchanges frames on one stream, and reassembles the response into the same
     # `Repeater::Result` the h1 engine produces (so the diff/view path is shared).
     #
-    # One-shot and intentionally minimal: empty client SETTINGS (ACK on receipt),
-    # PING answered. BOTH directions are flow-controlled. Response side: each DATA frame
-    # is credited straight back with a WINDOW_UPDATE on the connection + stream, so
-    # responses past the 65535-byte default window stream fine. Request side: the peer's
+    # One-shot and intentionally minimal: client SETTINGS that name no push and a receive
+    # window (ACK on receipt), PING answered. BOTH directions are flow-controlled. Response
+    # side: each DATA frame is credited straight back with a WINDOW_UPDATE on the connection +
+    # stream, and the window it refills is a browser's (`OPENING`). Request side: the peer's
     # SETTINGS is read before the first DATA frame and inbound WINDOW_UPDATEs are applied
     # while the body is written, so a body larger than the peer's window blocks for credit
     # instead of overrunning it (see `SendFlow`).
@@ -85,6 +85,30 @@ module Gori
       # response. Disabling push at the source avoids the whole class. Sent once per
       # connection, with the preface.
       NO_PUSH_SETTINGS = Bytes[0x00_u8, 0x02_u8, 0x00_u8, 0x00_u8, 0x00_u8, 0x00_u8]
+
+      # How much the origin may send before it has to wait for a credit, on one stream and on the
+      # connection. The RFC default of 65535 bytes is one round trip per 64 KiB: at 50 ms a 4 MiB
+      # response took 4.3 s where h1 took 69 ms, and a 2 MiB one missed a 1 s timeout. These are
+      # Chrome's numbers, so they are ones every origin has met. One stream's fits `MAX_HELD`.
+      STREAM_WINDOW =  6_291_456
+      CONN_WINDOW   = 15_728_640
+
+      # What opens a connection: the preface, SETTINGS (no push, `STREAM_WINDOW`) and the
+      # WINDOW_UPDATE that raises the connection's own window, which SETTINGS cannot (§6.9.2).
+      # One slice, so it is one write.
+      OPENING = begin
+        io = IO::Memory.new
+        io.write(Proxy::H2::Frame::PREFACE)
+        settings = Bytes.new(12)
+        NO_PUSH_SETTINGS.copy_to(settings)
+        settings[7] = 0x04_u8 # SETTINGS_INITIAL_WINDOW_SIZE
+        IO::ByteFormat::BigEndian.encode(STREAM_WINDOW.to_u32, settings[8, 4])
+        io.write(Proxy::H2::Frame::Header.new(Proxy::H2::Frame::Type::Settings.value, 0_u8, 0_u32, settings).to_bytes)
+        raised = Bytes.new(4)
+        IO::ByteFormat::BigEndian.encode((CONN_WINDOW - DEFAULT_WINDOW).to_u32, raised)
+        io.write(Proxy::H2::Frame::Header.new(Proxy::H2::Frame::Type::WindowUpdate.value, 0_u8, 0_u32, raised).to_bytes)
+        io.to_slice
+      end
 
       private alias Frame = Proxy::H2::Frame
       private alias HPACK = Proxy::H2::HPACK
@@ -165,6 +189,8 @@ module Gori
         # one. `total_body` is 0 when there was no body to send.
         property sent_body = 0
         property total_body = 0
+        # Why a write of the body failed, when the socket did (`body_written?`).
+        property write_error : String? = nil
         # Why the body stopped short of the peer's window. RECORDED rather than raised: a
         # raise unwinds out of `write_request` before `read_response` runs, destroying a
         # response the peer had already finished sending.
@@ -302,8 +328,7 @@ module Gori
         def initialize(@io : IO)
           @decoder = HPACK::Decoder.new
           @next_stream = 1_u32
-          @io.write(Frame::PREFACE)
-          @io.write(Frame::Header.new(Frame::Type::Settings.value, 0_u8, 0_u32, NO_PUSH_SETTINGS).to_bytes)
+          @io.write(OPENING)
         end
 
         # The next client stream id (§5.1.1: odd, strictly increasing, used once).
@@ -444,9 +469,8 @@ module Gori
       # every one-shot `send` returns, so a pooled run and an unpooled one report a dead
       # origin in identical words.
       #
-      # `Conn.new` writes the preface and gori's SETTINGS but deliberately does NOT flush:
-      # `write_request`'s flush is still the first one, so a one-shot send puts exactly the
-      # bytes on the wire it always did — one TLS record carrying preface + SETTINGS +
+      # `Conn.new` writes `OPENING` but deliberately does NOT flush: `write_request`'s flush is
+      # still the first one, so a one-shot send is one TLS record carrying `OPENING` and its
       # HEADERS, and record boundaries are a shape a `tls_preset` run cares about. The cost is
       # that a peer resetting between the handshake and the first request surfaces on the
       # exchange rather than here; `H2Pool` reads that through `stale?` like any other
@@ -653,7 +677,7 @@ module Gori
       # The `poisoned?` verdict `carry_over` records — see there.
       private def self.spent_socket?(conn : Conn, flow : SendFlow, reply : Reply) : Bool
         conn.spent? || flow.eof? || !flow.goaway.nil? || !flow.rst.nil? || !flow.stall.nil? ||
-          reply.timed_out || !reply.clean_eos || flow.draining? || !flow.hpack_lost.nil?
+          !flow.write_error.nil? || reply.timed_out || !reply.clean_eos || flow.draining? || !flow.hpack_lost.nil?
       end
 
       # Everything gori has to say about how an exchange went, or nil when it went cleanly:
@@ -724,10 +748,19 @@ module Gori
       # `ok:true, error:null` for a request gori had truncated at 4096 of 20 000 bytes, so no
       # status read off it was a verdict on the payload the operator meant to send.
       private def self.truncated(flow : SendFlow) : String?
-        return nil if flow.total_body == 0 || flow.sent_body >= flow.total_body
+        return nil if flow.total_body == 0
+        failed = flow.write_error
+        if flow.sent_body >= flow.total_body
+          # Every byte was written and the flush failed, so how many left is not known.
+          return failed && "the origin answered before the request was fully sent (#{failed})"
+        end
+        why = if failed
+                "the connection failed while it was being written: #{failed}"
+              else
+                "the origin ended the stream before the body finished, which RFC 9113 §8.1 permits"
+              end
         "the request body was truncated at #{flow.sent_body} of #{flow.total_body} bytes " \
-        "(the origin ended the stream before the body finished, which RFC 9113 §8.1 permits). " \
-        "The request was NOT fully sent."
+        "(#{why}). The request was NOT fully sent."
       end
 
       # The one sentence that names why an h2 exchange produced no response.
@@ -740,6 +773,11 @@ module Gori
       # RST_STREAM is preferred over GOAWAY: it is about OUR stream, the GOAWAY that usually
       # follows is about the connection.
       private def self.no_response(reply : Reply, flow : SendFlow, host : String, port : Int32) : String
+        # The connection failed under the body and the origin left no word of its own: the
+        # transport's sentence, which is what h1 reports for the same event.
+        if (failed = flow.write_error) && reply.status == 0 && !reply.rst && !reply.goaway
+          return failed
+        end
         # A body that never went out whole is the FINDING; a missing response is its
         # consequence. `send_side_reason` states it in gori's own accounting.
         if reason = send_side_reason(reply, flow, host, port)
@@ -821,10 +859,9 @@ module Gori
         end
       end
 
-      # The preface and gori's own SETTINGS are NOT here: they open a CONNECTION, not a
+      # The preface and gori's own SETTINGS (`OPENING`) are NOT here: they open a CONNECTION, not a
       # request, and a second preface mid-connection is a PROTOCOL_ERROR. `Conn#initialize`
-      # writes them once — the bytes on the wire for a one-shot send are unchanged, since the
-      # flush below is still the first one.
+      # writes them once, unflushed, so the flush below is still a one-shot send's first.
       #
       # A fresh `HPACK::Encoder` per request is deliberate and stays correct on a pooled
       # connection: it defaults to `indexing: false`, i.e. literal-only, so it keeps no
@@ -837,7 +874,7 @@ module Gori
         return if body.nil? || body.empty?
         await_settings(io, flow)
         write_data(io, body, flow)
-        io.flush
+        body_written?(flow) { io.flush } unless flow.write_error
       end
 
       # Read the peer's SETTINGS before the FIRST DATA frame.
@@ -1087,7 +1124,7 @@ module Gori
         # going out. Counting the opening frame of a `WINDOW_UPDATE`-first origin would relabel
         # its stall "the origin stopped granting" when it never granted for the body at all.
         flow.granted = 0
-        while offset < body.size
+        while offset < body.size && !flow.write_error
           if flow.available <= 0 && !flow.closed?
             # The wall clock, not the frame count. The per-read io_timeout fires only on
             # IDLE, so a keepalive PING every 2 s kept this loop alive under MAX_FRAMES for
@@ -1101,7 +1138,8 @@ module Gori
             hard = flow.expires_at
             ends = hard && hard < deadline ? hard : deadline
             while flow.available <= 0 && !flow.closed?
-              io.flush # the peer cannot grant window for frames still sitting in our buffer
+              # The peer cannot grant window for frames still sitting in our buffer.
+              break unless body_written?(flow) { io.flush }
               break unless Time.instant < ends && pump_once(io, flow, ends)
             end
             # Named as the cause only when it cut the stall clock short. With an explicit
@@ -1114,7 +1152,8 @@ module Gori
           n = Math.min(Math.min(MAX_FRAME.to_i64, (body.size - offset).to_i64), flow.available).to_i
           last = offset + n >= body.size
           flags = last ? Frame::END_STREAM : 0_u8
-          io.write(Frame::Header.new(Frame::Type::Data.value, flags, flow.id, body[offset, n]).to_bytes)
+          frame = Frame::Header.new(Frame::Type::Data.value, flags, flow.id, body[offset, n]).to_bytes
+          break unless body_written?(flow) { io.write(frame) }
           flow.conn -= n
           flow.stream -= n
           offset += n
@@ -1123,6 +1162,22 @@ module Gori
         # `closed?` means the PEER ended the stream first — that is `truncated`'s sentence,
         # not a stall. Only a window that never reopened lands here.
         flow.stall = flow_stalled(flow) if offset < body.size && !flow.closed?
+      end
+
+      # Run one write of the body. A dead socket is recorded rather than raised: an origin that
+      # answers a large upload with a 413 and closes leaves that answer in gori's receive buffer,
+      # and the raise threw it away — a pooled connection then sent the request a second time.
+      # False ends the body.
+      private def self.body_written?(flow : SendFlow, & : ->) : Bool
+        yield
+        true
+      rescue ex : IO::Error | OpenSSL::Error
+        flow.write_error = ex.message || "the connection failed"
+        flow.closed = true
+        # The read that follows is for what has already arrived, under h1's bound for the same.
+        flow.patience = {flow.patience, Engine::EARLY_ANSWER_WAIT}.min
+        flow.expires_at = Time.instant
+        false
       end
 
       # Why the body could not be finished. Names the flow-control window — gori's own
@@ -1397,9 +1452,8 @@ module Gori
             done = clean_eos = true if frame.end_stream?
             break if body.bytesize >= MAX_BODY # over-large/streaming body — truncate
             # Replenish the connection (stream 0) AND stream flow-control windows by
-            # what we just consumed, so the origin keeps sending past the 65535-byte
-            # default window. Without this, any response body > 64 KiB stalls until
-            # the IO timeout (no WINDOW_UPDATE was ever sent).
+            # what we just consumed, so the origin keeps sending past the window `OPENING` gave
+            # it. Without this, a response body larger than that stalls until the IO timeout.
             if consumed > 0 && !stashed
               # The CONNECTION window is credited for EVERY DATA frame, the one that ended the
               # stream included. The `!done &&` that used to guard both lines cost a one-shot
@@ -1407,9 +1461,9 @@ module Gori
               # is a slow leak: gori's connection-level receive window shrinks by every DATA
               # byte that arrives and was replenished for all but the last frame of each
               # response. A sweep of small responses is one DATA frame per response with
-              # END_STREAM set, i.e. NOTHING credited, so the 65535-byte default runs out after
-              # a hundred-odd requests and the origin simply stops sending — no error, no
-              # GOAWAY, just a run that hangs partway through.
+              # END_STREAM set, i.e. NOTHING credited, so the connection's window runs out partway
+              # through and the origin simply stops sending — no error, no GOAWAY, just a run that
+              # hangs.
               # The STREAM window is not, once the stream is done: it is closed, it will never
               # carry another byte, and §6.9's own advice is that a WINDOW_UPDATE arriving for
               # a closed stream is at best ignored.

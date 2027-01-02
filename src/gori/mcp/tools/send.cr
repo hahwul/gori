@@ -306,7 +306,7 @@ module Gori
         loaded = [] of {Int64, Store::RepeaterRecord}
         seeds = Set(Int64).new # the members still holding their flow seed's bytes (#1670)
         members.each do |id|
-          rec = st.get_repeater_full(id)
+          rec = st.get_repeater(id)
           return not_found("no repeater with id #{id}") unless rec
           # §…§ markers render through their ¦chain on a Repeater send; this path cannot, so a
           # live one would put the literal § bytes on the wire — refuse it exactly as
@@ -1171,6 +1171,9 @@ module Gori
           captured = FlowMapper.response(response,
             flow_id: flow_id,
             body: result.body,
+            # A stream gori stopped at its own bound is Complete and still only a prefix, as
+            # `Repeater::HistoryRecord` files it.
+            body_truncated: result.incomplete?,
             duration_us: result.duration_us,
             state: state,
             error: error,

@@ -176,19 +176,18 @@ module Gori
             applied = w.update_repeater(id: id, target: rec.target, request: report.minimized_text.to_slice,
               http2: rec.http2?, auto_cl: rec.auto_content_length?, sni: rec.sni,
               ws_keep_key: rec.ws_keep_key?, ws_http_only: rec.ws_http_only?,
-              tls_preset: rec.tls_preset, http3: rec.http3?)
+              tls_preset: rec.tls_preset, http3: rec.http3?,
+              # Only over the request the search started from: an edit made meanwhile is not
+              # written over by one trimmed from text that is no longer there (MCP checks it too).
+              expected: rec)
+            kept = applied ? nil : minimize_not_applied(w, rec)
           ensure
             w.close
           end
           if applied && (fid = rec.flow_id)
             STDERR.puts "gori run repeater minimize: note: #{Repeater::DraftMarkers.derived_from_flow_note(id, fid)}"
           end
-          unless applied
-            # `update_repeater` answers false for a rolled-back write AND for a row that is
-            # gone: the search took seconds, and a peer may have closed the tab meanwhile.
-            STDERR.puts "gori run repeater minimize: --apply did NOT commit (project busy, or session " \
-                        "##{id} was deleted during the search) — the session, if it still exists, holds the original request"
-          end
+          STDERR.puts "gori run repeater minimize: --apply did NOT commit: #{kept}" if kept
         end
         # The report is rendered through the SAME resolver the search used, so the request
         # shown is the request that was tested. It used to print `minimized_text` raw — the
@@ -287,6 +286,15 @@ module Gori
           pos = nl + 1
         end
         crlf && lf
+      end
+
+      # Why `--apply` left the row alone, when `update_repeater` answered false. The search took
+      # seconds: a peer may have edited the session or closed it meanwhile.
+      def self.minimize_not_applied(store : Store, rec : Store::RepeaterRecord) : String
+        now = store.get_repeater(rec.id)
+        return "session ##{rec.id} was deleted during the search" unless now
+        return "session ##{rec.id} was edited during the search, and keeps that edit" if now.request_side != rec.request_side
+        "project busy; session ##{rec.id} still holds the original request"
       end
 
       # The validated {scheme, host, port} to minimize against, or an abort. Split out of
@@ -396,7 +404,7 @@ module Gori
                 j.field "minimized_request_lossy", true
                 j.field "minimized_request_base64", Base64.strict_encode(wire)
               end
-              j.field "minimized_source", report.minimized_text
+              j.field "minimized_source", report.minimized_text.scrub
             end
           end)
           return

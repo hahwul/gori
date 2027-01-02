@@ -331,3 +331,26 @@ describe "Repeater follow redirect, a chain across presses" do
     end
   end
 end
+
+# The hop is built from the request as it was SENT, so a `§` in it is what it was in that send.
+describe "RepeaterView#apply_redirect_hop on a captured tab" do
+  it "reads the hop's § as the send did, and undoing the hop takes the reading back" do
+    view = RepeaterView.new
+    view.restore("http://h.test", "GET /a HTTP/1.1\r\nHost: h.test\r\nX-Law: §5 val\r\n\r\n", false, true, evidence: true)
+    view.focus_pane(:request)
+    view.sent_request = {view.target, view.request_text, false, true, nil, false}
+    head = "HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n".to_slice
+    view.apply(Gori::Repeater::Result.new(head, nil, Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64))
+    view.goto_request_line(3, 11)
+    view.mark_word.should contain("marked")
+    view.literal_markers?.should be_false
+
+    hop = view.redirect_hop.as(Gori::Repeater::Redirect::Hop)
+    view.apply_redirect_hop(hop, nil)
+    view.literal_markers?.should be_true
+    String.new(view.request_bytes).should contain("GET /b HTTP/1.1\r\nHost: h.test\r\nX-Law: §5 val\r\n")
+    view.edit_undo
+    view.request_text.should contain("§val§")
+    view.literal_markers?.should be_false
+  end
+end

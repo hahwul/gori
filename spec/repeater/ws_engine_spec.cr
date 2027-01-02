@@ -80,6 +80,28 @@ private def start_scripted_ws_origin(frames : Bytes) : Int32
   port
 end
 
+# An origin that answers the first message with `frame`, going quiet for `pause` after its
+# first `cut` bytes, and then echoes every later message.
+private def start_pausing_ws_origin(frame : Bytes, cut : Int32, pause : Time::Span) : Int32
+  origin = TCPServer.new("127.0.0.1", 0)
+  port = origin.local_address.port
+  spawn do
+    next unless conn = origin.accept?
+    conn.sync = true
+    ws_upgrade(conn)
+    WS.read_frame(conn)
+    conn.write(frame[0, cut])
+    sleep pause
+    conn.write(frame[cut..])
+    while (msg = WS.read_frame(conn)) && msg.data?
+      conn.write(WS.encode(msg.opcode, msg.payload, mask: false))
+    end
+    conn.close
+  rescue
+  end
+  port
+end
+
 # An origin that completes the upgrade and then closes at once, without reading or sending a
 # single frame — the shape that made a repeater run report success for messages nobody got.
 private def start_dead_ws_origin : Int32
@@ -334,6 +356,37 @@ describe Gori::Repeater::WsEngine do
     result.messages.count { |m| m.direction == "out" }.should eq(4)
     elapsed.should be < 5.seconds
     (result.note || "(silence)").should contain("delivery unconfirmed")
+  end
+
+  # --- a frame that pauses is still one frame -----------------------------------------
+
+  # A payload that reads as frame headers, so a drain that came back to it mid-frame would
+  # report messages the origin never sent.
+  [{"in its payload", 300}, {"in its header", 1}].each do |(where, cut)|
+    it "reads a frame that pauses #{where} past the idle gap as the one message it is" do
+      text = "[" + (1..40).join(",") { |i| %({"id":#{i},"name":"user-#{i}"}) } + "]"
+      port = start_pausing_ws_origin(WS.encode(WS::OP_TEXT, text.to_slice, mask: false), cut, 250.milliseconds)
+      result = WsEngine.send(UPGRADE, (1..3).map { |i| WsEngine::OutMsg.new(1, "m#{i}".to_slice) },
+        scheme: "http", host: "127.0.0.1", port: port, verify_upstream: false, idle: 100.milliseconds)
+
+      result.messages.map { |m| {m.direction, String.new(m.payload)} }.should eq([
+        {"out", "m1"}, {"in", text}, {"out", "m2"}, {"in", "m2"}, {"out", "m3"}, {"in", "m3"},
+      ])
+      result.truncated.should be_nil
+    end
+  end
+
+  it "ends the exchange at a frame that never finishes instead of reading its rest as frames" do
+    frame = WS.encode(WS::OP_TEXT, ("x" * 200).to_slice, mask: false)
+    port = start_pausing_ws_origin(frame, 50, 1500.milliseconds)
+    result = WsEngine.send(UPGRADE, [WsEngine::OutMsg.new(1, "one".to_slice), WsEngine::OutMsg.new(1, "two".to_slice)],
+      scheme: "http", host: "127.0.0.1", port: port, verify_upstream: false,
+      idle: 100.milliseconds, deadline: 700.milliseconds)
+
+    result.messages.select { |m| m.direction == "in" }.map { |m| String.new(m.payload) }
+      .should eq(["#{WS::NOTICE_PREFIX}#{result.truncated}"])
+    result.truncated.not_nil!.should contain("mid-frame")
+    result.note.not_nil!.should contain("stopped after 1 of 2 message(s)")
   end
 
   # --- the drain deadline is a bound on WORK, not on waiting ---------------------------

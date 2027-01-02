@@ -1602,7 +1602,7 @@ module Gori
         # each row to a non-nil record.
         loaded, host_overrides = begin
           rows = ids.map do |id|
-            rec = store.get_repeater_full(id)
+            rec = store.get_repeater(id)
             not_found_abort(cmd, "no repeater session ##{id}") unless rec
             if !verbatim && Repeater::DraftMarkers.live?(store, rec)
               abort "#{cmd}: #{Repeater::DraftMarkers.refusal(id, MARKER_REMEDY)}"
@@ -2328,7 +2328,7 @@ module Gori
                                                 project : Project) : {Store::RepeaterRecord, Gori::HostOverrides, Bool} | String
         store = open_store(project, read_only: true)
         rec, host_overrides, evidence = begin
-          r = store.get_repeater_full(id)
+          r = store.get_repeater(id)
           {r, Gori::HostOverrides.load(store), r ? Repeater::DraftMarkers.evidence?(store, r) : false}
         ensure
           store.close
@@ -3149,6 +3149,13 @@ module Gori
         repeater_plan_abort(prefix, ex)
       end
 
+      # The TLS SNI a flow replay presents: `--sni`, else the capture's. That one goes with the
+      # capture's origin and never onto a `--target`, as `repeater create --flow --target` reads
+      # it: the origin moved to would be asked for the captured host's certificate.
+      def self.replay_sni(override : String?, target : String?, captured : String?) : String?
+        override.presence || (captured unless target)
+      end
+
       # nil when `-X METHOD` is a method the request line can carry; the refusal otherwise. The
       # builder's own check (`UrlRequest.check_method`), so a flow replay refuses exactly what
       # `gori run send -X` refuses: an empty method, or one that would split the request line.
@@ -3396,7 +3403,7 @@ module Gori
         plan = begin
           Repeater::Plan.build(Repeater::PlanOptions.new([wire],
             target: target_override, default_target: built.target,
-            http2: use_http2, http3: use_http3, sni: sni_override.presence || built.sni,
+            http2: use_http2, http3: use_http3, sni: replay_sni(sni_override, target_override, built.sni),
             auto_content_length: false, resync_cl_after_expansion: !explicit_cl,
             # These bytes are stored EVIDENCE, not a draft — see `PlanOptions#evidence?`.
             # That now includes `$KEY` expansion: `build_single_flow_request` expanded the

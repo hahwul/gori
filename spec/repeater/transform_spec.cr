@@ -401,6 +401,21 @@ describe "Gori::Repeater::Transform, literal bytes" do
     refused { convert(xml_post("<r><!-- c --><a>x</a></r>"), TF::Encoding::Json) }.should contain("comment")
   end
 
+  # The cut was taken by character offset, which a body that is not all ASCII counts from its
+  # start on every call: a document of this size held the UI fiber for minutes.
+  it "cuts the CDATA out of a large non-ASCII document in one pass" do
+    n = 20_000
+    xml = String.build do |io|
+      io << "<r>"
+      n.times { |i| io << "<k" << i << "><![CDATA[한글 <!-- " << i << "]]></k" << i << '>' }
+      io << "</r>"
+    end
+    took = Time.measure do
+      body_of(convert(xml_post(xml), TF::Encoding::Json)).should contain(%("k19999":"한글 <!-- 19999"))
+    end
+    took.should be < 20.seconds
+  end
+
   # With no body there is nothing to convert until the method change gives it one.
   it "changes a bodyless request's method first when both are asked" do
     res = TF.apply("GET /s?q=1&r=a+b HTTP/1.1\r\nHost: t\r\n\r\n", change_method: true, body_as: TF::Encoding::Json)

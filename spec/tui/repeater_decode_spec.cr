@@ -38,6 +38,12 @@ private def edit_decoded(view : RepeaterView, &) : String
   String.new(view.request_bytes) # commits the decoded edit on the way out
 end
 
+# What the wire declares and what it carries.
+private def length_and_body(view : RepeaterView) : {Int32, Int32}
+  head, body = String.new(view.request_bytes).split("\r\n\r\n", 2)
+  {head[/^Content-Length: (\d+)\r?$/mi, 1].to_i, body.bytesize}
+end
+
 describe "RepeaterView split-decode (SAML/GraphQL)" do
   before_each { Gori::Settings.pretty_bodies_default = false }
 
@@ -76,6 +82,70 @@ describe "RepeaterView split-decode (SAML/GraphQL)" do
       " ONSEND".each_char { |c| view.edit_insert(c) }
       body = String.new(view.request_bytes).split("\r\n\r\n", 2)[1] # request_bytes commits first
       JSON.parse(body)["query"].as_s.should contain("ONSEND")
+    end
+
+    # `^L` and pretty print act on the whole request from either sub-pane, so an edit that is
+    # still only in DECODED is part of what they count and format.
+    it "counts a waiting DECODED edit when ^L turns auto Content-Length off" do
+      view = load_gql(gql_head, gql_body)
+      view.toggle_req_pane
+      move_to_line_end(view)
+      " EDITED".each_char { |c| view.edit_insert(c) }
+      view.toggle_auto_content_length.should be_false
+      view.req_pane.should eq(:decoded)
+      length_and_body(view).should eq({gql_body.bytesize + 7, gql_body.bytesize + 7})
+      # …and DECODED keeps its own caret and history.
+      view.edit_insert('!')
+      view.edit_buffer_text.should contain("EDITED!")
+      8.times { view.edit_undo }
+      view.edit_buffer_text.should_not contain("EDITED")
+      length_and_body(view).should eq({gql_body.bytesize + 7, gql_body.bytesize}) # the operator's length now
+    end
+
+    it "corrects the length from DECODED when ^L turns it back on" do
+      view = load_gql(gql_head, gql_body)
+      view.toggle_auto_content_length
+      view.toggle_req_pane
+      move_to_line_end(view)
+      " EDITED".each_char { |c| view.edit_insert(c) }
+      view.request_bytes
+      view.request_text.should contain("Content-Length: #{gql_body.bytesize}\r\n")
+      view.toggle_auto_content_length.should be_true
+      view.request_text.should contain("Content-Length: #{gql_body.bytesize + 7}\r\n")
+    end
+
+    it "pretty-prints the body with a waiting DECODED edit in it, and its length" do
+      view = load_gql(gql_head, gql_body)
+      view.toggle_req_pane
+      move_to_line_end(view)
+      " EDITED".each_char { |c| view.edit_insert(c) }
+      view.pretty_print_request.should be_nil
+      view.req_pane.should eq(:decoded)
+      view.request_text.should contain("EDITED")
+      view.toggle_auto_content_length
+      length, body = length_and_body(view)
+      length.should eq(body)
+      body.should be > gql_body.bytesize + 7 # it was reflowed
+    end
+
+    it "leaves the ENVELOPE's caret and history alone when DECODED is committed into it" do
+      view = load_gql(gql_head, gql_body)
+      view.goto_request_line(2)
+      view.edit_end
+      view.edit_insert('1')
+      view.toggle_req_pane
+      move_to_line_end(view)
+      " EDITED".each_char { |c| view.edit_insert(c) }
+      view.toggle_req_pane
+      view.request_text.should contain("EDITED")
+      view.edit_insert('2')
+      view.request_text.should contain("Host: api.test12\r\n")
+      view.edit_undo # the 2
+      view.edit_undo # the commit
+      view.request_text.should_not contain("EDITED")
+      view.request_text.should contain("Host: api.test1\r\n")
+      view.edit_undo
+      view.request_text.should eq("#{gql_head}#{gql_body}")
     end
 
     it "rewrites the URL query (not a phantom body) when the GraphQL op is GET-bound" do
@@ -281,6 +351,25 @@ describe "RepeaterView split-decode (SAML/GraphQL)" do
       pair = body.split('&').find(&.starts_with?("SAMLResponse=")).not_nil!
       decoded = Gori::Saml.decode_value(URI.decode_www_form(pair.split('=', 2)[1])).not_nil!
       decoded[0].should contain("<!--x-->")
+    end
+
+    it "counts a waiting XML edit when ^L turns auto Content-Length off, and keeps the envelope's caret" do
+      doc = Gori::Saml.from_flow("/acs", saml_head.to_slice, saml_body.to_slice, nil, nil).not_nil!
+      view = RepeaterView.new
+      view.load_saml(detail_of("/acs", saml_head, saml_body), doc)
+      view.goto_request_line(2)
+      view.toggle_req_pane
+      view.replace_edit_buffer(view.edit_buffer_text.sub("https://idp.test/m", "https://idp.test/longer-issuer"))
+      view.toggle_auto_content_length
+      length, body = length_and_body(view)
+      length.should eq(body)
+      body.should be > saml_body.bytesize
+      view.toggle_req_pane
+      view.edit_insert('X')
+      view.request_text.should contain("\r\nXContent-Type: ")
+      view.edit_undo
+      view.edit_undo
+      view.request_text.should eq("#{saml_head}#{saml_body}")
     end
 
     it "refuses to insert a GraphQL introspection query" do

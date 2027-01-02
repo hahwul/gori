@@ -114,7 +114,8 @@ class Gori::Tui::Runner < Gori::Verb::ExecContext
          when :fuzzer   then fuzzer_controller.insert_oast_payload(url)
          else                false
          end
-    @toast = ok ? "inserted OAST payload: #{url}" : "focus the request/template editor first"
+    # Also the answer over hex bytes and the gRPC FIELDS form, where the pane IS focused.
+    @toast = ok ? "inserted OAST payload: #{url}" : "no text caret here — focus the request/template text first"
   end
 
   def oast_copy_payload : Nil

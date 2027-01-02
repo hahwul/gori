@@ -496,6 +496,19 @@ describe Gori::Store do
     end
   end
 
+  it "repeater_frames_stamp moves on every rewrite, even one that gets the same row ids back" do
+    with_store do |store|
+      rid = store.insert_repeater("wss://acme.test/ws", "GET /ws HTTP/1.1\r\n\r\n".to_slice, false, false, nil, 0)
+      store.repeater_frames_stamp(rid).should be_nil
+      stamps = {"a", "b"}.map do |text|
+        store.update_repeater_ws_messages(rid, [Gori::Store::WsOutMessage.text(text)]).should be_true
+        store.repeater_frames_stamp(rid).not_nil!
+      end
+      stamps[0].should_not eq(stamps[1])
+      store.repeater_frames_stamp(rid).should eq(stamps[1]) # a read alone never moves it
+    end
+  end
+
   it "update_repeater_ws_messages persists the author's verbatim payload, not a $KEY mask (provenance)" do
     # A store row is a claim that those EXACT bytes are the author's. A WS payload whose
     # bytes happen to match a session binding's VALUE must be persisted verbatim — masking

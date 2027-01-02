@@ -15,21 +15,21 @@ class Gori::Tui::RepeaterView
 
   # Mirror the auto-Content-Length resync into the visible REQUEST editor (^L on) so
   # the pane shows the same header `request_bytes` will send — not only at ^R time.
+  # `allow_hooks` is what an explicit gesture (`^L`) passes; see `length_source`.
   private def reflect_content_length_in_editor(allow_hooks : Bool = false) : Nil
     return unless reflects_length?
-    # `allow_hooks` is what an explicit gesture (`^L`) passes; see `marker_chain_runs_command?`.
-    # Not even on `^L` when the send would refuse the buffer (`marked_request_bytes`): without
-    # `allow_hooks` any command has been declined already.
-    return if allow_hooks ? marked_send_refused? : marker_chain_runs_command?
-
-    new_line = synced_length_line || return
-    lines = @editor.lines_snapshot
-    head_end = lines.index(&.empty?) || return
     # Locate the Content-Length line in the RAW editor head by CONTENT, not by transplanting
     # the expanded-space index — a multi-line $KEY expansion earlier can shift the line count,
     # so the index would otherwise point at (and overwrite) an unrelated raw header line.
-    idx = (0...head_end).find { |i| lines[i].lstrip.downcase.starts_with?("content-length:") } || return
-    return if lines[idx] == new_line || !plain_numeric_header?(lines[idx])
+    # Looked for first: most requests have none, and then there is no length to work out.
+    lines = @editor.lines_view
+    idx = lines.index { |l| l.empty? || l.lstrip.downcase.starts_with?("content-length:") } || return
+    current = lines[idx]
+    return if current.empty? || !plain_numeric_header?(current) || lines.index(&.empty?).nil?
+
+    source = length_source(allow_hooks) || return
+    new_line = Repeater::FlowRequest.synced_length_line(source) || return
+    return if current == new_line
 
     # Folded into the edit's undo step (`TextArea#replace_line`): as a step of its own it left
     # a snapshot between a keystroke and its reflection, so every other ⌃Z showed a length
@@ -37,32 +37,26 @@ class Gori::Tui::RepeaterView
     @editor.replace_line(idx, new_line, fold: true)
   end
 
-  # Whether the pane on screen is request TEXT whose length gori keeps.
+  # Whether the request is TEXT whose length gori keeps. Which sub-pane is active does not matter
+  # here: the keystroke path leaves DECODED alone by itself (`mark_req_edit`), and a gesture
+  # such as `^L` is about the envelope from either pane.
   private def reflects_length? : Bool
-    return false if !@auto_content_length || @req_hex_edit || @grpc_mode || ws_mode?
-    !(@decode_kind && @req_pane == :decoded)
+    @auto_content_length && !@req_hex_edit && !@grpc_mode && !ws_mode?
   end
 
-  # The `Content-Length` line `^R` would send, or nil when the send leaves the header as it is.
-  private def synced_length_line : String?
-    # Expand env tokens first (like the send path's expanded_editor_bytes) — a `$KEY`
-    # whose expansion changes the body length must reflect the SENT Content-Length, or
-    # the visible header goes stale and, once Auto-CL is toggled off, is sent mismatched.
-    # With §…§ markers present the CL that ^R actually sends is computed from the
-    # RENDERED template (markers stripped, chains applied), not the raw marked text —
-    # reflect THAT value so the visible header matches request_bytes.
-    text = @editor.wire_text
-    source = marker_regions.empty? ? expanded_text_to_bytes(text) : render_marked(expanded_text_to_bytes(text, marked: true))
-    Repeater::FlowRequest.synced_length_line(source)
-  end
-
-  # Whether any `§value¦chain§` in this buffer would run an EXTERNAL COMMAND (#818) — the one
-  # condition under which the reflection above declines to touch the header.
+  # The bytes `^R` would take the length of, or nil when working them out would run an EXTERNAL
+  # COMMAND (#818) this caller may not run.
   #
-  # THIS RUNS ON THE KEYSTROKE PATH, and `render_marked` below derives the length by replaying
-  # every marker's chain — so an `exec:` step forked the operator's command once per typed
-  # character, and once more on every `restore` (a project reopen therefore ran every saved
-  # tab's command). A hook is by definition allowed to have side effects; typing is not a send.
+  # Env tokens are expanded first (like the send path's `expanded_editor_bytes`) — a `$KEY`
+  # whose expansion changes the body length must reflect the SENT Content-Length, or the
+  # visible header goes stale and, once Auto-CL is toggled off, is sent mismatched. With §…§
+  # markers present it is the RENDERED template (markers stripped, chains applied) that is sent,
+  # not the raw marked text.
+  #
+  # THIS RUNS ON THE KEYSTROKE PATH, and rendering replays every marker's chain — so an `exec:`
+  # step forked the operator's command once per typed character, and once more on every
+  # `restore` (a project reopen therefore ran every saved tab's command). A hook is by
+  # definition allowed to have side effects; typing is not a send.
   #
   # LEAVING THE HEADER ALONE, rather than reflecting with the hook withheld. A length measured
   # on the UNTRANSFORMED value is a number no request will ever carry — the display-vs-wire lie
@@ -70,23 +64,20 @@ class Gori::Tui::RepeaterView
   # while such a tab is edited; both places where that would REACH the wire close it. `^R` goes
   # through `finalize_wire`, which resyncs from the fully rendered bytes; and `^L` — the moment
   # the operator takes ownership of the header — reflects once with `allow_hooks: true`, because
-  # an explicit gesture may spend one run of the command where a keystroke may not.
+  # an explicit gesture may spend one run of the command where a keystroke may not. Not even on
+  # `^L` when the send would refuse the buffer (`marked_request_bytes`): then nothing may run.
   #
-  # Asked of the EXPANDED bytes, the ones `render_marked` will parse: a `$KEY` inside a chain
-  # spec is substituted before the spec is tokenized, so the editor's own text can spell a
-  # command it does not contain. And asked through `Decoder.chain_runs_commands?`, not by
-  # scanning for the marker: a saved chain is callable by NAME and its token says nothing.
-  private def marker_chain_runs_command? : Bool
-    return false if marker_regions.empty? # the common case, and `marker_regions` is cached
-    Fuzz::Template.parse(String.new(marked_editor_bytes)).runs_commands?(Decoder.shared_registry)
-  end
-
-  # Would the send refuse what this buffer expands to (`marked_request_bytes`)? Then nothing may
-  # run its chains for the reflection either.
-  private def marked_send_refused? : Bool
-    return false if marker_regions.empty?
+  # Asked of the EXPANDED bytes, the ones that are rendered: a `$KEY` inside a chain spec is
+  # substituted before the spec is tokenized, so the editor's own text can spell a command it
+  # does not contain. And asked through `Decoder.chain_runs_commands?`, not by scanning for the
+  # marker: a saved chain is callable by NAME and its token says nothing.
+  private def length_source(allow_hooks : Bool) : Bytes?
+    return expanded_editor_bytes if marker_regions.empty? # the common case, and `marker_regions` is cached
     bytes = marked_editor_bytes
-    !marker_env_refusal(bytes).nil? || !captured_commands(bytes).empty?
+    return nil if allow_hooks && (marker_env_refusal(bytes) || !captured_commands(bytes).empty?)
+    tmpl = Fuzz::Template.parse(String.new(bytes)) # once: it copies the whole request
+    return nil if !allow_hooks && tmpl.runs_commands?(Decoder.shared_registry)
+    render_template(tmpl)
   end
 
   # Whether a `Content-Length:` line carries a plain decimal value and nothing else — the
@@ -112,8 +103,7 @@ class Gori::Tui::RepeaterView
   #
   # A DUPLICATED Content-Length is deliberate too, and it is guarded one level down rather
   # than here: `resync_content_length` refuses the whole message when it finds two, so
-  # `synced_length_line`'s `synced == source` early return means this predicate is
-  # never even reached for one.
+  # `synced_length_line` answers nil for one whatever this predicate says.
   #
   # THE predicate lives in `Proxy::Codec::Http1`, because the WIRE has to apply the same
   # rule and did not: `resync_content_length` rewrote a `Content-Length: 0abc` that this

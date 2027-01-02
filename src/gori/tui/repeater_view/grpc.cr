@@ -38,7 +38,7 @@ class Gori::Tui::RepeaterView
   # each payload decoded schema-lessly (`p` swaps the tree for a hex preview) — the wire
   # format names every field's number and type without a `.proto`.
   def load_grpc(detail : Store::FlowDetail) : Nil
-    @flow = detail
+    @flow_id = detail.row.id
     @evidence = true
     @markers_declared = false
     @grpc_mode = true

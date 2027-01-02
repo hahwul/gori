@@ -122,7 +122,7 @@ class Gori::Tui::RepeaterView
   # representable as editable text so it stays out of the pane — but it stays IN the
   # seed, so an unedited replay still sends it (see `@ws_out_seed`).
   def load_ws(detail : Store::FlowDetail, out_messages : Array(Store::WsOutMessage)) : Nil
-    @flow = detail
+    @flow_id = detail.row.id
     @evidence = true # the handshake AND the seeded frames are the capture's
     @markers_declared = false
     @ws_mode = true
@@ -261,7 +261,7 @@ class Gori::Tui::RepeaterView
   def self.ws_line_renderable?(m : Store::WsOutMessage) : Bool
     return false unless m.text? && m.shape.default?
     return false if ws_line_break?(m.payload)
-    String.new(m.payload).valid_encoding?
+    Unicode.valid?(m.payload)
   end
 
   # The badge/notice label for a frame the pane is not showing. `shape_label` names the
@@ -282,7 +282,7 @@ class Gori::Tui::RepeaterView
   end
 
   private def self.ws_line_break?(payload : Bytes) : Bool
-    payload.includes?(0x0A_u8) || payload.includes?(0x0D_u8)
+    !payload.index(0x0A_u8).nil? || !payload.index(0x0D_u8).nil?
   end
 
   # Short labels for the frames the pane is NOT showing, for the badge on the MESSAGES
@@ -293,10 +293,19 @@ class Gori::Tui::RepeaterView
   # from `@ws_out_seed`. It read the seed, which an edit never updates, so after the pane
   # was edited the border went on advertising a PING and a BIN that the write-back had
   # already deleted — the operator was told a binary frame was riding along when it was not.
+  #
+  # The border asks on every frame, so it is kept for the list it was read from.
   def ws_unshown_seed : Array(String)
-    ws_out_messages_raw.reject { |m| RepeaterView.ws_line_renderable?(m) }
-      .map { |m| RepeaterView.ws_unshown_label(m) }
+    list = ws_out_messages_raw
+    if (memo = @ws_unshown_memo) && memo[0].same?(list)
+      return memo[1]
+    end
+    labels = list.compact_map { |m| RepeaterView.ws_unshown_label(m) unless RepeaterView.ws_line_renderable?(m) }
+    @ws_unshown_memo = {list, labels}
+    labels
   end
+
+  @ws_unshown_memo : {Array(Store::WsOutMessage), Array(String)}? = nil
 
   # Install a session's outbound messages as both the seed and the pane's text. The pane
   # shows the TEXT frames only — a binary payload rendered into a TextArea is noise the
@@ -343,14 +352,13 @@ class Gori::Tui::RepeaterView
   # produces — is still discarded.
   def ws_out_messages_raw : Array(Store::WsOutMessage)
     return @ws_out_seed if ws_out_seeded?
-    # Memoized on the pane text and the seed: the MESSAGES border asks for it every frame
+    # Memoized on the pane's revision and the seed: the MESSAGES border asks for it every frame
     # (`ws_unshown_seed`), and the line diff below is not free on a large pasted hunk.
-    text = @decoded.text
-    if (memo = @ws_raw_memo) && memo[1].same?(@ws_out_seed) && memo[0] == text
+    if (memo = @ws_raw_memo) && memo[1].same?(@ws_out_seed) && memo[0] == @decoded.edits
       return memo[2]
     end
-    spliced = ws_splice(text.split('\n'))
-    @ws_raw_memo = {text, @ws_out_seed, spliced}
+    spliced = ws_splice(@decoded.lines_view)
+    @ws_raw_memo = {@decoded.edits, @ws_out_seed, spliced}
     spliced
   end
 
@@ -359,34 +367,58 @@ class Gori::Tui::RepeaterView
     @ws_out_seed
   end
 
-  @ws_raw_memo : {String, Array(Store::WsOutMessage), Array(Store::WsOutMessage)}? = nil
+  @ws_raw_memo : {Int32, Array(Store::WsOutMessage), Array(Store::WsOutMessage)}? = nil
 
   private def ws_splice(lines : Array(String)) : Array(Store::WsOutMessage)
-    # The seed positions this pane is showing, in pane order. `ws_line_renderable?` decides
-    # both this and what `seed_ws_out` joined into the pane, so seeded line k IS slot slots[k].
-    slots = [] of Int32
-    @ws_out_seed.each_with_index { |m, i| slots << i if RepeaterView.ws_line_renderable?(m) }
-    shown = slots.map { |i| String.new(@ws_out_seed[i].payload) }
-    # at[i] is what goes out at seed position i, at[-1] the tail. An unshown frame never
-    # moves: it is the whole of its own position.
-    at = Array.new(@ws_out_seed.size + 1) { [] of Store::WsOutMessage }
-    @ws_out_seed.each_with_index { |m, i| at[i] << m unless RepeaterView.ws_line_renderable?(m) }
+    slots, shown = ws_seed_slots
+    # What goes out at seed position i: the lines added there, then the seeded frame unless the
+    # pane dropped or replaced it. An unshown frame never moves, so it is always its own position.
+    dropped = Set(Int32).new
+    added_at = {} of Int32 => Array(Store::WsOutMessage)
+    tail = [] of Store::WsOutMessage
     k0 = j0 = 0
     (RepeaterView.ws_line_matches(shown, lines) << {shown.size, lines.size}).each do |(k1, j1)|
       # The hunk before a kept line: seeded lines k0...k1 went, pane lines j0...j1 came.
-      added = lines[j0...j1]
-      replaced = Math.min(k1 - k0, added.size)
-      replaced.times { |n| at[slots[k0 + n]] << Store::WsOutMessage.text(added[n]) }
-      dest = replaced > 0 ? slots[k0 + replaced - 1] : slots[k1]?
-      added[replaced..].each do |l|
-        # A blank surplus line at the very end is the newline an editor leaves behind.
-        dest ? at[dest] << Store::WsOutMessage.text(l) : (at[-1] << Store::WsOutMessage.text(l) unless l.empty?)
+      if k1 > k0 || j1 > j0
+        (k0...k1).each { |k| dropped << slots[k] }
+        added = lines[j0...j1]
+        replaced = Math.min(k1 - k0, added.size)
+        replaced.times { |n| (added_at[slots[k0 + n]] ||= [] of Store::WsOutMessage) << Store::WsOutMessage.text(added[n]) }
+        dest = replaced > 0 ? slots[k0 + replaced - 1] : slots[k1]?
+        added[replaced..].each do |l|
+          # A blank surplus line at the very end is the newline an editor leaves behind.
+          if dest
+            (added_at[dest] ||= [] of Store::WsOutMessage) << Store::WsOutMessage.text(l)
+          else
+            tail << Store::WsOutMessage.text(l) unless l.empty?
+          end
+        end
       end
-      at[slots[k1]] << @ws_out_seed[slots[k1]] if k1 < shown.size
       k0, j0 = k1 + 1, j1 + 1
     end
-    at.flatten
+    out = Array(Store::WsOutMessage).new(@ws_out_seed.size + tail.size + added_at.size)
+    @ws_out_seed.each_with_index do |m, i|
+      added_at[i]?.try { |frames| out.concat(frames) }
+      out << m unless dropped.includes?(i)
+    end
+    out.concat(tail)
   end
+
+  # The seed positions the pane shows, in pane order, and the line each one was shown as.
+  # `ws_line_renderable?` decides both this and what `seed_ws_out` joined into the pane, so
+  # seeded line k IS slot `slots[k]`. Kept per seed: an edit asks on every keystroke.
+  private def ws_seed_slots : {Array(Int32), Array(String)}
+    if (memo = @ws_slots_memo) && memo[0].same?(@ws_out_seed)
+      return {memo[1], memo[2]}
+    end
+    slots = [] of Int32
+    @ws_out_seed.each_with_index { |m, i| slots << i if RepeaterView.ws_line_renderable?(m) }
+    shown = slots.map { |i| String.new(@ws_out_seed[i].payload) }
+    @ws_slots_memo = {@ws_out_seed, slots, shown}
+    {slots, shown}
+  end
+
+  @ws_slots_memo : {Array(Store::WsOutMessage), Array(Int32), Array(String)}? = nil
 
   # The (seeded line, pane line) index pairs that are the SAME line, in order: the common
   # prefix and suffix (one edit is one contiguous hunk, so that is usually the whole answer)
@@ -476,8 +508,10 @@ class Gori::Tui::RepeaterView
     end
     if @ws_mode
       j.field "messages", @decoded.text
-      unless ws_upgrade_bytes.empty?
-        j.field "upgrade_request", String.new(ws_upgrade_bytes).scrub
+      # The text as typed, as `request` and `messages` are: `ws_upgrade_bytes` is for the dial, and
+      # has every `$KEY` in it replaced by its value. This snapshot is written to the project file.
+      unless (handshake = request_text).empty?
+        j.field "upgrade_request", handshake.scrub
       end
       if wr = @ws_result
         j.field "last_ws_result" do
@@ -517,6 +551,7 @@ class Gori::Tui::RepeaterView
 
   # Apply a finished WS repeater transcript (the counterpart of #apply for HTTP).
   def apply_ws(result : Repeater::WsEngine::Result) : Nil
+    @answer_undrawn = false
     @ws_result = result
     @ws_lines_cache = nil
     @scroll = 0
@@ -528,6 +563,7 @@ class Gori::Tui::RepeaterView
     resp_wrap_reset
     # Seed @result so the HTTP response tab can render the handshake response
     @result = Repeater::Result.new(result.handshake_head, Bytes.empty, nil, result.duration_us, result.error)
+    @answered = @ws_dialed
     @result_stopped = false
     @result_times = nil
     reset_result_caches

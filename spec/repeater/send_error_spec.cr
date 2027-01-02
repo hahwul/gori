@@ -16,4 +16,12 @@ describe Gori::Repeater::SendError do
     SE.code(SE.kind(e)).should eq("PROJECT_BUSY")
     SE.retryable?("PROJECT_BUSY", false).should be_true
   end
+
+  it "reads an answer to a half-sent request as that, whatever the transport said" do
+    {"write: Broken pipe", "QUIC stream write timed out", "connection closed by origin (H3_NO_ERROR)"}.each do |why|
+      kind = SE.kind("the origin answered before the request was fully sent (#{why})")
+      kind.should eq("truncated_request")
+      SE.retryable?(SE.code(kind), false).should be_false
+    end
+  end
 end

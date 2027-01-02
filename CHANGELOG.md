@@ -33,6 +33,9 @@
 - Probe's passive rules report fewer false findings on static files, consent scripts, library polyfills, visitor and analytics ids, refused and preference cookies, refused sign-ins, signed links, hosts and addresses the request named itself, and values a script escapes itself. An error a page only quotes, a `token` that is a plain word and a message listener that only takes a signal are now Low. They follow a URL value, a kept `location` or a query value the server wrote into a script through variables and parameter objects to a DOM sink, which can now be an event handler attribute, a link, form, script or frame address, `import()` or a jQuery call. They know the key formats of some 40 more vendors, and find more unchecked message listeners, broken database constraints, exception messages, roles deep in a cookie, exposed IIS, Vite and Next.js pages, served source maps, unsigned tokens, and secrets in uploads, HTML attributes and nested JSON. They take about 40% less time and half the memory, and less again for a response that repeats (#2463, #2467, #2493, #2496, #2500, #2507, #2508, #2511)
 - Active Probe rules find template injection in Mako and Smarty, SQL injection between double quotes, inside functions and in up to six parameters, traversal behind filters, redirects by page refresh and introspection on `POST`-only GraphQL servers. They report fewer false findings on file servers, rate limiters, load-balanced backends that disagree, catch-all pages and pages that change by themselves, and test two records of a route instead of all of them (#2466, #2494, #2495, #2498)
 - Probe no longer checks Next.js server actions for missing authorization. Authorize replays any request without its session, whatever the framework (#2468)
+- HTTP/2 requests from Repeater, Fuzzer, `gori run` and MCP accept a browser-sized window, so a large response no longer waits one round trip for every 64 KB (#2544)
+- Repeater redraws long WebSocket message lists, long wrapped response lines and requests with markers faster, and holds about half the memory once reopened tabs are sent again (#2544)
+- `gori run repeater <flow-id> --target` no longer sends the captured SNI to the new target. Pass `--sni` to set one (#2544)
 
 ### Fixes
 
@@ -42,6 +45,9 @@
 - The Fuzzer tab answers keys while Probe scans a fast run, opens long responses faster, keeps an Advanced value it cannot read instead of saving a blank, and no longer takes the focus or changes a payload set by itself (#2546)
 - Saved fuzz runs store results within a second, and MCP pages a running one without repeating or missing rows. MCP shortens long payloads in lists and frees the memory of finished jobs (#2546)
 - Wide characters reappear correctly after the terminal accepts only part of an update (#2502)
+- Repeater and Fuzzer keep an HTTP/2 response that arrives before the server closes on the rest of an upload, and report HTTP/3 uploads answered partway. A WebSocket frame that pauses stays one message, and cancelling works during an HTTP/3 handshake (#2544)
+- An edited Repeater tab is saved as a new session when another process deletes its own, and an open tab shows WebSocket messages that an agent or `gori run` changed. A redirect that the sandbox refuses leaves the request unchanged (#2544)
+- Repeater sends and undoes edits made in the DECODED pane, keeps `§` markers through undo, restored sends and redirects, and gives Comparer the request that the response answers (#2544)
 - `gori tutorial` shows menus during navigation practice, uses the session’s command search and keeps the active tab and typed text visible on narrow screens (#2491)
 - `gori mcp --install-*` preserves JSON numbers, refuses ambiguous JSON settings and accepts dotted TOML server keys. Hermes reinstalls clear stale options and keep configuration values out of refusal messages (#2470)
 

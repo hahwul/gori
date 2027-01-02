@@ -208,3 +208,71 @@ describe "RepeaterView#transform_request" do
     hex.transform_request(change_method: true).should contain("hex mode")
   end
 end
+
+# The slot pairs the response on screen with the request it answers. The editor holds the
+# operator's next one.
+describe "RepeaterView#comparer_slot" do
+  req = ->(path : String) { "GET #{path} HTTP/1.1\r\nHost: h.test\r\n\r\n" }
+  ok = Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, "hi".to_slice, nil, 1_i64)
+  requested = ->(slot : ComparerSlot?) { slot.not_nil!.lines(:request).first }
+
+  it "holds the request that was sent, its name and its target, after an edit" do
+    view = RepeaterView.new
+    view.restore("https://h.test", req.call("/sent"), false, true)
+    view.sent_request = {view.target, view.request_text, false, true, nil, false}
+    view.sent_wire = req.call("/sent?slot=1").to_slice # the seam's own pass is in the wire
+    view.apply(ok)
+    view.replace_request(req.call("/edited").sub("GET", "POST"))
+    view.focus_pane(:target)
+    ".evil".each_char { |c| view.target_insert(c) }
+    view.target.should eq("https://h.test.evil")
+    slot = view.comparer_slot.not_nil!
+    slot.label.should eq("GET /sent?slot=1")
+    slot.method.should eq("GET")
+    slot.host.should eq("h.test")
+    requested.call(slot).should eq("GET /sent?slot=1 HTTP/1.1")
+  end
+
+  it "holds the restored send, and the new one once it lands" do
+    view = RepeaterView.new
+    view.restore("https://h.test", req.call("/1"), true, true) # HTTP/2: the same text, other frames
+    %w[/1 /2].each do |path|
+      view.replace_request(req.call(path))
+      view.sent_request = {view.target, view.request_text, true, true, nil, false}
+      view.sent_wire = view.request_bytes
+      view.apply(ok)
+    end
+    view.restore_send(view.send_history[0])
+    view.replace_request(req.call("/3"))
+    view.comparer_slot.not_nil!.label.should eq("GET /1")
+  end
+
+  # Editor text rather than wire: a stored row, or a member of a marked send.
+  it "sends the answered text through the same pass a send takes when only the text was kept" do
+    previous = Gori::Settings.project_env_vars
+    Gori::Settings.project_env_vars = [{"TOKEN", "val"}]
+    Gori::Env.bump_highlight_rev
+    view = RepeaterView.new
+    view.restore("https://h.test", "GET /$TOKEN?m=§a¦base64-encode§ HTTP/1.1\nHost: h.test\n\n", false, true,
+      response_head: "HTTP/1.1 200 OK\r\n\r\n".to_slice)
+    requested.call(view.comparer_slot).should eq("GET /val?m=YQ== HTTP/1.1") # untouched: as it would go out
+    view.replace_request(req.call("/edited"))
+    requested.call(view.comparer_slot).should eq("GET /val?m=§a¦base64-encode§ HTTP/1.1")
+  ensure
+    Gori::Settings.project_env_vars = previous if previous
+    Gori::Env.bump_highlight_rev
+  end
+
+  it "holds the handshake a WebSocket send dialled" do
+    handshake = "GET /chat HTTP/1.1\r\nHost: h.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    view = RepeaterView.new
+    view.restore("wss://h.test", handshake, false, true, ws_messages: [Gori::Store::WsOutMessage.text("hi")])
+    view.inflight = true
+    view.replace_request(handshake.sub("/chat", "/edited"))
+    view.apply_ws(Gori::Repeater::WsEngine::Result.new("HTTP/1.1 101 Switching Protocols\r\n\r\n".to_slice,
+      [] of Gori::Repeater::WsEngine::Message, 1_i64, upgraded: true))
+    view.inflight = false
+    view.comparer_slot.not_nil!.label.should eq("GET /chat")
+  end
+end

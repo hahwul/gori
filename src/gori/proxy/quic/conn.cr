@@ -296,9 +296,13 @@ require "../../unicode_reveal"
         @handshake_done
       end
 
+      # How late a cancelled `await_handshake` may notice: the TCP dial's own interval.
+      CANCEL_POLL = Upstream::CancelWatch::POLL
+
       # Block until the handshake finishes. Raises the connection's error when it fails, and a
       # `:timeout` when `timeout` passes first (the connection is closed in that case).
-      def await_handshake(timeout : Time::Span) : Nil
+      # `cancel` turning true ends the wait as a `:timeout` too, `CANCEL_POLL` late at most.
+      def await_handshake(timeout : Time::Span, cancel : Proc(Bool)? = nil) : Nil
         deadline = Time.instant + timeout
         until @handshake_done
           raise_if_dead
@@ -306,6 +310,13 @@ require "../../unicode_reveal"
           if left <= Time::Span.zero
             fail(Quic::Error.new(:timeout, "the QUIC handshake did not finish within #{timeout.total_seconds.round(1)}s"))
             raise_if_dead
+          end
+          if cancel
+            if cancel.call
+              fail(Quic::Error.new(:timeout, "the QUIC handshake was cancelled"))
+              raise_if_dead
+            end
+            left = {left, CANCEL_POLL}.min
           end
           select
           when @handshake.receive?

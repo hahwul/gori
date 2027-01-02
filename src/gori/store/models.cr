@@ -2102,6 +2102,18 @@ module Gori
         {@target, @request, @http2, @auto_content_length, @sni, @ws_keep_key, @ws_http_only, @tls_preset, @http3}
       end
 
+      # The record without the answer's bytes, for a holder that compares the request side and
+      # must not keep a response alive after the tab has a newer one.
+      def without_answer : RepeaterRecord
+        copy = self
+        copy.drop_answer
+        copy
+      end
+
+      protected def drop_answer : Nil
+        @response_head = @response_body = nil
+      end
+
       def initialize(@id, @target, @request, @http2, @auto_content_length, flow_id : Int64?, @position,
                      @response_head = nil, @response_body = nil, @response_error = nil,
                      @response_duration_us = nil, @name = nil, @sni = nil,

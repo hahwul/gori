@@ -63,12 +63,12 @@ class Gori::Tui::RepeaterView
     return false unless @focus == :request
     ed = req_editor
     left = retarget_left(ed, redo)
-    marked = @editor.text
+    marked = markers_left(ed, redo)
     return false unless redo ? ed.redo : ed.undo
     # First, on the text the step produced: `mark_req_edit` may rewrite Content-Length.
     retarget_stepped(left, redo) if left # an edit that moved TARGET takes it along
     saml_variants_undone
-    markers_stepped(marked)
+    markers_stepped(marked, redo) if marked
     mark_req_edit
     true
   end

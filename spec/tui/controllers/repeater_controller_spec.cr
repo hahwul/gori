@@ -1073,3 +1073,214 @@ describe "RepeaterController saving over a peer's edit" do
     end
   end
 end
+
+# An edited tab is never synced away, so it can outlive its row. Every later save then updated a
+# row that was not there and called the project busy.
+describe "RepeaterController saving a tab no row holds" do
+  mine = "GET /mine HTTP/1.1\r\nHost: h.test\r\n\r\n"
+
+  it "writes an edit to a session a peer deleted as a session of its own" do
+    with_repeater_controller do |ctl, host|
+      store = host.session.store
+      ctl.repeater_from_request("https://h.test", HTTP_REQ, false, nil, name: "login")
+      ctl.repeater_from_request("https://h.test", HTTP_REQ, false, nil)
+      ctl.jump_subtab(0)
+      gone = ctl.current_session_db_id.not_nil!
+      view = ctl.current_view.not_nil!
+      view.replace_request(mine)
+      store.delete_repeater(gone).should be_true
+      ctl.reconcile
+
+      ctl.save_all.should be_true
+      host.statuses.last.should eq(RepeaterController::DELETED_ELSEWHERE)
+      view.dirty?.should be_false
+      row = store.repeaters_meta.last # where the strip put the tab once its row was gone
+      row.id.should eq(ctl.current_session_db_id)
+      String.new(row.request).should eq(mine)
+      row.name.should eq("login")
+
+      ctl.reconcile
+      ctl.count.should eq(2)
+      ctl.current_view.not_nil!.should be(view)
+      ctl.save_all.should be_true
+      store.repeaters_meta.size.should eq(2)
+    end
+  end
+
+  it "makes the row an earlier INSERT could not" do
+    with_repeater_controller do |ctl, host|
+      store = host.session.store
+      store.@db.exec("CREATE TRIGGER block_rep BEFORE INSERT ON repeaters BEGIN SELECT RAISE(ABORT, 'blocked'); END")
+      ctl.repeater_from_request("https://h.test", mine, false, nil)
+      ctl.current_session_db_id.should be_nil
+      ctl.save_all.should be_false
+      host.statuses.last.should eq(RepeaterController::SAVE_REFUSED)
+
+      store.@db.exec("DROP TRIGGER block_rep")
+      ctl.save_all.should be_true
+      store.repeaters_meta.map { |r| {r.id, String.new(r.request)} }.should eq([{ctl.current_session_db_id, mine}])
+    end
+  end
+
+  it "leaves a session-only tab unsaved" do
+    with_repeater_controller do |ctl, host|
+      ctl.repeater_held("https://h.test", mine, mine, false, true)
+      ctl.save_all.should be_true
+      host.session.store.repeaters_meta.should be_empty
+    end
+  end
+end
+
+describe "RepeaterController#reconcile WebSocket frames" do
+  text = ->(s : String) { [Gori::Store::WsOutMessage.text(s)] }
+  sends = ->(ctl : RepeaterController, i : Int32) { ctl.view_at(i).not_nil!.ws_out_messages.map { |m| String.new(m.payload) } }
+
+  it "shows frames a peer wrote without touching the request, and leaves an edited tab alone" do
+    with_repeater_controller(->(store : Gori::Store) {
+      2.times do |i|
+        id = store.insert_repeater("https://ws.test", WS_REQ.to_slice, false, true, nil, i)
+        store.update_repeater_ws_messages(id, text.call("old"))
+      end
+      nil
+    }) do |ctl, host|
+      store = host.session.store
+      ids = store.repeaters_meta.map(&.id)
+      ctl.view_at(1).not_nil!.replace_request("#{WS_REQ}x")
+      # Twice: the second replaces rows whose ids SQLite hands out again.
+      {"new", "newer"}.each do |frame|
+        ids.each { |id| store.update_repeater_ws_messages(id, text.call(frame)).should be_true }
+        ctl.reconcile
+        sends.call(ctl, 0).should eq([frame])
+        sends.call(ctl, 1).should eq(["old"])
+      end
+      store.update_repeater_ws_messages(ids[0], [] of Gori::Store::WsOutMessage).should be_true
+      ctl.reconcile
+      sends.call(ctl, 0).should be_empty
+    end
+  end
+
+  it "takes the frames of a session whose row it saw first" do
+    with_repeater_controller do |ctl, host|
+      id = host.session.store.insert_repeater("https://ws.test", WS_REQ.to_slice, false, true, nil, 0)
+      ctl.reconcile
+      host.session.store.update_repeater_ws_messages(id, text.call("hello")).should be_true
+      ctl.reconcile
+      sends.call(ctl, 0).should eq(["hello"])
+    end
+  end
+end
+
+# A send fiber clears `inflight` as it hands its answer over, so `^R` can land before the run
+# loop has drained that answer.
+describe "RepeaterController resending before the last answer is drained" do
+  it "keeps the new send's stream stoppable" do
+    port = start_sse_origin
+    with_repeater_controller do |ctl, _|
+      ctl.repeater_from_request("http://127.0.0.1:#{port}", "GET /e HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", false, nil)
+      view = ctl.current_view.not_nil!
+      ctl.repeater_send
+      wait_until("the stream to open") { (view.live.try(&.size) || 0) > 0 }
+      ctl.repeater_stop
+      wait_until("the first send to end") { !view.inflight? }
+      ctl.repeater_send
+      ctl.drain_results
+      ctl.stoppable?.should be_true
+      ctl.repeater_stop
+      wait_until("the second send to end") { !view.inflight? }
+    end
+  end
+
+  it "pairs each answer in Past sends with the request it answered" do
+    with_repeater_controller do |ctl, _|
+      port = start_line_origin
+      ctl.repeater_from_request("http://127.0.0.1:#{port}", "GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", false, nil)
+      view = ctl.current_view.not_nil!
+      ctl.repeater_send
+      view.replace_request("GET /b HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      wait_until("the first answer") { !view.inflight? }
+      ctl.repeater_send
+      wait_until("the second answer") { !view.inflight? }
+      ctl.drain_results
+      pairs = view.send_history.map { |e| {e.request.lines.first, String.new(e.result.body.not_nil!)} }
+      pairs.size.should eq(2)
+      pairs.each { |(request, body)| body.should eq(request) }
+    end
+  end
+end
+
+describe "RepeaterController refusing a send" do
+  it "does not count a refused WebSocket tab as sent" do
+    with_repeater_controller(->(store : Gori::Store) {
+      2.times { |i| store.insert_repeater("http://127.0.0.1:9", WS_REQ.to_slice, false, true, nil, i) }
+      nil
+    }) do |ctl, host|
+      host.session.scope.enable_sandbox
+      2.times { |i| ctl.toggle_subtab_mark(i) }
+      host.send_mode = RepeaterSendCard::Mode::Separately
+      ctl.repeater_send
+      host.statuses.last.should contain("0 of 2 sub-tabs")
+      2.times { |i| ctl.view_at(i).not_nil!.sent_marked?.should be_false }
+    end
+  end
+
+  it "leaves the tab and its row alone when the sandbox refuses a redirect" do
+    with_repeater_controller do |ctl, host|
+      port = start_line_origin("302 Found", "Location: http://blocked.test/next\r\n")
+      host.session.scope.add("include", "host", "127.0.0.1").should be_true
+      host.session.scope.enable_sandbox
+      request = "GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: s=1\r\n\r\n"
+      ctl.repeater_from_request("http://127.0.0.1:#{port}", request, false, nil)
+      view = ctl.current_view.not_nil!
+      ctl.repeater_send
+      wait_until("the redirect") { !view.inflight? }
+      ctl.repeater_follow_redirect # drains the answer itself
+
+      host.statuses.last.should contain("blocked by sandbox")
+      view.target.should eq("http://127.0.0.1:#{port}")
+      view.request_text.should eq(request)
+      ctl.redirect_followable?.should be_true
+      String.new(host.session.store.repeaters_meta.first.request).should eq(request)
+    end
+  end
+
+  it "does not send a marked sub-tab a peer deleted under its confirm" do
+    with_repeater_controller do |ctl, host|
+      seen = [] of String
+      port = start_line_origin(seen: seen)
+      2.times { |i| ctl.repeater_from_request("http://127.0.0.1:#{port}", "GET /#{i} HTTP/1.1\r\nHost: h\r\n\r\n", false, nil) }
+      ctl.jump_subtab(0)
+      ctl.toggle_subtab_mark(1)
+      gone = ctl.db_id_at(1).not_nil!
+      host.under_modal = -> { host.session.store.delete_repeater(gone); ctl.reconcile; nil }
+      ctl.repeater_send
+      host.statuses.last.should contain("nothing was sent")
+      ctl.any_inflight?.should be_false
+      seen.should be_empty
+    end
+  end
+end
+
+private def wait_until(what : String, & : -> Bool) : Nil
+  deadline = Time.instant + 10.seconds
+  until yield
+    raise "timed out waiting for #{what}" if Time.instant > deadline
+    sleep 2.milliseconds
+  end
+end
+
+# Answers each request with its own request line, one connection at a time.
+private def start_line_origin(status : String = "200 OK", headers : String = "", seen = [] of String) : Int32
+  server = TCPServer.new("127.0.0.1", 0)
+  spawn do
+    while conn = server.accept?
+      if head = Gori::Proxy::Codec::Http1.read_head(conn)
+        line = String.new(head).lines.first
+        seen << line
+        conn << "HTTP/1.1 #{status}\r\n#{headers}Content-Length: #{line.bytesize}\r\nConnection: close\r\n\r\n#{line}"
+      end
+      conn.close
+    end
+  rescue
+  end
+  server.local_address.port
+end

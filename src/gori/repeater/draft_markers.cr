@@ -69,7 +69,7 @@ module Gori::Repeater
     # Unless the row says it still is one (`Store::CAPTURED`).
     def self.evidence?(store : Store, rec : Store::RepeaterRecord) : Bool
       return rec.captured? unless fid = rec.flow_id
-      return false unless detail = store.get_flow(fid)
+      return false unless detail = store.get_flow(fid, response_body_max: 0)
       FlowRequest.build(detail).bytes == rec.request ||
         FlowRequest.build(detail, rewrite_absolute_form: false).bytes == rec.request
     rescue FlowRequest::PseudoHeaderHead
@@ -117,7 +117,7 @@ module Gori::Repeater
     # truncation included, so the two sides are comparable even for a capture whose body was
     # cut at the cap.
     private def self.operator_marked?(store : Store, flow_id : Int64) : Bool
-      detail = store.get_flow(flow_id)
+      detail = store.get_flow(flow_id, response_body_max: 0)
       return false unless detail # seed lost → the tab is inert too
       return false if Fuzz::Template.marker_bytes_in?(detail.request_head)
       return false if (body = detail.request_body) && Fuzz::Template.marker_bytes_in?(body)

@@ -36,6 +36,7 @@ module Gori
 
       DEFAULT_IDLE      = 3.seconds           # gap of server silence that ends the drain
       HANDSHAKE_TIMEOUT = 15.seconds          # generous read bound for the connect + 101 upgrade
+      FRAME_PATIENCE    = 15.seconds          # longest pause inside a frame that has begun
       MAX_RECV_MESSAGES = 1000                # cap captured server messages (anti-flood)
       MAX_RECV_BYTES    = 8_i64 * 1024 * 1024 # cap total captured server payload bytes
       MAX_DRAIN_FRAMES  = 100_000             # hard ceiling on frames processed (ping/empty-fragment flood)
@@ -545,6 +546,8 @@ module Gori
                 # reading, and saying "cap" sent operators looking at MAX_RECV_* — the wrong
                 # knob for a run that was cut short by time.
                 "the #{st.deadline.total_seconds.to_i}s drain deadline was reached"
+              elsif st.stalled?
+                "a server frame stopped arriving partway"
               else
                 "a capture cap was reached"
               end
@@ -617,6 +620,7 @@ module Gori
         property? peer_gone = false                      # EOF / IO error / failed write — nothing more can be sent
         property? capped = false                         # a HARD cap ended the drain (the control cap does not)
         property? deadline_reached = false               # ...and that cap was DRAIN_DEADLINE, not a capture cap
+        property? stalled = false                        # ...or a frame that stopped partway (FRAME_PATIENCE)
 
         # WHY the socket ended, when it ended in a RAISE rather than a clean EOF. nil for an
         # ordinary EOF (the peer closed; "the connection ended" is the whole story) and for a
@@ -669,9 +673,11 @@ module Gori
       # exchange, which is why each is recorded rather than inferred from "the loop stopped".
       # `IO::TimeoutError` is split out of `IO::Error` for exactly that reason: they used to
       # share one `break` because both meant "stop", and now one means "your turn" and the
-      # other means "there is no peer left to take a turn". (A timeout landing MID-frame is
-      # unrecoverable either way — the stream is then desynced — but the next misparse yields
-      # an oversized/short frame, `read_frame` answers nil, and the exchange ends there.)
+      # other means "there is no peer left to take a turn". Only the wait for a frame's FIRST
+      # byte can go idle. Once a frame has begun it is read to its end under `FRAME_PATIENCE`:
+      # leaving partway and coming back to a fresh header read took the rest of its payload for
+      # frames, and the transcript filled with messages the origin never sent. A frame that
+      # stops for longer than that ends the exchange, and `st.truncated` says so.
       #
       # Truncating at a cap and reporting a CLEAN result is the bug `st.truncated` fixes
       # (#10 L8-F1): a bare `break` recorded only the close code, so a drain that stopped
@@ -701,6 +707,7 @@ module Gori
       # turn boundary now: a message the origin fragments across one is still ONE message.
       private def self.drain(io : IO, messages : Array(Message), idle : Time::Span,
                              st : DrainState) : Nil
+        patience = {idle, FRAME_PATIENCE}.max
         loop do
           TimeSlice.tick(st.frames)
           # Count EVERY frame, not just completed messages: an origin flooding pings or
@@ -719,7 +726,7 @@ module Gori
           # Timed from HERE and not from the top of the loop: what gets credited back below is
           # the wait that returned no frame, never time spent reading one.
           read_started = Time.instant
-          # Split the frame read into HEADER then BODY, rather than the buffered
+          # Split the frame read into the wait for it, HEADER then BODY, rather than the buffered
           # `Proxy::WS.read_frame`, for two reasons `read_frame` cannot serve:
           #   * it returns nil for an OVERSIZED (> MAX_FRAME) frame exactly as it does for
           #     EOF, so a genuine large reply read as "the connection ended" — the fact, and
@@ -727,9 +734,15 @@ module Gori
           #     oversized frame be recorded and capped instead.
           #   * its payload read has no wall-clock bound, so a peer trickling one byte per
           #     sub-idle gap pinned it forever. `read_body(deadline:)` caps the whole payload.
+          begun = false
           header = begin
-            Proxy::WS.read_header(io)
+            if first = io.read_byte
+              begun = true
+              set_read_timeout(io, patience)
+              Proxy::WS.read_header(io, first)
+            end
           rescue IO::TimeoutError
+            break stall(st, "its header") if begun
             # The idle gap — this message's answer is done; the next one goes out. The gap is
             # the engine's turn, so it is credited back rather than charged to DRAIN_DEADLINE.
             st.credit_idle(Time.instant - read_started)
@@ -754,21 +767,19 @@ module Gori
           end
           frame = begin
             # Bounded by the active-drain deadline (idle gaps credited back, so this is drain
-            # time, not wall clock), with `idle` the per-read cap — a trickled frame trips the
-            # deadline instead of hanging.
-            Proxy::WS.read_body(io, header, deadline: st.started + st.deadline, idle: idle)
+            # time, not wall clock), with `patience` the per-read cap — a trickled frame trips
+            # the deadline instead of hanging.
+            Proxy::WS.read_body(io, header, deadline: st.started + st.deadline, idle: patience)
           rescue IO::TimeoutError
-            # A read that went idle. Mid-frame it means either the origin paused (an idle turn
-            # boundary, credited and broken like `read_header`'s gap) or the drain deadline was
-            # actually reached (a trickle `read_body` cut). `st.started` only advances on
-            # credited idle, so `now - started` IS active drain time: past the deadline is the
-            # deadline, short of it is an ordinary pause.
+            # Either the drain deadline was reached (a trickle `read_body` cut) or the origin
+            # stopped partway. `st.started` only advances on credited idle, so `now - started`
+            # IS active drain time.
             if Time.instant - st.started > st.deadline
               st.truncated = "the #{st.deadline.total_seconds.to_i}s drain deadline was reached mid-frame; later server frames were not captured"
               st.deadline_reached = true
               st.capped = true
             else
-              st.credit_idle(Time.instant - read_started)
+              stall(st, "the #{header.len} bytes its header declared")
             end
             break
           rescue ex : IO::Error | OpenSSL::Error
@@ -792,10 +803,9 @@ module Gori
             st.capped = true
             break
           end
-          # After the first frame of the exchange, (re-)narrow the per-read bound to `idle`.
-          # The send loop already narrowed it; this is what takes it back down when the
-          # first-reply grace pass widened it and the origin then answered.
-          set_read_timeout(io, idle) if st.frames == 1
+          # Back to `idle` for the wait between frames: reading this one widened it, and so did
+          # the first-reply grace pass.
+          set_read_timeout(io, idle)
 
           if frame.data?
             if frame.opcode != Proxy::WS::OP_CONT
@@ -896,6 +906,13 @@ module Gori
             send_pong(io, frame.payload) if frame.opcode == Proxy::WS::OP_PING
           end
         end
+      end
+
+      # A frame that began and did not finish. Nothing after it can be framed, so it ends the run.
+      private def self.stall(st : DrainState, missing : String) : Nil
+        st.truncated = "a server frame stopped arriving before #{missing} came in; it and anything after it were not captured"
+        st.stalled = true
+        st.capped = true
       end
 
       # Moment 3, plus the ONE truncation marker — once, after the LAST drain of the exchange.

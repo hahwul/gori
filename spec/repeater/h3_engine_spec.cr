@@ -54,6 +54,50 @@ describe Gori::Repeater::H3Engine do
     end
   end
 
+  it "says a request answered partway did not go out whole" do
+    H3Origin.open do |origin|
+      origin.raw do |stream|
+        stream.read_event
+        H3Origin.respond(stream, 413, body: "too large")
+        stream.stream.stop(Code::NO_ERROR)
+      end
+      size = 4 * 1024 * 1024
+      result = h3_send(origin, "POST /up HTTP/1.1\r\nHost: t.example\r\nContent-Length: #{size}\r\n\r\n#{"x" * size}")
+      result.response.not_nil!.status.should eq(413)
+      String.new(result.body.not_nil!).should eq("too large")
+      error = result.error.not_nil!
+      error.should contain("the origin answered before the request was fully sent")
+      Gori::Repeater::SendError.kind(error).should eq("truncated_request")
+    end
+  end
+
+  it "does not spend its timeout twice on an origin that stops taking the body" do
+    H3Origin.open do |origin|
+      origin.raw { |_stream| sleep 10.seconds }
+      size = 4 * 1024 * 1024
+      started = Time.instant
+      result = h3_send(origin, "POST /up HTTP/1.1\r\nHost: t.example\r\nContent-Length: #{size}\r\n\r\n#{"x" * size}",
+        timeout: 1500.milliseconds)
+      (Time.instant - started).should be < 2600.milliseconds
+      result.response.should be_nil
+      result.delivered?.should be_false
+      Gori::Repeater::SendError.kind(result.error).should eq("timeout")
+    end
+  end
+
+  it "stops a handshake nobody answers as soon as the send is cancelled" do
+    silent = UDPSocket.new
+    silent.bind("127.0.0.1", 0)
+    started = Time.instant
+    result = H3Engine.send("GET / HTTP/1.1\r\nHost: t.example\r\n\r\n".to_slice, scheme: "https",
+      host: "127.0.0.1", port: silent.local_address.port, verify_upstream: false, timeout: 5.seconds,
+      cancel: -> { Time.instant - started > 100.milliseconds })
+    (Time.instant - started).should be < 2.seconds
+    result.error.not_nil!.should contain("cancelled")
+  ensure
+    silent.try(&.close)
+  end
+
   it "reads a response body larger than the stream's flow-control window" do
     H3Origin.open do |origin|
       payload = Bytes.new(3 * 1024 * 1024) { |i| (i % 251).to_u8 }

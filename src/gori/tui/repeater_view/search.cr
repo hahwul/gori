@@ -38,11 +38,15 @@ class Gori::Tui::RepeaterView
   # shows within-line whitespace too.
   def reveal=(on : Bool) : Nil
     return if @reveal == on # the controller pushes this every frame; guard so @scroll isn't zeroed each render
+    revealed = resp_reveal?
     @reveal = on
     @editor.reveal = on
     @decoded.reveal = on # the decode split's payload editor honours reveal too
-    @scroll = 0          # reveal renders the response from RAW bytes → a different line count; reset like pretty=/x/d
-    resp_wrap_reset
+    unless @resp_hex || resp_reveal? == revealed
+      @scroll = 0 # reveal renders the response from RAW bytes → a different line count; reset like pretty=/x/d
+      resp_wrap_reset
+    end
+    @reveal_lines = nil unless on
   end
 
   # Pretty toggle feeds `resp_view` AND the gRPC transcript (where it picks the protobuf tree

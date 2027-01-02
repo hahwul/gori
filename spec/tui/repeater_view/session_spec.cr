@@ -140,6 +140,107 @@ describe "Gori::Tui::RepeaterView send history" do
   end
 end
 
+# A captured tab's `§` are data until the operator marks something (`markers_live?`), and which of
+# the two they were is part of the send a restore puts back.
+describe "Gori::Tui::RepeaterView restoring a send of a captured tab" do
+  captured = ->(target : String) do
+    view = RepeaterView.new
+    view.restore("http://h.test", "GET #{target} HTTP/1.1\r\nHost: h.test\r\n\r\n", false, true, evidence: true)
+    view.focus_pane(:request)
+    view
+  end
+  sent_line = ->(view : RepeaterView) { String.new(view.request_bytes).lines.first }
+  answer = ->(view : RepeaterView, wire : Bool) do
+    view.sent_request = {view.target, view.request_text, false, true, nil, false}
+    view.sent_wire = view.request_bytes if wire
+    view.apply(Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, nil, nil, 1_i64))
+  end
+
+  it "keeps the operator's markers live, through undo and redo too" do
+    view = captured.call("/a?q=val")
+    view.goto_request_line(1, 9)
+    view.mark_word.should contain("marked")
+    answer.call(view, true)
+    view.edit_undo
+    answer.call(view, true)
+
+    view.restore_send(view.send_history[0]).should be_nil
+    view.request_text.should start_with("GET /a?q=§val§ ")
+    sent_line.call(view).should eq("GET /a?q=val HTTP/1.1")
+    view.edit_undo
+    view.request_text.should start_with("GET /a?q=val ")
+    view.literal_markers?.should be_false
+    view.edit_undo(redo: true)
+    sent_line.call(view).should eq("GET /a?q=val HTTP/1.1")
+    view.edit_undo
+    sent_line.call(view).should eq("GET /a?q=val HTTP/1.1")
+  end
+
+  it "keeps the capture's own § as data, through undo and redo too" do
+    view = captured.call("/law§x¦base64-encode§/other")
+    answer.call(view, true)
+    view.goto_request_line(1, 30)
+    view.mark_word.should contain("marked")
+    marked = view.request_text
+    rendered = sent_line.call(view)
+    rendered.should eq("GET /laweA==/other HTTP/1.1") # both are markers now
+    answer.call(view, true)
+
+    literal = "GET /law§x¦base64-encode§/other HTTP/1.1"
+    view.restore_send(view.send_history[0]).should be_nil
+    view.literal_markers?.should be_true
+    sent_line.call(view).should eq(literal)
+    view.edit_undo
+    view.request_text.should eq(marked)
+    sent_line.call(view).should eq(rendered)
+    view.edit_undo(redo: true)
+    sent_line.call(view).should eq(literal)
+    view.edit_undo
+    view.edit_undo # the mark itself
+    sent_line.call(view).should eq(literal)
+    view.edit_undo(redo: true)
+    sent_line.call(view).should eq(rendered)
+  end
+
+  it "brings the markers back after Clear markers" do
+    view = captured.call("/a?q=val")
+    view.goto_request_line(1, 9)
+    view.mark_word
+    answer.call(view, true)
+    view.clear_marks.should contain("cleared")
+    view.restore_send(view.send_history[0]).should be_nil
+    sent_line.call(view).should eq("GET /a?q=val HTTP/1.1")
+    view.edit_undo
+    view.request_text.should start_with("GET /a?q=val ")
+    view.edit_undo(redo: true)
+    sent_line.call(view).should eq("GET /a?q=val HTTP/1.1")
+  end
+
+  it "takes the markers as they were when the send left, not when its answer came" do
+    view = captured.call("/law§5/other")
+    view.sent_request = {view.target, view.request_text, false, true, nil, false}
+    view.goto_request_line(1, 12)
+    view.mark_word.should contain("marked")
+    view.apply(Gori::Repeater::Result.new("HTTP/1.1 200 OK\r\n\r\n".to_slice, nil, nil, 1_i64))
+    view.restore_send(view.send_history[0]).should be_nil
+    view.literal_markers?.should be_true
+    sent_line.call(view).should eq("GET /law§5/other HTTP/1.1")
+  end
+
+  it "changes nothing on a draft, whose § are always markers" do
+    view = RepeaterView.new
+    view.load_blank
+    send(view, "GET /a?q=§val§ HTTP/1.1\r\nHost: h.test\r\n\r\n", 200)
+    send(view, "GET /b HTTP/1.1\r\nHost: h.test\r\n\r\n", 200)
+    view.restore_send(view.send_history[0]).should be_nil
+    sent_line.call(view).should eq("GET /a?q=val HTTP/1.1")
+    view.focus_pane(:request)
+    view.edit_undo
+    view.edit_undo(redo: true)
+    sent_line.call(view).should eq("GET /a?q=val HTTP/1.1")
+  end
+end
+
 # loop.md #5: a request still held at Intercept, sent here before it is forwarded. The held bytes
 # are a client's, so the tab is evidence; its literal baseline is what the client sent, so a
 # `$NAME` the operator typed into the hold first is still theirs (#1416 carried across).

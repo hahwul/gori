@@ -110,6 +110,7 @@ class Gori::Tui::RepeaterView
     # markers below, so an undo would bring back `§…§` the send then reads as literal bytes.
     @editor.set_text_keeping_eols(Fuzz::Template.clear_markers(@editor.text))
     @markers_declared = false # back to a buffer with no markers of its own
+    forget_marker_steps
     invalidate_marker_caches
     @dirty = true
     "cleared all § markers"
@@ -166,29 +167,64 @@ class Gori::Tui::RepeaterView
     @marker_bytes
   end
 
-  # `before` is the text the declaring edit started from: an undo back to it un-declares
-  # (`markers_stepped`), or a capture's own `§` stayed live in a buffer that looks untouched.
+  # What each edit that changed `@markers_declared` replaced: the text it started from (hashed,
+  # since a request can be megabytes) and whether the `§` were markers there. Newest last. The
+  # editor's undo knows only the text, so without this an undo left a capture's own `§` live in a
+  # buffer that looks untouched, and one over a restored send left the operator's markers inert.
+  # Marking, a Past sends… restore and a followed redirect make such an edit.
+  @marker_undo = [] of {UInt64, Bool}
+  # The same for redo: what each undone edit had made.
+  @marker_redo = [] of {UInt64, Bool}
+
+  # `before` is the text the declaring edit started from.
   private def declare_markers(before : String = @editor.text) : Nil
-    return if @markers_declared
-    @markers_declared = true
-    @undeclared_text = before
-    @redeclared_text = nil
+    declare_markers_as(true, before)
+  end
+
+  # Make the `§` in the buffer markers, or data, as part of the edit that started from `before`.
+  private def declare_markers_as(live : Bool, before : String) : Nil
+    return if @markers_declared == live
+    @markers_declared = live
+    if @evidence # a draft's markers are live either way
+      @marker_undo << {before.hash, !live}
+      @marker_undo.shift if @marker_undo.size > RETARGET_UNDO_CAP
+      @marker_redo.clear
+    end
     invalidate_marker_caches
   end
 
-  # After an undo or a redo took the text away from `left`. A redo back to what the declaring
-  # edit made declares again, or the markers the operator placed would go out as literal bytes.
-  private def markers_stepped(left : String) : Nil
-    return unless @evidence
-    if @markers_declared && @undeclared_text == @editor.text
-      @markers_declared = false
-      @redeclared_text = left
-    elsif !@markers_declared && @redeclared_text == @editor.text
-      @markers_declared = true
-    else
-      return
-    end
+  # The text an undo or redo in the request pane is about to leave, hashed, or nil when no edit it
+  # could step over changed what the `§` are. The DECODED pane's own steps never do.
+  private def markers_left(ed : TextArea, redo : Bool) : UInt64?
+    return nil unless ed.same?(@editor)
+    @marker_redo.clear unless ed.redoable?
+    @editor.text.hash unless (redo ? @marker_redo : @marker_undo).empty?
+  end
+
+  # After an undo or a redo took the text away from the one hashing to `left`.
+  private def markers_stepped(left : UInt64, redo : Bool) : Nil
+    from, to = redo ? {@marker_redo, @marker_undo} : {@marker_undo, @marker_redo}
+    text = @editor.text.hash
+    at = from.rindex { |r| r[0] == text && r[1] != @markers_declared } || return
+    _, live = from[at]
+    from.truncate(0, at)
+    to << {left, !live}
+    @markers_declared = live
     invalidate_marker_caches
+  end
+
+  # Put `text`, a request this tab sent, in the editor as one undoable edit, its `§` read as that
+  # send read them: a capture's own stay data, the operator's markers stay markers.
+  private def replace_with_sent(text : String, markers : Bool) : Nil
+    before = @evidence && markers != @markers_declared ? @editor.text : nil
+    @editor.replace_all(text, 0)
+    declare_markers_as(markers, before) if before
+  end
+
+  # The editor's undo history is gone, so no recorded edit can be stepped over again.
+  private def forget_marker_steps : Nil
+    @marker_undo.clear
+    @marker_redo.clear
   end
 
   # The command steps in `expanded`, the marked bytes a send renders, that may have come with the
@@ -245,8 +281,8 @@ class Gori::Tui::RepeaterView
     return if Fuzz::Template.marker_bytes_in?(capture_head)
     return if (b = capture_body) && Fuzz::Template.marker_bytes_in?(b)
     return unless marker_bytes?
-    declare_markers
-    @undeclared_text = nil # no edit declared them, so there is none to undo back to
+    @markers_declared = true # no edit declared them, so there is none to undo back to
+    invalidate_marker_caches
   end
 
   # The caches key on `@editor.edits`, which a pure state flip does not bump.
@@ -267,13 +303,14 @@ class Gori::Tui::RepeaterView
     "§ here is captured data, not a marker — Insert marker marks at the cursor (the capture's § become markers too)"
   end
 
-  # Insert an OAST payload URL at the request-editor caret (cross-tab "Insert OAST
-  # payload"). Only when the request pane is focused and not in hex mode.
+  # Insert an OAST payload URL at the caret (cross-tab "Insert OAST payload"), in the sub-pane
+  # that holds it. False when the request pane has no text caret: unfocused, or showing hex bytes
+  # or the gRPC FIELDS form, which both stand in front of an editor the operator cannot see.
   def insert_oast_payload(url : String) : Bool
-    return false unless @focus == :request && !request_hex?
-    @editor.insert_string(url)
-    @editor.set_preedit("")
-    @dirty = true
+    return false unless @focus == :request && !request_hex? && !@grpc_fields
+    req_editor.insert_string(url)
+    req_editor.set_preedit("")
+    mark_req_edit
     true
   end
 
