@@ -507,11 +507,12 @@ private def start_h2_origin_early_response(init_window : Int32, after : Int32, s
   port
 end
 
-# A connection whose answer is already in, and whose socket is gone by the time the body is flushed.
-private class FlushFailsIO < IO
-  @body_written = false
+# A connection whose answer is already in, and whose socket fails once `after` body bytes are
+# written: at the next write, or at the flush when the body ends there.
+private class DeadUploadIO < IO
+  @body = 0
 
-  def initialize(answer : Bytes)
+  def initialize(answer : Bytes, @after : Int32)
     @answer = IO::Memory.new(answer)
   end
 
@@ -520,12 +521,31 @@ private class FlushFailsIO < IO
   end
 
   def write(slice : Bytes) : Nil
-    @body_written ||= slice.size > 9 && slice[3] == Frame::Type::Data.value
+    return unless slice.size > 9 && slice[3] == Frame::Type::Data.value
+    fail_when_dead
+    @body += slice.size - 9
   end
 
   def flush
-    raise IO::Error.new("Broken pipe") if @body_written
+    fail_when_dead
   end
+
+  private def fail_when_dead : Nil
+    raise IO::Error.new("Broken pipe") if @body >= @after
+  end
+end
+
+# A POST of `body` whose socket dies after `after` bytes of it, with a 413 already received.
+private def upload_to_dead_socket(body : Bytes, after : Int32) : {Gori::Repeater::Result, Gori::Repeater::H2Engine::Conn}
+  answer = IO::Memory.new
+  send_server_preface(answer, Bytes[0x00, 0x04, 0x7f, 0xff, 0xff, 0xff]) # no stream window to wait for
+  block = HPACK::Encoder.new.encode([{":status", "413"}])
+  answer.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS | Frame::END_STREAM, 1_u32, block).to_bytes)
+  conn = Gori::Repeater::H2Engine::Conn.new(DeadUploadIO.new(answer.to_slice, after))
+  result = Gori::Repeater::H2Engine.exchange(conn,
+    [{":method", "POST"}, {":path", "/"}, {":scheme", "http"}, {":authority", "h"}], body,
+    "h", 80, Time.instant, 1.second)
+  {result, conn}
 end
 
 # Answers once `after` body bytes are in, ends its own side and closes, with the send window wide
@@ -1789,6 +1809,7 @@ describe Gori::Repeater::H2Engine do
       end
 
       it "keeps an answer the origin sent before it closed on the rest of the body" do
+        posix_only!("a Windows reset drops what the socket had already received")
         # The window is open the whole time, so it is the WRITE that fails: the answer is
         # already in gori's receive buffer, and a raise there used to throw it away.
         port = start_h2_origin_answer_then_close(after: 65_536, status: 413)
@@ -1807,15 +1828,19 @@ describe Gori::Repeater::H2Engine do
         Gori::Repeater::SendError.kind(error).should eq("truncated_request")
       end
 
+      it "keeps an answer already received when a write of the body fails" do
+        result, conn = upload_to_dead_socket(Bytes.new(60_000, 65_u8), after: 20_000)
+
+        result.response.try(&.status).should eq(413)
+        error = result.error.not_nil!
+        error.should match(/truncated at \d+ of 60000 bytes/)
+        error.should contain("the connection failed while it was being written")
+        Gori::Repeater::SendError.kind(error).should eq("truncated_request")
+        conn.poisoned?.should be_true
+      end
+
       it "does not call a body sent when its last flush failed" do
-        answer = IO::Memory.new
-        send_server_preface(answer, Bytes.empty)
-        block = HPACK::Encoder.new.encode([{":status", "413"}])
-        answer.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS | Frame::END_STREAM, 1_u32, block).to_bytes)
-        conn = Gori::Repeater::H2Engine::Conn.new(FlushFailsIO.new(answer.to_slice))
-        result = Gori::Repeater::H2Engine.exchange(conn,
-          [{":method", "POST"}, {":path", "/"}, {":scheme", "http"}, {":authority", "h"}], "small".to_slice,
-          "h", 80, Time.instant, 1.second)
+        result, conn = upload_to_dead_socket("small".to_slice, after: 5)
 
         result.response.try(&.status).should eq(413)
         Gori::Repeater::SendError.kind(result.error.not_nil!).should eq("truncated_request")
