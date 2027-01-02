@@ -39,6 +39,16 @@ describe Gori::Fuzz::HistoryRecord do
       end
     end
 
+    # A payload that made the target sleep was filed when its answer came, after the requests
+    # that had gone out behind it.
+    it "files the flow at the moment the request went out" do
+      r = result_with("GET /hit HTTP/1.1\r\nHost: t.test\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n", matched: true)
+      r.sent_at_us = 1_700_000_000_123_456_i64
+      pair = Gori::Fuzz::HistoryRecord.pair(r, scheme: "https", host: "t.test", port: 443, http2: false,
+        source: Gori::FlowSource::Kind::Fuzzer, surface: Gori::FlowSource::Surface::Cli).not_nil!
+      pair[0].created_at.should be_close(1_700_000_000_123_000_i64, 1000)
+    end
+
     it "writes the rendered request + response as one flow" do
       with_store do |store|
         r = result_with("GET /hit?q=1 HTTP/1.1\r\nHost: t.test\r\n\r\n",

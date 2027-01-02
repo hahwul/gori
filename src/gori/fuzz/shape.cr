@@ -34,7 +34,7 @@ module Gori
     # against ids of the same run, never another's. `VERSION` is folded into every key, so a
     # bump changes every id rather than silently merging old rows with new ones.
     module Shape
-      VERSION = 2_u8
+      VERSION = 3_u8
 
       # How much of the decoded body the signature reads: its first `BODY_UNITS` NORMALIZED
       # units — a masked payload, a folded value, a word, a whitespace run or one punctuation
@@ -64,7 +64,8 @@ module Gori
       # A token (a run of ASCII letters and digits) that mixes in a digit and is at least this
       # long, or is all-hex with a digit, is an id/nonce/hash and collapses to one marker.
       TOKEN_MIN = 8
-      # A letter-only token this long is not a word anyone wrote: a base64 or random blob.
+      # A letter-only token this long is a base64 or random blob, unless it reads as a name
+      # (`name?`).
       LONG_TOKEN = 24
       # The random text of a base64 or base64url value (a nonce, a JWT, a csrf token) runs on
       # across the `+ / - _` in it, so those are judged as one run: at least this long, and no
@@ -339,14 +340,18 @@ module Gori
       NO_BODY = BodyKey.new(0_u64, true, false)
 
       def self.body_key(body : Bytes, needles : Array(Bytes) = NO_NEEDLES, unit_cap : Int32 = BODY_UNITS) : BodyKey
-        key = fold(window(body), needles, unit_cap) { }
-        body.size > BODY_RAW_MAX ? key.copy_with(whole: false) : key
+        cut(fold(window(body), needles, unit_cap) { }, body)
       end
 
       # {masked, unmasked}, as `keys`.
       def self.body_keys(body : Bytes, needles : Array(Bytes)) : {BodyKey, BodyKey}
         masked = body_key(body, needles)
         {masked, masked.hit ? body_key(body) : masked}
+      end
+
+      # `key`, which read the `window` of `body`.
+      protected def self.cut(key : BodyKey, body : Bytes) : BodyKey
+        body.size > BODY_RAW_MAX ? key.copy_with(whole: false) : key
       end
 
       # What of `body` a key reads.
@@ -529,19 +534,23 @@ module Gori
 
       # One pass over `bytes`: payload spans, digit runs, id-like tokens and
       # whitespace runs each fold to a marker; every other byte folds as itself. The normalized
-      # stream goes through a `Sink`, which packs it eight bytes to a multiply — this runs over
+      # stream goes through a `Sink`, which packs it eight bytes to a step — this runs over
       # up to `BODY_UNITS` units of every response. The key says whether it read to the end of
       # `bytes` (rather than stopping at `unit_cap`) and whether a needle was masked. Yields the
       # offset and size of each number or token it folded.
-      private def self.fold(bytes : Bytes, needles : Array(Bytes), unit_cap : Int32, & : Int32, Int32 ->) : BodyKey
+      #
+      # `guide` is told where the pass stands after each kept word, and may move it on past
+      # bytes whose folding is known (`PageFolds`).
+      protected def self.fold(bytes : Bytes, needles : Array(Bytes), unit_cap : Int32, guide = Unguided.new, & : Int32, Int32 ->) : BodyKey
         limit = bytes.size
         units = 0
         hit = false
-        first, any_needle = needle_first_bytes(needles)
+        first = NeedleBytes.new(needles)
         sink = Sink.new
         cls = CLASS.to_unsafe
         blobs = Blobs.new(bytes, limit, needles)
         i = 0
+        i, units, sink = guide.advance(i, units, sink)
         while i < limit
           break if units >= unit_cap
           units += 1 # every branch below folds exactly one unit
@@ -549,7 +558,7 @@ module Gori
           c = cls[b]
           # Before the needle, which may stand inside the run.
           blob_stop = c >= C_JOIN ? blobs.stop_at(i) : 0
-          if any_needle && first.unsafe_fetch(b) && (len = needle_at(bytes, i, limit, needles))
+          if first.includes?(b) && (len = needle_at(bytes, i, limit, needles))
             sink.mark(MARK_VALUE)
             hit = true
             i += len
@@ -561,6 +570,8 @@ module Gori
             j, kind, word = scan_token(bytes, i, limit, cls)
             if kind == 0_u8
               sink.word(word)
+              # Not inside a run `blobs` has judged: what it knows of the rest is not in the sink.
+              j, units, sink = guide.advance(j, units, sink) unless j < blobs.judged
             else
               sink.mark(kind)
               yield i, j - i
@@ -574,6 +585,7 @@ module Gori
             i += 1
           end
         end
+        guide.stopped(i)
         BodyKey.new(sink.finish, i >= limit, hit)
       end
 
@@ -584,15 +596,32 @@ module Gori
         i
       end
 
-      private def self.needle_first_bytes(needles : Array(Bytes)) : {StaticArray(Bool, 256), Bool}
-        first = StaticArray(Bool, 256).new(false)
-        any_needle = false
-        needles.each do |nd|
-          next if nd.empty?
-          first[nd.unsafe_fetch(0)] = true
-          any_needle = true
+      # The `guide` of a pass that reads all of it.
+      private struct Unguided
+        @[AlwaysInline]
+        def advance(i : Int32, units : Int32, sink : Sink) : {Int32, Int32, Sink}
+          {i, units, sink}
         end
-        {first, any_needle}
+
+        def stopped(at : Int32) : Nil
+        end
+      end
+
+      # The bytes a needle starts with.
+      private struct NeedleBytes
+        def initialize(needles : Array(Bytes))
+          @bits = StaticArray(UInt64, 4).new(0_u64)
+          needles.each do |needle|
+            next if needle.empty?
+            b = needle.unsafe_fetch(0)
+            @bits.to_unsafe[b >> 6] |= 1_u64 << (b & 63)
+          end
+        end
+
+        @[AlwaysInline]
+        def includes?(b : UInt8) : Bool
+          @bits.to_unsafe[b >> 6] & (1_u64 << (b & 63)) != 0
+        end
       end
 
       # Byte classes for `fold`, one load per byte. Ordered so `>= C_DIGIT` is "part of a
@@ -618,14 +647,19 @@ module Gori
         t
       end
 
-      # The normalized-text accumulator: eight bytes per multiply-xorshift step. Each step is a
-      # bijection of the state for a given word, so two streams that differ stay different
-      # unless a later difference cancels an earlier one. Deterministic, never seeded.
+      # The normalized-text accumulator: eight bytes a step, each step one term of a polynomial
+      # in `BASE`. So the hash of a text is put together from those of its parts, and a stretch
+      # whose steps are known is added without reading it again (`splice`). A term is scrambled
+      # first, or two words that differ in one bit would cancel against their neighbours.
+      # Deterministic, never seeded.
       private struct Sink
-        PRIME = 0x9e3779b97f4a7c15_u64
+        BASE  = 0x9e3779b97f4a7c15_u64
+        SPICE = 0xd6e8feb86659fd93_u64
+
+        getter hash = 0_u64
+        getter steps = 0
 
         def initialize
-          @h = 0x243f6a8885a308d3_u64
           @acc = 0_u64
           @n = 0
         end
@@ -654,20 +688,43 @@ module Gori
           step
         end
 
+        # Take the steps another pass made between `from` and `to`. Both passes stand right after
+        # a word, where no partial word is pending.
+        def splice(from : PageMark, to : PageMark) : Nil
+          power = 1_u64
+          square = BASE
+          left = to.steps - from.steps
+          while left > 0
+            power &*= square if left.odd?
+            square &*= square
+            left >>= 1
+          end
+          @hash = (@hash &- from.hash) &* power &+ to.hash
+          @steps += to.steps - from.steps
+        end
+
         # The trailing partial word carries its byte count, so `ab` and `ab\0` differ.
         def finish : UInt64
           @acc |= @n.to_u64 << 59
           step
-          @h
+          h = @hash ^ @steps
+          h = (h ^ (h >> 32)) &* SPICE
+          h = (h ^ (h >> 29)) &* BASE
+          h ^ (h >> 32)
         end
 
         private def step : Nil
-          h = (@h ^ @acc) &* PRIME
-          @h = h ^ (h >> 31)
+          term = @acc &* SPICE
+          @hash = @hash &* BASE &+ (term ^ (term >> 32))
+          @steps += 1
           @acc = 0_u64
           @n = 0
         end
       end
+
+      # :nodoc:
+      # Where a pass stood right after a kept word at `at`: the units folded and the sink's state.
+      record PageMark, at : Int32, units : Int32, steps : Int32, hash : UInt64
 
       # One pass over the token at `i`: where it ends, and either the marker it folds to
       # (`MARK_VALUE`) or 0 with the hash of its normalized form — so a kept word costs one
@@ -699,7 +756,7 @@ module Gori
         end
         size = j - i
         return {j, MARK_VALUE, 0_u64} unless alpha
-        if (digit && (size >= TOKEN_MIN || (hex && size >= 4))) || size >= LONG_TOKEN
+        if digit ? size >= TOKEN_MIN || (hex && size >= 4) : size >= LONG_TOKEN && !name?(bytes[i, size])
           return {j, MARK_VALUE, 0_u64}
         end
         {j, 0_u8, t ^ size.to_u64}
@@ -710,20 +767,28 @@ module Gori
         @cls : Pointer(UInt8)
         @at = 0
         @stop = 0
-        @judged = 0
+        # How far the runs already judged go.
+        getter judged = 0
 
         def initialize(@bytes : Bytes, @limit : Int32, @needles : Array(Bytes))
           @cls = CLASS.to_unsafe
         end
 
         # Where the value that starts at `i` ends, or 0. Only a run that is still going `BLOB_MIN`
-        # bytes on can hold one, and it is judged once, so the words of a page pay one more load each.
+        # bytes on can hold one, and it is judged once. Most words end before that, and three more
+        # bytes between tell so without walking to the end of the word.
         @[AlwaysInline]
         def stop_at(i : Int32) : Int32
-          if i >= @judged && i + BLOB_MIN <= @limit && @cls[@bytes.unsafe_fetch(i + BLOB_MIN - 1)] >= C_JOIN
+          if i >= @judged && i + BLOB_MIN <= @limit && joined?(i + BLOB_MIN - 1) &&
+             joined?(i + 9) && joined?(i + 14) && joined?(i + 5)
             @at, @stop, @judged = find(i)
           end
           i == @at ? @stop : 0
+        end
+
+        @[AlwaysInline]
+        private def joined?(at : Int32) : Bool
+          @cls[@bytes.unsafe_fetch(at)] >= C_JOIN
         end
 
         # {where it starts, where it ends, where its run ends} of the value in the run of letters,
@@ -739,7 +804,7 @@ module Gori
           return none unless found
           at, stop = found
           # An echoed payload is masked by itself, whatever stands beside it in the run.
-          return none if @needles.any? { |needle| AsciiBytes.index(run[at, stop - at], needle) }
+          return none if @needles.any? { |needle| masked?(needle, i + at, i + stop) }
           stop += i
           2.times { stop += 1 if padding?(stop) } if padded && stop == run_end
           {i + at, stop, {stop, run_end}.max}
@@ -758,6 +823,16 @@ module Gori
           end
           size = run_end - i
           {run_end, size <= BLOB_MAX && (upper || (dashes >= 4 && size >= UUID_SIZE))}
+        end
+
+        # Whether `needle` is masked between the two, and does not merely occur: `400` in a uuid
+        # that ends `...446655440000` is the page's own.
+        private def masked?(needle : Bytes, from : Int32, to : Int32) : Bool
+          while at = AsciiBytes.index(@bytes[0, to], needle, from)
+            return true if Shape.whole_word?(@bytes, at, needle)
+            from = at + 1
+          end
+          false
         end
 
         private def padding?(at : Int32) : Bool
@@ -856,6 +931,14 @@ module Gori
         mix.random?
       end
 
+      # Whether a long run of letters is a name someone wrote. `UserNotConfirmedException` and
+      # `UsernameNotFoundException` are two answers, and folded they were one.
+      private def self.name?(letters : Bytes) : Bool
+        mix = Mix.new
+        letters.each { |b| mix.add(b) }
+        mix.name?
+      end
+
       # How letters and digits alternate in a text, and in each piece of it between joiners.
       private struct Mix
         LOWER = 1
@@ -885,6 +968,13 @@ module Gori
           # one in seven.
           def worded? : Bool
             worded * 20 >= size * 9
+          end
+
+          # For one of `LONG_TOKEN` letters and more. A name of short words changes case as often
+          # as a random text, and is told by the letters in a row: of random texts this long one
+          # or two in a hundred read as a name.
+          def name? : Bool
+            mixed? && worded * 20 >= size * 11 && !changing?(10)
           end
 
           def changing?(share : Int32) : Bool
@@ -936,6 +1026,12 @@ module Gori
           @all.changing?(@all.kinds & DIGIT == 0 || @all.worded? ? 10 : 7)
         end
 
+        # For a text of letters alone, which is one piece.
+        def name? : Bool
+          end_run
+          @piece.name?
+        end
+
         private def count_pair(kind : Int32) : Nil
           @piece.pairs += 1
           @piece.changes += 1 if kind != @last
@@ -956,7 +1052,7 @@ module Gori
 
         private def alone? : Bool
           return false if @piece.size < ALONE || !@piece.mixed?
-          return !@piece.worded? || @piece.changing?(7) if @piece.size >= LONG_TOKEN
+          return !@piece.name? if @piece.size >= LONG_TOKEN
           @piece.kinds & DIGIT != 0 && !@piece.worded? && @piece.changing?(7)
         end
       end
@@ -971,16 +1067,18 @@ module Gori
       # run on into one, or `admin` masks inside `administrator` and `100` inside `1000` — the
       # page's own text, which then hashes differently per payload.
       private def self.needle_at(bytes : Bytes, i : Int32, limit : Int32, needles : Array(Bytes)) : Int32?
-        cls = CLASS.to_unsafe
         needles.each do |nd|
-          stop = i + nd.size
-          next if nd.empty? || stop > limit
-          next unless AsciiBytes.at?(bytes, i, nd)
-          next if i > 0 && cls[nd[0]] >= C_DIGIT && cls[bytes[i - 1]] >= C_DIGIT
-          next if stop < bytes.size && cls[nd[-1]] >= C_DIGIT && cls[bytes[stop]] >= C_DIGIT
-          return nd.size
+          next if nd.empty? || i + nd.size > limit
+          return nd.size if AsciiBytes.at?(bytes, i, nd) && whole_word?(bytes, i, nd)
         end
         nil
+      end
+
+      protected def self.whole_word?(bytes : Bytes, at : Int32, needle : Bytes) : Bool
+        cls = CLASS.to_unsafe
+        stop = at + needle.size
+        return false if at > 0 && cls[needle[0]] >= C_DIGIT && cls[bytes[at - 1]] >= C_DIGIT
+        !(stop < bytes.size && cls[needle[-1]] >= C_DIGIT && cls[bytes[stop]] >= C_DIGIT)
       end
 
       private def self.trim(bytes : Bytes) : Bytes

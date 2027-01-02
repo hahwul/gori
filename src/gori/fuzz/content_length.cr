@@ -168,6 +168,25 @@ module Gori::Fuzz
       bytes[ls, le - ls] == canon.to_slice ? nil : {ls, le, canon}
     end
 
+    # The `[start, end)` of each chunk's data in `bytes`, or nil when it is no whole chunked
+    # message. A chunk size or a terminator the operator bent is theirs, so nothing is made of it.
+    def self.chunk_data(bytes : Bytes) : Array({Int32, Int32})?
+      sep, sep_w = Env.head_body_separator(bytes) || return nil
+      return nil unless chunked?(bytes, sep, "\r\n")
+      data = [] of {Int32, Int32}
+      at = sep + sep_w
+      while stop = bytes.index(0x0a_u8, at)
+        size = String.new(bytes[at, stop - at]).chomp('\r').partition(';')[0].to_i?(16)
+        return nil if size.nil? || size < 0
+        return data if size == 0
+        at = stop + 1
+        return nil if size > bytes.size - at - 2 || bytes[at + size, 2] != "\r\n".to_slice
+        data << {at, at + size}
+        at += size + 2
+      end
+      nil
+    end
+
     # Must the Content-Length line `[ls, le)` stay as written?
     #
     # When a payload is in it: `le + 1`, because an EMPTY payload in the value is the span

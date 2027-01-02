@@ -244,6 +244,29 @@ describe "FuzzerView detail" do
   end
 end
 
+# The whole response was coloured to draw one screen of it: 100 ms and 100 MB on 90,000 lines.
+describe "FuzzerView detail of a long response" do
+  it "colours the lines it draws, wherever in the body they are" do
+    view = loaded_fuzzer
+    body = String.build { |io| 5000.times { |i| io << %("k#{i}": #{i},\n) } }
+    view.append_result(Gori::Fuzz::Result.new(0_i64, ["p"], 0, 200, body.bytesize.to_i64, 2, 1, 1000_i64, nil, false, false, nil,
+      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_slice, body.to_slice))
+    view.open_detail
+    drawn = ->(text : String) do
+      b = MemoryBackend.new(120, 30)
+      view.render(Screen.new(b), Rect.new(0, 0, 120, 30))
+      y = (0...30).find { |row| b.row(row).includes?(text) }.not_nil!
+      x = b.row(y).index(text).not_nil!
+      {b.fg_at(x + 1, y), b.fg_at(x + text.size - 1, y)}
+    end
+    key, number = drawn.call(%("k3": 3))
+    key.should_not eq(number)
+    view.@detail_styled_cache.not_nil![1].total.should be > 5000
+    view.detail_move(5000, 0)
+    drawn.call(%("k4990": 4990))[0].should eq(key)
+  end
+end
+
 describe "FuzzerView live index order" do
   # A concurrent run reports results as they COMPLETE; `o:index` listed them that way while
   # the same run reopened from Run history read #0..#7 (#1432).
@@ -2629,7 +2652,8 @@ end
 class Gori::Tui::FuzzerView
   def detail_styled_for_spec : Array(Gori::Tui::Highlight::Line)
     r = selected_result.not_nil!
-    detail_styled(r, detail_lines(r))
+    notes, message = detail_styled(r, detail_lines(r))
+    notes + Array.new(message.total) { |i| message.line_at(i) }
   end
 end
 

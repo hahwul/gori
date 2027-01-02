@@ -876,3 +876,66 @@ describe "FuzzerController — closing marked tabs whose requests are still out"
     end
   end
 end
+
+# A host with a card up.
+private class CardedFuzzHost < FakeHost
+  property overlay : Symbol = :none
+end
+
+describe "FuzzerController — a peer's edit while a card of the tab is open" do
+  # The Payload set card applies by position: the peer's list had moved, and the card's set
+  # replaced the one now in its place.
+  it "waits until the card is closed" do
+    TuiContract.with_session("fuzz-card") do |session|
+      config = ->(words : Array(String)) { {"sets" => words.map { |w| {"kind" => "list", "value" => w} }}.to_json }
+      template = "GET /?q=§x§ HTTP/1.1\r\nHost: h\r\n\r\n"
+      id = session.store.insert_fuzz_session("http://h", template, false, nil, config.call(["a", "b"]), nil, 0)
+      host = CardedFuzzHost.new(session)
+      ctl = FuzzerController.new(host)
+      view = ctl.current_view.not_nil!
+      host.overlay = :fuzz_set
+      session.store.update_fuzz_session(id, "http://h", template, false, nil, config.call(["new", "a", "b"])).should be_true
+      ctl.reconcile
+      JSON.parse(view.config_json)["sets"].as_a.size.should eq(2)
+      host.overlay = :none
+      ctl.reconcile
+      JSON.parse(view.config_json)["sets"].as_a.size.should eq(3)
+      ctl.stop_all
+    end
+  end
+end
+
+private def probe_page(i : Int32) : Gori::Store::FlowDetail
+  rec = Gori::Store::RepeaterRecord.new(0_i64, "http://h", "GET /#{i} HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, false, false,
+    nil, 0, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice, "<p>#{i}</p>".to_slice, nil, 1_i64, nil, nil)
+  Gori::Probe.detail_from_repeater(rec, sent_at: Time.utc).not_nil!
+end
+
+# 512 large pages were scanned in one tick, and no key was read for 0.7 s.
+describe "FuzzerController — Probe's share of a tick" do
+  it "stops the scan at its time, and says how far it got" do
+    with_fuzzer_controller do |_, session|
+      pages = Array.new(4) { |i| probe_page(i) }
+      session.probe.scan_details(pages, within: Time::Span.zero).should eq(1)
+      session.probe.scan_details(pages).should eq(4)
+    end
+  end
+
+  it "scans the rows left over before it takes more, and loses none" do
+    with_fuzzer_controller do |ctl, _|
+      ctl.fuzz_new
+      view = ctl.current_view.not_nil!
+      view.load_request("http://h", "GET /?x=1 HTTP/1.1\r\nHost: h\r\n\r\n", false, "")
+      view.begin_run(1_i64)
+      ctl.@probe_rows << probe_page(0)
+      ctl.@fuzz_events.send({view, Gori::Fuzz::ResultEvent.new(fuzz_result(0)).as(Gori::Fuzz::Event)})
+      ctl.drain_events.should be_true
+      ctl.@probe_rows.should be_empty
+      view.result_count.should eq(0)
+      ctl.drain_events.should be_true
+      view.result_count.should eq(1)
+      view.finish_run("done")
+      ctl.stop_all
+    end
+  end
+end

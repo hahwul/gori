@@ -251,6 +251,25 @@ describe "FuzzerController saved-run restore" do
   end
 
   # The restore runs at boot under whatever tab is showing, so its toast landed on History.
+  # A tab's run is read from disk, and the operator may be typing by the time it lands: the rest
+  # of the word then ran as RESULTS and Global keys, and its `c` stopped capture.
+  it "takes the focus only when the operator has not moved since it began" do
+    {"typing" => ->(v : FuzzerView) { v.focus_pane(:template); v.enter_template_insert!; nil }, "moved" => ->(v : FuzzerView) { v.focus_pane(:config); nil },
+     "still" => ->(_v : FuzzerView) { nil }}.each do |what, act|
+      with_fuzz_restore_project do |host, sessions|
+        run = seed_saved_fuzz_run(host.session.store, sessions[0], "late")
+        controller = FuzzerController.new(host)
+        view = controller.current_view.not_nil!
+        act.call(view)
+        before = view.focus
+        drain_until(controller) { view.saved_run_id == run }
+        view.focus.should eq(what == "still" ? :results : before), what
+        view.result_count.should eq(1)
+        controller.stop_all
+      end
+    end
+  end
+
   it "restores the latest saved run without a status toast" do
     with_fuzz_restore_project do |host, sessions|
       run = seed_saved_fuzz_run(host.session.store, sessions[0], "quiet")

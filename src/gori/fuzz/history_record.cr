@@ -88,14 +88,14 @@ module Gori
       # The flow `record` writes, as the request/response pair `Store#insert_import_batch_ids`
       # commits (the response's `flow_id` is a placeholder the batch fills in), or nil when
       # there is nothing to record. See `record` for the `websocket` and `wire` rules. `sent_at`
-      # is for a caller that files a result after the fact.
+      # is for a caller that files a row read back from a saved run, which has no time of its own.
       def pair(r : Result, *, scheme : String, host : String, port : Int32,
                http2 : Bool, source : FlowSource::Kind, surface : FlowSource::Surface,
                source_ref : String? = nil,
                websocket : Bool = false,
                http3 : Bool = false,
                preserve_field_case : Bool = false,
-               sent_at : Time = Time.utc) : {Store::CapturedRequest, Store::CapturedResponse?}?
+               sent_at : Time = asked_at(r)) : {Store::CapturedRequest, Store::CapturedResponse?}?
         # `wire` FIRST: `request` is the rendered template, and the send seam rewrote it — the
         # `$NAME` pass and the active session slot's header overlay both run below the matcher
         # (`Fuzz::Sender#send`). Recording the template wrote flows without the identity the
@@ -118,6 +118,12 @@ module Gori
           source: source, source_surface: surface, source_ref: source_ref,
           advisory: redirect_note(r))
         {req, response(r)}
+      end
+
+      # When the request went out. A slow answer, which a time-based payload gets, belongs to the
+      # moment it was asked for.
+      private def asked_at(r : Result) : Time
+        (us = r.sent_at_us) ? Time.unix_ms(us // 1000) : Time.utc
       end
 
       # The request is the payload's and the response the last hop's, which the bytes of neither

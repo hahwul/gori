@@ -643,15 +643,38 @@ module Gori
       # `include_sensitive` unmasks a cookie / credential-header extractor (#1592), as
       # `list_history{columns}` does. Off by default; the CLI passes true, since there the
       # operator typed the extractor on their own terminal.
+      # `payload_cap` is for a page of rows: `fuzz_result_fields`.
       def self.fuzz_result(j : JSON::Builder, r : Fuzz::Result, flow_id : Int64? = nil,
-                           include_sensitive : Bool = false) : Nil
-        j.object { fuzz_result_fields(j, r, flow_id, include_sensitive) }
+                           include_sensitive : Bool = false, *, payload_cap : Int32? = nil) : Nil
+        j.object { fuzz_result_fields(j, r, flow_id, include_sensitive, payload_cap: payload_cap) }
+      end
+
+      # What a page of fuzz rows shows of each payload. Whole, one 1 MB wordlist line made a 1 MB
+      # reply: REPLY_ROWS_BUDGET ends a page between rows, never inside one.
+      ROW_PAYLOAD_BYTES = 1024
+
+      # `payload` cut to `cap` bytes, at a character's end.
+      def self.payload_text(payload : String, cap : Int32?) : String
+        return text(payload) if cap.nil? || payload.bytesize <= cap
+        stop = cap
+        3.times { stop -= 1 if stop > 0 && payload.byte_at(stop) & 0xc0 == 0x80 }
+        text(payload.byte_slice(0, stop))
+      end
+
+      # Payloads can come from a caller-supplied wordlist FILE (arbitrary bytes), as `extracted`
+      # does from the response body: both are outside-origin text.
+      private def self.emit_payloads(j : JSON::Builder, payloads : Array(String), cap : Int32?) : Nil
+        j.field("payloads") { j.array { payloads.each { |p| j.string payload_text(p, cap) } } }
+        # Their whole sizes, when one above was cut.
+        return unless cap && payloads.any? { |p| p.bytesize > cap }
+        j.field("payload_bytes") { j.array { payloads.each { |p| j.number p.bytesize } } }
       end
 
       # Field-only form so permanent saved rows can add their optional content without
       # duplicating the live-job metric projection.
       def self.fuzz_result_fields(j : JSON::Builder, r : Fuzz::Result,
-                                  flow_id : Int64? = nil, include_sensitive : Bool = false) : Nil
+                                  flow_id : Int64? = nil, include_sensitive : Bool = false, *,
+                                  payload_cap : Int32? = nil) : Nil
         j.field "index", r.index
         # Which group of a grouped race this row went out in. Absent on every other run.
         j.field "group", r.group if r.group
@@ -662,9 +685,7 @@ module Gori
         # resent" row and an "unmatched, resent" row are the same shape, so an agent reading
         # `fuzz_results` as its findings counted requests the matcher had rejected.
         j.field "matched", r.matched?
-        # payloads can come from a caller-supplied wordlist FILE (arbitrary bytes) and
-        # `extracted` is a regex capture out of the RESPONSE body — both are outside-origin.
-        j.field("payloads") { j.array { r.payloads.each { |p| j.string text(p) } } }
+        emit_payloads(j, r.payloads, payload_cap)
         j.field "position", r.position
         j.field "status", r.status
         j.field "length", r.length
@@ -856,8 +877,12 @@ module Gori
       # retained BLOB, including the indexed result_index path.
       def self.saved_fuzz_result(j : JSON::Builder, row : Store::FuzzResultRecord,
                                  extractors : Array(Fuzz::Extractor)? = nil,
-                                 include_sensitive : Bool = false, group_size : Int32? = nil) : Nil
-        j.object { fuzz_result_fields(j, Fuzz::Persistence.result(row, extractors, group_size), nil, include_sensitive) }
+                                 include_sensitive : Bool = false, group_size : Int32? = nil, *,
+                                 payload_cap : Int32? = nil) : Nil
+        j.object do
+          fuzz_result_fields(j, Fuzz::Persistence.result(row, extractors, group_size), nil, include_sensitive,
+            payload_cap: payload_cap)
+        end
       end
 
       # Bounded saved content. Prefix bytes and their full nullable SQL lengths travel together,
@@ -865,10 +890,11 @@ module Gori
       def self.saved_fuzz_result(j : JSON::Builder, preview : Store::FuzzResultPreview,
                                  include_sensitive : Bool, body_cap : Int32,
                                  head_cap : Int32, extractors : Array(Fuzz::Extractor)? = nil,
-                                 group_size : Int32? = nil) : Nil
+                                 group_size : Int32? = nil, *, payload_cap : Int32? = nil) : Nil
         row = preview.row
         j.object do
-          fuzz_result_fields(j, Fuzz::Persistence.result(row, extractors, group_size), nil, include_sensitive)
+          fuzz_result_fields(j, Fuzz::Persistence.result(row, extractors, group_size), nil, include_sensitive,
+            payload_cap: payload_cap)
           emit_saved_message(j, "request", row.request, preview.request_size,
             include_sensitive, body_cap, head_cap)
           emit_saved_message(j, "wire", row.wire, preview.wire_size,

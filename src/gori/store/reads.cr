@@ -1537,22 +1537,53 @@ module Gori
     # the send seam rewrote the template (`$NAME`), else `request` — what
     # `Fuzz::HistoryRecord` records, so a sweep both saved and recorded keys the same. The
     # run row itself holds only the origin. A WebSocket run's request is a frame, not a request
-    # line, and a compacted result holds no request: both are skipped. Release build: 3.6 ms
-    # over 10k saved results carrying 8 KB bodies.
+    # line, and a compacted result holds no request: both are skipped.
+    #
+    # Read run by run, and a run that has ended is read once: every `list_sitemap` scanned every
+    # saved row (150 ms at 300,000 in a release build), and a sweep in the same process took that
+    # for the target's own delay.
     def fuzz_run_coverage : Array(FuzzRunCoverage)
-      rows = [] of FuzzRunCoverage
-      # Cut at the query in SQL, so a sweep of `?q=` groups into one row rather than handing
-      # back one line per payload to parse. A `?` past the LF is a header's, not the target's.
-      # `wire` is non-NULL only on a rewritten result, so only there is its overflow walked.
-      @db.query("SELECT r.target, CASE WHEN q > 0 AND q < lf THEN substr(request, 1, q - 1) " \
-                "ELSE substr(request, 1, lf) END AS line, COUNT(*) " \
-                "FROM (SELECT run_id, request, instr(request, X'3F') AS q, instr(request, X'0A') AS lf " \
-                "FROM (SELECT run_id, COALESCE(wire, request) AS request FROM fuzz_results) " \
-                "WHERE request IS NOT NULL) f JOIN fuzz_runs r ON r.id = f.run_id " \
-                "WHERE r.websocket = 0 AND f.lf > 0 GROUP BY r.target, line") do |rs|
-        rs.each { rows << FuzzRunCoverage.new(rs.read(String), rs.read(Bytes), rs.read(Int64)) }
+      runs = [] of {Int64, Int64, String, Bool}
+      @db.query("SELECT id, created_at, target, status IN ('running', 'saving') FROM fuzz_runs " \
+                "WHERE websocket = 0") do |rs|
+        rs.each { runs << {rs.read(Int64), rs.read(Int64), rs.read(String), rs.read(Int64) != 0} }
       end
-      rows
+      kept = {} of {Int64, Int64} => Array({Bytes, Int64})
+      held = 0
+      counts = Hash({String, Bytes}, Int64).new(0_i64)
+      runs.each do |(id, created_at, target, live)|
+        lines = @fuzz_run_lines[{id, created_at}]? || fuzz_run_lines(id)
+        unless live || held + lines.size > RUN_LINES_KEPT
+          kept[{id, created_at}] = lines
+          held += lines.size
+        end
+        lines.each { |(line, count)| counts[{target, line}] += count }
+      end
+      @fuzz_run_lines = kept
+      counts.map { |(target, line), count| FuzzRunCoverage.new(target, line, count) }
+    end
+
+    # How many request lines are kept over all runs. A sweep of the path has one per payload, and
+    # one that does not fit is read again.
+    private RUN_LINES_KEPT = 20_000
+    # Each ended run's request lines, by its id and its creation: an id can be used again.
+    @fuzz_run_lines = {} of {Int64, Int64} => Array({Bytes, Int64})
+
+    # Cut at the query in SQL, so a sweep of `?q=` groups into one row rather than handing back
+    # one line per payload to parse. A `?` past the LF is a header's, not the target's. `wire` is
+    # non-NULL only on a rewritten result, so only there is its overflow walked. Cooperative
+    # (`controlled_query`), as one run can hold every row there is.
+    private def fuzz_run_lines(run_id : Int64) : Array({Bytes, Int64})
+      lines = [] of {Bytes, Int64}
+      controlled_query("SELECT CASE WHEN q > 0 AND q < lf THEN substr(request, 1, q - 1) " \
+                       "ELSE substr(request, 1, lf) END AS line, COUNT(*) " \
+                       "FROM (SELECT request, instr(request, X'3F') AS q, instr(request, X'0A') AS lf " \
+                       "FROM (SELECT COALESCE(wire, request) AS request FROM fuzz_results WHERE run_id = ?) " \
+                       "WHERE request IS NOT NULL) WHERE lf > 0 GROUP BY line",
+        [run_id] of DB::Any, QueryControl.new) do |rs|
+        rs.each { lines << {rs.read(Bytes), rs.read(Int64)} }
+      end
+      lines
     end
 
     #

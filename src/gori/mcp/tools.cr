@@ -1309,34 +1309,13 @@ module Gori
         # `fuzz_results{clusters:true}` counts the whole run rather than the rows it kept.
         getter clusters = Fuzz::Clusters.new
         getter results = [] of Fuzz::Result
-        # How many payload indices from 0 have ALL completed. Results land as they finish, out
-        # of index order, so while the run is live a row can still arrive BELOW one already
-        # paged — an offset over the whole set then skipped and repeated rows. Below this mark
-        # nothing can land any more, so `fuzz_results` pages only that part until the job ends.
-        getter done_prefix = 0_i64
-        # Completed indices past `done_prefix`: about the concurrency window. A result the
-        # engine loses (a worker that raised) stalls the mark, and this set grows by every
-        # later index until the job ends.
-        @done_ahead = Set(Int64).new
+        # The results nothing can land below any more: `fuzz_results` pages only those until the
+        # job ends, or an offset over the whole set skipped and repeated rows.
+        getter done = Fuzz::DonePrefix.new
 
-        def note_done(index : Int64) : Nil
-          return if index < @done_prefix
-          @done_ahead << index
-          while @done_ahead.delete(@done_prefix)
-            @done_prefix += 1
-          end
-        end
-
-        # Once the job is terminal `pageable?` stops reading the mark, so the set is dead weight:
-        # up to FUZZ_MAX_REQUESTS indices on a stalled run, kept for every retained job.
-        # Reassigned, not `clear`ed: Hash#clear keeps its buckets.
-        def release_ordering : Nil
-          @done_ahead = Set(Int64).new
-        end
-
-        # Whether `fuzz_results` may page this row now (see `done_prefix`).
+        # Whether `fuzz_results` may page this row now (see `done`).
         def pageable?(r : Fuzz::Result) : Bool
-          status != :running || r.index < @done_prefix
+          status != :running || r.index < @done.value
         end
 
         # How many of `results` the matcher REJECTED — the counter `FUZZ_MAX_STORED_UNMATCHED`
@@ -1387,9 +1366,29 @@ module Gori
         getter? http2 : Bool
         getter? http3 : Bool
 
-        # The run's engine, for the queries that are safe to ask while it is live (the macro's
-        # tally, `fuzz_status`).
-        getter engine : Fuzz::Engine
+        # What a reply says about the run that only its engine knows.
+        record Facts, selective : Bool, extracting : Bool, unresolved_bind : Array(String),
+          request_macro : RequestMacro::Lane?
+
+        # Nil once the run is over.
+        getter engine : Fuzz::Engine?
+        @facts : Facts? = nil
+
+        def facts : Facts
+          if engine = @engine
+            Facts.new(engine.selective?, engine.extracting?, engine.unresolved_bind, engine.request_macro)
+          else
+            @facts || Facts.new(false, false, [] of String, nil)
+          end
+        end
+
+        # The run is over: what is still asked of its engine is read once, and the engine goes. It
+        # holds the template and every payload, and a hundred finished jobs are kept.
+        def release_engine : Nil
+          @facts = facts if @engine
+          @engine = nil
+          @done.release
+        end
 
         def initialize(id : String, @total : Int64?, @engine : Fuzz::Engine,
                        @record_history : Symbol, @origin : Fuzz::Origin, @http2 : Bool,
@@ -1398,7 +1397,7 @@ module Gori
         end
 
         private def halt : Nil
-          @engine.stop
+          @engine.try(&.stop)
         end
 
         # `fz_N` restarts at 1 in every `gori mcp` process, so a bare `fz_1:1` recorded by

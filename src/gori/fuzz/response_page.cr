@@ -3,6 +3,7 @@ require "../ascii_bytes"
 require "../utf8"
 require "../llm_call"
 require "./shape"
+require "./page_folds"
 
 module Gori::Fuzz
   # One response body as `Matcher` reads it: decoded, counted, and with whatever else a row asked
@@ -19,9 +20,8 @@ module Gori::Fuzz
     @unmasked : Shape::BodyKey? = nil
     @answers = [] of {Regex | SampleAgreement, Bool}
     @extracted = {} of Int32 => String?
-    @repeated = false
 
-    def initialize(raw : Repeater::Result)
+    def initialize(raw : Repeater::Result, @folds = Shape::PageFolds.new)
       @head = raw.head
       @wire = raw.body
       @body = ResponsePage.decode(raw)
@@ -79,17 +79,11 @@ module Gori::Fuzz
       @extracted.fetch(i) { @extracted[i] = yield }
     end
 
-    # `Shape.body_keys` over this page. Of a page seen before, only whether a needle can be
-    # masked in it is looked up, which a search for the needle's bytes settles for nearly every
-    # payload a page does not echo.
+    # `Shape.body_keys` over this page. The key with nothing masked is the page's own, whatever
+    # payload asked for it first.
     def keys(needles : Array(Bytes)) : {Shape::BodyKey, Shape::BodyKey}
-      if @repeated && (plain = @unmasked)
-        seen = Shape.window(@body)
-        return {plain, plain} if needles.none? { |n| AsciiBytes.index(seen, n) }
-      end
-      keys = Shape.body_keys(@body, needles)
-      @unmasked = keys[1]
-      keys
+      unmasked = @unmasked ||= @folds.plain(@body)
+      {@folds.masked(@body, needles, unmasked), unmasked}
     end
 
     # Whether `raw` holds these bytes under headers that read them the same way.
@@ -97,8 +91,7 @@ module Gori::Fuzz
       mine = @wire
       other = raw.body
       return false unless mine && other && mine.size == other.size && mine == other
-      return false unless reading == ResponsePage.reading(raw.head)
-      @repeated = true
+      reading == ResponsePage.reading(raw.head)
     end
 
     # What this page keeps alive.
@@ -142,6 +135,7 @@ module Gori::Fuzz
 
     def initialize
       @pages = [] of ResponsePage
+      @folds = Shape::PageFolds.new
     end
 
     def of(raw : Repeater::Result) : ResponsePage
@@ -150,7 +144,7 @@ module Gori::Fuzz
         @pages.unshift(@pages.delete_at(at)) if at > 0
         return page
       end
-      page = ResponsePage.new(raw)
+      page = ResponsePage.new(raw, @folds)
       if raw.body && page.held_bytes <= PAGE_MAX
         @pages.unshift(page)
         @pages.pop if @pages.size > KEEP
@@ -160,6 +154,7 @@ module Gori::Fuzz
 
     def clear : Nil
       @pages.clear
+      @folds.clear
     end
   end
 end

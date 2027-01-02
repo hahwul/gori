@@ -2441,3 +2441,125 @@ describe "MCP fuzz — what the finished jobs' rows hold together" do
     end
   end
 end
+
+private def live_fuzz_job(tools : Gori::MCP::Tools, id : String, total : Int64, save : Gori::Fuzz::Persistence? = nil) : Gori::MCP::Tools::FuzzJob
+  cfg = Gori::Fuzz::Config.new
+  gen = Gori::Fuzz::Generator.new(Gori::Fuzz::Template.parse("GET / HTTP/1.1\r\nHost: h\r\n\r\n"), [] of Gori::Fuzz::PayloadSet, cfg)
+  engine = Gori::Fuzz::Engine.new(gen, Gori::Fuzz::Matcher.new, NullFuzzBackend.new, cfg)
+  job = Gori::MCP::Tools::FuzzJob.new(id, total, engine, :none, Gori::Fuzz::Origin.new("http", "h", 80), false,
+    Gori::MCP::Tools::JobAudit.new("http://h:80", nil, 1, nil, 0_i64), tools.__db_path)
+  job.persistence = save
+  tools.__register_fuzz_job(job)
+  job
+end
+
+# `get_fuzz_run` read the stored rows of a run still going by offset, and they are stored as they
+# land: a page later a lower index had pushed every row one along.
+describe "MCP get_fuzz_run on a run still going" do
+  it "pages only the rows nothing can land below, and the members of a cluster alike" do
+    with_store do |store|
+      tools = tools_for(store)
+      save = Gori::Fuzz::Persistence.new(store, Gori::Fuzz::SavedRunMeta.new(nil, "http://h:80", "sniper", 5_i64), batch_size: 1)
+      job = live_fuzz_job(tools, "fz_going", 5_i64, save)
+      row = ->(i : Int32) { Gori::Fuzz::Result.new(i.to_i64, ["p#{i}"], nil, 200, 1_i64, 1, 1, 1_i64, nil, true, false, nil) }
+      land = ->(i : Int32) do
+        save.append(row.call(i)).should be_true
+        sleep 5.milliseconds # its batch of one commits
+      end
+      read = ->(more : String) { call_json(tools, "get_fuzz_run", %({"run_id":#{save.run_id}#{more}})) }
+
+      [1, 2].each { |i| land.call(i) }
+      first = read.call("")
+      first["results"].as_a.should be_empty
+      first["next_offset"].as_i.should eq(0)
+      first["run"]["stored_results"].as_i.should eq(2)
+      land.call(0)
+      page = read.call(%(,"limit":2))
+      page["results"].as_a.map(&.["index"].as_i).should eq([0, 1])
+      land.call(4)
+      rest = read.call(%(,"offset":2))
+      rest["results"].as_a.map(&.["index"].as_i).should eq([2])
+      rest["next_offset"].as_i.should eq(3)
+      cluster = read.call(%(,"clusters":true))["clusters"][0]["id"].as_s
+      read.call(%(,"cluster":"#{cluster}"))["results"].as_a.map(&.["index"].as_i).should eq([0, 1, 2])
+
+      land.call(3)
+      save.finish(5_i64, 5_i64, 0_i64, "done").should be_true
+      job.status = :done
+      done = read.call(%(,"offset":3))
+      done["results"].as_a.map(&.["index"].as_i).should eq([3, 4])
+      done["next_offset"].raw.should be_nil
+      done["paging_note"]?.should be_nil
+    end
+  end
+
+  it "says so when another gori writes the run, whose order it cannot know" do
+    with_store do |store|
+      tools = tools_for(store)
+      run = store.insert_fuzz_run(nil, "http://h", "sniper", 3_i64, status: "running")
+      call_json(tools, "get_fuzz_run", %({"run_id":#{run}}))["paging_note"].as_s.should contain("another gori is writing this run")
+      store.finish_fuzz_run(run, 0_i64, 0_i64, 0_i64, "done")
+      call_json(tools, "get_fuzz_run", %({"run_id":#{run}}))["paging_note"]?.should be_nil
+    end
+  end
+end
+
+# One 1 MB wordlist line made every page that held its row a 1 MB reply.
+describe "MCP fuzz rows — a long payload" do
+  it "is cut on a page, with its whole size, and is whole when its row is asked for" do
+    with_store do |store|
+      tools = tools_for(store)
+      long = "가" * 2000
+      save = Gori::Fuzz::Persistence.new(store, Gori::Fuzz::SavedRunMeta.new(nil, "http://h:80", "sniper", 2_i64))
+      job = live_fuzz_job(tools, "fz_long", 2_i64, save)
+      rows = [long, "short"].map_with_index { |p, i| Gori::Fuzz::Result.new(i.to_i64, [p], nil, 200, 1_i64, 1, 1, 1_i64, nil, true, false, nil) }
+      tools.__drain_fuzz_events(job, rows.map { |r| Gori::Fuzz::ResultEvent.new(r).as(Gori::Fuzz::Event) })
+      save.finish(2_i64, 2_i64, 0_i64, "done").should be_true
+      job.status = :done
+
+      pages = [call_json(tools, "fuzz_results", %({"job_id":"fz_long"})), call_json(tools, "get_fuzz_run", %({"run_id":#{save.run_id}})),
+               call_json(tools, "get_fuzz_run", %({"run_id":#{save.run_id},"include_content":true}))]
+      pages.each do |page|
+        cut, whole = page["results"].as_a
+        cut["payloads"][0].as_s.should eq("가" * 341) # 1023 bytes: a character is not split
+        cut["payload_bytes"].as_a.map(&.as_i).should eq([6000])
+        whole["payloads"][0].as_s.should eq("short")
+        whole["payload_bytes"]?.should be_nil
+      end
+      call_json(tools, "get_fuzz_run", %({"run_id":#{save.run_id},"result_index":0})).to_json.should contain(long)
+    end
+  end
+end
+
+# A hundred finished jobs are kept, and each held its engine: the template and every payload.
+describe "MCP fuzz job — once its run is over" do
+  it "answers from what it read of its engine, which it lets go" do
+    with_store do |store|
+      tools = tools_for(store)
+      start = call_json(tools, "fuzz_start",
+        {"template" => "GET /?q=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "url" => "http://127.0.0.1:#{start_echo_origin}",
+         "allow_unscoped" => true, "payloads" => [{"list" => ["a", "b"]}]}.to_json)
+      wait_fuzz_done(tools, start["job_id"].as_s)["match_note"].as_s.should contain("no match/filter rule")
+      tools.@jobs[start["job_id"].as_s].as(Gori::MCP::Tools::FuzzJob).engine.should be_nil
+      call_json(tools, "fuzz_results", %({"job_id":"#{start["job_id"].as_s}","clusters":true}))["clusters"].as_a.should_not be_empty
+      tools.call("fuzz_stop", JSON.parse(%({"job_id":"#{start["job_id"].as_s}"}))).text.should_not contain("Nil")
+    end
+  end
+
+  it "names all_failed on a cluster page too" do
+    dead = TCPServer.new("127.0.0.1", 0)
+    port = dead.local_address.port
+    dead.close
+    with_store do |store|
+      tools = tools_for(store)
+      id = call_json(tools, "fuzz_start",
+        {"template" => "GET /?q=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "url" => "http://127.0.0.1:#{port}",
+         "allow_unscoped" => true, "retries" => 0, "payloads" => [{"list" => ["a", "b"]}]}.to_json)["job_id"].as_s
+      wait_fuzz_done(tools, id)
+      page = call_json(tools, "fuzz_results", %({"job_id":"#{id}","clusters":true}))
+      page["incomplete_reason"].as_s.should eq("all_failed")
+      member = call_json(tools, "fuzz_results", %({"job_id":"#{id}","cluster":"#{page["clusters"][0]["id"].as_s}"}))
+      member["incomplete_reason"].as_s.should eq("all_failed")
+    end
+  end
+end

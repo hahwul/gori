@@ -151,6 +151,17 @@ describe "Fuzz::Engine — payloads sent in groups" do
     F.terminal_verdict(ran.done.progress, ran.done.stopped, 9_i64).should eq(F::Terminal::BudgetExhausted)
   end
 
+  # The warm-ups were left out, so a run held to 200 a second sent 400.
+  it "charges the warm-ups to the rate" do
+    backend = GroupBackend.new
+    times = [] of Time::Instant
+    backend.on_group = -> { times << Time.instant; nil }
+    config = F::Config.new(race_count: 3, rps: 200.0, race_warmup: "GET / HTTP/1.1\r\n\r\n".to_slice)
+    drain(grouped_engine(backend, 9, config))
+    times.size.should eq(3)
+    (times.last - times.first).should be >= 50.milliseconds # two gaps of six requests, 30 ms each
+  end
+
   it "ends the run when whole groups go unanswered" do
     dead = R.new(Bytes.empty, nil, nil, 0_i64, "race: dial failed — connect failed: 127.0.0.1:9 — host unreachable (refused/timeout)")
     backend = GroupBackend.new(->(_p : String) { dead })

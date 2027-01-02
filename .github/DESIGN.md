@@ -4289,7 +4289,7 @@ four open questions, answered:
   `length`, `words` or `lines`: a reflected payload moves all three, which is the split the
   masking exists to prevent; a cluster reports their range. No JSON-structure parse: the token
   normalization already folds values, and a structural walk would be a second decode (P6).
-- **Stable across runs, within one `Shape::VERSION`.** FNV-1a over a versioned normalization, not
+- **Stable across runs, within one `Shape::VERSION`.** A fixed hash over a versioned normalization, not
   Crystal's per-process seeded `#hash`, because the id is persisted (`fuzz_results.shape`, V42)
   and compared between a live job and its saved run. A normalization change bumps the version,
   which changes every id rather than silently merging old rows with new ones. Rows saved before
@@ -8648,3 +8648,27 @@ stay fixed across project switches. The banner, `tools/list` and usage log share
 Argument validation uses the property names collected as the filtered schemas are emitted,
 including aliases. A call before the first listing builds the same catalogue. Request IDs and
 protocol-specific cache hints are written separately for every response.
+
+### 2027-01-02: A Fuzzer response is read where it differs from the ones before it (#2546)
+
+- **A page like the last one is fingerprinted around its difference.** `ResponsePages` already knew how far two
+  responses agree at each end, and the response shape was still folded over the whole body, twice when the page echoed
+  the payload: half of the run's processor time on pages of 60 KB. `Shape::PageFolds` keeps marks of the first page's
+  plain fold, 256 bytes or more apart, and a later page is folded from the last mark before its difference to the first
+  mark after it where both passes stand alike. For that the hash is a polynomial, so a known stretch is added in a few
+  steps (`Sink#splice`). Around a place where the payload is masked the page is folded too. A run whose pages share
+  nothing keeps fewer and fewer of them, and `spec/fuzz/page_folds_spec.cr` holds every key against the plain fold.
+- **A long run of letters that reads as a name is kept.** `UserNotConfirmedException` and another exception of 24
+  letters or more folded to one value and shared a cluster. Of random texts of letters alone, one or two in a hundred
+  read as a name and stand apart. `Shape::VERSION` is 3, so a cluster id from an older run does not match a new one.
+- **Every request takes a rate slot.** A keep-alive request sent again on a fresh connection, and the warm-ups of a
+  race, went out beside `--rate`. They are in it now, and a stop ends the wait.
+- **A live run is paged up to the lowest index still out, saved or not** (`Fuzz::DonePrefix`). `get_fuzz_run` paged the
+  stored rows of a run still going by offset while rows landed below. A run another process writes cannot be known that
+  way, and `paging_note` says so. A row is stored a second after it came at the latest (`Persistence::BATCH_AGE`).
+- **Probe scans a sweep's rows for 25 ms of a tick.** What is left goes first in the next tick, before more results are
+  taken, so the run waits and the keys do not.
+- **A restore nobody asked for does not move the focus** once the operator has moved or types.
+
+Known limits: the chunk sizes of a chunked body go out as written, and gori says so instead of changing them. A run whose
+last write meets a database locked for more than five seconds stays `running`. `--auto` marks nothing in a multipart body.

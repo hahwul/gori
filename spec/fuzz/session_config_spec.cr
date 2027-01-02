@@ -83,6 +83,44 @@ describe Gori::Fuzz::SessionConfig do
     config.config.mode.should eq(Gori::Fuzz::Mode::Pitchfork)
   end
 
+  # Saved as blank, a reopened tab ran without the limit the open one had refused to start without.
+  it "keeps an Advanced value that does not read, as typed, until it is corrected" do
+    with_store do |store|
+      raw = {"sets" => [{"kind" => "list", "value" => "a\n"}], "rps" => 5.0}.to_json
+      row = ->(config : String) {
+        Gori::Store::FuzzSessionRecord.new(1_i64, "http://127.0.0.1:9",
+          "GET /?q=§x§ HTTP/1.1\r\nHost: h\r\n\r\n", false, nil, config, nil, 0)
+      }
+      view = Gori::Tui::FuzzerView.new
+      view.restore(row.call(raw))
+      view.apply_advanced(view.advanced_snapshot.copy_with(rate: "5/s", max_requests: "1OO", m_regex: "a("))
+
+      again = Gori::Tui::FuzzerView.new
+      again.restore(row.call(view.config_json))
+      again.advanced_snapshot.rate.should eq("5/s")
+      again.advanced_snapshot.max_requests.should eq("1OO")
+      again.advanced_snapshot.m_regex.should eq("a(")
+      again.config_json.should eq(view.config_json)
+      engine, error = again.build_engine(false, Gori::Scope.load(store))
+      engine.should be_nil
+      error.not_nil!.should contain("match_regex")
+      again.apply_advanced(again.advanced_snapshot.copy_with(m_regex: ""))
+      _, error = again.build_engine(false, Gori::Scope.load(store))
+      error.not_nil!.should contain("invalid Rate: 5/s")
+      # The row alone, as the CLI and MCP read it.
+      config = Gori::Fuzz::SessionConfig.new
+      config.apply_json(view.config_json).should be_true
+      config.unread_error.not_nil!.should contain(%(rps "5/s" is not requests per second))
+
+      again.apply_advanced(again.advanced_snapshot.copy_with(rate: "7", max_requests: "", m_regex: ""))
+      saved = JSON.parse(again.config_json)
+      saved["rps"].as_f.should eq(7.0)
+      saved["max_requests"].raw.should be_nil
+      _, error = again.build_engine(false, Gori::Scope.load(store))
+      error.should be_nil
+    end
+  end
+
   it "refuses a restored Fuzzer tab until the operator sets the knob again" do
     with_store do |store|
       raw = {"sets" => [{"kind" => "future", "value" => "zzz"}, {"kind" => "list", "value" => "a\n"}]}.to_json

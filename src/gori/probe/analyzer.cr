@@ -457,10 +457,16 @@ module Gori
       # rows nearly all raise the same findings on one host, and the caller waits for the write:
       # a commit per row held the TUI's one thread for most of a fast run. The statements are the
       # ones `scan_detail` runs, in the same order, so counts and evidence are the same.
-      def scan_details(details : Array(Store::FlowDetail)) : Nil
-        return if @stopped || !@mode.scanning?
+      #
+      # Returns how many it took from the front: all, or those it got to `within` the time.
+      def scan_details(details : Array(Store::FlowDetail), *, within : Time::Span? = nil) : Int32
+        return details.size if @stopped || !@mode.scanning?
+        deadline = within.try { |span| Time.instant + span }
+        taken = 0
         batch = [] of Detection
         details.each do |detail|
+          break if taken > 0 && deadline && Time.instant >= deadline
+          taken += 1
           batch.concat(recordable(analyze_passive(detail), flow_id: detail.row.id, repeater_id: nil))
         rescue ex : DB::Error | SQLite3::Exception
           raise ex
@@ -470,6 +476,7 @@ module Gori
           Fiber.yield # a large body takes milliseconds, and the proxy shares this thread
         end
         record(batch)
+        taken
       end
 
       # The live feed needs to know whether it may acknowledge a flow. Keeping that answer

@@ -55,6 +55,7 @@ module Gori::Tui
     # and learning that after a 100k-request sweep is learning it too late to act on.
     record SpoolLost, view : FuzzerView, generation : Int64, reason : String
     alias IoEvent = SaveDone | LoadDone | SpoolLost
+    private alias PaneState = {Symbol, Symbol, Bool, Bool}
 
     private class ResultIoCancelled < Exception
     end
@@ -72,6 +73,8 @@ module Gori::Tui
       @run_progress = {} of FuzzerView => Fuzz::Progress
       # Rows of the drain under way, for the one Probe write it ends with (`probe_scan_rows`).
       @probe_rows = [] of Store::FlowDetail
+      # `pane_state` as each automatic restore began, by session.
+      @auto_load_panes = {} of Int64 => PaneState
       @fuzz_io_events = Channel(IoEvent).new(256)
       @auto_load_considered = Set(Int64).new
       @spool = Fuzz::Spool.new
@@ -1042,7 +1045,17 @@ module Gori::Tui
 
     # --- async (run loop) ---
     def drain_events : Bool
-      applied = false
+      drain(runs: @probe_rows.empty?)
+    end
+
+    # How long one tick scans a sweep's rows for Probe. Large pages that differ take a millisecond
+    # and more each, and 512 of them in a tick held every key for 0.7 s.
+    PROBE_SLICE = 25.milliseconds
+
+    # A tick with rows left to scan takes no more of them (`runs: false`), so the run waits for
+    # the scan and not the operator.
+    private def drain(*, runs : Bool) : Bool
+      applied = !@probe_rows.empty?
       n = 0
       while n < DRAIN_CAP
         # Save/load completion is rare and operator-visible; take it before another burst of
@@ -1051,7 +1064,7 @@ module Gori::Tui
           n += 1
           apply_io_event(io_event)
           applied = true
-        elsif pair = poll(@fuzz_events)
+        elsif runs && (pair = poll(@fuzz_events))
           n += 1
           v, ev = pair
           @run_feed.taken(ev.result.held_bytes) if ev.is_a?(Fuzz::ResultEvent)
@@ -1128,6 +1141,7 @@ module Gori::Tui
     end
 
     private def apply_load_done(event : LoadDone) : Nil
+      entered = @auto_load_panes.delete(event.session_id) if event.automatic
       ok = event.error.nil? && !event.run.nil?
       @host.jobs.finish(event.job_id, ok ? :done : :error,
         ok ? "#{event.window.rows.size} results" : (event.error || "load failed"))
@@ -1140,7 +1154,7 @@ module Gori::Tui
         if old = @spool_runs.delete(event.view)
           @spool.delete(old)
         end
-        event.view.load_saved_run(run, event.window, event.clusters)
+        event.view.load_saved_run(run, event.window, event.clusters, focus: entered.nil? || untouched?(event.view, entered))
         # A successful automatic restore stays quiet: it runs at boot under whatever tab is
         # showing, and on a sub-tab's first selection, and either way the RESULTS border says
         # `saved #N`. A load the operator asked for speaks, and so does a failure, wherever.
@@ -1218,11 +1232,9 @@ module Gori::Tui
     # One commit for every row the drain took: this fiber waits for the write.
     private def probe_scan_rows : Nil
       return if @probe_rows.empty?
-      @host.session.probe.scan_details(@probe_rows)
+      @probe_rows.shift(@host.session.probe.scan_details(@probe_rows, within: PROBE_SLICE))
     rescue
-      # as above
-    ensure
-      @probe_rows.clear
+      @probe_rows.clear # as above
     end
 
     private def finish_job(v : FuzzerView, ev : Fuzz::DoneEvent, terminal : String) : Nil
@@ -1425,7 +1437,7 @@ module Gori::Tui
       # the fiber's `ensure` flips running? false, so a ^R landing in that window
       # would otherwise apply the stale event to the NEW run's job (premature/wrong
       # "done", orphaned bottom-bar spinner). Draining now settles the old job first.
-      drain_events
+      drain(runs: true)
       engine, err = v.build_engine(!@host.session.config.insecure_upstream?,
         @host.session.scope, @host.session.host_overrides, @host.session.store)
       unless engine
@@ -1602,6 +1614,8 @@ module Gori::Tui
         " · warning: #{FuzzerView::UNFRAMED_BODY_NOTE}"
       elsif v.rewrites_content_length?
         " · note: #{FuzzerView::CL_REWRITE_NOTE}"
+      elsif note = v.chunked_note
+        " · note: #{note}"
       else
         ""
       end
@@ -1784,6 +1798,7 @@ module Gori::Tui
       return if view.running? || view.saving_results? || view.loading_results? || view.result_count > 0
       begin
         return unless run = @host.session.store.latest_saved_fuzz_run(session_id)
+        @auto_load_panes[session_id] = pane_state(view)
         start_saved_run_load(tab, run, automatic: true)
       rescue ex
         # A transient read failure is not a decision that this session has no history.
@@ -1857,6 +1872,18 @@ module Gori::Tui
       view = new_fuzzer_view
       view.load_request(run.target, request, run.http2?, run.sni || "", run.http3?, evidence: true)
       view
+    end
+
+    # Where the operator is in this tab, and whether they edit it.
+    private def pane_state(view : FuzzerView) : PaneState
+      {@host.focus, view.focus, view.pane_insert?(:template) || view.pane_insert?(:target), view.dirty?}
+    end
+
+    # Whether a restore nobody asked for may still take the focus: not from an editor, and not once
+    # the operator has moved since it `began`.
+    private def untouched?(view : FuzzerView, began : PaneState) : Bool
+      now = pane_state(view)
+      now == began && !now[2]
     end
 
     private def start_saved_run_load(tab : FuzzerTab, run : Store::FuzzRunRecord,
@@ -2371,7 +2398,9 @@ module Gori::Tui
     # Don't clobber a tab mid-edit or mid-run (mirrors Repeater).
     private def fuzz_tab_locked?(tab : FuzzerTab) : Bool
       v = tab.view
-      v.running? || v.saving_results? || v.loading_results? || v.dirty? || v.pane_insert?(:template) || v.pane_insert?(:target)
+      v.running? || v.saving_results? || v.loading_results? || v.dirty? || v.pane_insert?(:template) || v.pane_insert?(:target) ||
+        # Its Payload set card applies by position, and a peer's sets move the positions.
+        (@host.overlay.in?(:fuzz_set, :fuzz_advanced) && current_view.same?(v))
     end
   end
 end

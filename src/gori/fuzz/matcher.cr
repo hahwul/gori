@@ -311,9 +311,9 @@ module Gori::Fuzz
     # tools.cr) and then evaluated on EVERY response. Keep the raw string (the TUI reads it
     # back verbatim for the config screen + JSON persist) but precompile it into a parsed
     # term list, so the per-response hot path does zero split/strip/to_i64 work and allocates
-    # nothing. Recompiled on assignment, so a mid-run TUI re-apply stays correct. A blank ("")
-    # or nil spec compiles to nil ⇒ treated as absent (the `default` is returned), exactly as
-    # the old `spec.nil? || spec.blank?` guard — so a match dimension stays "unconstrained"
+    # nothing. Recompiled on assignment, so a mid-run TUI re-apply stays correct. A spec
+    # with no term in it (nil, blank, commas alone) compiles to nil ⇒ treated as absent (the
+    # `default` is returned) — so a match dimension stays "unconstrained"
     # rather than flipping to "reject everything".
     macro num_spec(name)
       getter {{ name.id }} : String?
@@ -321,7 +321,7 @@ module Gori::Fuzz
 
       def {{ name.id }}=(v : String?)
         @{{ name.id }} = v
-        @{{ name.id }}_c = (v && !v.blank?) ? Predicate.compile_num(v) : nil
+        @{{ name.id }}_c = v.try { |spec| Predicate.compile_num(spec) }
       end
     end
 
@@ -331,7 +331,7 @@ module Gori::Fuzz
 
       def {{ name.id }}=(v : String?)
         @{{ name.id }} = v
-        @{{ name.id }}_c = (v && !v.blank?) ? Predicate.compile_status(v) : nil
+        @{{ name.id }}_c = v.try { |spec| Predicate.compile_status(spec) }
       end
     end
 
@@ -1028,10 +1028,12 @@ module Gori::Fuzz
       # typo (`--stop-on 'size:1O00'`) is refused at the surface exactly as a `--ms` one is,
       # rather than running the whole sweep and never stopping. Its message names `stop`, so
       # the operator knows which of the two predicates the bad term is in.
-      if err = @stop_condition.try(&.spec_error)
+      return unless stop = @stop_condition
+      if err = stop.spec_error
         return "stop #{err}"
       end
-      nil
+      # `status:,` holds no rule, and a condition without one is met by the first answer.
+      "stop condition names nothing to stop on" unless stop.constrained?
     end
 
     # Whether a TIMED-OUT send is a result this matcher can report rather than a failure —
@@ -1345,15 +1347,19 @@ module Gori::Fuzz
   # NumTerm/StatusTerm arrays per response, so no string is re-parsed or re-split on the hot path.
   module Predicate
     # Parse a comma-spec into evaluable numeric terms ONCE (mirrors the old per-call term?).
-    def self.compile_num(spec : String) : Array(NumTerm)
-      terms(spec).map { |t| classify_num(t) }
+    # Nil for a spec with no term in it.
+    def self.compile_num(spec : String) : Array(NumTerm)?
+      found = terms(spec)
+      found.map { |t| classify_num(t) } unless found.empty?
     end
 
     # Parse a comma-spec into evaluable status terms ONCE: a `lo-hi` range (inclusive) is
     # matched numerically; every other term delegates to InterceptFilter.status_match?, the
     # SAME decision order the old status_any? used (parse_range first, else class/exact match).
-    def self.compile_status(spec : String) : Array(StatusTerm)
-      terms(spec).map do |t|
+    def self.compile_status(spec : String) : Array(StatusTerm)?
+      found = terms(spec)
+      return if found.empty?
+      found.map do |t|
         if range = parse_range(t)
           StatusTerm.range(range[0], range[1])
         else
@@ -1365,7 +1371,12 @@ module Gori::Fuzz
     # The first term of a numeric spec that can never match, or nil. The complement of
     # `compile_num`'s leniency — see `Matcher#spec_error`.
     def self.invalid_num_term(spec : String) : String?
-      terms(spec).find { |t| classify_num(t).kind.never? }
+      terms(spec).find { |t| empty_range?(t) || classify_num(t).kind.never? }
+    end
+
+    # `299-200` holds no number.
+    private def self.empty_range?(t : String) : Bool
+      (range = parse_range(t)) ? range[0] > range[1] : false
     end
 
     # The first term of a status spec that can never match, or nil: a range parses, a class
@@ -1373,7 +1384,7 @@ module Gori::Fuzz
     # grammar `InterceptFilter.status_match?` evaluates.
     def self.invalid_status_term(spec : String) : String?
       terms(spec).find do |t|
-        next false if parse_range(t)
+        next empty_range?(t) if parse_range(t)
         rest = t
         {">=", "<=", ">", "<", "="}.each do |op|
           if t.starts_with?(op)

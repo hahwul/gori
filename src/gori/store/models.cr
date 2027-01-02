@@ -2378,6 +2378,8 @@ module Gori
       getter shape : Int64?
       # Every extractor's value as a JSON array (V48, #1592); nil when the run had none.
       getter extracts : String?
+      # `Fuzz::Result#bounded` (V67): what stopped the read when it was gori.
+      getter stopped_by : String?
 
       def initialize(@idx, @payloads, @position, @status, @length, @words, @lines,
                      @duration_us, @error, @matched, @incomplete, @extracted,
@@ -2385,7 +2387,7 @@ module Gori
                      @retried = false, @chain_error = nil, @grpc_status = nil,
                      @grpc_message = nil, @timed_out = false, @resent_count = 0,
                      @wire = nil, @ws_close_code = nil, @ws_frames_in = nil,
-                     @shape = nil, @extracts = nil)
+                     @shape = nil, @extracts = nil, @stopped_by = nil)
       end
     end
 
@@ -2423,6 +2425,8 @@ module Gori
       getter shape : Int64?
       # Every extractor's value as a JSON array (V48, #1592). NULL on a row saved before it.
       getter extracts : String?
+      # What stopped the read when it was gori (V67). NULL on a row saved before it.
+      getter stopped_by : String?
 
       def initialize(@id, @run_id, @idx, @payloads, @status, @length, @words, @lines,
                      @duration_us, @error, @matched, @extracted,
@@ -2431,7 +2435,7 @@ module Gori
                      @chain_error = nil, @grpc_status = nil, @grpc_message = nil,
                      @timed_out = false, @resent_count = 0, @wire = nil,
                      @ws_close_code = nil, @ws_frames_in = nil, @shape = nil,
-                     @extracts = nil)
+                     @extracts = nil, @stopped_by = nil)
       end
     end
 

@@ -138,7 +138,9 @@ module Gori::Tui
         @fields[:max].set(hi)
       when :preset
         @ptype = :preset
-        @preset_name = spec.value if Gori::Fuzz::Presets.exists?(spec.value)
+        # Also one this gori does not know: the run refuses it by name. Another preset in its place
+        # would be sent.
+        @preset_name = spec.value
       when :project
         @ptype = :project
         seed_project(spec)
@@ -548,7 +550,7 @@ module Gori::Tui
       when :null
         SetSpec.new(:null, num(:count, 1).to_s)
       when :brute
-        cs = @fields[:charset].value.strip
+        cs = @fields[:charset].value # as typed: a space at either end is one of its characters
         cs.empty? ? nil : SetSpec.new(:brute, "#{cs}:#{num(:min, 1)}-#{num(:max, 1)}")
       end
     end
@@ -767,7 +769,7 @@ module Gori::Tui
         x += seg.size + 1
       end
       n = preset_count(@preset_name)
-      meta = n ? "#{n} payloads" : ""
+      meta = n ? "#{n} payloads" : "#{@preset_name.inspect} is not a preset this gori knows"
       screen.text(box.x + 2, box.bottom - 3, meta, Theme.muted, Theme.bg, width: box.w - 4) unless meta.empty?
     end
 
