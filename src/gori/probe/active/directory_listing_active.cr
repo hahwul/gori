@@ -1,6 +1,7 @@
 require "./types"
 require "./evidence"
 require "./route"
+require "./lfi_param_traversal"
 require "../passive/directory_listing"
 require "../../media_type"
 
@@ -49,7 +50,8 @@ module Gori
         # The directory to ask for, nil unless a file was served from one below the root.
         private def directory(detail : Store::FlowDetail) : String?
           row = detail.row
-          return nil unless row.method == "GET" && (200..299).includes?(row.status || 0) && origin_seed?(detail)
+          # A browser that has the file already gets a 304 for it.
+          return nil unless row.method == "GET" && ((200..299).includes?(row.status || 0) || row.status == 304) && origin_seed?(detail)
           path = path_only(Active.origin_form(Proxy::Codec::Http1.parse_request_line(detail.request_head)[1]))
           return nil unless path.starts_with?('/') && path.valid_encoding? && file?(path, row.content_type)
           media = !TEXT_ASSETS.has_key?(StaticAsset.extension(path) || "")
@@ -58,12 +60,15 @@ module Gori
         end
 
         # A handler with a file's name (`/report.php`) lies in a directory as well; an API path with a dot in its
-        # last segment (`/users/a.smith`) does not.
+        # last segment (`/users/a.smith`, `/react/18.2.0`) does not. A 304 does not say which it is.
         private def file?(path : String, type : String?) : Bool
           ext = StaticAsset.extension(path) || return false
-          return false if type.try { |media| Gori::MediaType.json?(media) } && ext != "json"
-          ext.size <= 5 && ext.each_char.all?(&.ascii_alphanumeric?)
+          return false unless ext.size <= 5 && ext.each_char.all?(&.ascii_alphanumeric?)
+          type.nil? ? ext.each_char.any?(&.ascii_letter?) && !NAMED.matches?(path) : !Gori::MediaType.json?(type) || ext == "json"
         end
+
+        # Directories of what has a dot in its name.
+        private NAMED = Utf8.tolerant(/\/(?:api|v\d)\/|\/(?:users?|members?|profiles?|accounts?|domains?|hosts?|sites?)\/[^\/]*\z/i)
 
         private def key_string(detail : Store::FlowDetail, dir : String) : String
           row = detail.row

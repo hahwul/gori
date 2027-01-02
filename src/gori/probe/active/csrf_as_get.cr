@@ -80,6 +80,7 @@ module Gori
         private def holds?(results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
           captured = captured_answer(detail) || return false
           return false unless Evidence.answered?(results[0]) && answer_of(results[0]).as_captured?(captured)
+          return false if only_read?(detail, answer_of(results[0]))
           bare = results[1]? || return true
           Evidence.answered?(bare) && !answer_of(bare).as_captured?(captured)
         end
@@ -92,7 +93,7 @@ module Gori
           return nil if every.any? { |slot| PAGE_STATE.includes?(slot.name.downcase) }
           own = every.reject(&.loc.query?)
           return nil if own.empty? || own.any?(&.nested)
-          slots = surface.slots.select { |slot| guard?(slot, cookies) && !slot.nested }
+          slots = surface.slots.select { |slot| (guard?(slot, cookies) && !slot.nested) || maybe?(slot) }
           return nil if (every - slots).any? { |slot| private?(slot) }
           headers = req.headers.select { |header| token?(header.name, header.value) }.map { |header| {header.name, header.value.strip} }.to_a
           tokens = Tokens.new(slots, headers)

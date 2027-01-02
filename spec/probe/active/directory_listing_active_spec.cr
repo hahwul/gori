@@ -34,6 +34,18 @@ describe A::DirectoryListingActive do
     end
   end
 
+  it "asks about a file that the browser had already" do
+    with_store do |store|
+      asked_path(rule, asset_flow(store, status: 304)).should eq("/static/js/")
+      # A 304 says no type, so the name has to.
+      bare = ->(target : String) { probe_capture_flow(store, "HTTP/1.1 304 Not Modified\r\n\r\n", target: target, content_type: nil, status: 304) }
+      asked_path(rule, bare.call("/static/js/app.js")).should eq("/static/js/")
+      {"/uploads/a.ttf", "/uploads/a.dwg", "/uploads/a.heic"}.each { |target| asked_path(rule, bare.call(target)).should eq("/uploads/"), target }
+      {"/users/john.smith", "/domains/acme.com", "/api/files/a.heic", "/pkg/react/18.2.0"}.each { |target| asked_path(rule, bare.call(target)).should be_nil, target }
+      asked_path(rule, asset_flow(store, status: 404)).should be_nil
+    end
+  end
+
   it "does not flag a refusal, a page of the site or a list of files that an application draws" do
     with_store do |store|
       [{"403 Forbidden", "Content-Type: text/html\r\n", INDEX}, {"200 OK", "Content-Type: text/html\r\n", "<title>Acme</title><p>home</p>"},

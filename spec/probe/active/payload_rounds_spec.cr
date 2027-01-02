@@ -57,7 +57,14 @@ describe Rounds do
       taken, requests = play(entries, 200) { |i, payload| bad.includes?({i, payload}) }
       requests.should be < 200
       all = entries.each_with_index.flat_map { |(payloads, _), i| (0...payloads).map { |payload| {i, payload} } }.to_a
-      taken.sort.should eq((all - bad.to_a).sort)
+      # A number that was refused one payload takes none of the next ones.
+      lost = all.select { |(i, payload)| entries[i][1] && (0...payload).any? { |before| bad.includes?({i, before}) } }
+      taken.sort.should eq((all - bad.to_a - lost).sort)
     end
+  end
+
+  it "asks a number that was refused one payload for no other" do
+    play([{4, true}]) { true }.should eq({[] of {Int32, Int32}, 1})
+    play([{4, true}, {2, false}]) { |i, _| i == 0 }.should eq({[{1, 0}, {1, 1}], 3})
   end
 end

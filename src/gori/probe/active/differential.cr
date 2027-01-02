@@ -87,12 +87,32 @@ module Gori
           end
 
           def oracle?(like : Page, unlike : Page) : Bool
+            apart?(like, unlike) || marked?(like, unlike)
+          end
+
+          # Whether the like leg got this page and the unlike one another.
+          def apart?(like : Page, unlike : Page) : Bool
             return like.same_outcome?(page) && !unlike.same_outcome?(page) if by_outcome?(unlike)
             return true if exact && like.same_shape?(page) && !unlike.same_shape?(page)
             return false unless like.near?(page) && far?(unlike)
             # Two legs that got one page tell nothing, however near one of them came to this one.
             exact || !like.same_shape?(unlike)
           end
+
+          # A page that marks what it was asked for (`<option selected>`, `class="active"`) has no mark for any
+          # other value, so on a long one both legs are near it and neither is it. The like one lacks a word, the
+          # unlike one its rows. Whoever asks takes care that the like one is the same page every time.
+          def marked?(like : Page, unlike : Page) : Bool
+            return false unless exact && like.near?(page) && !like.same_shape?(page)
+            return false if unlike.same_shape?(page) || unlike.same_shape?(like)
+            lost, rows = (like.size - page.size).abs, (unlike.size - page.size).abs
+            lost * MARK < rows && rows - lost >= ROW
+          end
+
+          # How many times as much as the mark the rows have to be, and by how many bytes more. Sizes may cancel
+          # out: a page that shows the words of a search has a few more for one leg than for the other.
+          MARK =  4
+          ROW  = 64
 
           # The same by the measures that these baselines allow.
           def unlike?(unlike : Page) : Bool
@@ -272,8 +292,12 @@ module Gori
         end
 
         def self.without_tokens(text : String) : String
-          text.gsub(GENERATED, "''")
+          text = text.gsub(GENERATED, "''")
+          BARE_NONCE.matches?(text) ? text.gsub(BARE_NONCE, "nonce=") : text
         end
+
+        # The nonce of a minified page, which has no quotes.
+        private BARE_NONCE = Utf8.tolerant(/\bnonce=[A-Za-z0-9+\/_-]{8,}={0,2}/)
 
         # nil when the endpoint answers the same request with another status or error the second time.
         # One whose page alone varies keeps the comparison of those two.

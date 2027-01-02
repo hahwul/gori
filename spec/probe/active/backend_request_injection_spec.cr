@@ -163,6 +163,45 @@ describe A::BackendRequestInjection do
       String.new(d.proof.not_nil!.request).should match(%r{\AGET /api/users/7%23gq[0-9a-f]{8}%3D1\?tab=orders HTTP})
     end
 
+    # A site draws "not found" in the same frame, with a 200.
+    it "one whose record that is not there is a message in a long page" do
+      frame = (1..80).map { |i| "<li class=nav>Section #{%w[alpine birch cedar dogwood elm fir][i % 6]} guide and price list</li>" }.join
+      site = ->(answer : Answer) {
+        shown = answer[0] == "200 OK" ? "<h1>#{answer[2].gsub(/[{}"\[\]]/, " ")}</h1><p>delivered to the front door, paid by card</p>" : "<p class=alert>We could not find it</p>"
+        {"200 OK", "Content-Type: text/html\r\n", "<html><ul>#{frame}</ul>#{shown}</html>"}
+      }
+      {"/lookup?id=%s&full=1" => "&", "/users/%s" => "#", "/users/%s/orders" => "/."}.each do |url, delimiter|
+        hits = run(app { |r| site.call(service(url.sub("%s", r.id))) })
+        hits.size.should eq(1), url
+        hits[0].evidence.not_nil!.should contain("(#{delimiter} ")
+      end
+      run(app { |r| site.call(user(r.id)) }).should be_empty
+    end
+
+    # The quotes get the right record then, without the mark of the value, and so does a delimiter.
+    it "one whose quotes are taken out, in a page that marks the value" do
+      frame = (1..80).map { |i| "<li class=nav>Section #{%w[alpine birch cedar dogwood elm fir][i % 6]} guide and price list</li>" }.join
+      {"", frame}.each do |nav|
+        origin = app do |r|
+          status, _, body = service("/users/#{r.id.delete(%('"))}")
+          tabs = {"7", "8"}.map { |id| %(<a#{" class=active" if id == r.id}>#{id}</a>) }.join
+          {status, "Content-Type: text/html\r\n", status == "200 OK" ? "<html>#{nav}#{tabs}<p>#{body}</p></html>" : "<h1>Not found</h1>"}
+        end
+        run(origin).map(&.evidence).should eq(["query param `id` (# and ? end the path)"])
+      end
+    end
+
+    # `/-` and `/.` are what the rule sends.
+    it "one whose page prints the value, and has the characters of a path itself" do
+      {"tolerance +/- 5 percent", %(<a href="/.">top</a>), "GNU/- tools"}.each do |text|
+        origin = app do |r|
+          status, _, body = service("/users/#{r.id}")
+          {status, "Content-Type: text/html\r\n", "<html><p>You asked for #{HTML.escape(r.id)}</p><p>#{text}</p><p>#{body}</p></html>"}
+        end
+        run(origin).size.should eq(1), text
+      end
+    end
+
     it "one of several parameters, and a JSON field under unsafe" do
       origin = app { |r| r.params["lang"]? == "en" ? service("/users/#{r.id}") : {"400 Bad Request", "", "lang"} }
       run(origin, "/api/user?lang=en&id=7&v=2").first.evidence.should eq("query param `id` (# and ? end the path)")
@@ -281,6 +320,29 @@ describe A::BackendRequestInjection do
       {"report.pdf", "backup.7z", "photo.JPG", "page.tpl", "setup.exe", "team.ics"}.each do |name|
         files = app { |r| Path.posix(r.params["file"]).normalize.to_s == name ? {"200 OK", "", "the report"} : NOBODY }
         run(files, "/get?file=#{name}").should be_empty
+      end
+    end
+
+    # The id moves the SimHash by a few bits as luck has it, and leaves the shape.
+    it "a long page with an id of its own, where all that is asked gets one answer" do
+      frame = (1..40).map { |i| "<li class=nav>Section #{%w[alpine birch cedar dogwood elm fir][i % 6]} guide and price list</li>" }.join
+      rng = Random.new(11)
+      {false, true}.each do |prints|
+        150.times do
+          origin = app do |r|
+            shown = r.id == "7" ? "<h1>alice</h1><p>two notebooks and a desk lamp</p>" : "<p class=empty>We could not find anything for you</p>"
+            {"200 OK", "Content-Type: text/html\r\n", "<ul>#{frame}</ul>#{"<p>Item #{HTML.escape(r.id)}</p>" if prints}#{shown}<small>Request id #{UUID.random(rng)}</small>"}
+          end
+          run(origin).should be_empty
+        end
+      end
+    end
+
+    it "a parameter that nothing reads, in three requests, whatever the page prints" do
+      {->(s : String) { s }, ->(s : String) { HTML.escape(s) }, ->(s : String) { URI.encode_www_form(s) }}.each do |spell|
+        origin = app { |r| {"200 OK", "Content-Type: text/html\r\n", "<link rel=canonical href='/api/user?id=#{spell.call(r.id)}'><p>lamps</p>"} }
+        run(origin).should be_empty
+        origin.wire.size.should eq(3)
       end
     end
 

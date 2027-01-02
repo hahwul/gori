@@ -179,7 +179,11 @@ module Gori
         # are the same query, and may differ from the captured page by a word that goes with `7` alone.
         private def as_gate?(plan : Plan, results : Array(Repeater::Result), index : Int32,
                              base : Differential::Baseline, got : Differential::Page) : Bool
-          return false unless base.exact && !got.same_shape?(base.page) && quoted?(plan, index)
+          base.exact && !got.same_shape?(base.page) && quoted?(plan, index) && gates_page?(plan, results, index, got)
+        end
+
+        # Whether `got` is the page that the gate of pair `index` got.
+        private def gates_page?(plan : Plan, results : Array(Repeater::Result), index : Int32, got : Differential::Page) : Bool
           gate = teller(plan, index).try { |i| results[1 + i]? } || return false
           Evidence.answered?(gate) && got.same_shape?(page(plan, gate))
         end
@@ -222,10 +226,21 @@ module Gori
           return false unless base && held?(plan, results, index)
           first = difference(plan, results, index) || return false
           return false unless steady?(plan, results, index, base, first)
+          like = like_page(plan, results, index, 0)
+          apart, one = base.apart?(like, first), true
+          # Near the captured page is the default one too, that any value gets which is no number.
+          return false if !apart && gates_page?(plan, results, index, like)
           (1..REPEATS).all? do |round|
             again = difference(plan, results, index, round) || next false
-            base.one_answer?(first, again)
+            page = like_page(plan, results, index, round)
+            apart &&= base.apart?(page, again)
+            one &&= like.same_shape?(page)
+            (apart || one) && base.one_answer?(first, again)
           end
+        end
+
+        private def like_page(plan : Plan, results : Array(Repeater::Result), index : Int32, round : Int32) : Differential::Page
+          page(plan, results[legs(plan, results, index, round)[1]])
         end
 
         # Whether two pairs ask about one parameter, which is reported once.

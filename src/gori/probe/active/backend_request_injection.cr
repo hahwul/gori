@@ -203,7 +203,7 @@ module Gori
           return false if at < quotes(plan)
           target, leg = (at - quotes(plan)).divmod(LEGS)
           # The quotes are at the place of their parameter behind the captured page.
-          return !same?(results, 1 + target) if leg == EARLY
+          return !same?(results, 1 + target) || quotes_moved?(results, target) if leg == EARLY
           return true if hopeless?(plan, results, target, leg)
           found = context(plan, results, target)
           return found.nil? || !holds?(plan, results, target, found, ROUNDS) if leg >= CAPTURED
@@ -273,12 +273,40 @@ module Gori
 
         # The delimiter that left the page alone when it was first asked.
         private def context(plan : Plan, results : Array(Repeater::Result), target : Int32) : Int32?
-          CONTEXTS.each_index.find { |context| like?(plan, results, target, leg(context, 0)) }
+          CONTEXTS.each_index.find { |context| like?(plan, results, target, leg(context, 0)) && !astray?(plan, results, target, context) }
         end
 
-        # Whether the page of leg `leg` is the captured one.
+        # Whether the page of leg `leg` is the captured one. On a long page "We could not find it" is near that
+        # too, so not the one that the quotes got, if the inert text got it as well. Where the quotes are taken
+        # out or a search ignores them, they get the right rows without the mark of the value, and that is the
+        # page behind a delimiter.
         private def like?(plan : Plan, results : Array(Repeater::Result), target : Int32, leg : Int32) : Bool
-          same?(results, at(plan, target, leg))
+          at = at(plan, target, leg)
+          return false unless same?(results, at)
+          return true unless target < quotes(plan) && quotes_moved?(results, target)
+          got = page(results[at])
+          got.same_shape?(page(results[0])) || !got.same_shape?(page(results[1 + target])) || !quotes_miss?(plan, results, target)
+        end
+
+        # Whether the first inert text got the page of the quotes.
+        private def quotes_miss?(plan : Plan, results : Array(Repeater::Result), target : Int32) : Bool
+          inert = CONTEXTS.each_index.map { |context| leg(context, 0, inert: true) }.find { |leg| answered?(plan, results, target, leg) }
+          !inert.nil? && page(results[at(plan, target, inert)]).same_shape?(page(results[1 + target]))
+        end
+
+        # Whether the delimiter got a page of its own, near the captured one: `/users/7#/orders` is the user and
+        # not the orders, and another delimiter may still get those.
+        private def astray?(plan : Plan, results : Array(Repeater::Result), target : Int32, context : Int32) : Bool
+          return false unless answered?(plan, results, target, leg(context, 0, inert: true))
+          got = page(results[at(plan, target, leg(context, 0))])
+          return false if got.same_shape?(page(results[0]))
+          !got.same_shape?(page(results[at(plan, target, leg(context, 0, inert: true))])) && !holds?(plan, results, target, context, 1)
+        end
+
+        # Whether the quotes got another page than the captured one.
+        private def quotes_moved?(results : Array(Repeater::Result), target : Int32) : Bool
+          result = results[1 + target]? || return false
+          Evidence.answered?(result) && Differential::Baseline.moved?(page(results[0]), page(result))
         end
 
         private def same?(results : Array(Repeater::Result), at : Int32) : Bool
@@ -297,13 +325,16 @@ module Gori
 
         # Whether each of the first `rounds` rounds told the delimiter from the inert text.
         private def holds?(plan : Plan, results : Array(Repeater::Result), target : Int32, context : Int32, rounds : Int32) : Bool
-          first = nil
+          captured = page(results[0])
+          first = mark = nil
           (0...rounds).all? do |round|
             next false unless like?(plan, results, target, leg(context, round))
             unlike = moved?(plan, results, target, leg(context, round, inert: true)) || next false
             same = page(results[at(plan, target, leg(context, round))])
-            known = known(results, same)
+            known = known(results, same, unlike)
             first ||= unlike
+            mark ||= same
+            next false if known.exact && !same.same_shape?(captured) && !same.same_shape?(mark)
             known.oracle?(same, unlike) && ({context, round} == OTHER_ROUTE || refused_alike?(known, first, unlike))
           end
         end
@@ -321,18 +352,21 @@ module Gori
           return false unless controls.size == CONTROLS && controls.all? { |r| Evidence.answered?(r) }
           unlike = moved?(plan, results, target, leg(context, 0, inert: true)) || return false
           same = page(results[at(plan, target, leg(context, 0))])
-          known(results, same).held?(controls.map { |r| page(r) }, unlike)
+          known(results, same, unlike).held?(controls.map { |r| page(r) }, unlike)
         end
 
-        # The captured page, and whether a second answer that shows it has its very shape.
-        private def known(results : Array(Repeater::Result), same : Differential::Page) : Differential::Baseline
+        # The captured page, and whether a second answer that shows it has its very shape. For one that lost a
+        # mark (`Baseline#marked?`) the controls say so (`steady?`).
+        private def known(results : Array(Repeater::Result), same : Differential::Page, unlike : Differential::Page) : Differential::Baseline
           base = page(results[0])
-          Differential::Baseline.between(base, same)
+          known = Differential::Baseline.between(base, same)
+          marked = Differential::Baseline.new(base, exact: true)
+          !known.oracle?(same, unlike) && marked.marked?(same, unlike) ? marked : known
         end
 
         private def page(result : Repeater::Result) : Differential::Page
-          text = decoded_text(result)
-          text = SILENT.fetch(text) { text.gsub(ECHO, "") } if CANARY.matches?(text)
+          text = BooleanBlindSqli.without_quotes(decoded_text(result))
+          text = SILENT.fetch(text) { (CANARY.matches?(text) ? text.gsub(ECHO, "") : text).gsub(PATH_ECHO, "") }
           Differential.answer(probe_status(result), result.head, text)
         end
 
@@ -341,9 +375,12 @@ module Gori
         # What was appended, as a page prints it: one character, encoded in any way or replaced, the
         # canary, and the digit behind another such character. A search page names the term it found
         # nothing for, and else both values would be told apart by that alone. PHP writes `\/` in JSON.
-        private ECHO   = Utf8.tolerant(/(?:\\?(?:#{CHARACTER})|x)?gq[0-9a-f]{8}(?:(?:#{CHARACTER})[123](?![0-9]))?/i)
-        private CANARY = Utf8.tolerant(/gq[0-9a-f]{8}/i)
+        private ECHO = Utf8.tolerant(/(?:\\?(?:#{CHARACTER})|x)?gq[0-9a-f]{8}(?:(?:#{CHARACTER})[123](?![0-9]))?/i)
+        # The third context has no canary. What a page has of this itself is taken out of every answer.
+        private PATH_ECHO = Utf8.tolerant(/#{SLASH}(?:\.(?:\.\.|(?:#{SLASH}\.){0,2})|-|x#{SLASH}x)(?![\w.\/%&\\-])/i)
+        private CANARY    = Utf8.tolerant(/gq[0-9a-f]{8}/i)
 
+        SLASH     = "(?:\\\\?/|%(?:25)*+2F|&(?:#0?47|#x0?2F|sol);|\\\\u002F)"
         CHARACTER = "%(?:25)*+[0-9A-F]{2}|&(?:amp;)?#?[0-9A-Za-z]{1,8};|\\\\u[0-9A-F]{4}|\\\\x[0-9A-F]{2}|[^0-9A-Za-z\\s]"
       end
     end

@@ -35,6 +35,18 @@ describe Gori::Probe::Active::ReflectedPath do
     run { |req| {"302 Found", "#{PAGE}Location: /login?next=#{path(req)}\r\n", ""} }[0].should be_empty
   end
 
+  # `json_encode`, whose `<\/script>` ends no script.
+  it "asks for an end tag behind each id that a script prints" do
+    script = ->(req : String, slash : String) {
+      user, order = path(req).split('/').values_at(2, 4).map { |segment| URI.decode_www_form(segment).to_json.gsub("/", slash) }
+      {"404 Not Found", PAGE, user == %("17") ? "<script>var order = #{order}</script>" : "<script>var user = #{user}</script>"}
+    }
+    hits, sent = run("/users/17/orders/42") { |req| script.call(req, "\\/") }
+    hits.should be_empty
+    sent.size.should eq(4)
+    run("/users/17/orders/42") { |req| script.call(req, "/") }[0].map(&.severity).should eq([Gori::Store::Severity::Medium])
+  end
+
   it "asks about each of the last two ids by itself" do
     hits, sent = run("/users/17/orders/42") do |req|
       user = path(req).split('/')[2]

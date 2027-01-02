@@ -83,9 +83,48 @@ describe A::CrlfInjection do
       end
       flow = moved_flow(store, "/a", "https://acme.test/a")
       rule.dedup_key(flow).should eq(rule.plan(flow).not_nil!.dedup_key)
-      # With a parameter, the parameter is asked.
-      flow = moved_flow(store, "/a?x=lamp", "https://acme.test/a")
+      # With a parameter that goes elsewhere, the parameter is asked.
+      flow = moved_flow(store, "/a?x=lamp", "https://acme.test/b?x=lamp")
       String.new(rule.plan(flow).not_nil!.request).should start_with("GET /a?x=lamp%0d%0a")
+    end
+  end
+
+  # A sign-in that hands the page to return to on to another host.
+  it "asks the parameter too where a redirect repeats path and query" do
+    with_store do |store|
+      origin = ProbeSimOrigin.new(->(req : String) {
+        to = URI::Params.parse(req.lines.first.split(' ')[1].partition('?')[2])["next"]
+        {"302 Found", "Location: https://accounts.acme.test/login?next=#{to}\r\n", ""}
+      })
+      flow = moved_flow(store, "/login?next=/home", "https://accounts.acme.test/login?next=/home")
+      probe_run_only("crlf_injection", flow, origin).map(&.title).should eq(["CRLF header injection (response split via parameter)"])
+      rule.dedup_key(flow).should eq(rule.plan(flow).not_nil!.dedup_key)
+    end
+  end
+
+  # Every page of a site that moves to another scheme or host.
+  it "asks the path once per directory, whatever the parameters" do
+    with_store do |store|
+      A.forget_origins
+      origin = ProbeSimOrigin.new(->(req : String) { {"301 Moved Permanently", "Location: https://www.acme.test#{req.lines.first.split(' ')[1]}\r\n", ""} })
+      {"/shop/a?x=lamp", "/shop/b?y=lamp", "/shop/c?z=lamp"}.each { |target| probe_run_only("crlf_injection", moved_flow(store, target, "https://www.acme.test#{target}"), origin, remember: true).should be_empty }
+      origin.wire.size.should eq(4)
+      origin.wire.count(&.matches?(/\AGET [^? ]*%0d/)).should eq(1)
+    end
+  end
+
+  # `return 301 https://$host$uri?$args;`, and the same without the arguments.
+  it "asks through the path where the redirect keeps the query or drops it" do
+    with_store do |store|
+      {"/a?x=lamp", "/a"}.each do |to|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          path, _, query = req.lines.first.split(' ')[1].partition('?')
+          {"301 Moved Permanently", "Location: https://acme.test#{URI.decode(path)}#{"?#{query}" if to.includes?('?')}\r\n", ""}
+        })
+        probe_run_only("crlf_injection", moved_flow(store, "/a?x=lamp", "https://acme.test#{to}"), origin).map(&.evidence).should eq(["URL path"]), to
+        origin.wire.size.should eq(2)
+        origin.wire[1].should match(/\AGET \/a%0d%0aGori-Probe:%20gq\w+\?x=lamp /)
+      end
     end
   end
 end

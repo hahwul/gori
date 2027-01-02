@@ -27,6 +27,20 @@ describe A::ReflectedQuery do
     end
   end
 
+  it "asks for an end tag where a script prints the query" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_HEAD, target: "/news", body: %q(<a href="/news">))
+      {true, false}.each do |escapes|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          json = URI.decode(query_of(req)).to_json
+          {"200 OK", "Content-Type: text/html\r\n", "<script>var q = #{escapes ? json.gsub("/", "\\/") : json};</script>"}
+        })
+        probe_run_only(ID, flow, origin).size.should eq(escapes ? 0 : 1)
+        origin.wire.size.should eq(2)
+      end
+    end
+  end
+
   it "asks about one article of a blog, a slash behind its title or none" do
     with_store do |store|
       key = ->(target : String) { rule.dedup_key(probe_capture_flow(store, HTML_HEAD, target: target, body: "<a href=#{target}>")).not_nil! }

@@ -119,13 +119,13 @@ module Gori
         end
 
         # A 2xx JSON-ish (some servers label it application/graphql-response+json) body carrying the
-        # `"__schema":{` result envelope. An unknown content type is allowed; HTML/text error pages
-        # are gated out.
+        # `"__schema":{` result envelope. An unknown content type is allowed. A page or a text is not, unless it
+        # is the envelope and nothing else: a handler that sets no type gets one that its server guessed.
         private def introspection_response?(result : Repeater::Result) : Bool
           ct = response_content_type(result)
-          return false unless ct.empty? || Gori::MediaType.json_document?(ct)
           bytes = decoded_body(result.head, result.body)
           return false unless bytes
+          return false unless ct.empty? || Gori::MediaType.json_document?(ct) || (ct.starts_with?("text/") && ENVELOPE.matches?(Utf8.text(bytes)))
           # `Utf8.text` rather than `String#scrub` — same repair, but a valid body (which a JSON
           # introspection result always is) skips the character walk. See `Gori::Utf8`.
           INTROSPECTION_RESULT.matches?(Utf8.text(bytes))

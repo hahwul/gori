@@ -84,13 +84,13 @@ module Gori
         # {surface, slot} of a parameter that the server itself may fetch, on a request whose answer has a body.
         private def fetched(detail : Store::FlowDetail, opts : Options) : {InsertionPoints::Surface, InsertionPoints::Slot}?
           surface, slot = gate(detail, opts) || return nil
-          return nil if surface.method == "HEAD" || fetch_rank(slot.key.scrub) == 2
+          return nil if surface.method == "HEAD" || navigation?(slot.key.scrub)
           {surface, slot}
         end
 
         # `value` with `host` in place of its own.
         private def elsewhere(value : String, host : String) : String
-          return host unless Active.url_authority(value)
+          return "#{host}#{value.strip[/[:\/?#].*\z/m]?}" unless Active.url_authority(value)
           scheme, slashes, rest = value.strip.partition("//")
           "#{scheme}#{slashes}#{host}#{rest[/[\/?#].*\z/m]? || "/"}"
         end
@@ -104,7 +104,9 @@ module Gori
           words = {
             "getaddrinfo", "ENOTFOUND", "EAI_AGAIN", "EAI_NONAME", "Name or service not known", "nodename nor servname provided",
             "Temporary failure in name resolution", "No address associated with hostname", "UnknownHostException",
-            "(?:Could not|Couldn(?:'|&#0?39;)t|Can(?:'|&#0?39;)t|Cannot|Unable to) resolve host", "no such host",
+            "(?:Could not|Couldn(?:'|&#0?39;)t|Can(?:'|&#0?39;)t|Cannot|Unable to) resolve host", "no such host is known",
+            # Spring and reqwest, which wrap it
+            "I/O error on [A-Z]{3,7} request for", "error sending request for url",
             "The remote name could not be resolved", "failed to lookup address information", "Failed to resolve host",
             "NameResolutionError", "ERR_NAME_NOT_RESOLVED", "\\(Bad hostname\\)", "[\\[(]Domain name not found[\\])]", "HostNotFoundError", "NXDOMAIN",
             "Unable to determine IP address from host name", "Failed to open TCP connection to", "php_network_getaddresses",
@@ -115,8 +117,14 @@ module Gori
           "(?:#{words})"
         end
 
+        # Go's has the name inside: `dial tcp: lookup gq….invalid on 10.0.0.2:53: no such host`.
+        # It puts some names in quotes, and a caller may ask for `www.` or `_sip._tcp.` in front of one.
+        GO = "\\blookup #{QUOTE}(?:[\\w-]{1,16}\\.){0,2}%s\\.?#{QUOTE}(?: on [\\d.:\\[\\]a-f]{2,60}(?:%[\\w.-]{1,16}\\]?)?(?::\\d{1,5})?: |: (?:no such host|server misbehaving|i/o timeout|(?:read|write|dial) (?:udp|tcp)|Temporary failure|nodename nor|Name or service|getaddrinfo))"
+
+        private QUOTE = "(?:\\\\?[\"']|&(?:quot|#0?3[49]);)?"
+
         # The words of runtimes whose message has no name in it, long enough to be no chance find.
-        UNNAMED = Utf8.tolerant(/\bgetaddrinfo failed|\[Errno -?\d{1,5}\] (?:Name or service not known|Temporary failure in name resolution|nodename nor servname provided|getaddrinfo failed)|\bNo such host is known\b|\bnodename nor servname provided, or not known|\bfailed to lookup address information|\bphp_network_getaddresses\b|\bnet::ERR_NAME_NOT_RESOLVED\b|\bjava\.nio\.channels\.UnresolvedAddressException\b/)
+        UNNAMED = Utf8.tolerant(/\bgetaddrinfo failed|\[Errno -?\d{1,5}\] (?:Name or service not known|Temporary failure in name resolution|nodename nor servname provided|getaddrinfo failed)|\bgetaddrinfo(?:\(3\))?: (?:Name or service not known|Temporary failure in name resolution|nodename nor servname provided|No address associated with hostname)|\b(?:Could not|Couldn(?:'|&#0?39;)t) resolve host ?name\b|\bNo such host is known\b|\bnodename nor servname provided, or not known|\bfailed to lookup address information|\bphp_network_getaddresses\b|\bnet::ERR_NAME_NOT_RESOLVED\b|\bjava\.nio\.channels\.UnresolvedAddressException\b/)
 
         # As far apart as the words and the name stand in one message.
         APART = 120
@@ -145,11 +153,11 @@ module Gori
         # resolve host" over a form that has the value in its input.
         NAMED = begin
           name = "gq[0-9a-f]{8}\\.invalid"
-          Utf8.tolerant(/#{LOOKUP}(?:[^<>\n]|(?<=,)\n|(?<=,\r)\n){0,100}?#{name}|#{name}(?:[^<>\n]|(?<=,)\n|(?<=,\r)\n){0,60}?#{LOOKUP}/i)
+          Utf8.tolerant(/#{GO.sub("%s", name)}|#{LOOKUP}(?:[^<>\n]|(?<=,)\n|(?<=,\r)\n){0,100}?#{name}|#{name}(?:[^<>\n]|(?<=,)\n|(?<=,\r)\n){0,60}?#{LOOKUP}/i)
         end
 
         # Its words alone: a page that had them before may print the name beside them.
-        WORDS = Utf8.tolerant(/#{LOOKUP}/i)
+        WORDS = Utf8.tolerant(/#{LOOKUP}|#{GO.sub("%s", "[^\\s:]{1,100}")}/i)
       end
     end
   end

@@ -9,6 +9,7 @@ require "../../proxy/codec/http1"
 require "../../proxy/codec/content_decode"
 require "../../miner/inject"
 require "../../fuzz/content_length"
+require "./echoes"
 require "./insertion_points"
 require "./recent"
 require "./route"
@@ -68,7 +69,10 @@ module Gori
       # a captured value or a label a rule only carries to `detections`. It is what
       # `Probe::Planted` records: a captured value shaped like a canary (a Miner flow's own)
       # was never planted by this probe.
-      record Param, location : String, name : String, canary : String, minted : Bool = false
+      #
+      # `was`: the captured value, for a rule that asks again without the values which were refused
+      # (`Rule#turned_down?`).
+      record Param, location : String, name : String, canary : String, minted : Bool = false, was : String? = nil
 
       # A built probe: the (primary) request bytes, the canary↔param map, the dedup key the analyzer
       # uses to probe each (rule, host, method, path, param-set) only once, and — for a differential
@@ -279,7 +283,7 @@ module Gori
             first = seen.add?("#{slot.loc} #{slot.name.scrub.gsub(/\[\d*\]/, "[]")}")
             rank = probe_rank(slot.key)
             idle = !first || BOOLEAN.matches?(slot.value.scrub) ||
-                   (slot.value.empty? && !LfiParamTraversal::SEARCH_PARAMS.includes?(slot.key.downcase))
+                   (slot.value.empty? && !LfiParamTraversal.search?(slot.key, slot.name))
             rank == 0 && idle ? 1 : rank
           end
           (0..2).flat_map { |rank| slots.each_with_index.select { |(_, i)| ranks[i] == rank }.map(&.[0]).to_a }
@@ -379,8 +383,8 @@ module Gori
         # that stands alone gets a second try only from a rule that spells it otherwise (`in_place`).
         protected def marked(groups : Array(Array(InsertionPoints::Slot)), payload : Int32, respelled : Bool = false) : Marked
           marks = groups.map(&.map { |slot| {slot, Miner::Canary.fresh} })
-          params = marks.flat_map(&.map { |(slot, canary)| Param.new(slot.loc.label, slot.name, canary, minted: true) })
-          own = marks.first.select { |(slot, _)| probe_rank(slot.key) == 0 }
+          params = marks.flat_map(&.map { |(slot, canary)| Param.new(slot.loc.label, slot.name, canary, minted: true, was: slot.value) })
+          own, rest = marks.first.partition { |(slot, _)| probe_rank(slot.key) == 0 }
           typed, free = own.partition { |(slot, _)| typed?(slot) }
           # An empty field may be of any type (`min=&max=`).
           filled = free.reject { |(slot, _)| slot.value.empty? }
@@ -388,9 +392,40 @@ module Gori
           spares = marks.size
           joint = !free.empty? && free.size < marks.first.size
           marks << free if joint
-          alone = joint && free.size == 1 ? typed : free + typed
+          # Last a language or a theme, which a page prints too. Not a campaign tag.
+          shown = rest.select { |(slot, _)| probe_rank(slot.key) == 1 && !slot.value.empty? && !typed?(slot) }
+          alone = (joint && free.size == 1 ? typed : free + typed) + shown
           alone.first(ALONE).each { |mark| marks << [mark] } if marks.first.size > 1 || (respelled && !typed.empty?)
           Marked.new(params, marks, spares, joint)
+        end
+
+        # Whether the server turned the values of `result`'s request down, so that the same question goes out
+        # with fewer of them: by status, or with a page that says 200 and shows none of them while a captured
+        # value that the captured page showed is gone. `index.php?page=search&q=…` sends a page it does not
+        # know to the home page.
+        def turned_down?(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Bool
+          captured = detail.row.status
+          return true if Evidence.refused?(result, captured)
+          return false unless captured.try { |status| (200..299).includes?(status) } && plan.params.any?(&.was)
+          return false unless Evidence.complete?(result) && (200..299).includes?(probe_status(result))
+          GONE.fetch({result.head.to_unsafe, (result.body || Bytes.empty).to_unsafe, plan.request.to_unsafe}) { gone?(plan, result, detail) }
+        end
+
+        private GONE = Recent({Pointer(UInt8), Pointer(UInt8), Pointer(UInt8)}, Bool).new(4)
+
+        private def gone?(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Bool
+          head = detail.response_head || return false
+          answer = {Utf8.text(result.head), decoded_text(result)}
+          canaries = plan.params.map(&.canary).to_set
+          answer.each do |text|
+            Miner::Canary.each_token(text.to_slice) { |at| return false if canaries.includes?(text.byte_slice(at, Miner::Canary::LEN)) }
+          end
+          captured = {Utf8.text(head), decoded_text(head, detail.response_body)}
+          plan.params.compact_map(&.was).uniq!.any? { |value| !shows?(answer, value) && shows?(captured, value) }
+        end
+
+        private def shows?(answer : {String, String}, value : String) : Bool
+          answer.any? { |text| !Echoes.of(text, value, 1).empty? }
         end
 
         # What a query string may be long behind IIS, less the captured one.
@@ -413,7 +448,12 @@ module Gori
         # The finding of a one-probe rule whose plan carries a second group (`batch_groups`): each
         # answer is read on its own, and the strongest one is reported with the request behind it.
         protected def strongest(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          found = results.each_with_index.flat_map { |r, i| detections(plan, r, detail).map(&.copy_with(leg: i)) }.to_a
+          strongest(results) { |result| detections(plan, result, detail) }
+        end
+
+        protected def strongest(results : Array(Repeater::Result), & : Repeater::Result -> Array(Detection)) : Array(Detection)
+          found = [] of Detection
+          results.each_with_index { |result, i| (yield result).each { |detection| found << detection.copy_with(leg: i) } }
           best = found.max_by?(&.severity.value)
           best ? [best] : found
         end
@@ -788,8 +828,10 @@ module Gori
 
         private def text_of(head : Bytes, body : Bytes) : String
           decoded, _ = Proxy::Codec::ContentDecode.decode(head, body, ANSWER_CAP)
-          bytes = decoded || body
-          Utf8.text(bytes[0, {bytes.size, ANSWER_CAP}.min])
+          bytes = (decoded || body)[0, {(decoded || body).size, ANSWER_CAP}.min]
+          # An endpoint that ignores a parameter sends one page again and again. The same String, so that what
+          # else is kept about it is found by identity.
+          TEXTS.find { |text| text.to_slice == bytes } || Utf8.text(bytes)
         rescue
           ""
         end

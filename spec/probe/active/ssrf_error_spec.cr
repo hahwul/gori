@@ -39,6 +39,13 @@ describe A::SsrfError do
     "gRPC"      => ->(h : String) { "DNS resolution failed for #{h}:443: C-ares status is not ARES_SUCCESS qtype=A name=#{h} is_balancer=0: Domain name not found" },
     "Netty"     => ->(h : String) { "io.netty.resolver.dns.DnsNameResolverTimeoutException: Failed to resolve '#{h}' [A(1)] after 2 queries" },
     "Ruby"      => ->(h : String) { "Failed to open TCP connection to #{h}:443 (getaddrinfo: Name or service not known)" },
+    "Go, too"   => ->(h : String) { "Get \"https://#{h}/a\": dial tcp: lookup #{h}: i/o timeout" },
+    "Go, IPv6"  => ->(h : String) { "dial tcp: lookup #{h} on [fe80::1%eth0]:53: no such host" },
+    "Go, full"  => ->(h : String) { "dial tcp: lookup #{h}. on 10.0.0.2:53: no such host" },
+    "Go, www"   => ->(h : String) { "dial tcp: lookup www.#{h}: no such host" },
+    "Go, quote" => ->(h : String) { %({"error":"lookup \\"#{h}\\": no such host"}) },
+    "Spring"    => ->(h : String) { "I/O error on GET request for \"https://#{h}/a\": #{h}" },
+    "reqwest"   => ->(h : String) { "error sending request for url (https://#{h}/a)" },
   }.each do |stack, message|
     it "flags the failed lookup of #{stack} with one request" do
       with_store do |store|
@@ -62,6 +69,22 @@ describe A::SsrfError do
     end
   end
 
+  it "asks about a host without a scheme, with the port and the path that stand behind it" do
+    with_store do |store|
+      {"/check?host=db.internal:5432"           => "host=%s:5432",
+       "/check?host=10.0.0.5:8080"              => "host=%s:8080",
+       "/check?host=localhost:3000"             => "host=%s:3000",
+       "/preview?url=www.acme.test/blog/3?id=3" => "url=%s/blog/3?id=3",
+       "/check?host=db.internal"                => "host=%s",
+      }.each do |target, sent|
+        origin = answering(->(h : String) { "getaddrinfo ENOTFOUND #{h}" })
+        probe_run_only(ID, fetch_flow(store, target), origin).size.should eq(1), target
+        URI.decode_www_form(origin.wire[0].lines.first).gsub(/gq[0-9a-f]{8}\.invalid/, "%s").should contain("?#{sent} "), target
+      end
+      {"/check?host=red desk/lamp", "/check?host=12:30", "/notes?url=a.b c", "/check?name=db.internal:5432"}.each { |target| rule.plan(fetch_flow(store, target)).should be_nil, target }
+    end
+  end
+
   it "asks for the captured request again when the message leaves the host out" do
     with_store do |store|
       origin = answering(->(_h : String) { "&lt;urlopen error [Errno -2] Name or service not known&gt;" })
@@ -69,6 +92,9 @@ describe A::SsrfError do
       origin.wire.size.should eq(2)
       java = answering(->(_h : String) { "java.net.ConnectException caused by java.nio.channels.UnresolvedAddressException" })
       probe_run_only(ID, fetch_flow(store), java).map(&.code).should eq([ID])
+      ["Socket error: getaddrinfo: Name or service not known", "Could not resolve hostname", "Couldn&#39;t resolve host name"].each do |words|
+        probe_run_only(ID, fetch_flow(store), answering(->(_h : String) { words })).map(&.code).should eq([ID]), words
+      end
       # The same message for the captured URL is an outage.
       broken = ProbeSimOrigin.new(->(_req : String) { {"502 Bad Gateway", "", "[Errno -2] Name or service not known"} })
       probe_run_only(ID, fetch_flow(store), broken).should be_empty
@@ -82,6 +108,8 @@ describe A::SsrfError do
     "a heading over a form with the value" => ->(h : String) { "<h1>Could not resolve host</h1><input value=\"https://#{h}/a\">" },
     "a check of the name's form"           => ->(h : String) { %({"error":"Bad hostname","url":"https://#{h}/a"}) },
     "a heading in the line above"          => ->(h : String) { "Could not resolve host\nhttps://#{h}/a" },
+    "a list of machines without it"        => ->(h : String) { %({"error":"no such host","host":"#{h}"}) },
+    "a page about looking it up"           => ->(h : String) { "<p>Whois lookup #{h}: not registered</p>" },
     "a general error"                      => ->(_h : String) { "<p>Could not load the image</p>" },
   }.each do |what, message|
     it "does not flag #{what}" do

@@ -13,9 +13,10 @@ module Gori
       # `admin`: one request where the answer stays a refusal, and that rule's controls where it does not (the
       # request without them is still refused, twice, and an unknown path does not get the same page).
       #
-      # A name with `_` in place of `-` rides along: a proxy that removes `X-Forwarded-User` lets
-      # `X_Forwarded_User` pass, and WSGI, CGI and Rack read both as `HTTP_X_FORWARDED_USER`. Not to Envoy, which
-      # can be set to answer a request that has one with a 400.
+      # Where that is refused, the same once more with `_` in place of `-` in some names: a proxy that removes
+      # `X-Forwarded-User` lets `X_Forwarded_User` pass, and WSGI, CGI and Rack read both as
+      # `HTTP_X_FORWARDED_USER`. In one request with the other spelling, some of them make `admin,admin` of it. Not
+      # to Envoy, which can be set to answer a request that has one with a 400.
       #
       # A redirect to a sign-in page counts as a refusal too. An expired session makes that every page of
       # a site, and what reads these headers stands in front of a whole section, so a redirect is asked
@@ -33,7 +34,7 @@ module Gori
         ]
 
         # The same behind a proxy that looks for the names above only.
-        UNDERSCORED = %w[X_Forwarded_User X_Remote_User Remote_User]
+        UNDERSCORED = {"X-Forwarded-User" => "X_Forwarded_User", "X-Remote-User" => "X_Remote_User", "Remote-User" => "Remote_User"}
 
         # Those that carry an address, `admin@` the site's own host.
         EMAIL_HEADERS = %w[X-Forwarded-Email X-Auth-Request-Email Remote-Email X-User-Email
@@ -44,13 +45,63 @@ module Gori
 
         GOOGLE_IAP = "X-Goog-Authenticated-User-Email"
 
-        NAMES = (USER_HEADERS + UNDERSCORED + EMAIL_HEADERS + GROUP_HEADERS + [GOOGLE_IAP]).map(&.downcase).to_set
+        NAMES = (USER_HEADERS + UNDERSCORED.values + EMAIL_HEADERS + GROUP_HEADERS + [GOOGLE_IAP]).map(&.downcase).to_set
 
         def info : RuleInfo
           RuleInfo.new("identity_header_bypass", "Authentication bypass (identity headers)",
             "Re-sends a refused request (401/403 or a redirect to sign in) with the user headers a sign-in proxy sets " \
             "(X-Forwarded-User, X-Remote-User and others) and flags a 2xx that repeats.",
             Category::ACTIVE)
+        end
+
+        def requests_per_flow : Range(Int32, Int32)
+          1..8
+        end
+
+        # `ForbiddenBypass`'s requests, with the other spelling behind the first one.
+        def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
+          plan = super || return nil
+          return plan if envoy?(detail)
+          Plan.new(plan.request, [Param.new("header", "respelled", "")], plan.dedup_key, [underscored(plan.request)] + plan.followups)
+        end
+
+        def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
+          return super if plan.params.empty?
+          return !(let_in?(results[0]) || denied?(plan, results[0])) if results.size == 1
+          super(*taken(plan, results))
+        end
+
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          return super if plan.params.empty?
+          results.size == 1 ? let_in?(results[0]) : super(*taken(plan, results), detail)
+        end
+
+        def followup(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail, index : Int32) : Bytes?
+          made = plan.followups[index]
+          plan.params.empty? || index == 0 || let_in?(results[0]) ? made : underscored(made)
+        end
+
+        def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          return super if plan.params.empty?
+          return [] of Detection if results.size < 2
+          found = super(*taken(plan, results), detail)
+          return found if let_in?(results[0])
+          found.map { |hit| hit.copy_with(evidence: hit.evidence.try(&.sub("X-Forwarded-User/X-Remote-User", "X_Forwarded_User/X_Remote_User")), leg: 1) }
+        end
+
+        # The plan and the results of `ForbiddenBypass` for the spelling that got in.
+        private def taken(plan : Plan, results : Array(Repeater::Result)) : {Plan, Array(Repeater::Result)}
+          first = let_in?(results[0])
+          {Plan.new(first ? plan.request : plan.followups[0], [] of Param, plan.dedup_key, plan.followups[1..]), [results[first ? 0 : 1]] + results[2..]}
+        end
+
+        private def underscored(request : Bytes) : Bytes
+          rebuild(request, nil) do |lines|
+            lines.map! do |line|
+              name, colon, value = line.partition(':')
+              (other = UNDERSCORED[name]?) ? "#{other}#{colon}#{value}" : line
+            end
+          end
         end
 
         private def captured_denied?(detail : Store::FlowDetail, target : String) : Bool
@@ -87,7 +138,7 @@ module Gori
         private def edit(detail : Store::FlowDetail, opts : Options, insert : Bool) : {Set(String), Array(String)}
           return {NAMES, [] of String} unless insert
           email = "#{USER}@#{detail.row.host}"
-          lines = (envoy?(detail) ? USER_HEADERS : USER_HEADERS + UNDERSCORED).map { |name| "#{name}: #{USER}" }
+          lines = USER_HEADERS.map { |name| "#{name}: #{USER}" }
           EMAIL_HEADERS.each { |name| lines << "#{name}: #{email}" }
           GROUP_HEADERS.each { |name| lines << "#{name}: #{USER}" }
           {NAMES, lines << "#{GOOGLE_IAP}: accounts.google.com:#{email}"}

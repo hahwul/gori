@@ -1,6 +1,7 @@
 require "html"
 require "uri"
 require "./types"
+require "./echoes"
 require "./evidence"
 require "./insertion_points"
 require "./markup_context"
@@ -40,11 +41,9 @@ module Gori
       # The payloads run nothing: `javascript:` and a word, a call of a function that does not exist, a
       # quote, a number.
       #
-      # Known misses: a value shorter than MIN_VALUE, or one that the page shows changed (in capitals,
+      # Known misses: a value of one or two characters, or one that the page shows changed (in capitals,
       # shortened); a page that a script draws; a link behind a check for `http`.
       class ReflectedContext < Rule
-        # A shorter value stands in every page.
-        MIN_VALUE = 3
         # Of the parameters that the page shows.
         MAX_SHOWN = 8
         # Payloads for one parameter.
@@ -119,7 +118,7 @@ module Gori
           return false unless Evidence.complete?(result) && (200..299).includes?(probe_status(result))
           page = decoded_text(result)
           return false if sent.any? { |(param, _)| AsciiBytes.index(page.to_slice, param.canary.to_slice) }
-          sent.any? { |(_, slot)| echoes(page, slot.value).empty? }
+          sent.any? { |(_, slot)| Echoes.of(page, slot.value, MAX_PLACES).empty? }
         end
 
         # One that shows a payload live settles it.
@@ -335,7 +334,7 @@ module Gori
         # In one walk over the page, those with a payload of their own first. The name of a tag or an
         # attribute shows nothing.
         private def shown(page : String, slots : Array(InsertionPoints::Slot)) : Array(Shown)
-          marks = slots.each_with_index.flat_map { |slot, i| echoes(page, slot.value).map { |at| {at, i} } }.to_a
+          marks = slots.each_with_index.flat_map { |slot, i| Echoes.of(page, slot.value, MAX_PLACES).map { |at| {at, i} } }.to_a
           return [] of Shown if marks.empty?
           marks.sort_by!(&.[0])
           places = slots.map { [] of Place }
@@ -348,32 +347,6 @@ module Gori
 
         private def shown_page(detail : Store::FlowDetail) : String?
           detail.response_head.try { |head| decoded_text(head, detail.response_body) }.presence
-        end
-
-        # Where `page` shows `value`: as it is, HTML-escaped, or with a `/` that was escaped as well.
-        private def echoes(page : String, value : String) : Array(Int32)
-          return [] of Int32 unless value.bytesize >= MIN_VALUE && value.valid_encoding? && !value[0].whitespace?
-          html = HTML.escape(value)
-          slash = html.gsub("/", "&#x2F;")
-          spelled = {value, html, value.gsub("/", "\\/"), value.gsub("/", "\\u002F"), html.gsub("/", "&#47;"), slash, slash.gsub("=", "&#x3D;")}
-          bytes = page.to_slice
-          spelled.to_a.uniq!.flat_map { |text| offsets(bytes, text.to_slice) }.uniq!.sort!.first(MAX_PLACES)
-        end
-
-        # The first MAX_PLACES offsets of `needle` where it is no part of a longer word.
-        private def offsets(bytes : Bytes, needle : Bytes) : Array(Int32)
-          found = [] of Int32
-          from = 0
-          while found.size < MAX_PLACES && (at = AsciiBytes.index(bytes, needle, from))
-            from = at + needle.size
-            next if (at > 0 && word?(bytes[at - 1]) && word?(needle[0])) || ((b = bytes[from]?) && word?(b) && word?(needle[-1]))
-            found << at
-          end
-          found
-        end
-
-        private def word?(byte : UInt8) : Bool
-          byte >= 0x80 || byte.unsafe_chr.ascii_alphanumeric? || byte == '_'.ord
         end
 
         private def key_string(detail : Store::FlowDetail, surface : InsertionPoints::Surface,

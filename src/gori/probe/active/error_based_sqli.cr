@@ -113,12 +113,20 @@ module Gori
           # Hibernate's HQL parser
           "org.hibernate.query.syntaxexception",
           "org.hibernate.hql.internal.ast.querysyntaxexception",
+          "org.hibernate.queryexception: expecting ",
+          "org.hibernate.queryexception: unexpected char",
+          # Doctrine's DQL parser
+          "[syntax error] line 0, col",
           # node-postgres and what wraps it, sent as JSON without the message
           "scanner_yyerror",
           # node drivers for MySQL, CockroachDB, Snowflake, BigQuery, Firebird
           "er_parse_error",
           "\": syntax error",
           "sql compilation error: syntax error",
+          "sql compilation error:\nsyntax error line",
+          "sql compilation error:\\nsyntax error line",
+          "sql compilation error:\nparse error line",
+          "sql compilation error:\\nparse error line",
           "syntax error: unclosed string literal",
           "dynamic sql error",
           "syntax error (missing operator) in query expression",

@@ -23,6 +23,13 @@ describe Gori::Probe::Active::Recent do
     expect_raises(ArgumentError) { recent.fetch(2) { raise ArgumentError.new } }
     recent.fetch(2) { "b" }.should eq("b")
   end
+
+  it "finds a result by what it is, the latest one first" do
+    recent = Gori::Probe::Active::Recent(Int32, String).new(4)
+    {1 => "lamp", 2 => "desk", 3 => "lamps"}.each { |key, value| recent.fetch(key) { value } }
+    recent.find(&.starts_with?("lamp")).should eq("lamps")
+    recent.find(&.empty?).should be_nil
+  end
 end
 
 describe Gori::Probe::Active::Remembered do

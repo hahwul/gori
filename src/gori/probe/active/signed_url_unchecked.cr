@@ -136,6 +136,8 @@ module Gori
           return [] of Detection if Evidence.unsent?(results[BARE]) || ignores_query?(plan, results)
           return [] of Detection unless same?(results[CHANGED], results[ORIGINAL]) && still_captured?(results[ORIGINAL], detail)
           anyone = !credentials?(detail) || same?(results[ANONYMOUS], results[CHANGED])
+          # An API that wants the session and nothing of its query is as safe as the ones that have none.
+          return [] of Detection if !anyone && !file?(results[CHANGED]) && same?(results[BARE], results[ORIGINAL])
           [finding(detail, plan.params[0].name.scrub, results[CHANGED], anyone, same?(results[BARE], results[ORIGINAL]))]
         rescue
           [] of Detection
@@ -187,12 +189,23 @@ module Gori
         end
 
         # Whether the path alone gets the same. For a file with an expiry that is the finding itself: the
-        # signature is not even asked for. A page may print its query, so for one it is enough to be near.
+        # signature is not even asked for. So it is for the JSON of a record in the path, where the name says that
+        # it is a signature. A page may print its query, so for one it is enough to be near.
         private def ignores_query?(plan : Plan, results : Array(Repeater::Result)) : Bool
           bare, original = results[BARE], results[ORIGINAL]
-          return served?(bare) && page(bare).same?(page(original)) unless file?(original)
-          same?(bare, original) && plan.params[0].location != EXPIRING
+          expiring = plan.params[0].location == EXPIRING
+          signed = file?(original) || (expiring && Gori::MediaType.json?(response_content_type(original)) &&
+                                       SIGNATURES.includes?(plain(plan.params[0].name)) && record?(path_of(plan.request)))
+          return served?(bare) && page(bare).same?(page(original)) unless signed
+          same?(bare, original) && !expiring
         end
+
+        # Whether the path says which record it is (`/invoices/7.json`), and not `/download` alone.
+        private def record?(path : String) : Bool
+          path.scrub.partition('?')[0].split('/').any? { |segment| segment.each_char.any?(&.ascii_number?) && !VERSION.matches?(segment) }
+        end
+
+        private VERSION = /\Av\d{1,2}(?:\.\d+)?\z/i
 
         private def file?(result : Repeater::Result) : Bool
           type = response_content_type(result)

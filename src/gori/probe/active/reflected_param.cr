@@ -3,6 +3,7 @@ require "json"
 require "./types"
 require "../../ascii_bytes"
 require "./insertion_points"
+require "./markup_context"
 require "../../miner/types"
 require "../../fuzz/engine"
 require "../../media_type"
@@ -41,8 +42,12 @@ module Gori
       class ReflectedParam < Rule
         # Appended to every canary. Sent URL-encoded (query/form) or JSON-escaped (body), so the
         # server decodes real characters; what comes back tells us what its output layer did with
-        # them. Order matters: `survived` reads this prefix-wise.
+        # them. Order matters: `marker_read` reads this prefix-wise.
         MARKER = "\"'<>"
+
+        # Behind the marker when a script printed the `<`: no end tag ends one whose encoder writes `<\/`
+        # (`json_encode`).
+        END_TAG = "</x"
 
         # The full value sent for a canary. Public so specs (and a manual re-send) can reproduce
         # the exact bytes the probe put in the parameter.
@@ -57,9 +62,9 @@ module Gori
         end
 
         # One, another for JSON values below the root, one more for a parameter that holds such a
-        # document, and others with fewer values when the server refused the first (`marked`).
+        # document, others with fewer values when the server refused the first (`marked`), and the `END_TAG`.
         def requests_per_flow : Range(Int32, Int32)
-          1..MAX_GROUPS + 1
+          1..MAX_GROUPS + 2
         end
 
         # The dedup key WITHOUT generating canaries or rebuilding the request — derived from the
@@ -78,45 +83,146 @@ module Gori
           return nil unless method_allowed?(s.method, opts)
           groups = batch_groups(s, detail, opts, documents: true) || return nil
 
-          batch = marked(groups, payload: 24, respelled: true)
+          batch = marked(groups, payload: 25, respelled: true)
           requests = batch.groups.map_with_index do |slots, i|
             InsertionPoints.build(detail, slots.map do |(slot, canary)|
               {slot, in_place(slot, ReflectedParam.probe_value(canary), again: i >= batch.spares)}
             end)
           end
           key = InsertionPoints.dedup_key("reflected_param", detail, s.method, s.path, groups.flatten)
-          Plan.new(requests[0], batch.params, key, requests[1..], standby: batch.standby)
+          # The last one is made up once an answer asks for it (`followup`).
+          Plan.new(requests[0], batch.params, key, requests[1..] << requests[0], standby: batch.standby,
+            changes: batch.groups.first(batch.spares).flatten)
+        end
+
+        # How many of the follow-ups are for the `END_TAG`, the last ones.
+        protected def end_tags(plan : Plan) : Int32
+          1
+        end
+
+        # How many answers there are to the other requests.
+        private def asked(plan : Plan) : Int32
+          plan.followups.size + 1 - end_tags(plan)
+        end
+
+        def needless?(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Bool
+          index = results.size - asked(plan)
+          index >= 0 && in_script(plan, results)[index]?.nil?
+        end
+
+        # The request whose answer has the `<` in a script once more: with other values beside it, the page may be
+        # another one.
+        def followup(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail, index : Int32) : Bytes?
+          nth = index - plan.followups.size + end_tags(plan)
+          return super if nth < 0
+          at, canaries = in_script(plan, results)[nth]? || return nil
+          requests = [plan.request] + plan.followups
+          changes = plan.changes.select { |(_, canary)| AsciiBytes.index(requests[at], canary.to_slice) }
+          # The first requests change each parameter once (`marked`).
+          again = requests.first(at).any? { |request| changes.any? { |(_, canary)| AsciiBytes.index(request, canary.to_slice) } }
+          InsertionPoints.build(detail, changes.map do |(slot, canary)|
+            {slot, in_place(slot, "#{ReflectedParam.probe_value(canary)}#{END_TAG if canaries.includes?(canary)}", again: again)}
+          end)
+        end
+
+        # The answers that have a raw `<` in a script alone, by index, with the canaries of the parameters it is of.
+        protected def in_script(plan : Plan, results : Array(Repeater::Result)) : Array({Int32, Set(String)})
+          results.first(asked(plan)).each_with_index.compact_map do |(result, i)|
+            canaries = tags(result, plan.params).select(&.script).map(&.param.canary).to_set
+            {i, canaries} unless canaries.empty?
+          end.to_a
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
-          strongest(plan, results, detail)
+          sent = in_script(plan, results)
+          closed = Set(String).new
+          results.skip(asked(plan)).each_with_index { |result, i| sent[i]?.try { |(_, canaries)| closed.concat(closed(plan, result, canaries)) } }
+          strongest(results.first(asked(plan))) { |result| graded(plan, result, detail, closed) }
         end
+
+        # Which of `canaries` a script of the page has with a raw `<` again, and everywhere with an escaped slash
+        # behind it. Any other page or place says nothing, and nor does a slash that is gone: a server that
+        # shortens a path takes the last one only.
+        private def closed(plan : Plan, result : Repeater::Result, canaries : Set(String)) : Set(String)
+          return Set(String).new unless result.ok? && shown?(result)
+          text = decoded_text(result)
+          bytes, found = text.to_slice, [] of {Int32, String}
+          each_canary(bytes, plan.params) do |at, i|
+            canary = plan.params[i].canary
+            found << {at, canary} if found.size < MAX_ECHOES && canaries.includes?(canary) && marker_read(bytes, at).includes?('<')
+          end
+          raw, escaped = Set(String).new, Set(String).new
+          MarkupContext.places(text, found.map { |(at, _)| at - Miner::Canary::LEN }).each_with_index do |place, k|
+            at, canary = found[k]
+            next unless script?(place)
+            (ESCAPED_END.matches?(Utf8.text(bytes[at, {TAG_REACH, bytes.size - at}.min])) ? escaped : raw) << canary
+          end
+          escaped - raw
+        end
+
+        private def script?(place : MarkupContext::Place) : Bool
+          !place.handler && (place.kind.quoted? || place.kind.address? || place.kind.code? || place.kind.raw_text?)
+        end
+
+        # `<\/x` behind the marker, in any spelling.
+        ESCAPED_END = Utf8.tolerant(/\A(?:\\{0,4}["'<>]|&#?\w{2,6};|\\{1,4}(?:u00|x)\w\w|%\w\w){0,8}?<(?:\\{1,4}(?:\/|u002f|x2f)|%2f|&(?:#47|#x2f|sol);)x/i)
+
+        # How one parameter came back: what of the marker, and what of it in the page alone ("" where the
+        # page has none of it live), with whether a quote of it ends the attribute or string it stands in, and
+        # whether the page has a `<` of it in scripts alone.
+        record Hit, param : Param, survived : String, page : String, opens : Bool, script : Bool
+
+        # What came back of a marker, as in `Hit`.
+        record Echo, raw : String, opens : Bool = false, script : Bool = false
 
         # Interpret the probe's response: at most ONE Detection, graded by the strongest echo seen
         # (one grouped row per host).
         def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
+          graded(plan, result, detail, Set(String).new)
+        end
+
+        # A raw `<` is a tag only in a page the browser shows: not in a header, nor in the "click here" body
+        # behind a redirect.
+        private def shown?(result : Repeater::Result) : Bool
+          Gori::MediaType.html_document?(response_content_type(result)) && !(300..399).includes?(probe_status(result))
+        end
+
+        # The parameters that put a raw `<` into the page.
+        private def tags(result : Repeater::Result, params : Array(Param)) : Array(Hit)
+          shown?(result) ? reflections(result, params, Set(String).new).select { |hit| tier_of(hit.page) == 2 } : [] of Hit
+        end
+
+        # `detections` once it is known what is `closed`.
+        protected def graded(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail, closed : Set(String)) : Array(Detection)
+          type, shown = response_content_type(result), shown?(result)
+          hits = reflections(result, plan.params, closed)
+          return [] of Detection if hits.empty?
           # JSON escapes the quote and nothing else of the marker, so an API that answers in JSON and
           # did so has escaped the value for where it stands.
-          type = response_content_type(result)
-          json = type.try { |media| Gori::MediaType.json?(media) }
-          hits = reflections(result, plan.params).map { |(p, s, page)| json && !s.includes?('"') ? {p, "", ""} : {p, s, page} }
-          return [] of Detection if hits.empty?
-          # A raw `<` is a tag only in a page the browser shows: not in a header, nor in the "click
-          # here" body behind a redirect.
-          shown = Gori::MediaType.html_document?(type) && !(300..399).includes?(probe_status(result))
-          in_page = shown ? hits.select { |(_, _, page)| tier_of(page) == 2 } : [] of {Param, String, String}
+          if type.try { |media| Gori::MediaType.json?(media) }
+            hits = hits.map { |hit| hit.survived.includes?('"') ? hit : hit.copy_with(survived: "") }
+          end
           # Grade on the strongest echo: a raw `<` anywhere outranks a bare quote, which outranks
           # an escaped echo. Only the params at that tier are named, so the evidence describes the
           # finding rather than mixing an injection point in with correctly-escaped output.
-          tier, sev, title = grade(hits, html: !in_page.empty?)
-          if tier == 1 && shown && !(open = breakouts(decoded_text(result), hits)).empty?
-            hits, sev, title = open, Store::Severity::Medium, "Reflected parameter (a quote ends the attribute or script string it stands in)"
+          if !(tags = shown ? hits.select { |hit| tier_of(hit.page) == 2 } : [] of Hit).empty?
+            sev, title = Store::Severity::Medium, "Reflected parameter (unencoded, tag injection possible)"
+            names = tags.map { |hit| named(hit, hit.page) }
+          elsif !(open = shown ? hits.select(&.opens) : [] of Hit).empty?
+            sev, title = Store::Severity::Medium, "Reflected parameter (a quote ends the attribute or script string it stands in)"
+            names = open.map { |hit| named(hit, hit.page) }
+          else
+            tier = hits.max_of { |hit| tier_of(hit.survived) }
+            sev, title = grade(tier)
+            names = hits.select { |hit| tier_of(hit.survived) == tier }.map { |hit| named(hit, hit.survived) }
           end
-          names = (in_page.empty? ? hits.select { |(_, s, _)| tier_of(s) == tier } : in_page)
-            .map { |(p, s, _)| "#{p.name} (#{p.location}#{s.empty? ? "" : ", #{s} survived"})" }
           names.uniq!
           [Detection.new("reflected_param", Category::ACTIVE, detail.row.host, detail.row.url,
             title, sev, names.join(", ")[0, 120], detail.row.id)]
+        end
+
+        private def named(hit : Hit, survived : String) : String
+          "#{hit.param.name} (#{hit.param.location}#{survived.empty? ? "" : ", #{survived} survived"})"
         end
 
         # 2 = a raw `<` (tag injection), 1 = a quote only (attribute context), 0 = escaped/stripped.
@@ -125,228 +231,127 @@ module Gori
           survived.empty? ? 0 : 1
         end
 
-        # The hits whose value stands between the very quotes that came back raw.
-        private def breakouts(body : String, hits : Array({Param, String, String})) : Array({Param, String, String})
-          bytes = body.to_slice
-          hits.select do |(param, _, page)|
-            next false if page.empty?
-            from = seen = 0
-            found = false
-            while !found && (seen += 1) <= MAX_ECHOES && (at = AsciiBytes.index(bytes, param.canary.to_slice, from))
-              from = at + param.canary.bytesize
-              quote = enclosing_quote(bytes, at)
-              found = !quote.nil? && marker_read(bytes, from).includes?(quote)
-            end
-            found
-          end
-        end
+        # Copies of one canary whose place is read.
+        MAX_ECHOES = 64
+        # How much in front of a copy `PAGE_ATTR` reads.
+        BEFORE = 400
 
-        MAX_ECHOES =  16
-        BEFORE     = 400
-
-        # `<input value='`, and `var q = "` or `f('` on the line of a script.
-        ATTRIBUTE_OPEN = Utf8.tolerant(/<[a-z][^<>]*=\s*(["'])[^"'<>]*\z/i)
-        STRING_OPEN    = Utf8.tolerant(/<script\b(?:(?!<\/script).)*[=(,:\[+?]\s*(["'])[^"'\\\n]*\z/im)
-
-        # A script tag of a data block (`application/ld+json`, a template), which no browser runs.
-        DATA_BLOCK = Utf8.tolerant(/<script\b[^>]*\btype\s*=\s*["']?(?!["']|module\b|(?:text|application)\/(?:x-)?(?:java|ecma)script)[^>]*>(?:(?!<\/script).)*\z/im)
-
-        # An HTML comment that is still open, and a line of a script that is one.
-        COMMENT_OPEN = Utf8.tolerant(/<!--(?:(?!-->).)*\z/m)
-        COMMENT_LINE = Utf8.tolerant(/^[ \t]*(?:\/\/|\/?\*)[^\n]*\z/m)
-
-        # `STRING_OPEN` for a script that opened further back than `BEFORE`.
-        STRING_LINE  = Utf8.tolerant(/[=(,:\[+?]\s*(["'])[^"'\\\n]*\z/)
-        SCRIPT_REACH = 64 * 1024
-
-        # Whether `from` stands in a script, which did not close in the `BEFORE` bytes behind it either.
-        private def in_script?(bytes : Bytes, from : Int32) : Bool
-          return false if AsciiBytes.index_ci(bytes[from, BEFORE], "</script".to_slice)
-          tag = enclosing_tag(bytes, from, {"script"})
-          !tag.nil? && !DATA_BLOCK.matches?(Utf8.text(tag))
-        end
-
-        # The start tag of the element of one of `names` that `from` stands in.
-        private def enclosing_tag(bytes : Bytes, from : Int32, names : Enumerable(String)) : Bytes?
-          (from - 1).downto({from - SCRIPT_REACH, 0}.max) do |i|
-            next unless bytes[i] == '<'.ord
-            close = bytes[i + 1]? == '/'.ord
-            rest = bytes[i + (close ? 2 : 1), {1024, bytes.size - i - (close ? 2 : 1)}.min]
-            next unless names.any? { |name| AsciiBytes.starts_with_ci?(rest, name.to_slice) }
-            return nil if close
-            tag = rest.index('>'.ord.to_u8) || return nil
-            return bytes[i, tag + 2]
-          end
-          nil
-        end
-
-        # Elements that end at their own end tag wherever it stands, so also within what looks like a
-        # quoted attribute, and an attribute whose value is a page of its own.
-        RAW_TEXT  = {"script", "style", "textarea", "title", "noscript", "iframe", "xmp", "noembed", "noframes"}
+        # An attribute whose value is a page of its own.
         PAGE_ATTR = Utf8.tolerant(/\bsrcdoc\s*=\s*["'][^"']*\z/i)
 
-        # What of `raw`, the marker behind the canary at `at`, can do something there. No tag ends a script
-        # string whose encoder puts a backslash before each `/`, as the rest of the line shows (`json_encode`).
-        private def live(bytes : Bytes, at : Int32, raw : String) : String
-          start = {at - BEFORE, 0}.max
-          before = Utf8.text(bytes[start, at - start])
-          if (found = ATTRIBUTE_OPEN.match(before)) && !raw.includes?(found[1])
-            return leaves_attribute?(bytes, at, raw, before, found[1][0]) ? raw : ""
+        # What of the marker at `at`, behind a canary, can do something in `place`, and whether a quote of it
+        # ends what the value stands in. `closed`: no end tag comes back in a script.
+        private def live(bytes : Bytes, at : Int32, place : MarkupContext::Place, closed : Bool) : Echo
+          raw = marker_read(bytes, at)
+          if place.handler || place.kind.attribute? || place.kind.link?
+            raw, opens = in_attribute(bytes, at, raw, place)
+            return Echo.new(raw, opens)
           end
-          return raw unless raw.includes?('<') && !raw.includes?('"') && slashes_escaped?(bytes, at)
-          enclosing_tag(bytes, at, {"script"}) ? raw.delete("<>") : raw
+          opens = (place.kind.quoted? || place.kind.address?) && !!place.quote.try { |quote| raw.includes?(quote) }
+          script = script?(place)
+          # Outside of a string, the value is code without any tag.
+          raw = raw.delete("<>") if script && closed && !place.kind.code?
+          Echo.new(raw, opens, script && raw.includes?('<'))
         end
 
-        # Whether something of `raw` leads out of the attribute that `before` ends in: its own quote, there or
-        # among what came back before the tag, for HTML knows no backslash (`\"\'<>`) and a filter may take
-        # one kind of quote alone. Or what looks like an attribute is none.
-        private def leaves_attribute?(bytes : Bytes, at : Int32, raw : String, before : String, quote : Char) : Bool
-          quote = attribute_quote(before) || quote
-          return true if raw.includes?(quote) || (raw.includes?('<') && ends_attribute?(bytes, at, quote))
-          PAGE_ATTR.matches?(before) || COMMENT_OPEN.matches?(before) || !enclosing_tag(bytes, at, RAW_TEXT).nil?
+        # Only its own quote leads out of an attribute, and there HTML knows no backslash (`\"\'<>`). In one that
+        # is a script, the quote of the string does as much.
+        private def in_attribute(bytes : Bytes, at : Int32, raw : String, place : MarkupContext::Place) : {String, Bool}
+          around = place.handler ? place.around : place.quote
+          markup = marker_read(bytes, at, markup: true)
+          return {markup, false} if around.nil?
+          return {markup, true} if markup.includes?(around)
+          return {raw.delete("<>"), true} if place.handler && place.quote.try { |quote| raw.includes?(quote) }
+          start = {at - Miner::Canary::LEN - BEFORE, 0}.max
+          page = PAGE_ATTR.matches?(Utf8.text(bytes[start...(at - Miner::Canary::LEN)]))
+          {page ? markup : "", false}
         end
 
-        TAG_OPEN = Utf8.tolerant(/<[a-z][^<>]*\z/i)
-
-        # The quote of the attribute that is still open where `before` ends. `ATTRIBUTE_OPEN` takes one within
-        # its value for it (`onclick="name='`).
-        private def attribute_quote(before : String) : Char?
-          tag = TAG_OPEN.match(before) || return nil
-          open, last = nil.as(Char?), ' '
-          tag[0].each_char do |char|
-            if open
-              open = nil if char == open
-            elsif char.in?('"', '\'') && last == '='
-              open = char
-            end
-            last = char unless char.ascii_whitespace?
-          end
-          open
-        end
-
-        # Whether `quote` came back between the canary at `at` and the tag of its marker.
-        private def ends_attribute?(bytes : Bytes, at : Int32, quote : Char) : Bool
-          marker = bytes[at, {TAG_REACH, bytes.size - at}.min]
-          tag = marker.index('<'.ord.to_u8) || return false
-          !marker[0, tag].index(quote.ord.to_u8).nil?
-        end
-
-        LINE_REACH = 2048
-
-        private def slashes_escaped?(bytes : Bytes, at : Int32) : Bool
-          before = bytes[{at - LINE_REACH, 0}.max...at]
-          from = before.rindex(&.unsafe_chr.in?('\n', '>'))
-          behind = bytes[at, {LINE_REACH, bytes.size - at}.min]
-          to = behind.index('\n'.ord.to_u8) || behind.size
-          line = Utf8.text(before[(from ? from + 1 : 0)..]) + Utf8.text(behind[0, to])
-          line.includes?("\\/") && !BARE_SLASH.matches?(line)
-        end
-
-        BARE_SLASH = Utf8.tolerant(/[^\\<]\//)
-
-        private def enclosing_quote(bytes : Bytes, at : Int32) : Char?
-          start = {at - BEFORE, 0}.max
-          before = Utf8.text(bytes[start, at - start])
-          found = ATTRIBUTE_OPEN.match(before)
-          found ||= STRING_OPEN.match(before) unless DATA_BLOCK.matches?(before) || COMMENT_LINE.matches?(before)
-          if found.nil? && start > 0 && (line = STRING_LINE.match(before)) && !COMMENT_LINE.matches?(before)
-            found = line if in_script?(bytes, start)
-          end
-          found[1][0] if found && !COMMENT_OPEN.matches?(before)
-        end
-
-        # {tier, severity, title} for the strongest echo present. Only a raw `<` in an HTML
-        # response keeps the historic Medium; an escaped echo is Info — a reflection point worth
-        # knowing, not a vulnerability.
-        private def grade(hits : Array({Param, String, String}), html : Bool) : {Int32, Store::Severity, String}
-          tier = hits.max_of { |(_, s, _)| tier_of(s) }
+        # {severity, title} of an echo that no browser runs as it is. An escaped one is Info: a reflection point
+        # worth knowing, not a vulnerability.
+        private def grade(tier : Int32) : {Store::Severity, String}
           case tier
-          when 2
-            if html
-              {2, Store::Severity::Medium, "Reflected parameter (unencoded, tag injection possible)"}
-            else
-              {2, Store::Severity::Low, "Reflected parameter (unencoded, non-HTML context)"}
-            end
-          when 1
-            {1, Store::Severity::Low, "Reflected parameter (quote survived, attribute context)"}
-          else
-            {0, Store::Severity::Info, "Reflected parameter (escaped or filtered)"}
+          when 2 then {Store::Severity::Low, "Reflected parameter (unencoded, non-HTML context)"}
+          when 1 then {Store::Severity::Low, "Reflected parameter (quote survived, attribute context)"}
+          else        {Store::Severity::Info, "Reflected parameter (escaped or filtered)"}
           end
         end
 
-        # {param, surviving marker characters, those of the body alone} for every param whose canary
-        # echoed back. Scans BOTH the response head (reflected Location/Set-Cookie/custom headers) and
-        # the decoded body — header reflections (e.g. open-redirect Location) are invisible to a
-        # body-only scan.
-        private def reflections(result : Repeater::Result, params : Array(Param)) : Array({Param, String, String})
-          found = [] of {Param, String, String}
-          # NOTE: not `out` — that is a Crystal keyword (C-binding output parameters), and
-          # `return out unless …` parses as the keyword, not the local.
-          return found unless result.ok?
-          head = String.new(result.head).scrub
+        # Every param whose canary echoed back. Reads BOTH the response head (reflected Location/
+        # Set-Cookie/custom headers) and the decoded body — header reflections (e.g. open-redirect
+        # Location) are invisible to a body-only scan — and takes the BEST of the two: a value echoed into
+        # several contexts is only as safe as its weakest sink.
+        private def reflections(result : Repeater::Result, params : Array(Param), closed : Set(String)) : Array(Hit)
+          return [] of Hit unless result.ok?
+          html = Gori::MediaType.html_document?(response_content_type(result))
+          head = echoes(Utf8.text(result.head), params, closed, html: false)
           # Canary search only reads the first ANSWER_CAP bytes; `decoded_text` caps the inflate to match.
-          body = decoded_text(result)
-          recased = nil.as(Hash(String, String)?)
-          params.each do |p|
-            # Search head and body separately: concatenating them allocated a full copy of both
-            # (up to ANSWER_CAP + head) on every probe just to run one substring scan per param.
-            # Take the BEST of the two — a value echoed into several contexts (escaped in the
-            # page text, raw inside a script block or a header) is only as safe as its weakest
-            # sink, so grading on whichever context preserved the most characters is the correct
-            # reading, not merely the first one found.
-            page = survived(body, p.canary, page: true) ||
-                   (recased ||= recased(body))[p.canary]?.try { |canary| survived(body, canary, page: true) }
-            best = [survived(head, p.canary), page].compact.max_by? { |s| rank(s) }
-            found << {p, best, page || ""} if best
-          end
-          found
+          page = echoes(decoded_text(result), params, closed, html: html)
+          params.each_with_index.compact_map do |(param, i)|
+            survived = [head[i], page[i]].compact.max_by? { |echo| rank(echo) } || next
+            shown = page[i] || Echo.new("")
+            Hit.new(param, survived.raw, shown.raw, shown.opens, shown.script)
+          end.to_a
         end
 
-        # A canary (`Miner::Canary`) in capitals, in whole (`strtoupper`) or only the first (a title).
-        ANY_CASE = Utf8.tolerant(/gq[0-9a-f]{8}/i)
-
-        # The canaries that `body` spells otherwise, by how they were sent.
-        private def recased(body : String) : Hash(String, String)
-          body.scan(ANY_CASE).map(&.[0]).uniq!.reject! { |found| found == found.downcase }.to_h { |found| {found.downcase, found} }
-        end
-
-        # The MARKER characters that came back VERBATIM right after `canary` in `hay`, read
-        # prefix-wise; "" when the canary echoed but every marker character was escaped, stripped,
-        # or re-encoded. nil when the canary does not appear at all.
+        # What came back of the marker behind the canary of each parameter, and whether a quote of it ends what
+        # the value stands in; nil for a canary that `text` does not have.
         #
         # Every occurrence is examined, not just the first: the same value routinely lands in more
         # than one place in one response, and the first hit is as likely to be the escaped one as
-        # the raw one. Returns the longest surviving prefix across them. Occurrences of a 10-char
-        # random canary are few, but a hostile origin can echo it thousands of times, so offsets
-        # are BYTES: a char-offset `index` walks from the start of a non-ASCII body on every hit.
-        # MARKER is ASCII, so its n-th byte is its n-th char.
-        #
-        # A marker character the output layer ESCAPED is stepped over rather than ending the read:
-        # `json_encode` into a `<script>` block returns `canary\"'<>`, and PHP's `addslashes`
-        # returns `canary\"\'<>`. Both escaped the quotes and left `<` raw, which is a live
-        # `</script>` or tag breakout, yet the plain prefix read stopped at the backslash and
-        # graded it Info. Only a recognised escape of the EXPECTED character is skipped, never an
-        # arbitrary byte, so the page's own markup after the reflection cannot be read as ours.
-        private def survived(hay : String, canary : String, page : Bool = false) : String?
-          from = seen = 0
-          best = nil.as(String?)
-          bytes = hay.to_slice
-          while i = AsciiBytes.index(bytes, canary.to_slice, from)
-            tail = i + canary.bytesize
-            raw = marker_read(bytes, tail)
-            raw = live(bytes, i, raw) if page && !raw.empty? && raw.size < MARKER.size && (seen += 1) <= MAX_ECHOES
-            best = raw if best.nil? || rank(raw) > rank(best)
-            break if raw.size == MARKER.size # nothing can beat a full survival
-            from = tail
+        # the raw one. In a page, one that lost a part of the marker is worth what it can do where it
+        # stands (`live`). A hostile origin can echo a canary thousands of times, so offsets are BYTES and
+        # no more than MAX_ECHOES places are read.
+        private def echoes(text : String, params : Array(Param), closed : Set(String), html : Bool) : Array(Echo?)
+          bytes = text.to_slice
+          best = Array(Echo?).new(params.size, nil)
+          unsure = [] of {Int32, Int32}
+          seen = Array(Int32).new(params.size, 0)
+          each_canary(bytes, params) do |at, i|
+            raw = marker_read(bytes, at)
+            if html && raw.size < MARKER.size && (!raw.empty? || !marker_read(bytes, at, markup: true).empty?)
+              # One too many counts as it came back.
+              if (seen[i] += 1) <= MAX_ECHOES
+                unsure << {at, i}
+                raw = ""
+              end
+            end
+            best[i] = worse(best[i], Echo.new(raw))
+          end
+          unsure.reject! { |(_, i)| best[i].try(&.raw.size) == MARKER.size } # nothing can beat a full survival
+          return best if unsure.empty?
+          places = MarkupContext.places(text, unsure.map { |(at, _)| at - Miner::Canary::LEN })
+          unsure.each_with_index do |(at, i), k|
+            best[i] = worse(best[i], live(bytes, at, places[k], closed.includes?(params[i].canary)))
           end
           best
         end
 
-        # How dangerous a survival string is: its tier first, then how much of the marker came
-        # back. With escapes stepped over a survival is a subsequence, not a prefix, so its length
-        # alone no longer orders sinks (`"'>` is longer than `<>` and far safer).
-        private def rank(survived : String) : {Int32, Int32}
-          {tier_of(survived), survived.size}
+        # The more dangerous echo of the two.
+        private def worse(known : Echo?, echo : Echo) : Echo
+          known.nil? || rank(echo) > rank(known) ? echo : known
+        end
+
+        # The end of every canary of `params` in `bytes`, in ascending order, and whose it is. One that the
+        # server spelled in capitals, in whole (`strtoupper`) or only the first (a title), counts as well.
+        private def each_canary(bytes : Bytes, params : Array(Param), & : Int32, Int32 ->) : Nil
+          at = [] of Int32
+          Miner::Canary.each_token(bytes) { |offset| at << offset }
+          Miner::Canary.each_recased_token(bytes) { |offset| at << offset }
+          return if at.empty?
+          at.sort!
+          index = params.each_with_index.to_h { |(param, i)| {param.canary, i} }
+          at.each do |offset|
+            i = index[String.new(bytes[offset, Miner::Canary::LEN]).downcase]? || next
+            yield offset + Miner::Canary::LEN, i
+          end
+        end
+
+        # How dangerous an echo is: its tier first, then whether a quote of it ends what it stands in, then
+        # how much of the marker came back, and where. With escapes stepped over a survival is a subsequence, not a
+        # prefix, so its length alone no longer orders sinks (`"'>` is longer than `<>` and far safer).
+        private def rank(echo : Echo) : {Int32, Int32, Int32, Int32}
+          {tier_of(echo.raw), echo.opens ? 1 : 0, echo.script ? 0 : 1, echo.raw.size}
         end
 
         # Encoded spellings of each MARKER character, matched case-insensitively (ASCII only).
@@ -362,12 +367,19 @@ module Gori
         # survival (an escaped position is a filtered character, dropped). When the walk breaks
         # before all four, a trailing raw byte it did read may be the page's own markup rather than
         # ours (`CANARY&quot;&#39;</p>` would otherwise read the `<` of `</p>` as a reflected tag),
-        # so only the leading RAW prefix is kept — the strict reading `survived` used before #review.
-        private def marker_read(bytes : Bytes, at : Int32) : String
+        # so only the leading RAW prefix is kept.
+        #
+        # An escape is stepped over rather than ending the read: `json_encode` into a `<script>` block returns
+        # `canary\"'<>`, and PHP's `addslashes` returns `canary\"\'<>`. Both escaped the quotes and left `<`
+        # raw, which is a live `</script>` or tag breakout. Only a recognised escape of the EXPECTED character is
+        # skipped, never an arbitrary byte, so the page's own markup after the reflection cannot be read as
+        # ours. With `markup`, as the value of an attribute is read: a quote behind a backslash is a quote.
+        private def marker_read(bytes : Bytes, at : Int32, markup : Bool = false) : String
           io = String::Builder.new
           pos = at
           consumed = 0
           MARKER.each_char do |c|
+            pos += 1 if markup && bytes[pos]? == '\\'.ord && bytes[pos + 1]? == c.ord && c.in?('"', '\'')
             if bytes[pos]? == c.ord
               io << c
               pos += 1
@@ -379,14 +391,14 @@ module Gori
             consumed += 1
           end
           return io.to_s if consumed == MARKER.size
-          before_tag(bytes, at) || raw_prefix(bytes, at)
+          before_tag(bytes, at, markup) || raw_prefix(bytes, at)
         end
 
         # A filter that drops or doubles the quotes leaves the `<>` behind them, which no page writes itself.
         # That, with the quotes in front of it that came back as they are.
-        private def before_tag(bytes : Bytes, at : Int32) : String?
+        private def before_tag(bytes : Bytes, at : Int32, markup : Bool) : String?
           found = TAG_AFTER.match(Utf8.text(bytes[at, {TAG_REACH, bytes.size - at}.min])) || return nil
-          quotes = found[1].gsub(/\\./, "")
+          quotes = markup ? found[1] : found[1].gsub(/\\./, "")
           MARKER.chars.select { |char| char.in?('<', '>') || quotes.includes?(char) }.join
         end
 
@@ -395,7 +407,7 @@ module Gori
 
         # The leading run of MARKER characters following `at` verbatim, with no escape stepping. The last
         # one is the page's own where it opens the next tag, or is the quote behind a value that lost
-        # its own.
+        # its own. Behind both quotes, either one is the page's: `'{"q":"VALUE"}'`.
         private def raw_prefix(bytes : Bytes, at : Int32) : String
           size = MARKER.each_char.with_index.take_while { |(c, i)| bytes[at + i]? == c.ord }.size
           behind = bytes[at + size]?
@@ -403,13 +415,13 @@ module Gori
           when '<'
             size -= 1 if behind && (behind.unsafe_chr.ascii_letter? || behind.unsafe_chr.in?('/', '!', '?'))
           when '"', '\''
-            size -= 1 unless QUOTE_BEHIND[MARKER[size - 1]].matches?(Utf8.text(bytes[at + size, {TAG_REACH, bytes.size - at - size}.min]))
+            size -= 1 unless QUOTE_BEHIND[size - 1].matches?(Utf8.text(bytes[at + size, {TAG_REACH, bytes.size - at - size}.min]))
           end if size > 0
           MARKER[0, size]
         end
 
-        # The page's own quote behind one that is ours, with what a filter made of the `<>` between them.
-        QUOTE_BEHIND = {'"', '\''}.to_h { |quote| {quote, Utf8.tolerant(/\A(?:[ _*?.\-()>＜＞]|\[\w{0,12}\]|&#?\w{2,6};){0,2}#{quote}/)} }
+        # The page's own quote behind the first or both of ours, with what a filter made of the `<>` between them.
+        QUOTE_BEHIND = {"\"", "[\"']"}.map { |quote| Utf8.tolerant(/\A(?:[ _*?.\-()>＜＞]|\[\w{0,12}\]|&#?\w{2,6};){0,2}#{quote}/) }
       end
     end
   end

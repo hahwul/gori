@@ -335,4 +335,10 @@ describe A::MarkupContext do
   it "ends a comment that is empty" do
     places.call(%q(<!--><b onclick="go('CNRY')"><!---><b title="CNRY"><!-- CNRY -->)).should eq(["Quoted'", "Attribute\"", "Nowhere"])
   end
+
+  it "takes an expression of Alpine, Vue or AngularJS for a script" do
+    { %q(<div x-data="{q:'CNRY'}">), %q(<b @click="go('CNRY')">), %q(<b :class="{on: a=='CNRY'}">), %q(<b v-if="a=='CNRY'">), %q(<b v-on:click.prevent="go('CNRY')">),
+     %q(<b ng-init="q='CNRY'">), %q(<b data-ng-click="go('CNRY')">) }.each { |tag| places.call(tag).should eq(["Quoted'"]), tag }
+    { %q(<b x-ref="it's 'CNRY'">), %q(<b v-slot:x="it's 'CNRY'">), %q(<b ng-app="it's 'CNRY'">), %q(<b data-x="'CNRY'">) }.each { |tag| places.call(tag).should eq(["Attribute\""]), tag }
+  end
 end

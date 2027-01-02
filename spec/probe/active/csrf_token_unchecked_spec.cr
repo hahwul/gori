@@ -257,4 +257,29 @@ describe A::CsrfTokenUnchecked do
       first.should_not eq(second)
     end
   end
+
+  it "leaves a request that no other site can write, or that renews a token" do
+    take = server { true }
+    {"csrf_token=#{TOKEN}&current_password=hunter2secret&email=a%40b.test", "csrf_token=#{TOKEN}&password=hunter2secret", "csrf_token=#{TOKEN}&pin=4711&amount=5"}.each do |body|
+      run(take, body).should be_empty, body
+    end
+    {"/auth/refresh", "/auth/renew", "/api/token/renew", "/api/refresh-token", "/api/access-token/refresh", "/api/tokens/refresh", "/sessions/renew"}.each { |target| run(take, target: target).should be_empty, target }
+    take.wire.should be_empty
+    # What is renewed there is no token of a sign-in.
+    {"/settings/tokens/refresh", "/sessions/5/renew", "/training-sessions/renew", "/login/history/refresh", "/auth/certs/renew"}.each { |target| run(take, target: target).size.should eq(1), target }
+    # A sign-up, a new password with the old one unasked, and a switch called `pin`.
+    {"csrf_token=#{TOKEN}&email=a%40b.test&password=hunter2secret", "csrf_token=#{TOKEN}&new_password=hunter2secret", "csrf_token=#{TOKEN}&pin=1&note=7",
+    # That of a mail server, of an archive and of a shop.
+     "csrf_token=#{TOKEN}&smtp_password=hunter2secret&tls=1", "csrf_token=#{TOKEN}&port=25&password=hunter2secret", "csrf_token=#{TOKEN}&pg_pwd=hunter2secret&shop=1"}.each do |body|
+      run(take, body).size.should eq(1), body
+    end
+  end
+
+  it "leaves a form that another site sent, and not a script of one" do
+    take = server { true }
+    run(take, headers: "#{COOKIE}Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n").should be_empty
+    take.wire.should be_empty
+    run(take, headers: "#{COOKIE}Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\n").size.should eq(1)
+    run(take, headers: "#{COOKIE}Sec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: navigate\r\n").size.should eq(1)
+  end
 end

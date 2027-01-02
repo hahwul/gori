@@ -97,4 +97,12 @@ describe A::CsrfAsGet do
     file = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nhi\r\n--b\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\nx\r\n--b--\r\n"
     run(file, type: "Content-Type: multipart/form-data; boundary=b\r\n", &echo)[1].should be_empty
   end
+
+  it "leaves a GET that only reads, and a value out that may be a token" do
+    rows = {"200 OK", JSON_TYPE, %({"rows":[{"id":7,"total":30}]})}
+    run("region=asia", target: "/api/report", answer: rows) { |_, query| query["region"]? ? rows : SHOW }[0].should be_empty
+    hits, sent = run("email=a%40b.test&verify=#{TOKEN}") { |_, query| query["email"]? ? DONE : SHOW }
+    hits.size.should eq(1)
+    sent[0].lines.first.should eq("GET /settings?email=a%40b.test HTTP/1.1")
+  end
 end
