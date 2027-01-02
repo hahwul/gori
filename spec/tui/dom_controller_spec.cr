@@ -21,6 +21,23 @@ private def frame(ctl : Gori::Tui::DomController, w = 100, h = 30) : String
 end
 
 describe Gori::Tui::DomController do
+  it "reuses unchanged lists on entry and sub-tab switches and refreshes inactive tabs" do
+    with_dom do |ctl, session, _|
+      session.store.record_dom_events("a.test", [write("innerHTML", "hash")])
+      ctl.on_enter
+      rows = ctl.view.rows
+      ctl.on_enter
+      ctl.view.rows.should be(rows)
+      ctl.jump_subtab(1)
+      ctl.jump_subtab(0)
+      ctl.view.rows.should be(rows)
+      ctl.jump_subtab(1)
+      session.store.record_dom_events("a.test", [write("innerHTML", "hash", "updated")])
+      ctl.jump_subtab(0)
+      ctl.view.selected.try(&.value).should eq("updated")
+    end
+  end
+
   it "lists the writes that came from outside the page, and the rest on demand" do
     with_dom do |ctl, session, _|
       session.store.record_dom_events("a.test", [write("innerHTML", "hash:name"), write("outerHTML")])
