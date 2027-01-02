@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="891" height="430" viewBox="0 0 891.0 430.0" font-family="ui-monospace,'SF Mono','JetBrains Mono',Menlo,Consolas,monospace" font-size="15.0px" role="img" aria-label="gori · New project">
+<rect x="0.5" y="0.5" width="890.0" height="429.0" rx="10" ry="10" fill="#faf9f7" stroke="#d2d1cf" stroke-width="1"/>
+<rect x="1" y="1" width="889.0" height="34.0" rx="10" ry="10" fill="#ebeae8"/>
+<rect x="1" y="24.0" width="889.0" height="10" fill="#ebeae8"/>
+<circle cx="18.0" cy="17.0" r="5.5" fill="#e0645f"/>
+<circle cx="34.0" cy="17.0" r="5.5" fill="#e0b24f"/>
+<circle cx="50.0" cy="17.0" r="5.5" fill="#4fb06a"/>
+<text x="445.5" y="22.0" text-anchor="middle" fill="#70706f" font-family="'Apple Symbols','Segoe UI Symbol','Cambria Math','STIX Two Math','Noto Sans Math','DejaVu Sans',ui-monospace,'SF Mono','JetBrains Mono',Menlo,Consolas,monospace" font-size="12.3px">gori · New project</text>
+<rect x="225.00" y="232.00" width="171.00" height="18.00" fill="#f0efea"/>
+<rect x="396.00" y="232.00" width="9.00" height="18.00" fill="#1b1b1d"/>
+<rect x="405.00" y="232.00" width="270.00" height="18.00" fill="#f0efea"/>
+<rect x="225.00" y="250.00" width="450.00" height="18.00" fill="#f0efea"/>
+<rect x="225.00" y="268.00" width="450.00" height="18.00" fill="#f0efea"/>
+<rect x="225.00" y="286.00" width="450.00" height="18.00" fill="#f0efea"/>
+<text x="18.00" y="65.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#baa781" xml:space="preserve">✦</text>
+<text x="63.00" y="65.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#e0deda" xml:space="preserve">·</text>
+<text x="504.00" y="65.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#bebab3" xml:space="preserve">·</text>
+<text x="90.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#cfccc6" xml:space="preserve">·</text>
+<text x="549.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#aba79d" xml:space="preserve">·</text>
+<text x="666.00" y="83.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#aba79d" xml:space="preserve">·</text>
+<text x="774.00" y="119.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#cfccc6" xml:space="preserve">·</text>
+<text x="180.00" y="155.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#aba79d" xml:space="preserve">·</text>
+<text x="396.00" y="155.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#aba79d" xml:space="preserve">·</text>
+<text x="837.00" y="155.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#cfccc6" xml:space="preserve">·</text>
+<text x="432.00" y="191.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#8a6a28" font-weight="700" xml:space="preserve">𝓰𝓸𝓻𝓲</text>
+<text x="540.00" y="191.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#d5cab3" xml:space="preserve">✦</text>
+<text x="864.00" y="191.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#e0deda" xml:space="preserve">·</text>
+<text x="693.00" y="209.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#cfccc6" xml:space="preserve">·</text>
+<text x="396.00" y="227.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">new</text>
+<text x="432.00" y="227.68" textLength="63.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">project</text>
+<text x="243.00" y="245.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#111110" xml:space="preserve">name</text>
+<text x="288.00" y="245.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#111110" xml:space="preserve">›</text>
+<text x="306.00" y="245.68" textLength="90.00" lengthAdjust="spacingAndGlyphs" fill="#111110" xml:space="preserve">storefront</text>
+<text x="864.00" y="245.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#bebab3" xml:space="preserve">·</text>
+<text x="243.00" y="263.68" textLength="99.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">description</text>
+<text x="351.00" y="263.68" textLength="90.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">(optional)</text>
+<text x="450.00" y="263.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">›</text>
+<text x="243.00" y="281.68" textLength="36.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">tags</text>
+<text x="288.00" y="281.68" textLength="90.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">(optional)</text>
+<text x="387.00" y="281.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">›</text>
+<text x="63.00" y="299.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#cfccc6" xml:space="preserve">·</text>
+<text x="18.00" y="317.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#bebab3" xml:space="preserve">·</text>
+<text x="693.00" y="317.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#c8b99a" xml:space="preserve">✦</text>
+<text x="81.00" y="335.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#bebab3" xml:space="preserve">·</text>
+<text x="864.00" y="335.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#bebab3" xml:space="preserve">·</text>
+<text x="567.00" y="353.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#aba79d" xml:space="preserve">·</text>
+<text x="837.00" y="353.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#bebab3" xml:space="preserve">·</text>
+<text x="225.00" y="371.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#bebab3" xml:space="preserve">·</text>
+<text x="270.00" y="371.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#e0deda" xml:space="preserve">·</text>
+<text x="675.00" y="371.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#bebab3" xml:space="preserve">·</text>
+<text x="162.00" y="389.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#bebab3" xml:space="preserve">·</text>
+<text x="288.00" y="389.68" textLength="45.00" lengthAdjust="spacingAndGlyphs" fill="#8a6a28" font-weight="700" xml:space="preserve">Enter</text>
+<text x="333.00" y="389.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">:</text>
+<text x="342.00" y="389.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">Create</text>
+<text x="414.00" y="389.68" textLength="18.00" lengthAdjust="spacingAndGlyphs" fill="#8a6a28" font-weight="700" xml:space="preserve">↑↓</text>
+<text x="432.00" y="389.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">:</text>
+<text x="441.00" y="389.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">Fields</text>
+<text x="513.00" y="389.68" textLength="27.00" lengthAdjust="spacingAndGlyphs" fill="#8a6a28" font-weight="700" xml:space="preserve">Esc</text>
+<text x="540.00" y="389.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#6b6454" xml:space="preserve">:</text>
+<text x="549.00" y="389.68" textLength="54.00" lengthAdjust="spacingAndGlyphs" fill="#33322f" xml:space="preserve">Cancel</text>
+<text x="234.00" y="407.68" textLength="9.00" lengthAdjust="spacingAndGlyphs" fill="#cfccc6" xml:space="preserve">·</text>
+</svg>

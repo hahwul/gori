@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script>
+    /* Set the color theme before first paint to avoid a flash. Default: dark. */
+    (function () {
+      document.documentElement.classList.add("has-js");
+      try {
+        var t = localStorage.getItem("gori-theme");
+        document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Install gori, trust the root CA, and capture your first HTTP request in the terminal.">
+  
+  <title>Getting Started - gori</title>
+  <link rel="icon" type="image/png" href="https://gori.hahwul.com/icons/favicon-96x96.png" sizes="96x96" />
+  <link rel="icon" type="image/svg+xml" href="https://gori.hahwul.com/icons/favicon.svg" />
+  <link rel="shortcut icon" href="https://gori.hahwul.com/icons/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="180x180" href="https://gori.hahwul.com/icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-title" content="Gori" />
+  <link rel="manifest" href="https://gori.hahwul.com/icons/site.webmanifest" />
+  <meta property="og:title" content="Getting Started">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://gori.hahwul.com/getting-started/">
+  <meta property="og:description" content="Install gori, trust the root CA, and capture your first HTTP request in the terminal.">
+  <meta property="og:image" content="https://gori.hahwul.com/og-images/getting-started.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Getting Started">
+  <meta name="twitter:description" content="Install gori, trust the root CA, and capture your first HTTP request in the terminal.">
+  <meta name="twitter:image" content="https://gori.hahwul.com/og-images/getting-started.png">
+  <meta property="og:site_name" content="gori">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="ko_KR">
+  
+  <link rel="canonical" href="https://gori.hahwul.com/getting-started/">
+  
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"CollectionPage","name":"Getting Started","url":"https://gori.hahwul.com/getting-started/","description":"Install gori, trust the root CA, and capture your first HTTP request in the terminal."}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"gori","item":"https://gori.hahwul.com/"},{"@type":"ListItem","position":2,"name":"Getting Started"}]}</script>
+  <link rel="alternate" hreflang="en" href="https://gori.hahwul.com/getting-started/">
+<link rel="alternate" hreflang="ko" href="https://gori.hahwul.com/ko/getting-started/">
+<link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/getting-started/">
+  <link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/getting-started/">
+  
+  
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/style.css">
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/docs.css">
+  
+  
+  
+  
+  
+  
+  
+  
+</head>
+<body class="is-doc" data-section="getting-started" data-table-scroll="Scroll sideways for more columns">
+  <a class="skip-link" href="#main">Skip to content</a>
+<header class="docs-header">
+  <a href="https://gori.hahwul.com/" class="logo" aria-label="gori home">
+    <span class="logo-mark" aria-hidden="true" style="--logo-src: url('https://gori.hahwul.com/images/gori.png'); --logo-webp: url('https://gori.hahwul.com/images/gori.webp')" title="Right-click to download logo"></span>
+    <span class="logo-word" aria-hidden="true">𝓰𝓸𝓻𝓲</span>
+  </a>
+
+  <nav class="top-nav" aria-label="Primary">
+    <a href="https://gori.hahwul.com/getting-started/" class="active" aria-current="true">Start</a>
+    <a href="https://gori.hahwul.com/playbooks/">Playbooks</a>
+    <a href="https://gori.hahwul.com/guide/">Guide</a>
+    <a href="https://gori.hahwul.com/reference/">Reference</a>
+    <a href="https://gori.hahwul.com/themes/">Themes</a>
+  </nav>
+
+  
+  <details class="nav-compact">
+    <summary class="nav-compact-trigger" aria-label="Primary">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </summary>
+    <div class="nav-compact-panel" role="navigation" aria-label="Primary">
+      <a href="https://gori.hahwul.com/getting-started/" class="active" aria-current="true">Start</a>
+      <a href="https://gori.hahwul.com/playbooks/">Playbooks</a>
+      <a href="https://gori.hahwul.com/guide/">Guide</a>
+      <a href="https://gori.hahwul.com/reference/">Reference</a>
+      <a href="https://gori.hahwul.com/themes/">Themes</a>
+      <a href="https://gori.hahwul.com/getting-started/installation/">Install</a>
+    </div>
+  </details>
+
+  
+  <div class="header-right">
+    <button class="search-trigger" onclick="openSearch()" aria-label="Search documentation" title="Search documentation (&#8984;K)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+      <span>Search docs</span><kbd aria-hidden="true">⌘K</kbd>
+    </button>
+    
+    
+    <nav class="lang-switch" aria-label="Language">
+      
+      <a href="https://gori.hahwul.com/getting-started/" hreflang="en" lang="en" aria-label="EN: English" title="English" class="is-current" aria-current="true">EN</a>
+      
+      <a href="https://gori.hahwul.com/ko/getting-started/" hreflang="ko" lang="ko" aria-label="KO: 한국어" title="한국어">KO</a>
+      
+    </nav>
+    
+    <a class="github-link" href="https://github.com/hahwul/gori" target="_blank" rel="noopener noreferrer" aria-label="View on GitHub" title="View on GitHub">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.37.5 0 5.87 0 12.5c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.8 5.62-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.9-.01 3.29 0 .32.22.7.83.58C20.57 22.29 24 17.79 24 12.5 24 5.87 18.63.5 12 .5z"/></svg>
+    </a>
+    <button id="themeToggle" class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4.2"/>
+        <path d="M12 2v2.2M12 19.8V22M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2 12h2.2M19.8 12H22M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<div class="logo-menu" id="logo-menu" hidden role="menu" aria-label="Download logo">
+  <div class="logo-menu-sep" aria-hidden="true">PNG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.png" download="gori-logo.png">Mark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.png" download="gori-logo-dark.png">Dark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.png" download="gori-logo-color.png">Color</a>
+  <div class="logo-menu-sep" aria-hidden="true">WebP</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.webp" download="gori-logo.webp">Mark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.webp" download="gori-logo-dark.webp">Dark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.webp" download="gori-logo-color.webp">Color</a>
+  <div class="logo-menu-sep" aria-hidden="true">SVG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.svg" download="gori-logo.svg">Mark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.svg" download="gori-logo-dark.svg">Dark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.svg" download="gori-logo-color.svg">Color</a>
+  <div class="logo-menu-sep logo-menu-sep--rule" aria-hidden="true"></div>
+  <button type="button" role="menuitem" id="copy-logo-url" data-logo-url="https://gori.hahwul.com/images/gori.svg" data-label="Copy SVG URL" data-copied="Copied">Copy SVG URL</button>
+  <a role="menuitem" href="https://gori.hahwul.com/reference/brand/">Brand kit →</a>
+</div>
+<dialog aria-label="Search documentation" class="search-overlay" id="searchOverlay" onclick="if(event.target===this)closeSearch()">
+  <div class="search-modal">
+    <div class="search-input-wrap">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"></circle>
+        <path d="m21 21-4.3-4.3"></path>
+      </svg>
+      <input type="search" autofocus id="searchInput" aria-label="Search" placeholder="Search the docs…" autocomplete="off" spellcheck="false">
+      <button type="button" class="search-esc" aria-label="close" onclick="closeSearch()">ESC</button>
+    </div>
+    <div class="search-results" id="searchResults"
+      data-index="https://gori.hahwul.com/search/en.json"
+      data-guide="Guide"
+      data-getting-started="Start"
+      data-reference="Reference"
+      data-playbooks="Playbooks"
+      data-empty="No results for “{query}”"></div>
+    <div class="search-no-results" id="searchError" role="alert" hidden>
+      Could not load the search index. <button type="button">Try again</button>
+    </div>
+    <div class="search-hint" hidden>
+      <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+      <span><kbd>Enter</kbd> open</span>
+      <span><kbd>ESC</kbd> close</span>
+    </div>
+  </div>
+</dialog>
+
+<div class="docs-container docs-index">
+  <aside class="docs-sidebar">
+  <details class="docs-navigation" open>
+    <summary class="docs-navigation-toggle">Browse documentation</summary>
+
+    
+    
+    <nav class="manual-nav" aria-label="Documentation">
+      
+      <details class="nav-section" open>
+        <summary>Start</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/getting-started/" class="active" aria-current="page">Overview</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/installation/">Installation</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/quick-start/">Quick Start</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/ai-setup/">AI Agent Setup</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/configuration/">Configuration and Root CA</a></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <details class="nav-section">
+        <summary>Guide</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/guide/">Overview</a></li>
+          
+          
+          
+          
+          <li><details class="nav-group">
+            <summary>Core</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/space-menu-and-palette/">Space Menu &amp; Palette</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/proxy/">Proxy &amp; History</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/repeater-and-fuzzer/">Repeater &amp; Fuzzer</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/scanning/">Web Security Scanning and Issues</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>Workbenches</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/decoder/">Decoder: Encode, Decode, and Hash</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/jwt/">JWT Security Testing</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/cookie/">Session Cookie Security</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/sequencer/">Token Randomness Testing</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/oast/">OAST for Blind Vulnerabilities</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/steps/">Testing Multi-Step Flows</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/authorize/">Authorization Testing</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>Automation</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/scripting/">CLI Scripting with gori run</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/mcp/">MCP Server</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>Customize</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/settings/">TUI Settings</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/themes/">TUI Themes</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/wallpapers/">Project picker wallpapers</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/hotkeys/">Keyboard Shortcuts</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/statusline/">Custom TUI Statusline</a></li>
+          </ul></details></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <details class="nav-section">
+        <summary>Reference</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/reference/">Overview</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/capabilities/">Capability Matrix</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/platform-support/">Platform Support</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/cli/">CLI Reference</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/config/">Configuration Reference</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/query-language/">Query Language</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/probe-rules/">Probe Scan Rules</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/brand/">Brand Kit</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/miss-ring/">Miss Ring</a></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <a class="book-promo" href="https://gori.hahwul.com/playbooks/">
+        <span>The gori field guide</span>
+        <strong>Playbooks →</strong>
+      </a>
+      
+    </nav>
+    
+  </details>
+</aside>
+  <main id="main" class="docs-main">
+    <header class="document-heading section-heading">
+      
+      
+<svg class="section-orbit" data-orbit="horizon" viewBox="0 0 240 144" fill="currentColor" aria-hidden="true" shape-rendering="crispEdges">
+  <defs>
+    <pattern id="orbit-horizon-dots" width="4" height="4" patternUnits="userSpaceOnUse">
+      <path d="M0 0h2v2H0zM2 2h2v2H2z"/>
+    </pattern>
+    <pattern id="orbit-horizon-dust" width="8" height="8" patternUnits="userSpaceOnUse">
+      <path d="M0 0h2v2H0zM4 4h2v2H4z"/>
+    </pattern>
+    <path id="orbit-horizon-spark" d="M-1-7h2v4h2v2h4v2H3v2H1v4h-2V3h-2V1h-4v-2h4v-2h2z"/>
+  </defs>
+  <g fill="var(--muted)">
+  <path d="M12 50h2v2h-2zM52 62h3v3h-3zM61 22h2v2h-2zM101 10h2v2h-2zM164 20h3v3h-3zM228 34h2v2h-2zM185 96h2v2h-2zM72 126h2v2h-2zM26 107h3v3h-3zM212 126h2v2h-2z"/>
+  <use href="#orbit-horizon-spark" x="178" y="117"/>
+</g>
+<use href="#orbit-horizon-spark" x="36" y="34"/>
+<use href="#orbit-horizon-spark" x="195" y="28"/>
+<use href="#orbit-horizon-spark" x="207" y="88"/>
+<g transform="rotate(-9 120 72)">
+  <circle cx="120" cy="72" r="62" fill="url(#orbit-horizon-dust)"/>
+  <circle cx="120" cy="72" r="53" fill="var(--orbit-shadow)"/>
+  <circle cx="120" cy="72" r="53" fill="url(#orbit-horizon-dots)"/>
+  <path d="M8 72Q52 68 72 46C96 12 144 12 168 46Q188 68 232 72Q173 78 152 100Q120 131 88 100Q67 78 8 72Z"/>
+  <path d="M22 72C95 72 73 29 120 29S145 72 218 72Q169 76 150 98Q120 126 90 98Q71 76 22 72Z" fill="var(--heading)"/>
+  <circle cx="120" cy="72" r="38" fill="var(--bg)"/>
+  <circle cx="120" cy="72" r="34" stroke="currentColor" fill="none"/>
+  <ellipse cx="120" cy="74" rx="116" ry="15" fill="url(#orbit-horizon-dust)"/>
+  <ellipse cx="120" cy="74" rx="109" ry="10" fill="var(--orbit-shadow)"/>
+  <ellipse cx="120" cy="74" rx="109" ry="10" fill="url(#orbit-horizon-dots)"/>
+  <ellipse cx="120" cy="73" rx="111" ry="6"/>
+  <path d="M8 73Q92 65 232 73Q108 81 8 73" fill="var(--heading)"/>
+  <path d="M32 84Q108 94 202 84M50 88Q120 104 184 88" fill="none" stroke="currentColor" stroke-width="2"/>
+</g>
+</svg>
+      <p class="doc-kicker">Documentation</p>
+      <h1>Getting Started</h1>
+      <p class="section-description">Install gori, trust the root CA, and capture your first HTTP request in the terminal.</p>
+      
+    </header>
+    <div class="toc-placeholder" aria-hidden="true"></div>
+    <div class="tool-catalog">
+
+
+
+
+<section class="catalog-group catalog-grid" aria-label="In This Section">
+  
+  <div class="catalog-links">
+
+    
+    <a class="catalog-card" href="https://gori.hahwul.com/getting-started/installation/">
+      
+      <svg class="catalog-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        
+        <path d="M7 1h2v6h2v2H9v2H7V9H5V7h2zM3 5h2v2H3zm8 0h2v2h-2zM1 10h2v3h10v-3h2v5H1z"/>
+        
+      </svg>
+      
+      
+      <span class="catalog-text"><span class="catalog-title">Installation<span aria-hidden="true">↗</span></span><span class="catalog-description">Install with a package manager, download a binary, or build from source.</span></span>
+    </a>
+
+
+
+    
+    <a class="catalog-card" href="https://gori.hahwul.com/getting-started/quick-start/">
+      
+      <svg class="catalog-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        
+        <path d="M1 3h2v2H1zm2 2h2v2H3zm2 2h2v2H5zM3 9h2v2H3zm-2 2h2v2H1zm6 0h8v2H7z"/>
+        
+      </svg>
+      
+      
+      <span class="catalog-text"><span class="catalog-title">Quick Start<span aria-hidden="true">↗</span></span><span class="catalog-description">Capture your first HTTPS request and replay it in Repeater.</span></span>
+    </a>
+
+
+
+    
+    <a class="catalog-card" href="https://gori.hahwul.com/getting-started/ai-setup/">
+      
+      <svg class="catalog-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        
+        <path d="M5 3h2v3h2v2h2v2H9v2H7v3H5v-3H3v-2H1V8h2V6h2zM11 0h2v2h2v2h-2v2h-2V4H9V2h2z"/>
+        
+      </svg>
+      
+      
+      <span class="catalog-text"><span class="catalog-title">AI Agent Setup<span aria-hidden="true">↗</span></span><span class="catalog-description">Connect an AI agent to your project over MCP and send your first request.</span></span>
+    </a>
+
+
+
+    
+    <a class="catalog-card" href="https://gori.hahwul.com/getting-started/configuration/">
+      
+      <svg class="catalog-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        
+        <path d="M1 3h3V1h2v6H4V5H1zm7 0h7v2H8zM1 11h7v2H1zm9-2h2v2h3v2h-3v2h-2z"/>
+        
+      </svg>
+      
+      
+      <span class="catalog-text"><span class="catalog-title">Configuration and Root CA<span aria-hidden="true">↗</span></span><span class="catalog-description">Find your project files, configure the network, and manage the root CA.</span></span>
+    </a>
+</div></section>
+
+</div>
+<a class="learning-link" href="https://gori.hahwul.com/playbooks/"><span>Learn by doing</span><strong>Read the Playbooks <span aria-hidden="true">↗</span></strong></a>
+    <article class="document-body section-body"><p>New to gori? The <a href="/getting-started/quick-start/">Quick Start</a> introduces the keyboard shortcuts as you follow a request from History to Repeater.</p>
+<h2 id="what-youll-learn">What You'll Learn</h2>
+<ol>
+<li>Install gori or build it from source.</li>
+<li>Start the proxy and choose how your browser trusts the root CA.</li>
+<li>Capture, filter, and inspect your first flows.</li>
+<li>Find commands in the Space menu (<code>Space</code>) and command palette (<code>Ctrl-P</code>).</li>
+<li>Send a flow to Repeater or Fuzzer and run it once.</li>
+<li>Find your project data and change your settings.</li>
+<li>Connect an AI agent to the same project over MCP.</li>
+</ol>
+<h2 id="what-is-gori">What Is gori?</h2>
+<p>gori (고리, Korean for <em>ring</em> or <em>link</em>) is a keyboard-driven HTTP/HTTPS <strong>intercepting proxy</strong> for the terminal. It records each request and response between your client and the server as a <em>flow</em>. You can inspect, replay, fuzz, and scan that traffic in the terminal.</p>
+<p>gori supports <strong>HTTP/1.1, HTTP/2, HTTP/3, WebSocket, gRPC, and Server-Sent Events</strong>. It decodes JWT, SAML, GraphQL, protobuf, MessagePack, and CBOR inline.</p>
+<p>The TUI, <code>gori run</code>, and the built-in <a href="/guide/mcp/">MCP server</a> share the same engine, so scripts and agents can work on the same project as you. Some actions, such as navigating between tabs, are specific to the TUI. The <a href="/reference/capabilities/">capability matrix</a> lists what each interface supports.</p>
+<h2 id="next-steps">Next Steps</h2>
+<ul>
+<li><a href="/getting-started/installation/">Installation</a> lists packages, prebuilt binaries, and instructions for building from source.</li>
+<li><a href="/getting-started/quick-start/">Quick Start</a> covers keyboard shortcuts, your first capture, and replaying a request in Repeater.</li>
+<li><a href="/playbooks/">Playbooks</a> cover tasks from defining scope to writing a report.</li>
+<li><a href="/getting-started/ai-setup/">AI Agent Setup</a> explains how to connect an agent to your project over MCP.</li>
+<li><a href="/getting-started/configuration/">Configuration</a> covers storage locations, preferences, and the CA.</li>
+</ul>
+</article>
+    
+  </main>
+  <aside class="docs-toc-rail" id="tocRail" aria-label="On this page" data-title="On this page"></aside>
+</div>
+
+
+<footer class="docs-footer">
+  <p class="footer-meta">
+    <a class="footer-sig" href="https://www.hahwul.com" target="_blank" rel="noopener" aria-label="hahwul, Built with Love">
+      <span class="hahwul-img" aria-hidden="true"></span>
+      <span class="footer-love">Built with Love</span>
+    </a>
+    <span aria-hidden="true">·</span>
+    <span>Apache-2.0 · © HAHWUL</span>
+  </p>
+</footer>
+<script src="https://gori.hahwul.com/js/navigation.js" defer></script>
+
+
+<script src="https://gori.hahwul.com/js/search.js" defer></script>
+
+
+<script src="https://gori.hahwul.com/js/toc.js" defer></script>
+<script src="https://gori.hahwul.com/js/docs.js" defer></script>
+
+
+
+
+</body>
+</html>

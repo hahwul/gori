@@ -1,0 +1,1384 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <script>
+    /* Set the color theme before first paint to avoid a flash. Default: dark. */
+    (function () {
+      document.documentElement.classList.add("has-js");
+      try {
+        var t = localStorage.getItem("gori-theme");
+        document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Probe 내장 스캔 룰 전체를 id별로 정리했습니다. 검사 내용, 범주, 액티브 룰의 플로우당 요청 비용을 담았습니다.">
+  
+  <title>Probe 스캔 룰 - gori</title>
+  <link rel="icon" type="image/png" href="https://gori.hahwul.com/icons/favicon-96x96.png" sizes="96x96" />
+  <link rel="icon" type="image/svg+xml" href="https://gori.hahwul.com/icons/favicon.svg" />
+  <link rel="shortcut icon" href="https://gori.hahwul.com/icons/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="180x180" href="https://gori.hahwul.com/icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-title" content="Gori" />
+  <link rel="manifest" href="https://gori.hahwul.com/icons/site.webmanifest" />
+  <meta property="og:title" content="Probe 스캔 룰">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://gori.hahwul.com/ko/reference/probe-rules/">
+  <meta property="og:description" content="Probe 내장 스캔 룰 전체를 id별로 정리했습니다. 검사 내용, 범주, 액티브 룰의 플로우당 요청 비용을 담았습니다.">
+  <meta property="og:image" content="https://gori.hahwul.com/og-images/ko-reference-probe-rules.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Probe 스캔 룰">
+  <meta name="twitter:description" content="Probe 내장 스캔 룰 전체를 id별로 정리했습니다. 검사 내용, 범주, 액티브 룰의 플로우당 요청 비용을 담았습니다.">
+  <meta name="twitter:image" content="https://gori.hahwul.com/og-images/ko-reference-probe-rules.png">
+  <meta property="og:site_name" content="gori">
+  <meta property="og:locale" content="ko_KR">
+  <meta property="og:locale:alternate" content="en_US">
+  
+  <link rel="canonical" href="https://gori.hahwul.com/ko/reference/probe-rules/">
+  
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Probe 스캔 룰","url":"https://gori.hahwul.com/ko/reference/probe-rules/","description":"Probe 내장 스캔 룰 전체를 id별로 정리했습니다. 검사 내용, 범주, 액티브 룰의 플로우당 요청 비용을 담았습니다.","image":"https://gori.hahwul.com/og-images/ko-reference-probe-rules.png"}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"gori","item":"https://gori.hahwul.com/ko/"},{"@type":"ListItem","position":2,"name":"레퍼런스","item":"https://gori.hahwul.com/ko/reference/"},{"@type":"ListItem","position":3,"name":"Probe 스캔 룰"}]}</script>
+  <link rel="alternate" hreflang="ko" href="https://gori.hahwul.com/ko/reference/probe-rules/">
+<link rel="alternate" hreflang="en" href="https://gori.hahwul.com/reference/probe-rules/">
+<link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/reference/probe-rules/">
+  <link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/reference/probe-rules/">
+  
+  
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/style.css">
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/docs.css">
+  
+  
+  
+  
+  
+  
+  
+  
+</head>
+<body class="is-doc" data-section="reference" data-table-scroll="옆으로 밀어 다른 열 보기">
+  <a class="skip-link" href="#main">본문으로 건너뛰기</a>
+<header class="docs-header">
+  <a href="https://gori.hahwul.com/ko/" class="logo" aria-label="gori 홈">
+    <span class="logo-mark" aria-hidden="true" style="--logo-src: url('https://gori.hahwul.com/images/gori.png'); --logo-webp: url('https://gori.hahwul.com/images/gori.webp')" title="우클릭하여 로고 다운로드"></span>
+    <span class="logo-word" aria-hidden="true">𝓰𝓸𝓻𝓲</span>
+  </a>
+
+  <nav class="top-nav" aria-label="주요 메뉴">
+    <a href="https://gori.hahwul.com/ko/getting-started/">시작하기</a>
+    <a href="https://gori.hahwul.com/ko/playbooks/">플레이북</a>
+    <a href="https://gori.hahwul.com/ko/guide/">가이드</a>
+    <a href="https://gori.hahwul.com/ko/reference/" class="active" aria-current="true">레퍼런스</a>
+    <a href="https://gori.hahwul.com/ko/themes/">테마</a>
+  </nav>
+
+  
+  <details class="nav-compact">
+    <summary class="nav-compact-trigger" aria-label="주요 메뉴">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </summary>
+    <div class="nav-compact-panel" role="navigation" aria-label="주요 메뉴">
+      <a href="https://gori.hahwul.com/ko/getting-started/">시작하기</a>
+      <a href="https://gori.hahwul.com/ko/playbooks/">플레이북</a>
+      <a href="https://gori.hahwul.com/ko/guide/">가이드</a>
+      <a href="https://gori.hahwul.com/ko/reference/" class="active" aria-current="true">레퍼런스</a>
+      <a href="https://gori.hahwul.com/ko/themes/">테마</a>
+      <a href="https://gori.hahwul.com/ko/getting-started/installation/">설치</a>
+    </div>
+  </details>
+
+  
+  <div class="header-right">
+    <button class="search-trigger" onclick="openSearch()" aria-label="문서 검색" title="문서 검색 (&#8984;K)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+      <span>문서 검색</span><kbd aria-hidden="true">⌘K</kbd>
+    </button>
+    
+    
+    <nav class="lang-switch" aria-label="언어">
+      
+      <a href="https://gori.hahwul.com/reference/probe-rules/" hreflang="en" lang="en" aria-label="EN: English" title="English">EN</a>
+      
+      <a href="https://gori.hahwul.com/ko/reference/probe-rules/" hreflang="ko" lang="ko" aria-label="KO: 한국어" title="한국어" class="is-current" aria-current="true">KO</a>
+      
+    </nav>
+    
+    <a class="github-link" href="https://github.com/hahwul/gori" target="_blank" rel="noopener noreferrer" aria-label="GitHub에서 보기" title="GitHub에서 보기">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.37.5 0 5.87 0 12.5c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.8 5.62-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.9-.01 3.29 0 .32.22.7.83.58C20.57 22.29 24 17.79 24 12.5 24 5.87 18.63.5 12 .5z"/></svg>
+    </a>
+    <button id="themeToggle" class="theme-toggle" type="button" aria-label="색상 테마 전환" title="테마 전환">
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4.2"/>
+        <path d="M12 2v2.2M12 19.8V22M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2 12h2.2M19.8 12H22M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<div class="logo-menu" id="logo-menu" hidden role="menu" aria-label="로고 다운로드">
+  <div class="logo-menu-sep" aria-hidden="true">PNG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.png" download="gori-logo.png">마크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.png" download="gori-logo-dark.png">다크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.png" download="gori-logo-color.png">컬러</a>
+  <div class="logo-menu-sep" aria-hidden="true">WebP</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.webp" download="gori-logo.webp">마크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.webp" download="gori-logo-dark.webp">다크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.webp" download="gori-logo-color.webp">컬러</a>
+  <div class="logo-menu-sep" aria-hidden="true">SVG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.svg" download="gori-logo.svg">마크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.svg" download="gori-logo-dark.svg">다크</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.svg" download="gori-logo-color.svg">컬러</a>
+  <div class="logo-menu-sep logo-menu-sep--rule" aria-hidden="true"></div>
+  <button type="button" role="menuitem" id="copy-logo-url" data-logo-url="https://gori.hahwul.com/images/gori.svg" data-label="SVG URL 복사" data-copied="복사됨">SVG URL 복사</button>
+  <a role="menuitem" href="https://gori.hahwul.com/ko/reference/brand/">브랜드 키트 →</a>
+</div>
+<dialog aria-label="문서 검색" class="search-overlay" id="searchOverlay" onclick="if(event.target===this)closeSearch()">
+  <div class="search-modal">
+    <div class="search-input-wrap">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"></circle>
+        <path d="m21 21-4.3-4.3"></path>
+      </svg>
+      <input type="search" autofocus id="searchInput" aria-label="검색" placeholder="문서 검색…" autocomplete="off" spellcheck="false">
+      <button type="button" class="search-esc" aria-label="닫기" onclick="closeSearch()">ESC</button>
+    </div>
+    <div class="search-results" id="searchResults"
+      data-index="https://gori.hahwul.com/search/ko.json"
+      data-guide="가이드"
+      data-getting-started="시작하기"
+      data-reference="레퍼런스"
+      data-playbooks="플레이북"
+      data-empty="“{query}” 검색 결과가 없습니다."></div>
+    <div class="search-no-results" id="searchError" role="alert" hidden>
+      검색 정보를 불러오지 못했습니다. <button type="button">다시 시도</button>
+    </div>
+    <div class="search-hint" hidden>
+      <span><kbd>↑</kbd><kbd>↓</kbd> 이동</span>
+      <span><kbd>Enter</kbd> 열기</span>
+      <span><kbd>ESC</kbd> 닫기</span>
+    </div>
+  </div>
+</dialog>
+
+
+<div class="docs-container">
+  <aside class="docs-sidebar">
+  <details class="docs-navigation" open>
+    <summary class="docs-navigation-toggle">문서 둘러보기</summary>
+
+    
+    
+    <nav class="manual-nav" aria-label="문서">
+      
+      <details class="nav-section">
+        <summary>시작하기</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/ko/getting-started/">개요</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/getting-started/installation/">설치</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/getting-started/quick-start/">빠른 시작</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/getting-started/ai-setup/">AI 에이전트 설정</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/getting-started/configuration/">설정과 루트 CA</a></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <details class="nav-section">
+        <summary>가이드</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/ko/guide/">개요</a></li>
+          
+          
+          
+          
+          <li><details class="nav-group">
+            <summary>핵심</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/space-menu-and-palette/">Space 메뉴와 팔레트</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/proxy/">프록시 &amp; History</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/repeater-and-fuzzer/">Repeater &amp; Fuzzer</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/scanning/">웹 보안 스캐닝과 Issues</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>워크벤치</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/decoder/">Decoder: 인코드, 디코드, 해시</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/jwt/">JWT 보안 테스트</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/cookie/">세션 쿠키 보안</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/sequencer/">토큰 무작위성 테스트</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/oast/">Blind 취약점 검증을 위한 OAST</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/steps/">여러 단계로 된 흐름 테스트</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/authorize/">접근 제어 테스트</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>자동화</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/scripting/">gori run 스크립팅</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/mcp/">MCP 서버</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>커스터마이즈</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/settings/">TUI 설정</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/themes/">TUI 테마</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/wallpapers/">프로젝트 선택 화면의 배경</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/hotkeys/">키보드 단축키</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/ko/guide/statusline/">사용자 지정 TUI Statusline</a></li>
+          </ul></details></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <details class="nav-section" open>
+        <summary>레퍼런스</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/ko/reference/">개요</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/capabilities/">기능 매트릭스</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/platform-support/">플랫폼 지원</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/cli/">CLI 레퍼런스</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/config/">설정 레퍼런스</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/query-language/">쿼리 언어</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/probe-rules/" class="active" aria-current="page">Probe 스캔 룰</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/brand/">브랜드 키트</a></li>
+          
+          <li><a href="https://gori.hahwul.com/ko/reference/miss-ring/">Miss Ring</a></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <a class="book-promo" href="https://gori.hahwul.com/ko/playbooks/">
+        <span>gori 실전 가이드</span>
+        <strong>플레이북 →</strong>
+      </a>
+      
+    </nav>
+    
+  </details>
+</aside>
+  <main id="main" class="docs-main">
+    <nav class="document-path" aria-label="현재 위치">
+      <a href="https://gori.hahwul.com/ko/">gori</a>
+      <span aria-hidden="true">/</span><a href="https://gori.hahwul.com/ko/reference/">레퍼런스</a>
+      
+    </nav>
+    
+    <header class="document-heading">
+      
+      <h1>Probe 스캔 룰</h1>
+      
+    </header>
+    <div class="toc-placeholder" aria-hidden="true"></div>
+    
+    <article class="document-body"><p><a href="/ko/guide/scanning/#probe-the-scanner">Probe 스캐너</a>에 내장된 룰을 룰 명령이 받는 id 기준으로 모두 나열합니다. 범주의 뜻과 패시브·액티브 스캔의 차이는 <a href="/ko/guide/scanning/#probe-the-scanner">스캐닝 가이드</a>에서 설명합니다. 룰을 켜거나 끄기 전에 이 페이지에서 찾아보세요.</p>
+<p>여기 있는 목록은 새 프로젝트에서 <code>gori run probe rules</code>가 보여 주는 것과 같습니다. 이 명령, Probe 탭의 <strong>Rules</strong> 서브탭, MCP <code>list_probe_rules</code> 도구는 모두 같은 카탈로그를 읽습니다. 지금 실행 중인 빌드에서는 이쪽이 기준이고, 커스텀 룰과 이 프로젝트에서 꺼 둔 룰도 함께 보여 줍니다.</p>
+<h2 id="managing">룰 켜고 끄기</h2>
+<p>스위치는 프로젝트 단위입니다. 내장 룰을 끄면 새로운 탐지가 멈춥니다. 이미 만든 발견은 Probe 목록에 남습니다.</p>
+<table>
+<thead>
+<tr>
+<th>어디서</th>
+<th>방법</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TUI</td>
+<td>Probe 탭 → <strong>Rules</strong> 서브탭: <code>t</code>로 커서 아래 룰을 토글하고, <code>/</code>로 목록을 필터링합니다</td>
+</tr>
+<tr>
+<td>CLI</td>
+<td><code>gori run probe rules enable &lt;id&gt;</code> / <code>disable &lt;id&gt;</code>. <code>gori run probe rules --kind active</code>는 한 종류만 나열합니다</td>
+</tr>
+<tr>
+<td>MCP</td>
+<td><code>set_probe_rule_enabled</code>, 상태를 읽을 때는 <code>list_probe_rules</code></td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-bash hljs">gori run probe rules --kind active          # 액티브 룰과 켜진 룰
+gori run probe rules enable sqli_time_based # 꺼진 채 출하되는 룰 켜기
+gori run probe rules disable sri            # 시끄러운 패시브 체크 하나 끄기
+</code></pre>
+<p>룰 하나가 여러 종류의 발견을 올릴 수 있으므로 룰 id는 발견 코드와 다릅니다. <code>security_headers</code>는 <code>missing_hsts</code>, <code>missing_csp</code> 등을 올립니다. <code>gori run probe issues</code>가 발견마다 코드를 출력하고, <code>gori run probe dismiss --code</code>는 룰 id가 아니라 그 코드를 받습니다.</p>
+<h2 id="passive">패시브 룰</h2>
+<p>패시브 룰은 이미 캡처한 트래픽(History 플로우와 Repeater 전송 결과)을 읽기만 하고 아무것도 보내지 않습니다. 모두 켜진 채 출하됩니다.</p>
+<p>일부 룰은 <em>애플리케이션</em>이 무엇을 보내는지를 보고하므로, 테스터가 직접 넣은 값은 오탐이 됩니다. <code>sql_in_param</code>, <code>orm_filter_param</code>, <code>reset_link_from_client</code>, <code>internal_address_in_param</code>, <code>html_render_input</code>, <code>client_decides</code>, <code>search_dsl_in_param</code>, <code>client_identity_param</code>, <code>account_role_param</code>, <code>signed_url_client_key</code>, <code>sql_order_in_param</code>, <code>template_in_param</code>, <code>social_login_unverified</code>가 그런 룰입니다. 이 룰들은 프록시가 캡처했거나 가져오기로 읽은 요청만 봅니다. gori의 도구(Repeater, Fuzzer, MCP 등)가 보낸 요청, Intercept에서 고친 요청, 브라우저 주소창에 입력한 주소, <code>User-Agent</code>에 이름을 밝히는 도구(curl, sqlmap, Postman)의 요청은 건너뜁니다. Match&amp;Replace 룰이 바꾼 요청은 바꾸기 전 내용으로 읽습니다. 브라우저인 척하는 도구를 프록시에 연결해 쓰거나 애플리케이션의 입력란에 직접 값을 넣은 경우는 애플리케이션의 요청과 구분할 수 없습니다. 캡처 파일에는 요청을 누가 보냈는지 적혀 있지 않으므로 가져온 요청은 모두 봅니다. gori에서 내보낸 HAR에 들어 있는 테스터의 요청도 마찬가지입니다.</p>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>이름</th>
+<th>범주</th>
+<th>검사 내용</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tech</code></td>
+<td>Technology fingerprints</td>
+<td><code>tech</code></td>
+<td>헤더와 본문에서 서버 소프트웨어, 프레임워크, 프로토콜(WebSocket, gRPC, GraphQL, SSE, HTTP/2, HTTP/3)을 식별합니다.</td>
+</tr>
+<tr>
+<td><code>secret_in_url</code></td>
+<td>Secrets in URL</td>
+<td><code>infoleak</code></td>
+<td>요청 URL에 실린 자격 증명, 토큰, JWT를 표시합니다. URL에 있으면 로그, 방문 기록, Referer로 새어 나갑니다. 페이지의 스크립트가 보내는 API 키는 Medium이고, 스크립트 주소에 있는 키는 Low입니다.</td>
+</tr>
+<tr>
+<td><code>security_headers</code></td>
+<td>Security headers</td>
+<td><code>headers</code></td>
+<td>HSTS, CSP(report-only만 있는 경우와 base-uri 누락 포함), X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, Cross-Origin-Opener-Policy가 없거나 약한지 확인합니다.</td>
+</tr>
+<tr>
+<td><code>mime_confusion</code></td>
+<td>MIME type confusion</td>
+<td><code>headers</code></td>
+<td>본문 유형이 Content-Type과 어긋나 MIME 스니핑 XSS가 가능한 응답을 표시합니다(nosniff 없이 스니핑 가능한 타입으로 나가는 HTML 본문, text/html로 제공되는 JSON).</td>
+</tr>
+<tr>
+<td><code>cacheable_api</code></td>
+<td>Cacheable API responses</td>
+<td><code>headers</code></td>
+<td>브라우저나 공유 캐시가 저장할 수 있는 JSON/API 응답을 표시합니다. 토큰이나 개인정보가 남을 수 있습니다. 로그인한 요청의 응답을 공유 캐시가 저장할 수 있으면 Medium이고, 그 밖에는 Low입니다.</td>
+</tr>
+<tr>
+<td><code>cookies</code></td>
+<td>Cookie flags</td>
+<td><code>cookies</code></td>
+<td>Set-Cookie 플래그, SameSite 값, Partitioned, 보안 접두사(<code>__Http-</code> 포함), 상위 Domain 범위를 확인합니다. <code>Secure</code>가 없으면 Medium이고, CDN·봇 차단·로드밸런서가 넣는 쿠키(<code>AWSALB</code>, <code>__cf_bm</code>)면 Low입니다.</td>
+</tr>
+<tr>
+<td><code>cors</code></td>
+<td>CORS misconfiguration</td>
+<td><code>cors</code></td>
+<td>와일드카드, null origin, 반사된 origin을 돌려주는 CORS 응답을 표시합니다. 자격 증명과 함께 반사된 origin은 High이고, 그 다른 사이트의 페이지가 실제로 요청했으면 Medium, 그 교환에 사용자를 나타내는 정보(쿠키, 토큰, 개인 정보)가 없거나 브라우저가 <code>same-site</code>로 표시한 요청(<code>app.example.com</code>에서 <code>api.example.com</code> 호출)이거나 양쪽이 한 도메인 아래의 평문 http이면 Low입니다. 자격 증명을 허용하는 <code>null</code> origin은 High이고, 사용자를 나타내는 정보가 없으면 Medium입니다. 폰트와 스타일시트, 그리고 공유 캐시가 하루 이상 저장할 수 있는 스크립트와 이미지에서는 Info입니다.</td>
+</tr>
+<tr>
+<td><code>body_leaks</code></td>
+<td>Response body leaks</td>
+<td><code>infoleak</code></td>
+<td>응답 본문에서 사설 IP(스크립트에서는 URL의 호스트이거나 host·server 키의 값일 때만), 스택 트레이스, 비밀 값, 혼합 콘텐츠, 안전하지 않은 폼 action을 찾습니다. 스택 트레이스는 4xx/5xx 응답이면 Medium, 그 밖의 응답이면 페이지가 인용한 것일 수 있어 Low입니다. 트레이스 없이 런타임 예외 메시지만 있으면(<code>Cannot read properties of undefined</code>) 4xx/5xx 응답의 스크립트 바깥에서만 표시합니다. 이름만으로 비밀 값임을 알 수 있는 무작위 값(<code>TOP_SECRET_KEY:&quot;…&quot;</code>)이 스크립트, 페이지의 스크립트, 누구에게나 응답하는 JSON에 있으면 <code>named_secret_in_body</code>(Medium)로 표시합니다.</td>
+</tr>
+<tr>
+<td><code>auth</code></td>
+<td>Insecure authentication</td>
+<td><code>headers</code></td>
+<td>평문 http://로 보내는 Basic 인증과 Bearer 토큰을 표시합니다.</td>
+</tr>
+<tr>
+<td><code>graphql_introspection</code></td>
+<td>GraphQL introspection</td>
+<td><code>infoleak</code></td>
+<td>켜져 있는 GraphQL introspection을 탐지합니다. API 스키마 전체가 드러납니다.</td>
+</tr>
+<tr>
+<td><code>jwt</code></td>
+<td>JWT weaknesses</td>
+<td><code>headers</code></td>
+<td>Authorization, Cookie, Set-Cookie 또는 토큰 헤더(<code>x-access-token</code>)에 실린 JWT를 디코드해 alg:none, 비표준 알고리즘, 키 주입 헤더 파라미터(jku/x5u/jwk), 만료 누락(Keycloak의 <code>KC_RESTART</code> 쿠키 제외), 민감한 클레임 이름을 표시합니다.</td>
+</tr>
+<tr>
+<td><code>sourcemap</code></td>
+<td>Source map exposure</td>
+<td><code>infoleak</code></td>
+<td>소스맵을 가리키는 프로덕션 JavaScript를 표시합니다. 소스맵이 있으면 원본 소스를 복원할 수 있습니다. 잘 알려진 공개 라이브러리의 소스맵과 내용이 없는 인라인 소스맵은 제외합니다.</td>
+</tr>
+<tr>
+<td><code>sri</code></td>
+<td>Missing Subresource Integrity</td>
+<td><code>headers</code></td>
+<td>지원되는 integrity 메타데이터 없이 불러오는 크로스 오리진 스크립트와 스타일시트를 표시합니다(공급망 노출). Google Fonts 스타일시트는 브라우저마다 CSS가 달라 하나의 해시로 고정할 수 없으므로 표시하지 않습니다.</td>
+</tr>
+<tr>
+<td><code>directory_listing</code></td>
+<td>Directory listing</td>
+<td><code>infoleak</code></td>
+<td>웹 서버(Apache, nginx, IIS, Tomcat, Jetty, Python, <code>serve</code>, <code>serve-index</code>)가 자동 생성한 디렉터리 인덱스를 탐지합니다. 누구에게나 파일 목록을 보여 줍니다.</td>
+</tr>
+<tr>
+<td><code>exposed_config</code></td>
+<td>Exposed configuration files</td>
+<td><code>infoleak</code></td>
+<td>클라이언트에 제공되는 서버 파일을 탐지합니다. .env, <code>.git/config</code>, <code>.git/HEAD</code>, <code>.git/index</code>, phpinfo(), .htpasswd, wp-config 자격 증명, Spring actuator env, 비밀번호가 든 Spring·Rails 설정, SQL 덤프와 SQLite 데이터베이스, Terraform state, kubeconfig, AWS·npm·Docker·<code>.netrc</code> 자격 증명, PHP·Laravel·Symfony·Rails·웹 서버 로그가 대상입니다. 공개 코드 호스트에 있거나 다운로드로 보내는 데이터베이스, 자격 증명 파일, 로그는 표시하지 않습니다.</td>
+</tr>
+<tr>
+<td><code>serialized_object</code></td>
+<td>Serialized object exposure</td>
+<td><code>infoleak</code></td>
+<td>쿠키, 파라미터, hidden 필드에 실린 네이티브 직렬화 블롭(Java, .NET BinaryFormatter/ViewState, PHP)을 탐지합니다. 안전하지 않은 역직렬화의 공격 표면입니다. ASP.NET ViewState는 MAC이 있으면 Low이고, 끝까지 파싱되는데 뒤에 MAC이 없으면 High입니다(<code>viewstate_mac_disabled</code>).</td>
+</tr>
+<tr>
+<td><code>debug_mode_exposed</code></td>
+<td>Debug mode exposed</td>
+<td><code>infoleak</code></td>
+<td>프로덕션에서 접근할 수 있는 프레임워크 디버그 모드, 대화형 디버거, 프로파일러(Symfony, Werkzeug/Flask, Django, Starlette, Laravel, Rails, ASP.NET, IIS)와 Vite, Next.js 개발 서버를 탐지합니다.</td>
+</tr>
+<tr>
+<td><code>subdomain_takeover</code></td>
+<td>Subdomain takeover (suspected)</td>
+<td><code>infoleak</code></td>
+<td>호스팅 제공자가 백엔드 리소스의 주인이 없다고 알리는 오류 페이지를 표시합니다(S3/GCS 버킷, GitHub Pages, Heroku, Pantheon, Shopify, Surge, Fastly, Azure, Zendesk, Vercel, Netlify, Tumblr, Ghost, Help Scout, Canny, Short.io, Clever Cloud, Pingdom, Uberflip, LaunchRock, Cargo, Softr, Flexbe). 공격자가 가져갈 수 있는 dangling DNS 형태입니다. Google Cloud Storage 버킷은 Medium입니다. 도메인 이름을 딴 버킷은 소유권을 확인한 사람에게만 만들어 주기 때문입니다.</td>
+</tr>
+<tr>
+<td><code>cleartext_credentials</code></td>
+<td>Cleartext credential submission</td>
+<td><code>headers</code></td>
+<td>http://로 요청 본문에 실려 제출된 비밀번호(페이지가 RSA로 암호화했으면 Low)와, http://로 제공된 비밀번호 입력 필드를 표시합니다.</td>
+</tr>
+<tr>
+<td><code>shared_cache</code></td>
+<td>Shared-cache exposure</td>
+<td><code>headers</code></td>
+<td>공개적으로 캐시 가능한 응답의 Set-Cookie와, Vary: Origin 없이 캐시된 반사 CORS origin을 표시합니다. 공유 캐시에서 나온 응답(<code>X-Cache: HIT</code>와 <code>Age</code>)에 세션 쿠키가 있으면 캐시 헤더와 관계없이 High입니다. 로드 밸런서가 브라우저를 한 서버에 묶어 두는 쿠키는 표시하지 않습니다. Cloudflare, Vercel, Netlify, Akamai, Fastly는 캐시 뒤의 엣지 코드가 쿠키를 붙이므로 제외합니다.</td>
+</tr>
+<tr>
+<td><code>internal_host_leak</code></td>
+<td>Internal host disclosed in a response header</td>
+<td><code>infoleak</code></td>
+<td>응답 헤더에서 RFC 1918 주소와 내부 전용 호스트명(.local, .internal, .corp 등과 EC2의 <code>ip-10-0-12-34</code>)을 찾습니다.</td>
+</tr>
+<tr>
+<td><code>ws_payloads</code></td>
+<td>WebSocket payload secrets</td>
+<td><code>infoleak</code></td>
+<td>WebSocket 텍스트·바이너리 프레임에서 노출된 비밀 값을 찾습니다.</td>
+</tr>
+<tr>
+<td><code>dom_xss</code></td>
+<td>DOM-based XSS (suspected)</td>
+<td><code>client</code></td>
+<td>페이지/번들 스크립트의 같은 문장 안에서 DOM taint 소스(location.hash, document.URL, postMessage 데이터 등)가 실행 싱크(innerHTML, document.write, eval 등)로 흘러가는 경우를 표시합니다. 값이 실제로 도달해야 하므로, 비교하거나 길이만 재거나 정화한 소스는 세지 않습니다. 이동 싱크는 소스가 스킴이나 호스트를 정할 수 있을 때만 세며, <code>document.referrer</code>를 통째로 쓰는 경우는 해당하지 않습니다. 링크, 폼, 스크립트, 프레임의 주소도 마찬가지입니다. 서버가 인라인 스크립트에 문자열로 써 넣은 쿼리 값도 따라가며, 이때는 Low입니다(<code>request parameter</code>). HTML 싱크에서 <code>encodeURIComponent()</code>로 감싼 소스는 Low입니다.</td>
+</tr>
+<tr>
+<td><code>dom_clobbering</code></td>
+<td>DOM clobbering (suspected)</td>
+<td><code>client</code></td>
+<td>클로버링될 수 있는 전역을 신뢰하는 클라이언트 코드를 표시합니다. 이름으로 접근하는 HTMLCollection(document.forms[…], document.all[…])이나 window.X = window.X || … 폴백 관용구가 해당합니다.</td>
+</tr>
+<tr>
+<td><code>prototype_pollution</code></td>
+<td>Prototype pollution (suspected)</td>
+<td><code>client</code></td>
+<td><code>__proto__</code>/<code>constructor.prototype</code>에 쓰거나 오염에 취약한 deep-merge API를 쓰는 클라이언트 코드와 <code>__proto__</code>/<code>constructor[prototype]</code> 파라미터를 실은 요청을 표시합니다. Babel과 TypeScript의 클래스 상속 헬퍼와 경로가 고정된 <code>_.set</code>은 표시하지 않습니다.</td>
+</tr>
+<tr>
+<td><code>post_message</code></td>
+<td>Cross-origin messaging (postMessage)</td>
+<td><code>client</code></td>
+<td>origin도 source도 검사하지 않는 window message 핸들러, 와일드카드 대상 origin으로 보내는 postMessage(...), document.domain 완화를 표시합니다. 이벤트를 넘기기만 하는 핸들러(<code>e =&gt; this.onMessage(e)</code>)는 넘겨받는 함수를 보고 판정합니다. 고정된 내용만 보내는 호출과 동의(consent) 프레임워크의 프로토콜은 제외합니다.</td>
+</tr>
+<tr>
+<td><code>cspt</code></td>
+<td>Client-side path traversal (suspected)</td>
+<td><code>client</code></td>
+<td>페이지/번들 스크립트에서 URL로 조작 가능한 값(location.hash, 라우터 파라미터 등)이 인코딩 없이 요청 호출(fetch, XMLHttpRequest, axios, jQuery.ajax, jQuery.load)의 URL 인자에 들어가는 경우를 표시합니다.</td>
+</tr>
+<tr>
+<td><code>api_docs_exposed</code></td>
+<td>API documentation exposed</td>
+<td><code>infoleak</code></td>
+<td>프로덕션에서 접근할 수 있는 Swagger UI, OpenAPI/Swagger 스펙(JSON 또는 YAML), 대화형 GraphQL IDE(GraphiQL, Playground, ReDoc)를 탐지합니다.</td>
+</tr>
+<tr>
+<td><code>session_id_in_url</code></td>
+<td>Session identifier in URL</td>
+<td><code>infoleak</code></td>
+<td>요청 URL에 실린 알려진 프레임워크 세션 식별자(PHPSESSID, JSESSIONID, ASP.NET_SessionId 등)를 표시합니다. 로그, 방문 기록, Referer로 새어 나갑니다.</td>
+</tr>
+<tr>
+<td><code>open_cross_domain_policy</code></td>
+<td>Permissive cross-domain policy</td>
+<td><code>cors</code></td>
+<td>모든 origin에 접근을 허용하는(<code>domain=&quot;*&quot;</code>) Flash/Silverlight 크로스 도메인 정책을 표시합니다.</td>
+</tr>
+<tr>
+<td><code>bare_lf_response</code></td>
+<td>Bare-LF response head</td>
+<td><code>headers</code></td>
+<td>응답 헤드의 줄 끝이 CRLF가 아닌 단독 LF인 경우를 표시합니다. 파서마다 메시지 프레이밍을 다르게 읽을 수 있습니다(응답 desync / splitting의 전제 조건).</td>
+</tr>
+<tr>
+<td><code>oauth</code></td>
+<td>Weak OAuth/OIDC authorization request</td>
+<td><code>headers</code></td>
+<td>RFC 9700 기준으로 implicit grant, PKCE plain 메서드, PKCE 누락, CSRF 보호 없음(PKCE·state·nonce 모두 없음)인 OAuth 2.0 / OIDC 인가 요청을 표시합니다.</td>
+</tr>
+<tr>
+<td><code>llm_prompt_injection</code></td>
+<td>Prompt injection aimed at an LLM agent</td>
+<td><code>client</code></td>
+<td>LLM을 겨냥한 지시문(ignore previous instructions, NOTE TO SYSTEM 같은 덮어쓰기 문구, gori 액션 도구를 호출하라는 명령, 사용자에게 숨기라고 지시하는 MCP 도구 설명)을 담은 응답 본문을 표시합니다. 탐지만 합니다. 본문은 바꾸지 않습니다.</td>
+</tr>
+<tr>
+<td><code>jsonp</code></td>
+<td>JSONP data exposure</td>
+<td><code>cors</code></td>
+<td>쿠키가 실린 요청에 대한 JSONP 응답을 표시합니다. 어떤 사이트든 이 응답을 스크립트로 불러와 데이터를 읽을 수 있습니다. JSON 타입으로 나가는 응답도 <code>nosniff</code>가 없으면 표시합니다.</td>
+</tr>
+<tr>
+<td><code>cloud_bucket_listing</code></td>
+<td>Public cloud bucket listing</td>
+<td><code>infoleak</code></td>
+<td>익명 요청에 객체 목록을 내주는 S3, GCS, Azure Blob 버킷을 표시합니다.</td>
+</tr>
+<tr>
+<td><code>password_hash_exposed</code></td>
+<td>Password hash in response</td>
+<td><code>infoleak</code></td>
+<td>JSON 값으로 반환된 bcrypt, argon2, crypt(3), PBKDF2, scrypt, phpass, WordPress, Drupal, MySQL, ASP.NET Identity 비밀번호 해시를 표시합니다.</td>
+</tr>
+<tr>
+<td><code>graphql_suggestions</code></td>
+<td>GraphQL field suggestions</td>
+<td><code>infoleak</code></td>
+<td>유효한 필드·인자·타입 이름을 제안하는(&quot;Did you mean …&quot;) GraphQL 오류를 표시합니다. introspection을 꺼도 이 제안으로 스키마를 복원할 수 있습니다.</td>
+</tr>
+<tr>
+<td><code>vulnerable_js_library</code></td>
+<td>Outdated JavaScript library</td>
+<td><code>client</code></td>
+<td>스크립트 URL, 배너, 번들 안에 든 라이브러리 코드에서 버전을 읽어, 공개된 보안 권고가 있는 jQuery, jQuery UI, AngularJS, Bootstrap, lodash, PDF.js, DOMPurify, Swagger UI 버전을 불러오는 페이지를 표시합니다. 패키지 CDN의 버전 범위(<code>bootstrap@4.3</code>)는 그 범위의 최신 버전으로 봅니다.</td>
+</tr>
+<tr>
+<td><code>ntlm_info_leak</code></td>
+<td>NTLM challenge discloses internal names</td>
+<td><code>infoleak</code></td>
+<td>WWW-Authenticate에 실린 NTLM type-2 챌린지를 디코딩해, 그 안에 드러난 Windows 도메인·컴퓨터·포리스트 이름을 보고합니다.</td>
+</tr>
+<tr>
+<td><code>https_downgrade_redirect</code></td>
+<td>HTTPS to HTTP redirect</td>
+<td><code>headers</code></td>
+<td>https 응답이 브라우저를 평문 http:// URL로 리다이렉트하는 경우를 표시합니다.</td>
+</tr>
+<tr>
+<td><code>sql_in_param</code></td>
+<td>SQL statement in request parameter</td>
+<td><code>infoleak</code></td>
+<td>클라이언트가 작성해 서버에 실행을 맡기는 완전한 SQL 문이 값으로 들어 있는 쿼리·폼·JSON 파라미터를 표시합니다.</td>
+</tr>
+<tr>
+<td><code>ops_endpoint_exposed</code></td>
+<td>Operations endpoint exposed</td>
+<td><code>infoleak</code></td>
+<td>클라이언트에 제공되는 운영·진단 출력을 그 기계 형식으로 탐지합니다(Prometheus 메트릭, Go pprof와 expvar, nginx stub_status, PHP-FPM 상태, Apache server-status와 server-info, HAProxy 통계, Spring Boot Actuator 엔드포인트(인덱스, 요청 기록, mappings, beans, conditions, 스레드 덤프, loggers, metrics), JVM 힙 덤프). <code>Cookie</code>나 <code>Authorization</code> 헤더가 남아 있는 요청 기록은 High입니다. 공개 코드 호스트와 붙여넣기 사이트는 건너뛰고, 직접 운영하는 포지는 그대로 보고합니다.</td>
+</tr>
+<tr>
+<td><code>source_code_disclosed</code></td>
+<td>Server-side source code disclosed</td>
+<td><code>infoleak</code></td>
+<td>실행되지 않고 그대로 제공된 PHP, JSP, ASP.NET 소스를 탐지합니다. 본문이 해당 언어의 여는 태그나 페이지 지시문으로 시작하거나, HTML 페이지에 PHP 태그가 그대로 남은 경우입니다. 공개 코드 호스트와 붙여넣기 사이트는 건너뛰고, 직접 운영하는 포지는 그대로 보고합니다.</td>
+</tr>
+<tr>
+<td><code>weak_signing_secret</code></td>
+<td>Weak token signing secret</td>
+<td><code>headers</code></td>
+<td>HMAC으로 서명된 JWT와 Flask·Django·Rack·Express 세션 쿠키를 잘 알려진 기본 시크릿 목록으로 검증합니다. JWT는 흔한 기본값을 Base64로 디코드한 값으로도 확인합니다. 많은 Java 라이브러리가 키를 그렇게 읽습니다.</td>
+</tr>
+<tr>
+<td><code>second_order_reflection</code></td>
+<td>Second-order reflection</td>
+<td><code>active</code></td>
+<td>액티브 체크가 앞서 보낸 마커가, 그 마커를 싣지 않은 요청의 응답에 나타나는 경우를 표시합니다(저장형 XSS, 2차 인젝션). 함께 보낸 <code>&quot;&#39;&lt;&gt;</code>를 HTML 페이지가 이스케이프 없이 출력하면 Medium, 아니면 Low입니다.</td>
+</tr>
+<tr>
+<td><code>auth_secret_in_response</code></td>
+<td>Authentication secret in response</td>
+<td><code>infoleak</code></td>
+<td>JSON 응답으로 돌아온 일회용 코드, 비밀번호 재설정 토큰·링크, TOTP 시드, 평문 비밀번호를 표시합니다. 요청에 이미 있던 값, 코드를 확인한 대가로 주는 재설정 토큰, 등록할 때 보여 주는 TOTP 시드는 표시하지 않습니다. 비밀번호는 사용자 이름이나 이메일 주소와 함께 있을 때만 세고, 약한 비밀번호나 기본 비밀번호는 저장된 사용자 행에 있을 때만 셉니다.</td>
+</tr>
+<tr>
+<td><code>redirect_body_leak</code></td>
+<td>Page content in a redirect</td>
+<td><code>infoleak</code></td>
+<td>본문에 전체 페이지가 남아 있는 리다이렉트를 표시합니다(execution after redirect). 로그인이나 접근 거부 페이지로 보내면 Medium, 아니면 Low입니다. JSON 레코드는 로그인이나 접근 거부 페이지로 보낼 때만 셉니다.</td>
+</tr>
+<tr>
+<td><code>baas_anonymous_read</code></td>
+<td>Firebase or Supabase data readable without sign-in</td>
+<td><code>infoleak</code></td>
+<td>사용자 신원이 없는 요청에 데이터를 돌려주는 Firebase Realtime Database, Firestore, Supabase 응답을 표시합니다. 행에 자격 증명이나 신분 번호가 있으면 High, 연락처가 있거나 데이터베이스 전체면 Medium, 아니면 Low입니다. 일부러 공개한 테이블일 수 있기 때문입니다.</td>
+</tr>
+<tr>
+<td><code>session_cookie_in_body</code></td>
+<td>Session cookie echoed in a response body</td>
+<td><code>infoleak</code></td>
+<td>응답 본문에 찍힌 세션 쿠키 값을 표시합니다. <code>HttpOnly</code>여도 스크립트가 본문에서 읽을 수 있습니다.</td>
+</tr>
+<tr>
+<td><code>azure_sas_overbroad</code></td>
+<td>Over-permissive Azure SAS token</td>
+<td><code>infoleak</code></td>
+<td>URL이나 본문에 있는 Azure Storage SAS 토큰이 컨테이너, 공유, 디렉터리, 계정 전체에 쓰기, 삭제, 목록 조회를 허용하면 표시합니다. blob 하나만 여는 토큰, 읽기 전용 토큰, 만료된 토큰은 표시하지 않습니다.</td>
+</tr>
+<tr>
+<td><code>upload_policy_open</code></td>
+<td>Over-permissive upload policy</td>
+<td><code>infoleak</code></td>
+<td>브라우저가 Amazon S3, Google Cloud Storage, Alibaba OSS에 바로 올리도록 서버가 내주는 서명된 정책을 읽습니다. 어떤 객체 키든 받는 정책이면 버킷의 모든 파일을 덮어쓸 수 있으므로 High이고, 공개 객체를 HTML로 올릴 수 있으면 Low입니다. 만료된 정책과 여럿이 함께 쓰는 접두사(<code>uploads/</code>)는 표시하지 않습니다.</td>
+</tr>
+<tr>
+<td><code>predictable_token</code></td>
+<td>Predictable account token</td>
+<td><code>infoleak</code></td>
+<td>추측할 수 있는 비밀번호 재설정·초대·확인 토큰을 표시합니다. 시간으로 만든 UUID(버전 1)이거나, 같은 요청에 있는 이메일 주소, 사용자 이름, ID의 MD5, SHA-1, SHA-256, Base64인 경우입니다. 필드 이름이나 경로에서 그런 토큰임이 드러나야 하므로 레코드 ID와 방문자 ID는 표시하지 않습니다.</td>
+</tr>
+<tr>
+<td><code>oauth_client_secret</code></td>
+<td>OAuth client secret exposed to the browser</td>
+<td><code>infoleak</code></td>
+<td>페이지, 스크립트, 공개 설정 파일에 있는 OAuth <code>client_secret</code>과, 브라우저가 토큰 요청에 실어 보내고 서버가 받아들인 시크릿을 표시합니다. 시크릿만으로 토큰을 받는 <code>client_credentials</code> grant면 High입니다.</td>
+</tr>
+<tr>
+<td><code>ai_endpoints</code></td>
+<td>LLM and MCP endpoint exposure</td>
+<td><code>infoleak</code></td>
+<td>브라우저가 LLM 시스템 프롬프트를 실어 보내는 요청(<code>llm_client_prompt</code>)과, 자격 증명 없이 도구 목록을 내주는 MCP 서버(<code>mcp_open_tools</code>)를 표시합니다. 무언가를 바꾸거나 코드를 실행하는 도구가 있으면 Medium입니다.</td>
+</tr>
+<tr>
+<td><code>orm_filter_param</code></td>
+<td>ORM filter operator in request parameter</td>
+<td><code>infoleak</code></td>
+<td>서버가 받아들인 요청의 쿼리, 폼, JSON 파라미터 이름에 <code>username__startswith</code>, <code>q[email_cont]</code>, <code>filters[email][$contains]</code>, <code>resetToken[not]</code> 같은 데이터베이스 필터 연산자가 있으면 표시합니다. 이런 필터는 API가 돌려주지 않는 컬럼도 받을 수 있습니다. 비밀번호, 재설정 토큰, API 키처럼 컬럼 자체가 비밀이면 Medium이고, 나머지는 값의 일부를 비교하는 연산자만 Low로 표시합니다. OData <code>$filter</code>와 GraphQL 변수는 제외합니다.</td>
+</tr>
+<tr>
+<td><code>saml_weak_assertion</code></td>
+<td>SAML response weaknesses</td>
+<td><code>headers</code></td>
+<td>응답과 assertion 모두 서명되지 않은 SAML 응답을 애플리케이션이 받아들이면 표시합니다(<code>saml_unsigned_assertion</code>, 세션 쿠키를 발급하면 High, 다음 페이지로 보내기만 하거나 첫 화면으로 보내면 Medium). SHA-1로 서명했거나 audience 또는 만료 시각이 없는 assertion도 표시합니다(<code>saml_weak_assertion</code>, Low). 암호화된 assertion은 판정하지 않습니다.</td>
+</tr>
+<tr>
+<td><code>client_state_unsigned</code></td>
+<td>Unsigned user state in a cookie</td>
+<td><code>cookies</code></td>
+<td>역할, 권한, 사용자 ID를 서명 없이 일반 JSON이나 Base64 JSON으로 담은 쿠키를 표시합니다. 역할이나 권한이 있으면 Medium, 사용자 ID만 있으면 Low입니다. 서명된 쿠키, JWT, 분석·동의 스크립트의 쿠키는 제외합니다.</td>
+</tr>
+<tr>
+<td><code>session_not_rotated</code></td>
+<td>Session id kept across sign-in</td>
+<td><code>cookies</code></td>
+<td>비밀번호 로그인이 성공했는데 응답이 새 세션 ID를 발급하지 않으면 표시합니다(세션 고정). <code>PHPSESSID</code>, <code>JSESSIONID</code>, <code>connect.sid</code> 같은 쿠키를 보며, 응답이 다른 로그인 쿠키를 설정하거나 토큰을 돌려주면 표시하지 않습니다.</td>
+</tr>
+<tr>
+<td><code>credential_to_third_party</code></td>
+<td>Credential sent to a third party</td>
+<td><code>infoleak</code></td>
+<td>페이지가 다른 사이트로 보낸 요청에 자격 증명이 들어 있으면 표시합니다. 분석·오류 리포트 본문에 든 토큰 포함 페이지 주소, 사이트가 발급한 JWT(알려진 분석, 오류 추적, 광고, CDN 호스트로 보낸 경우만), 헤더에 든 외부 서비스의 시크릿 키가 대상입니다. 이슈는 값을 받은 호스트에 남습니다.</td>
+</tr>
+<tr>
+<td><code>password_value_in_form</code></td>
+<td>Password printed in a form field</td>
+<td><code>infoleak</code></td>
+<td><code>&lt;input type=&quot;password&quot;&gt;</code>의 <code>value</code>에 실제 비밀번호가 있어 페이지 소스에서 읽을 수 있으면 표시합니다. 요청이 방금 보낸 값과 같으면 Low입니다. 마스킹, 템플릿 자리표시자, 안내 문구는 제외합니다.</td>
+</tr>
+<tr>
+<td><code>error_lists_fields</code></td>
+<td>Validation error lists fields or values</td>
+<td><code>infoleak</code></td>
+<td>프레임워크의 검증 오류가 모델 필드나 enum 값을 나열하면 표시합니다(Jackson, Django, class-validator, yup, Zod, Joi, Pydantic, Symfony, ajv). mass assignment를 시험할 때 쓸 이름들입니다. 필드 목록이거나 역할·권한이 들어 있으면 Low, 나머지는 Info입니다.</td>
+</tr>
+<tr>
+<td><code>jwt_expired_accepted</code></td>
+<td>Expired JWT accepted</td>
+<td><code>headers</code></td>
+<td>유일한 자격 증명이 10분 넘게 전에 만료된 JWT인데 2xx 응답이 그 토큰의 사용자를 돌려주면 표시합니다. 오래된 캡처를 Repeater에서 다시 보낼 때 주로 드러납니다. 토큰 갱신 엔드포인트와 캐시된 응답은 제외합니다.</td>
+</tr>
+<tr>
+<td><code>reset_link_from_client</code></td>
+<td>Mailed link&#39;s address chosen by the client</td>
+<td><code>infoleak</code></td>
+<td>비밀번호 재설정, 초대, 이메일 확인 요청이 메일에 들어갈 링크 주소를 함께 보내면 표시합니다(<code>resetUrl</code>, <code>redirect_to</code>, <code>clientURI</code>). 서버가 아무 호스트나 받으면 메일 속 토큰이 공격자에게 갑니다. Low입니다.</td>
+</tr>
+<tr>
+<td><code>internal_address_in_param</code></td>
+<td>Internal address or server path in request parameter</td>
+<td><code>infoleak</code></td>
+<td>파라미터에 내부 호스트(<code>http://media.prod.svc.cluster.local/…</code>), 서버 경로(<code>/var/www/…</code>), 버킷 URI(<code>s3://…</code>)가 있으면 표시합니다. SSRF와 경로 조작을 시험해 볼 자리입니다. Low입니다. 루프백, 클라우드 메타데이터 주소, <code>/etc/passwd</code>, <code>../</code>는 테스터와 도구가 보내는 값이라 제외합니다. 브라우저가 다음에 이동할 주소(<code>redirect_uri</code>, <code>returnUrl</code>)도 제외합니다.</td>
+</tr>
+<tr>
+<td><code>html_render_input</code></td>
+<td>Client HTML rendered on the server</td>
+<td><code>infoleak</code></td>
+<td>요청에 실은 HTML이 PDF나 이미지로 돌아오면 표시합니다. PDF에 렌더러 이름이 있으면 증거에 함께 적습니다. Low입니다.</td>
+</tr>
+<tr>
+<td><code>client_decides</code></td>
+<td>Client sends a value the server should decide</td>
+<td><code>infoleak</code></td>
+<td>검증이나 결제 결과를 클라이언트가 보내면 Low로(<code>otp_verified: true</code>, <code>payment_status: paid</code>), 결제 요청에 가격을 실어 보내면 Info로(<code>unit_price</code>) 표시합니다. 검색 필터, POST로 요청하는 목록, 관리자 페이지, 분석 요청, 서명된 결제 결과는 제외합니다.</td>
+</tr>
+<tr>
+<td><code>search_dsl_in_param</code></td>
+<td>Search or database query written by the client</td>
+<td><code>infoleak</code></td>
+<td>Elasticsearch 쿼리, MongoDB 파이프라인, MongoDB 조건을 클라이언트가 통째로 작성해 보내면 표시합니다. Low입니다. Algolia, Typesense, Firestore, Kibana, OpenSearch Dashboards, Grafana, Parse는 브라우저가 직접 쿼리하도록 만든 서비스라 제외합니다.</td>
+</tr>
+<tr>
+<td><code>client_identity_param</code></td>
+<td>User identity or role in a request header or cookie</td>
+<td><code>headers</code></td>
+<td><code>X-User-Id: 48213</code>, <code>X-User-Role: customer</code> 같은 헤더나 <code>role=user</code> 같은 쿠키로 사용자나 역할을 보내면 표시합니다. Low입니다. 무작위 ID는 로그인한 요청에서만 표시합니다.</td>
+</tr>
+<tr>
+<td><code>image_gps_metadata</code></td>
+<td>GPS position in an image</td>
+<td><code>infoleak</code></td>
+<td>JPEG의 Exif에 촬영 위치가 남아 있으면 표시합니다. 업로드나 사용자와 관련된 경로면 Low, 나머지는 Info입니다.</td>
+</tr>
+<tr>
+<td><code>account_role_param</code></td>
+<td>User&#39;s own role in a sign-up or profile request</td>
+<td><code>infoleak</code></td>
+<td>회원가입이나 본인 프로필 수정 요청이 역할이나 관리자 여부를 함께 보내면 표시합니다(<code>role: user</code>, <code>isAdmin: false</code>). mass assignment를 시험해 볼 자리입니다. Low입니다. 직무 이름, 사용자가 고르는 유형(구매자·판매자), 회사 정보를 묻는 양식, 관리자가 다른 사용자를 관리하는 요청은 제외합니다.</td>
+</tr>
+<tr>
+<td><code>signed_url_client_key</code></td>
+<td>Client names the file of a signed storage URL</td>
+<td><code>infoleak</code></td>
+<td>응답에 있는 서명된 S3, Google Cloud Storage, Azure, OSS, COS, CloudFront URL의 객체 이름 전체를 요청이 보냈으면 표시합니다. 다른 사용자의 파일 이름을 넣어 볼 수 있습니다. Low입니다. 서버가 정한 폴더 뒤에 파일 이름만 붙는 경우와 이름에 무작위 값이 들어간 경우는 제외합니다.</td>
+</tr>
+<tr>
+<td><code>sql_order_in_param</code></td>
+<td>SQL ORDER BY clause in request parameter</td>
+<td><code>infoleak</code></td>
+<td>정렬 파라미터의 값이 SQL <code>ORDER BY</code> 목록이면 표시합니다(<code>sort=created_at desc</code>, <code>orderBy=p.price ASC</code>). Low입니다. 일반 단어(<code>price desc</code>)는 제외합니다. OData, Solr, ArcGIS, Google API, ABP처럼 원래 이런 문법을 받는 인터페이스도 제외합니다.</td>
+</tr>
+<tr>
+<td><code>template_in_param</code></td>
+<td>Server-side template in request parameter</td>
+<td><code>infoleak</code></td>
+<td>서버가 값을 채워 넣을 템플릿을 애플리케이션이 보내면 표시합니다(<code>Hi {{ user.name }}</code>, <code>&lt;%= user.name %&gt;</code>). 템플릿 인젝션을 시험해 볼 자리입니다. Low입니다. 단순히 치환되는 단어(<code>{{first_name}}</code>), 댓글, 번역, 워크플로, 프롬프트, 브라우저가 채우는 템플릿은 제외합니다.</td>
+</tr>
+<tr>
+<td><code>social_login_unverified</code></td>
+<td>Social login without the provider&#39;s token</td>
+<td><code>infoleak</code></td>
+<td>소셜 로그인 요청이 증명이 될 만한 값 없이 누구인지만(제공자의 사용자 ID, 또는 이름과 함께 보낸 이메일) 알렸는데 세션 토큰이 발급되면 표시합니다. 다른 사용자로 로그인할 수 있을 가능성이 큽니다. Medium입니다.</td>
+</tr>
+<tr>
+<td><code>personal_data_anonymous</code></td>
+<td>Personal data of several people readable without sign-in</td>
+<td><code>infoleak</code></td>
+<td>로그인하지 않은 요청에 여러 사람의 이메일과 함께 생년월일, 로그인 기록, 신분 번호, 계정 상태가 담긴 목록이 돌아오면 표시합니다. 전화번호와 주소는 고객, 주문, 리뷰 목록에서만 봅니다. 요청에 이메일이 들어 있던 사람은 제외합니다. JSON 응답과 렌더링된 페이지에 들어 있는 JSON 상태를 읽습니다. Medium입니다.</td>
+</tr>
+<tr>
+<td><code>crypto_key_in_js</code></td>
+<td>Hard-coded signing or encryption key in JavaScript</td>
+<td><code>infoleak</code></td>
+<td>스크립트가 HMAC이나 암호화 함수에 문자열로 적힌 키를 넘기면 표시합니다(CryptoJS, WebCrypto, <code>createHmac</code>). 증거에는 키가 아니라 길이만 남깁니다. Low입니다.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="active">액티브 룰</h2>
+<p>액티브 룰은 직접 요청을 보냅니다. 자동 파이프라인은 프로젝트 스캔 모드가 <code>active</code>나 <code>aggressive</code>일 때만 이 룰을 실행합니다. 플로우별 <strong>Run active scan</strong>과 <code>gori run probe --active</code>는 어느 모드에서든 실행합니다. 기본적으로 안전한 메서드(<code>GET</code> / <code>HEAD</code>)만 다시 보내고, 고유한 표면마다 한 번씩만 테스트합니다. 파라미터를 검사하는 룰은 ID만 다르고(<code>/users/1/orders</code>, <code>/users/2/orders</code>) 같은 종류의 페이지로 응답하는 경로를 한 표면으로 보고, 그중 둘을 테스트합니다. 나머지는 해당 플로우만 따로 스캔하면 테스트합니다. 네 룰은 예외입니다. <code>graphql_introspection_active</code>와 <code>graphql_batching</code>은 <code>POST</code> 엔드포인트를 <code>POST</code>로 유지하고(캡처된 본문 대신 고정된 읽기 전용 쿼리), 앞의 룰은 캡처된 <code>GET</code> 엔드포인트가 그 쿼리에 <code>GET</code>으로 답하지 않을 때도 같은 <code>POST</code>를 보냅니다. <code>graphql_csrf</code>는 아무 필드도 부르지 않는 뮤테이션을 <code>POST</code>로 보냅니다. <code>insecure_http_methods</code>는 자체 <code>OPTIONS</code>와 <code>TRACE</code>를 보냅니다.</p>
+<p>인젝션 룰은 쿼리, 폼과 <code>multipart/form-data</code> 필드(파일 제외), JSON 본문에서 파라미터를 읽으며 중첩된 값도 포함합니다. 본문이 JSON이면 Content-Type과 관계없이 읽고, 파라미터 안에 든 JSON(<code>filter={&quot;name&quot;:&quot;x&quot;}</code>)도 문자열마다 따로 검사합니다. JSON 배열은 첫 번째 요소만 봅니다. 모든 파라미터를 한 요청에서 바꾸는 룰은 JSON 숫자를 그대로 두고 중첩된 값은 두 번째 요청으로 보냅니다. 파라미터를 하나씩 확인하는 룰은 숫자도 문자열로 바꿔 검사합니다. GraphQL이나 JSON-RPC 호출 자체를 이루는 항목(<code>query</code>, <code>method</code> 등)은 캡처된 그대로 둡니다. 페이지를 비교하는 룰은 요청 하나에서 파라미터를 여섯 개까지(AGGRESSIVE 모드는 열 개) 검사합니다. 룰이 검사하는 수보다 파라미터가 많으면 페이지·표시 설정(<code>page</code>, <code>limit</code>, <code>lang</code>), 빈 값, 켜고 끄는 값(<code>true</code>, <code>off</code>), 반복된 이름의 두 번째 이후 값은 뒤로 미룹니다. 경로에서는 ID처럼 보이는 조각(숫자, UUID, 16진수 12자 이상, 날짜)만 뒤에서 두 개까지 검사하며, <code>sqli_error_based</code>, <code>sqli_boolean_based</code>, <code>reflected_path</code>, <code>path_segment_traversal</code>과 마지막 조각을 보는 <code>backend_request_injection</code>이 이를 맡습니다. AGGRESSIVE 모드는 경로 끝의 이름도 검사합니다. 그 밖의 경로 조각과 쿠키, <code>User-Agent</code>는 어떤 룰도 검사하지 않습니다. 이런 곳은 플로우를 <a href="/ko/guide/repeater-and-fuzzer/#fuzzer">Fuzzer</a>로 보내 시험하세요.</p>
+<p>스크립트, 스타일시트, 이미지, 폰트, 미디어 파일에서는 캐시 무효화용·캠페인용 파라미터(<code>v</code>, <code>_</code>, <code>utm_*</code> 등)를 검사하지 않습니다. AGGRESSIVE 모드는 예외입니다.</p>
+<p><strong>비용</strong>은 룰이 플로우 하나에 보내는 요청 수이며, Rules 서브탭이 행 옆에 보여 주는 값과 같습니다. 범위로 적힌 룰은 그때까지의 응답으로 결과가 정해지면 바로 멈춥니다. JSON 본문에 중첩된 값이 있으면 모든 파라미터를 한 요청에서 바꾸는 룰의 비용이 두 배까지 늘 수 있습니다. 한 플로우에서 같은 요청을 보내는 룰끼리는 응답을 함께 쓰므로, 실제 스캔은 합계보다 적게 보냅니다. <strong>비고</strong>는 기본값만으로는 실행되지 않는 룰을 표시합니다.</p>
+<ul>
+<li><strong>기본 비활성</strong>: 꺼진 채 출하됩니다. 직접 켜세요(<a href="#managing">위</a> 참고).</li>
+<li><strong>unsafe 필요</strong>: 룰이 보내는 프로브가 모두 안전하지 않은 메서드라, unsafe 메서드를 허용하기 전에는(팝업의 <strong>unsafe methods</strong> 체크, <code>--unsafe</code>, AGGRESSIVE 모드) 아무것도 만들지 않습니다.</li>
+<li><strong>OAST 필요</strong>: 켜져 있지만, 프로젝트에 페이로드를 발급할 <a href="/ko/guide/oast/">OAST</a> 리스너가 등록되기 전까지는 작동하지 않습니다. 그때까지 비용은 추정치에서 빠집니다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>이름</th>
+<th>범주</th>
+<th>비용</th>
+<th>비고</th>
+<th>검사 내용</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>reflected_param</code></td>
+<td>Reflected parameter</td>
+<td><code>active</code></td>
+<td>1-8</td>
+<td></td>
+<td>쿼리·폼·JSON 파라미터에 canary를 보내고, 인코딩되지 않고 반사되면 표시합니다(잠재적 XSS). 따옴표를 이스케이프한 JSON 응답은 Info입니다. 마크업을 넣을 수 있거나, 값을 감싼 속성·스크립트 문자열을 따옴표로 닫을 수 있으면 Medium입니다. 서버가 요청을 거절하거나 값이 더는 보이지 않는 페이지로 답하면 숫자나 날짜처럼 형식이 정해진 값은 원래대로 두고 한 번 더 보내고, 그래도 마찬가지면 파라미터 세 개까지 하나씩 보냅니다. 루트 아래에 중첩된 JSON 값과, JSON 문서를 담은 파라미터 전체는 각각 별도 요청으로 보냅니다. 스크립트 안에 <code>&lt;</code>가 그대로 출력되면 <code>&lt;/</code>도 그대로 나오는지 한 번 더 묻습니다.</td>
+</tr>
+<tr>
+<td><code>cors_reflection</code></td>
+<td>CORS arbitrary origin</td>
+<td><code>cors</code></td>
+<td>1-2</td>
+<td></td>
+<td>CORS를 하는 엔드포인트에 외부 Origin으로 요청을 다시 보내고, 거절되었을 때만 유사 Origin을 보냅니다. 유사 Origin은 캡처에서 서버가 신뢰한 프런트엔드 Origin이 있으면 그것을, 없으면 대상 호스트를 품습니다(<code>https://&lt;host&gt;.gori-cors-&lt;기본 도메인&gt;</code>). 바로 그 Origin을 <code>Allow-Credentials: true</code>와 함께 돌려주면 표시합니다. 2xx는 High, 4xx/5xx는 인증된 응답을 보지 못했으므로 Medium입니다. 쓰기 요청의 preflight 캡처도 시험합니다(Medium). <code>If-None-Match</code>/<code>If-Modified-Since</code>는 빼고 보내며, <code>*</code>나 자격 증명 없는 반사는 그 자리에서 멈춥니다. ID만 다른 경로는 한 번만 시험합니다. <code>cors_arbitrary_origin</code> 또는 <code>cors_lookalike_origin</code>으로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>cors_null_active</code></td>
+<td>CORS null origin (active)</td>
+<td><code>cors</code></td>
+<td>1</td>
+<td></td>
+<td>호스트마다 한 번, CORS를 하는 엔드포인트에 <code>Origin: null</code>로 요청을 다시 보내고 <code>null</code>을 <code>Allow-Credentials: true</code>와 함께 돌려주면 표시합니다. <code>cors_null_origin</code>으로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>forbidden_bypass</code></td>
+<td>Access-control bypass (IP headers)</td>
+<td><code>active</code></td>
+<td>1-7</td>
+<td></td>
+<td>거부된(401/403) 요청을 위조한 클라이언트 IP 헤더(<code>X-Forwarded-For</code>, <code>Forwarded</code> 등)와 함께 재전송하고, 헤더가 없는 요청은 계속 거부되는데 헤더를 붙인 요청은 세 번 모두 2xx로 우회되고, 존재하지 않는 경로는 그 페이지를 받지 않으면 표시합니다. 사이트 전체가 거부되고 헤더를 붙이면 모든 경로가 같은 페이지를 받는 경우와, 헤더를 붙이면 리다이렉트로 응답하는 경우에는 Low로 표시합니다.</td>
+</tr>
+<tr>
+<td><code>nginx_alias_traversal</code></td>
+<td>NGINX alias traversal</td>
+<td><code>active</code></td>
+<td>2-6</td>
+<td></td>
+<td><code>Last-Modified</code>나 <code>ETag</code>가 있는 정적 자산을 접힌 <code>..</code>(/static../static/…) 경로로 다시 가져와, 바이트 단위로 같은 응답이 오고, 상위로 이동할 수 없는 경로에는 그 응답이 오지 않으면 표시합니다. alias 디렉터리 이름이 다른 경우를 위해 <code>/static..</code>도 요청해, nginx가 디렉터리로 리다이렉트하면 표시합니다.</td>
+</tr>
+<tr>
+<td><code>backslash_powered</code></td>
+<td>Backslash-powered scanning</td>
+<td><code>active</code></td>
+<td>2-54</td>
+<td></td>
+<td>쿼리·폼·JSON 파라미터마다 <code>\</code>와 <code>\\</code>를 덧붙여, 백슬래시 하나는 응답을 바꾸지만 둘은 그렇지 않은 파라미터를 표시합니다(서버 측 문자열 해석). 파라미터 하나에 2개가 넘는 요청은 페이지가 달라졌을 때만 보냅니다. 원래 페이지를 다시 요청하고 두 형태를 두 번 더 반복하며, 모두 캐시에 없는 URL을 씁니다. 숫자, 날짜, 토큰, 페이지에 출력된 값 자체는 차이로 보지 않습니다.</td>
+</tr>
+<tr>
+<td><code>backend_request_injection</code></td>
+<td>Backend request injection</td>
+<td><code>active</code></td>
+<td>2-88</td>
+<td></td>
+<td>애플리케이션이 내부 서비스로 보내는 요청에 인코딩 없이 끼워 넣는 값을 찾습니다(server-side parameter pollution, secondary context). 쿼리·폼·JSON 파라미터마다 인코딩한 <code>&amp;</code>, <code>#</code>과 <code>?</code>, 또는 <code>/.</code>을 덧붙이고, 경로 끝의 ID에는(AGGRESSIVE 모드에서는 모든 마지막 경로 조각에) <code>#</code>과 <code>?</code>를 덧붙입니다. 구분자를 붙이면 페이지가 그대로이고 그 자리에서 의미가 없는 문자를 붙이면 달라지는 일이 번갈아 세 번 반복되면 표시합니다. 읽히지 않는 파라미터에는 요청 두 개, 읽히지만 구분자에 반응하지 않으면 네 개, 반응하면 최대 13개를 보냅니다. 값이 URL이나 경로이면 건너뜁니다. 애플리케이션이 값을 직접 URL로 해석하거나 <code>&amp;</code>에서 자르거나 그 이름의 디렉터리를 여는 경우에도 똑같이 답하므로 Repeater에서 확인하세요.</td>
+</tr>
+<tr>
+<td><code>sqli_error_based</code></td>
+<td>Error-based SQL and XPath injection</td>
+<td><code>active</code></td>
+<td>2-84</td>
+<td></td>
+<td>쿼리·폼·JSON 파라미터와 경로의 ID마다 따옴표로 구문을 깨는 페이로드를 덧붙이고, 정상 baseline에는 없는 데이터베이스 또는 XPath 오류 서명이 프로브 응답에 나타나면 표시합니다. 데이터베이스가 값 변환을 거부했거나 연결에 실패한 오류는 구문 자체는 파싱된 것이므로 세지 않습니다. 따옴표 순서를 바꿔도 같은 오류가 나와야 하고, 경로의 ID는 없는 ID로 요청했을 때 같은 오류가 나오지 않아야 보고합니다. 메시지 없이 서버 오류만 내는 파라미터에는 작은따옴표 한 개, 두 개, 세 개와 큰따옴표 한 개를 보내, 작은따옴표가 한 개와 세 개일 때만 오류가 나면 표시합니다. XPath 엔진의 오류는 같은 응답에서 <code>xpath_injection_error</code>로 기록합니다.</td>
+</tr>
+<tr>
+<td><code>sqli_boolean_based</code></td>
+<td>Boolean-based blind SQL injection</td>
+<td><code>active</code></td>
+<td>2-210</td>
+<td></td>
+<td>파라미터와 경로의 ID마다 항상 참인 SQL 조건과 항상 거짓인 조건을 덧붙여, 참 쪽은 baseline과 같고 거짓 쪽은 달라지는 파라미터를 표시합니다(오류도 반사도 없는 블라인드 인젝션). 같은 요청에 똑같이 답하는 페이지는 행 하나가 빠진 것까지, 리다이렉트는 가리키는 곳까지 비교합니다. 요청마다 내용이 바뀌는 페이지는 상태 코드만 비교합니다. 값이 숫자이면 따옴표 없는 형태도, 텍스트이면 괄호로 묶인 함수나 목록 안과 <code>LIKE &#39;%…%&#39;</code> 안에서도, 따옴표에 페이지가 달라지면 모두 큰따옴표 안에서도, 정렬 필드나 정렬 방향이면 <code>ORDER BY</code> 안에서도 시험합니다. 이 둘과 열 목록, 숫자, 페이지 크기는 값 뒤에 SQL 주석을 붙인 형태로도 시험합니다. <code>aggressive</code>는 모든 값을 따옴표 없는 형태와 <code>LIKE</code> 안에서도 시험합니다. XPath 쿼리에 대한 인젝션도 같은 조건에 반응하므로 여기에 함께 보고됩니다. 로그인 요청이거나 따옴표를 붙여도 페이지가 그대로이면 <code>LIKE</code> 형태는 보내지 않습니다. 숫자 뒤의 주석도 따옴표에 페이지가 그대로이면 보내지 않습니다. 10개가 넘는 요청은 페이지가 달라졌을 때만 보냅니다.</td>
+</tr>
+<tr>
+<td><code>sqli_time_based</code></td>
+<td>Time-based blind SQL injection</td>
+<td><code>active</code></td>
+<td>4-18</td>
+<td>기본 비활성</td>
+<td>파라미터마다 서버 측 지연(SLEEP/pg_sleep/WAITFOR)을 주입하고, baseline과 점점 늘린 두 번의 지연에 걸쳐 응답 지연 시간으로 확인한 뒤, 통한 지연을 한 번 더 반복합니다. 프로브마다 지연만큼 기다리기 때문에 기본 비활성으로 출하됩니다.</td>
+</tr>
+<tr>
+<td><code>graphql_introspection_active</code></td>
+<td>GraphQL introspection (active)</td>
+<td><code>infoleak</code></td>
+<td>1-2</td>
+<td></td>
+<td>GraphQL 엔드포인트에 introspection 쿼리를 보내 스키마가 노출되는지 확인합니다. 캡처된 <code>GET</code> 엔드포인트에는 <code>GET</code>으로 묻고, GraphQL 응답이 아니면(404, 405, 탐색기 페이지) <code>POST</code>로 한 번 더 묻습니다.</td>
+</tr>
+<tr>
+<td><code>graphql_batching</code></td>
+<td>GraphQL array batching (active)</td>
+<td><code>infoleak</code></td>
+<td>1</td>
+<td></td>
+<td>캡처된 GraphQL <code>POST</code> 엔드포인트에 새 별칭을 붙인 <code>__typename</code> 쿼리 두 개를 JSON 배열 하나로 보내고, 서버가 각 쿼리에 따로 답하면 표시합니다. 그러면 요청 하나에 로그인이나 OTP 시도를 여러 번 실어 요청 단위 레이트리밋을 피할 수 있습니다. 배열 배치는 <code>GET</code>으로 표현할 수 없어 <code>GET</code> 엔드포인트는 검사하지 않습니다.</td>
+</tr>
+<tr>
+<td><code>graphql_csrf</code></td>
+<td>GraphQL CSRF</td>
+<td><code>active</code></td>
+<td>1-5</td>
+<td></td>
+<td>요청에 세션 쿠키가 있고 다른 자격 증명은 없는 GraphQL 엔드포인트에, <code>__typename</code>만 묻는 뮤테이션을 다른 사이트의 페이지가 보낼 수 있는 방식으로 보냅니다. <code>GET</code>을 먼저 보내고, 이어서 폼, <code>text/plain</code>, <code>multipart/form-data</code> <code>POST</code>를 보냅니다. 서버가 실행한 첫 방식을 표시하며, <code>GET</code>은 <code>medium</code>, <code>POST</code>는 <code>low</code>입니다. API의 필드를 부르지 않는 뮤테이션이라 아무것도 바꾸지 않습니다. 캡처된 연산이 쿼리이면 같은 방식으로 한 번 더 보내고, 로그인한 사용자로 답하지 않는 서버는 표시하지 않습니다. 확인하지 못했으면 근거에 <code>session not checked</code>라고 적습니다. 브라우저가 쿠키를 실제로 보내는지는 쿠키의 SameSite 속성에 달려 있습니다.</td>
+</tr>
+<tr>
+<td><code>csrf_token_unchecked</code></td>
+<td>CSRF token not checked</td>
+<td><code>active</code></td>
+<td>1-3</td>
+<td>unsafe 필요</td>
+<td>CSRF 방지 토큰이 든 캡처된 <code>POST</code>를 다른 사이트의 폼이 보내는 것처럼 다시 보냅니다. 세션 쿠키와 다른 사이트의 <code>Origin</code>·<code>Referer</code>를 싣고, 커스텀 헤더는 빼며, JSON은 <code>text/plain</code>으로 보냅니다. 토큰을 먼저 빼 보고, 다음에는 다른 값으로 바꿔 봅니다. 서버가 캡처된 응답과 똑같이 답하고(상태 코드, 리다이렉트 위치, 쿠키, 코드와 문구가 같고 ID, 시각, 생성된 값만 다름), 세션을 뺀 같은 요청에는 다르게 답하면 표시합니다. <strong>캡처된 동작을 다시 실행하며,</strong> 잘못된 토큰을 받으면 세션을 끊는 서버에서는 캡처된 세션도 끊깁니다. 응답이 HTML 페이지면 폼을 다시 보여 준 것일 수 있어 Low입니다. 거부했는데 같은 곳으로 리다이렉트하면 성공처럼 보이므로, 실제로 반영됐는지와 세션 쿠키의 <code>SameSite</code>를 확인하세요. 로그아웃하거나 토큰을 갱신하는 요청, 현재 비밀번호가 든 요청, GraphQL 엔드포인트는 건너뜁니다.</td>
+</tr>
+<tr>
+<td><code>csrf_unprotected</code></td>
+<td>No CSRF protection</td>
+<td><code>active</code></td>
+<td>1-2</td>
+<td>unsafe 필요</td>
+<td>CSRF 방지 토큰이 없는 캡처된 <code>POST</code>를 <code>csrf_token_unchecked</code>와 같은 방식으로 보냅니다. 세션 쿠키와 다른 사이트의 <code>Origin</code>을 싣고, 커스텀 헤더는 빼며, JSON은 <code>text/plain</code>으로 보냅니다. 서버가 전과 똑같이 답하고, 세션을 뺀 같은 요청에는 다르게 답하면 표시합니다. <strong>캡처된 동작을 다시 실행합니다.</strong> 읽기만 하는 요청(<code>/search</code>, <code>getUsers</code>, 목록의 한 페이지)은 건너뛰고, 보낸 값이 전혀 없는 같은 데이터가 다시 오면 표시하지 않습니다. 모양이 토큰 같은 값도 빼고 보냅니다. 이름이나 응답이 변경을 뜻하면 Medium, 아니면 Low입니다. JSON이 <code>text/plain</code>으로 받아들여졌지만 서버가 그 내용을 읽었다는 표시가 응답에 없을 때도 Low입니다. 세션 쿠키의 <code>SameSite</code> 값도 확인하세요.</td>
+</tr>
+<tr>
+<td><code>csrf_as_get</code></td>
+<td>POST accepted as GET (CSRF)</td>
+<td><code>active</code></td>
+<td>1-3</td>
+<td>unsafe 필요</td>
+<td>캡처된 <code>POST</code>를 다른 사이트의 링크처럼 보냅니다. 폼 필드나 중첩되지 않은 JSON 값을 쿼리에 넣고 CSRF 방지 토큰을 뺀 <code>GET</code>입니다. 서버가 전과 똑같이 답하고, 필드를 뺀 <code>GET</code>과 세션을 뺀 <code>GET</code>에는 다르게 답하면 표시합니다. 브라우저는 이런 링크에 <code>SameSite=Lax</code> 쿠키도 함께 보냅니다. <strong>캡처된 동작을 다시 실행합니다.</strong> <code>csrf_unprotected</code>가 건너뛰는 요청과 파일 업로드, 중첩된 JSON, 그리고 서버 로그에 남게 될 비밀번호나 카드 번호가 든 요청은 건너뜁니다.</td>
+</tr>
+<tr>
+<td><code>lfi_param_traversal</code></td>
+<td>Parameter path traversal</td>
+<td><code>active</code></td>
+<td>2-11</td>
+<td></td>
+<td>파일 파라미터를 접힌 <code>..</code>(file=docs/../docs/a.pdf) 경로로 다시 가져와, 같은 내용이 돌아오면 표시합니다. <code>..</code>은 그대로, 퍼센트 인코딩으로, 그리고 <code>../</code>를 한 번 지우는 필터에 맞춰 겹쳐 쓴 형태로 시도합니다. 루트 위까지 올라가는 경로에도 같은 내용이 오면 제외하고, 그 경로만 따로 거절하면서 루트 아래에 머무는 같은 수의 <code>..</code>에는 답하는 서버도 제외합니다. 디렉터리를 벗어났다는 증거는 아니므로 Medium입니다. 절대 경로는 <code>/proc/self/root</code> 아래에서 다시 요청합니다. Linux에서처럼 같은 파일이 돌아오고 <code>/dev/null</code>이 빈 내용으로 돌아오면 High입니다. AGGRESSIVE는 <code>/etc/passwd</code>도 요청하며, 읽히면 Critical입니다. CSRF 값이나 타임스탬프처럼 요청마다 바뀌는 토큰은 차이로 보지 않습니다. 일반적인 숫자는 내용입니다. 숫자만 다른 두 보고서는 서로 다른 파일입니다. 검색 필드(<code>q</code>, <code>search</code>)는 값이 <code>/</code>로 시작할 때만, 일반 단어는 PHP 페이지가 include할 만한 자리(<code>index.php?page=about</code>)에서만 검사합니다.</td>
+</tr>
+<tr>
+<td><code>open_redirect</code></td>
+<td>Open redirect</td>
+<td><code>active</code></td>
+<td>1-4</td>
+<td></td>
+<td>리다이렉트 파라미터를 외부 호스트로 바꾸고, Location이 그 호스트를 따라가거나 페이지가 <code>Refresh</code> 헤더나 <code>&lt;meta http-equiv=&quot;refresh&quot;&gt;</code>로 브라우저를 그 호스트로 보내면 표시합니다(3초 이상 기다리면 Low). 절대 URL, 스킴 상대 URL, 느슨한 검사를 통과하는 유사 값 순서로 시도합니다. 유사 값은 경로면 <code>/\host</code>와 <code>////host</code>, 사이트가 값 앞에 자기 주소를 붙이면 <code>@host</code>, 절대 URL이면 허용된 호스트로 시작하고 끝나는 외부 호스트입니다. 호스트 이름만 담은 파라미터에는 외부 호스트 이름만 넣습니다.</td>
+</tr>
+<tr>
+<td><code>host_header_injection</code></td>
+<td>Host header injection</td>
+<td><code>active</code></td>
+<td>1</td>
+<td></td>
+<td>합성한 X-Forwarded-Host를 보내고, 그 값이 절대 URL의 authority로 반사되면 표시합니다. JSON이나 XML 응답에서는 캡처된 응답에 사이트 자신의 호스트가 있던 자리일 때만 셉니다. 새 쿼리 파라미터를 붙여 공유 캐시에 프로브 응답이 남지 않게 합니다.</td>
+</tr>
+<tr>
+<td><code>crlf_injection</code></td>
+<td>CRLF header injection</td>
+<td><code>active</code></td>
+<td>1-8</td>
+<td></td>
+<td>요청 파라미터(쿼리/폼/JSON)에 인코딩된 CRLF와 헤더를 주입하고, 응답 헤더로 반사되면 표시합니다. 요청 경로를 그대로 되풀이하는 리다이렉트는 최상위 디렉터리마다 한 번 경로로도 시험합니다.</td>
+</tr>
+<tr>
+<td><code>path_normalization_bypass</code></td>
+<td>Access-control bypass (path normalization)</td>
+<td><code>active</code></td>
+<td>5-25</td>
+<td></td>
+<td>거부된(401/403) 경로를 정규화 트릭(<code>/admin/..;/</code>, 인코딩한 글자, 겹치거나 끝에 붙인 슬래시, 대문자)으로 다시 요청하고, 존재하지 않는 경로가 같은 트릭으로 받는 페이지와 다른 2xx로 우회되면 표시합니다. 이 control 요청은 트릭이 통했을 때만 보내고, 그다음 통한 트릭과 거부된 경로를 두 번씩 더 요청해 확인합니다.</td>
+</tr>
+<tr>
+<td><code>url_rewrite_bypass</code></td>
+<td>Access-control bypass (URL-rewrite headers)</td>
+<td><code>active</code></td>
+<td>1-9</td>
+<td></td>
+<td>401/403/404로 응답한 경로를 X-Original-URL/X-Rewrite-URL에 담아 /를 요청하고, 루트와도, 존재하지 않는 경로를 담았을 때와도 다른 페이지가 2xx로 제공되면 표시합니다. 루트는 출처와 사용자별로 기억하므로, 루트만 돌려주는 경로는 대부분 두 번째부터 요청 하나로 끝납니다.</td>
+</tr>
+<tr>
+<td><code>ssti</code></td>
+<td>Server-side and client-side template injection</td>
+<td><code>active</code></td>
+<td>1-12</td>
+<td></td>
+<td>템플릿 산술 폴리글롯(Jinja2, Twig, FreeMarker, ERB, Razor 등)을 주입하고, Mako나 Smarty처럼 폴리글롯에 페이지가 오류를 내면 <code>${…}</code>만 따로 보냅니다. 값이 평가되거나 Django·Go 템플릿이 두 표현식 모두 자체 파싱 오류로 거절하는 파라미터를 표시합니다. 같은 응답에서 페이지가 AngularJS나 Vue 애플리케이션 안에 <code>{{…}}</code>를 출력하는지도 확인합니다. 이 프레임워크들은 HTML로 이스케이프된 값도 브라우저에서 평가합니다. 이 경우는 <code>client_template_injection</code>으로 기록합니다.</td>
+</tr>
+<tr>
+<td><code>nextjs_middleware_bypass</code></td>
+<td>Next.js middleware bypass (CVE-2025-29927)</td>
+<td><code>active</code></td>
+<td>1-6</td>
+<td></td>
+<td>미들웨어가 거절한 GET(401 또는 403, 또는 로그인 경로나 요청 경로를 되돌려 주는 리다이렉트)을 <code>x-middleware-subrequest</code>에 미들웨어 이름(<code>middleware</code>, <code>src/middleware</code> 각 다섯 번과 <code>pages/_middleware</code>)을 넣어, 캡처 그대로, 무작위 값을 넣어 차례로 다시 보냅니다. 이름을 넣은 요청이 거절 페이지가 아닌 2xx로 응답하고 그 뒤에 보낸 무작위 값은 여전히 거절되는 일이 두 번 이어지고, 존재하지 않는 경로는 같은 페이지를 받지 않으면 표시합니다. 이름을 넣어도 통과하지 못하면 요청 하나로 끝납니다.</td>
+</tr>
+<tr>
+<td><code>request_smuggling</code></td>
+<td>HTTP request smuggling / desync (CL.TE/TE.CL/TE.TE, 0.CL-by-Expect, CL.0, H2.CL/H2.TE)</td>
+<td><code>active</code></td>
+<td>2-21</td>
+<td>기본 비활성 · unsafe 필요</td>
+<td>불완전한 CL.TE/TE.CL/TE.TE 또는 완전한 Expect: 100-continue 프레이밍 프로브(h1), 혹은 H2.CL/H2.TE 다운그레이드 프로브(h2)를 보내고, 타이밍 hang으로 프런트엔드/백엔드 디싱크를 표시합니다. CL.0과 차분 확인은 aggressive+unsafe에서 실행됩니다. 기본 비활성이며 POST 본문을 보냅니다.</td>
+</tr>
+<tr>
+<td><code>ssrf_oast</code></td>
+<td>Blind SSRF (out-of-band)</td>
+<td><code>active</code></td>
+<td>1</td>
+<td>OAST 필요</td>
+<td>쿼리, 폼, JSON의 URL 파라미터 하나를 OAST 페이로드로 향하게 하고, 서버에서 콜백이 오면 발견으로 올립니다.</td>
+</tr>
+<tr>
+<td><code>cmd_injection</code></td>
+<td>OS command injection</td>
+<td><code>active</code></td>
+<td>1-12</td>
+<td></td>
+<td>셸 산술 폴리글롯(<code>;</code>, <code>|</code>, 줄바꿈, 큰따옴표·작은따옴표 탈출, cmd.exe <code>set /a</code>)을 모든 파라미터에 덧붙이고, 곱이 돌아오면 피연산자를 바꿔 한 번 더 보냅니다. 두 응답 모두 그 파라미터의 카나리 사이에 각자의 곱이 나타나면 보고합니다.</td>
+</tr>
+<tr>
+<td><code>cmd_injection_time_based</code></td>
+<td>Time-based blind OS command injection</td>
+<td><code>active</code></td>
+<td>3-10</td>
+<td>기본 비활성</td>
+<td>따옴표 없는 인자, 큰따옴표 인자, 작은따옴표 인자 어디서든 한 번만 실행되는 셸 <code>sleep</code>을 파라미터 최대 두 개에 덧붙이고, baseline 두 번과 증가하는 지연 두 번의 응답 시간으로 확인한 뒤, 통한 지연을 한 번 더 반복합니다. 일부러 기다리므로 기본값이 꺼져 있습니다.</td>
+</tr>
+<tr>
+<td><code>cmd_injection_oast</code></td>
+<td>Blind OS command injection (out-of-band)</td>
+<td><code>active</code></td>
+<td>1</td>
+<td>OAST 필요</td>
+<td>명령/진단 파라미터에 셸 브레이크아웃 OAST 페이로드를 덧붙이고, 서버의 셸에서 콜백이 오면 발견으로 올립니다.</td>
+</tr>
+<tr>
+<td><code>xxe_oast</code></td>
+<td>XML external entity (out-of-band)</td>
+<td><code>active</code></td>
+<td>1</td>
+<td>OAST 필요 · unsafe 필요</td>
+<td>XML 본문에 외부 파라미터 엔티티 하나를 추가합니다. OAST 콜백이 오면 해석된 것으로 확인합니다. unsafe 옵트인이 필요합니다.</td>
+</tr>
+<tr>
+<td><code>rfi_oast</code></td>
+<td>Remote file inclusion (out-of-band)</td>
+<td><code>active</code></td>
+<td>1</td>
+<td>OAST 필요</td>
+<td>포함형 파라미터 하나를 언어 표식이 담긴 OAST 리소스로 향하게 하고, 서버에서 콜백이 오면 발견으로 올립니다.</td>
+</tr>
+<tr>
+<td><code>ratelimit_bypass</code></td>
+<td>Rate-limit bypass (spoofed client IP)</td>
+<td><code>active</code></td>
+<td>1-8</td>
+<td></td>
+<td>레이트리밋에 걸린(429) 요청을 캡처 그대로, 이어서 위조한 클라이언트 IP 헤더와 함께 주소를 최대 네 개까지 바꿔 재전송합니다. 위조한 요청은 다시 보내도 처리되고 원래 요청은 그 앞뒤로 계속 제한되면 표시하며, 각각 두 번씩 이어서 확인합니다. 401, 404, 422도 제한을 통과한 응답이므로 처리된 것으로 봅니다(<code>aggressive</code>는 다른 호스트 이름도 함께 보내므로 404는 제외).</td>
+</tr>
+<tr>
+<td><code>forbidden_method_bypass</code></td>
+<td>Access-control bypass (HTTP method)</td>
+<td><code>active</code></td>
+<td>1-14</td>
+<td></td>
+<td>거부된(401/403) 리소스를 메서드 대소문자 변형으로, unsafe에서는 대체 메서드와 메서드 오버라이드 헤더로도 다시 요청해 2xx로 우회되면 표시합니다. 일반 <code>POST</code>나 <code>PUT</code>만 처리되면 다른 공개 동작일 수 있어 Low이고, 오버라이드는 헤더 없는 같은 메서드가 처리되지 않을 때만 인정합니다.</td>
+</tr>
+<tr>
+<td><code>insecure_http_methods</code></td>
+<td>Insecure HTTP methods</td>
+<td><code>active</code></td>
+<td>2</td>
+<td></td>
+<td>OPTIONS와 TRACE를 보내, TRACE가 요청을 되돌려 주면 Cross-Site Tracing으로, Allow 헤더에 위험한 메서드가 있으면 그 메서드를 표시합니다. 메서드는 Low이고, REST 리소스처럼 <code>PUT</code>, <code>PATCH</code>, <code>DELETE</code>만 있으면 Info입니다. 숫자만 다른 경로(<code>/users/1</code>, <code>/users/2</code>), 한 디렉터리에 있는 같은 종류의 정적 파일, 한 디렉터리에서 <code>GET</code>에 404로 응답한 경로는 한 번만 테스트합니다.</td>
+</tr>
+<tr>
+<td><code>jwt_signature_not_verified</code></td>
+<td>JWT signature not verified</td>
+<td><code>active</code></td>
+<td>2-7</td>
+<td></td>
+<td>JWT로 인증한 요청을 서명을 훼손한 토큰과 alg:none 토큰으로 재전송합니다. 변조한 토큰이 원래 토큰과 똑같이 처리되고, 토큰을 뺀 요청과 토큰이 아닌 값을 넣은 요청은 거부되면 표시합니다. 어떤 값에도 데이터를 돌려주는 엔드포인트는 Medium이고, 토큰이 쿠키에 있으면 Low입니다. ID만 다른 경로(<code>/users/1</code>, <code>/users/2</code>, UUID)는 한 번만 테스트합니다. 쿼리 문자열의 토큰은 응답이 페이지나 이벤트 스트림이 아니라 데이터(JSON, 파일)일 때 시험합니다.</td>
+</tr>
+<tr>
+<td><code>jwt_key_confusion</code></td>
+<td>JWT key confusion</td>
+<td><code>active</code></td>
+<td>1-11</td>
+<td></td>
+<td>요청의 JWT를 클레임은 그대로 두고 누구나 알 수 있는 키로 다시 서명합니다. 공개 키 알고리즘 토큰은 서버의 공개 키를 비밀 값으로 써서 HS256으로 서명합니다. 공개 키는 같은 오리진의 <code>/.well-known/jwks.json</code>이나 OpenID 설정의 <code>jwks_uri</code>에서 읽고, 캡처된 토큰이 그 키로 검증될 때만 씁니다. <code>kid</code>가 있는 HMAC 토큰은 <code>kid</code>를 <code>/dev/null</code>로 바꾸고 빈 키로 서명합니다. 이 토큰이 원래 토큰처럼 두 번 처리되고, 같은 토큰을 무작위 키로 서명한 것은 세 번 거절되면 표시합니다. 받아들여진 요청을 대상으로 리소스(<code>/api/users</code>)마다 한 번 검사하고, 공개 키가 없는 오리진에는 10분 동안 다시 묻지 않으며, 다른 도메인이 발급한 토큰은 건너뜁니다.</td>
+</tr>
+<tr>
+<td><code>nosql_operator_injection</code></td>
+<td>NoSQL operator injection</td>
+<td><code>active</code></td>
+<td>2-54</td>
+<td></td>
+<td>쿼리, 폼, JSON 파라미터마다 같음 / 같지 않음 연산자 쌍(<code>name[$eq]</code> / <code>name[$ne]</code>)으로 바꿔 보냅니다. 같음 쪽은 baseline과 같고 같지 않음 쪽은 다르면 표시합니다. 파라미터 하나에 2개가 넘는 요청은 페이지가 달라졌을 때만 보냅니다. <code>PUT</code>·<code>PATCH</code>·<code>DELETE</code>와, 메서드를 이 셋으로 바꿔 부르는 <code>POST</code>는 AGGRESSIVE 모드에서만 검사합니다. 쓰기 요청의 같지 않음 연산자는 나머지 레코드를 모두 바꾸거나 지울 수 있기 때문입니다.</td>
+</tr>
+<tr>
+<td><code>exposed_files_active</code></td>
+<td>Exposed configuration files (active)</td>
+<td><code>infoleak</code></td>
+<td>1-8</td>
+<td></td>
+<td>캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 <code>.git/config</code>, <code>.env</code>, <code>.DS_Store</code>, <code>server-status</code>, <code>actuator/env</code>, <code>.htpasswd</code>, <code>phpinfo.php</code>를 요청합니다. 각 파일은 고유 서명으로 확인하고, 무작위 경로 control과 비교합니다. <code>exposed_config</code>로 기록되며, <code>server-status</code>는 <code>ops_endpoint_exposed</code>로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>ops_endpoints_active</code></td>
+<td>Operations endpoints (active)</td>
+<td><code>infoleak</code></td>
+<td>1-4</td>
+<td></td>
+<td>캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 <code>/metrics</code>, <code>/actuator</code>, <code>/debug/pprof/</code>를 요청합니다. 각 응답은 출력 형식으로 확인하고, 무작위 경로 control과 비교합니다. <code>ops_endpoint_exposed</code>로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>log4shell_oast</code></td>
+<td>Log4Shell JNDI lookup (out-of-band)</td>
+<td><code>active</code></td>
+<td>1</td>
+<td>OAST 필요</td>
+<td>오리진마다 한 번, OAST 호스트를 가린 JNDI lookup을 User-Agent, Referer, X-Api-Version에 넣습니다. 서버가 그 호스트를 조회하면 발견으로 올립니다.</td>
+</tr>
+<tr>
+<td><code>java_deserialization_oast</code></td>
+<td>Java deserialization (out-of-band)</td>
+<td><code>active</code></td>
+<td>1</td>
+<td>OAST 필요</td>
+<td>값이 Java 직렬화 스트림인(패시브 <code>serialized_object</code>가 알아보는 base64나 hex이고 실제로 디코딩되는) 첫 쿼리·폼·JSON 필드나 쿠키를 같은 인코딩의 URLDNS 객체 그래프로 바꿉니다. 그래프에는 OAST 호스트가 들어 있고, 서버가 역직렬화하며 그 호스트를 조회하면 발견으로 올립니다. DNS를 보는 프로바이더(interactsh, BOAST)가 필요하며, HTTP URL 프로바이더로는 계획하지 않습니다.</td>
+</tr>
+<tr>
+<td><code>api_docs_active</code></td>
+<td>API documentation exposed (active)</td>
+<td><code>infoleak</code></td>
+<td>1-9</td>
+<td></td>
+<td>캡처된 요청이 어떤 메서드든 오리진마다 한 번, 자격 증명 없는 GET으로 <code>/openapi.json</code>, <code>/swagger.json</code>, <code>/v3/api-docs</code>, <code>/v2/api-docs</code>, <code>/swagger/v1/swagger.json</code>, <code>/openapi/v1.json</code>, <code>/api-json</code>, <code>/swagger/doc.json</code>을 요청합니다. 최상위에 OpenAPI 3 또는 Swagger 2 버전 키와 <code>paths</code> 객체가 있는 JSON 문서인지 무작위 경로 control과 비교해 확인합니다. <code>api_docs_exposed</code>로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>websocket_origin_active</code></td>
+<td>Cross-site WebSocket hijacking (active)</td>
+<td><code>headers</code></td>
+<td>1-2</td>
+<td></td>
+<td>서버가 수락했고 쿠키가 실린 HTTP/1.1 WebSocket 핸드셰이크를 접두사·부분 문자열·점 없는 접미사 허용 목록을 통과하도록 만든 외부 Origin(<code>https://&lt;host&gt;.gori-ws-&lt;기본 도메인&gt;</code>)으로 쿠키와 함께 한 번, 쿠키 없이 한 번 다시 보냅니다. 비밀 이름의 URL 값이나 자격 증명 모양의 서브프로토콜이 실린 핸드셰이크는 건너뜁니다. 쿠키가 있는 쪽은 업그레이드되고 쿠키 없는 쪽은 분명히 거절(3xx, 또는 408/429를 뺀 4xx)되면 표시합니다. 프레임은 보내지 않습니다. <code>ws_cross_site_cookie</code>로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>oauth_redirect_uri</code></td>
+<td>OAuth redirect_uri not validated</td>
+<td><code>active</code></td>
+<td>1-4</td>
+<td></td>
+<td>등록된 <code>redirect_uri</code>의 호스트로 리다이렉트된 인가 요청을 <code>redirect_uri</code>만 바꿔 다시 보냅니다. 호스트를 외부 호스트로, 거절되었을 때만 등록된 호스트를 품은 유사 호스트로 바꿉니다. 브라우저가 읽는 방식으로 읽은 <code>Location</code>이 그 호스트로 가면 <code>open_redirect</code>와 같은 High로 표시하고, 코드나 토큰이 함께 갔는지는 제목이 알려 줍니다. 둘 다 거절되면 등록된 호스트의 다른 경로를, 그다음 등록된 경로 뒤에 <code>..</code>를 붙인 주소를 보냅니다. 그곳으로 리다이렉트되면 <code>oauth_redirect_path_unchecked</code>로 기록하며, 클라이언트가 호스트 단위로 등록됐을 수 있어 Low로, <code>..</code>가 통하면 Medium으로 표시합니다. 엔드포인트와 <code>client_id</code>마다 한 번 보내며 PAR, JAR, <code>form_post</code>, unsafe 메서드를 허용하지 않은 POST는 건너뜁니다. 나머지는 <code>oauth_redirect_unchecked</code>로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>verbose_error</code></td>
+<td>Verbose error on malformed input</td>
+<td><code>infoleak</code></td>
+<td>1</td>
+<td></td>
+<td>요청 하나에서 모든 쿼리, 폼, JSON 파라미터를 스칼라 대신 배열(<code>name[]=value</code>, <code>[&quot;value&quot;]</code>)로 보냅니다. anti-CSRF 토큰은 그대로 두고, GraphQL이나 JSON-RPC 호출은 variables나 params만 바꿉니다. 캡처된 응답에 없던 서버 스택 트레이스나 프레임워크 디버그 페이지가 나오면 표시합니다. 트레이스는 4xx/5xx 응답일 때만 셉니다. 페이로드는 보내지 않습니다.</td>
+</tr>
+<tr>
+<td><code>sourcemap_active</code></td>
+<td>Source map served (active)</td>
+<td><code>infoleak</code></td>
+<td>1</td>
+<td></td>
+<td>GET에 대한 2xx JavaScript 응답에서, 스크립트가 가리키는 같은 오리진의 소스맵(가리키는 것이 없으면 <code>&lt;script&gt;.map</code>)을 캡처된 세션으로 요청하고 <code>version</code>, <code>sources</code> / <code>mappings</code> / <code>sections</code> 키로 버전 3 소스맵인지 확인합니다. 스크립트 디렉터리마다 한 번만 요청하고, 잘 알려진 공개 라이브러리와 공개 패키지 호스트(jsDelivr, unpkg)는 건너뜁니다.</td>
+</tr>
+<tr>
+<td><code>reflected_context</code></td>
+<td>Reflected parameter in a script or link</td>
+<td><code>active</code></td>
+<td>1-6</td>
+<td></td>
+<td>캡처된 값이 HTML 페이지에 보이는 파라미터에, 그 자리에서 위험한 값을 보냅니다. 링크, 폼 action, 스크립트가 이동하는 주소의 첫머리에는 <code>javascript:</code>를, 스크립트 문자열이나 <code>onclick</code>에는 따옴표와 백슬래시를 붙인 따옴표를, 템플릿 문자열에는 <code>${7}</code>을, 코드 자리에는 함수 호출을, 따옴표 없는 속성에는 공백을 넣습니다. 마지막으로 퍼센트 인코딩한 <code>&lt;</code>와 전각 <code>＜</code>를 보내, 이스케이프한 뒤에 디코드하거나 정규화하는 페이지를 찾습니다. 그 자리에서 살아 돌아오면 Medium으로 표시합니다. 대부분 <code>reflected_param</code>이 이스케이프됐다고 보는 경우입니다. 본문 텍스트에만 보이는 값은 요청 하나로 끝나고, 거부된 요청은 파라미터를 반씩 나눠 다시 보내, 까다로운 파라미터 하나가 나머지를 가리지 않게 합니다. 세 글자보다 짧은 값은 건너뜁니다.</td>
+</tr>
+<tr>
+<td><code>reflected_query</code></td>
+<td>Reflected query string</td>
+<td><code>active</code></td>
+<td>1-2</td>
+<td></td>
+<td>파라미터 없이 캡처됐고 자기 주소나 쿼리뿐인 링크(<code>?lang=ko</code>)를 출력하는 HTML 페이지에, 라우트마다 한 번 알 수 없는 파라미터를 붙여 요청합니다. canonical 링크, 폼 action, 언어 링크가 이를 인코딩 없이 출력하면 표시합니다. <code>reflected_param</code>으로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>reflected_path</code></td>
+<td>Reflected path segment</td>
+<td><code>active</code></td>
+<td>1-4</td>
+<td></td>
+<td>경로의 ID(<code>/users/17</code>) 자리에 카나리를 넣어 라우트마다 한 번 요청하고, 이를 인코딩 없이 출력하는 페이지를 표시합니다. &quot;찾을 수 없음&quot; 페이지에서 흔합니다. <code>reflected_param</code>으로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>reflected_navigation</code></td>
+<td>API answer reflected as a page</td>
+<td><code>active</code></td>
+<td>1-8</td>
+<td></td>
+<td>JSON 엔드포인트를 링크를 따라간 브라우저처럼 다시 요청하면서 파라미터마다 카나리를 넣습니다. 이때 응답이 HTML이고 값을 인코딩 없이 출력하면 표시합니다. 브라우저용 화면이 있는 API나 JSON을 <code>text/html</code>로 보내는 API가 그렇습니다. 링크에는 실을 수 없는 <code>Authorization</code> 헤더로 로그인하는 요청은 건너뜁니다.</td>
+</tr>
+<tr>
+<td><code>path_segment_traversal</code></td>
+<td>Path traversal in a URL segment</td>
+<td><code>active</code></td>
+<td>3-12</td>
+<td></td>
+<td>레코드를 자기 경로 조각 안의 인코딩된 <code>..</code>를 거쳐 요청하고(<code>/orders/x%2F..%2F17</code>), 다음에는 슬래시를 두 번 인코딩해 요청합니다. 캡처된 페이지가 그대로 돌아오는데 <code>..</code> 대신 이름을 넣거나, 라우트 이름을 같은 방식으로 우회하거나, 루트 위까지 올라갔다 오면 돌아오지 않을 때 표시합니다. 애플리케이션이 값을 내부 서비스 주소나 파일 경로에 그대로 붙인다는 뜻입니다. 그 폴더 밖에 무엇이 있는지는 직접 확인하세요.</td>
+</tr>
+<tr>
+<td><code>jsonp_active</code></td>
+<td>JSONP data exposure (active)</td>
+<td><code>cors</code></td>
+<td>1-2</td>
+<td></td>
+<td>쿠키로 로그인하는 JSON <code>GET</code>에, 다른 사이트의 스크립트가 보내는 것처럼 흔한 콜백 파라미터(<code>callback</code>, <code>jsonp</code>, <code>cb</code>, <code>jsoncallback</code>)를 붙입니다. 데이터가 그중 하나를 부르는 호출로 돌아오고 세션이 없을 때와 다르면 표시합니다. <code>jsonp_credentialed</code>로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>ssrf_error</code></td>
+<td>Server-side request (DNS error in the answer)</td>
+<td><code>active</code></td>
+<td>1-2</td>
+<td></td>
+<td>URL 파라미터 하나를 <code>.invalid</code> 아래의 지어낸 호스트로 바꾸고(스킴과 경로는 캡처된 그대로), 서버가 그 이름을 조회하다 실패한 오류(<code>getaddrinfo ENOTFOUND</code>, <code>Could not resolve host</code>, <code>UnknownHostException</code>)가 응답에 실리면 표시합니다. 오류에 이름이 없으면 캡처된 요청을 다시 보내 같은 오류가 없는지 확인합니다. 조회한 사실만 증명하고 그 뒤의 요청까지 증명하지는 않으므로 Medium입니다. OAST 리스너가 필요 없습니다.</td>
+</tr>
+<tr>
+<td><code>identity_header_bypass</code></td>
+<td>Authentication bypass (identity headers)</td>
+<td><code>active</code></td>
+<td>1-8</td>
+<td></td>
+<td>거부된 요청(401, 403, 로그인으로 보내는 리다이렉트)을 로그인 프록시가 사용자를 알리는 헤더(<code>X-Forwarded-User</code>, <code>X-Remote-User</code>, <code>Cf-Access-Authenticated-User-Email</code> 등)와 함께 다시 보내고, 이름에 <code>_</code>를 쓴 헤더로 한 번 더 보냅니다. 값은 모두 <code>admin</code>입니다. 헤더 없는 요청은 계속 거부되는데 헤더를 붙인 요청은 반복해서 2xx를 받고, 존재하지 않는 경로는 같은 페이지를 받지 않으면 표시합니다. High이며, 모든 경로가 한 페이지를 받으면 Low입니다. 사이트의 구역마다 한 번 묻고, 로그인과 로그아웃 페이지는 묻지 않습니다.</td>
+</tr>
+<tr>
+<td><code>api_version_bypass</code></td>
+<td>Access-control bypass (older API version)</td>
+<td><code>active</code></td>
+<td>1-8</td>
+<td></td>
+<td>2 이상의 버전이 든 거부된(401/403) 경로를 바로 앞 버전과 첫 버전으로 다시 요청합니다(<code>/api/v3/users</code> → <code>/v2/</code>, <code>/v1/</code>). 오류나 빈 목록이 아닌 데이터가 든 2xx를 받고, 없는 버전과 없는 경로는 그 응답을 받지 않으면 표시합니다. Medium이며, 옛 버전이 일부러 공개된 것인지 확인하세요.</td>
+</tr>
+<tr>
+<td><code>signed_url_unchecked</code></td>
+<td>Signed URL not verified</td>
+<td><code>active</code></td>
+<td>1-4</td>
+<td></td>
+<td>서명이 실린 URL(<code>sig</code>, <code>signature</code>, <code>hmac</code>, 만료 시각과 함께 있는 <code>token</code>이나 <code>hash</code>, CDN의 <code>auth_key</code>, <code>verify</code>, <code>hdnts</code>)을 서명의 모든 글자를 바꿔 다시 요청하고, 같은 내용이 돌아오면 표시합니다. 캡처된 URL이 여전히 같은 내용을 받아야 하며, 파라미터가 하나도 없어도 똑같은 페이지는 표시하지 않습니다. 파일을 누구나 그렇게 열 수 있으면 Medium입니다. 페이지나 API 응답이거나, 세션도 필요하거나, 캐시가 답했거나, <code>token</code>이나 <code>hash</code>를 빼도 파일이 오면 Low입니다. 캡처할 때 이미 만료된 링크의 페이지나 API 응답은 묻지 않습니다. 디렉터리와 파일 형식마다 한 번 묻습니다.</td>
+</tr>
+<tr>
+<td><code>directory_listing_active</code></td>
+<td>Directory listing (active)</td>
+<td><code>infoleak</code></td>
+<td>1</td>
+<td></td>
+<td>제공된 파일의 디렉터리를 자격 증명 없이 요청하고(최대 세 단계, 디렉터리마다 한 번), 서버가 만든 목록 페이지인지 확인합니다. <code>directory_listing</code>으로 기록됩니다.</td>
+</tr>
+<tr>
+<td><code>cloud_bucket_listing_active</code></td>
+<td>Public cloud bucket listing (active)</td>
+<td><code>infoleak</code></td>
+<td>1-2</td>
+<td></td>
+<td>S3(또는 호환 저장소), Google Cloud Storage, Azure Blob, Alibaba OSS, Firebase Storage에서 온 응답이 있으면, 그 버킷에 자격 증명 없이 앞쪽 이름 세 개를 한 번 요청합니다. 사이트 자체 호스트라면 프록시가 버킷을 연결했을 수 있는 첫 디렉터리 아래도 요청합니다. <code>cloud_bucket_listing</code>으로 기록됩니다.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="custom">커스텀 룰</h2>
+<p>직접 만든 매치 룰은 같은 카탈로그의 <code>custom</code> 범주에 <code>custom_p_7</code> 같은 id로 들어갑니다. 룰마다 문자열, 정규식, 명령 중 하나로 모든 캡처 플로우의 한 영역을 검사합니다. Rules 서브탭(<code>a</code>), <code>gori run probe rules add</code>, MCP <code>create_probe_rule</code> 도구로 추가합니다. 필드는 <a href="/ko/guide/scanning/#probe-the-scanner">Probe: 스캐너</a>를, 명령 형태는 <a href="/ko/guide/scripting/#process-hooks">프로세스 훅</a>을 보세요.</p>
+</article>
+    
+
+
+<nav class="page-navigation" aria-label="이어서 읽기">
+  
+  <a href="https://gori.hahwul.com/ko/reference/query-language/" rel="prev"><span>← 이전</span><strong>쿼리 언어</strong></a>
+  
+  
+  <a href="https://gori.hahwul.com/ko/reference/brand/" rel="next"><span>다음 →</span><strong>브랜드 키트</strong></a>
+  
+</nav>
+
+  </main>
+  <aside class="docs-toc-rail" id="tocRail" aria-label="이 페이지의 목차" data-title="이 페이지의 목차"></aside>
+</div>
+
+
+<footer class="docs-footer">
+  <p class="footer-meta">
+    <a class="footer-sig" href="https://www.hahwul.com" target="_blank" rel="noopener" aria-label="hahwul, Built with Love">
+      <span class="hahwul-img" aria-hidden="true"></span>
+      <span class="footer-love">Built with Love</span>
+    </a>
+    <span aria-hidden="true">·</span>
+    <span>Apache-2.0 · © HAHWUL</span>
+  </p>
+</footer>
+<script src="https://gori.hahwul.com/js/navigation.js" defer></script>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
+<script>hljs.highlightAll();</script>
+<script src="https://gori.hahwul.com/js/search.js" defer></script>
+
+
+<script src="https://gori.hahwul.com/js/toc.js" defer></script>
+<script src="https://gori.hahwul.com/js/docs.js" defer></script>
+
+
+
+<script src="https://gori.hahwul.com/js/codecopy.js" defer></script>
+
+
+</body>
+</html>

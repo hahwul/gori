@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script>
+    /* Set the color theme before first paint to avoid a flash. Default: dark. */
+    (function () {
+      document.documentElement.classList.add("has-js");
+      try {
+        var t = localStorage.getItem("gori-theme");
+        document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Preview and switch between built-in backgrounds and custom ASCII drawings. Share your drawings as text files or links.">
+  
+  <title>Project picker wallpapers - gori</title>
+  <link rel="icon" type="image/png" href="https://gori.hahwul.com/icons/favicon-96x96.png" sizes="96x96" />
+  <link rel="icon" type="image/svg+xml" href="https://gori.hahwul.com/icons/favicon.svg" />
+  <link rel="shortcut icon" href="https://gori.hahwul.com/icons/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="180x180" href="https://gori.hahwul.com/icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-title" content="Gori" />
+  <link rel="manifest" href="https://gori.hahwul.com/icons/site.webmanifest" />
+  <meta property="og:title" content="Project picker wallpapers">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://gori.hahwul.com/guide/wallpapers/">
+  <meta property="og:description" content="Preview and switch between built-in backgrounds and custom ASCII drawings. Share your drawings as text files or links.">
+  <meta property="og:image" content="https://gori.hahwul.com/og-images/guide-wallpapers.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Project picker wallpapers">
+  <meta name="twitter:description" content="Preview and switch between built-in backgrounds and custom ASCII drawings. Share your drawings as text files or links.">
+  <meta name="twitter:image" content="https://gori.hahwul.com/og-images/guide-wallpapers.png">
+  <meta property="og:site_name" content="gori">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="ko_KR">
+  
+  <link rel="canonical" href="https://gori.hahwul.com/guide/wallpapers/">
+  
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Project picker wallpapers","url":"https://gori.hahwul.com/guide/wallpapers/","description":"Preview and switch between built-in backgrounds and custom ASCII drawings. Share your drawings as text files or links.","image":"https://gori.hahwul.com/og-images/guide-wallpapers.png"}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"gori","item":"https://gori.hahwul.com/"},{"@type":"ListItem","position":2,"name":"Guide","item":"https://gori.hahwul.com/guide/"},{"@type":"ListItem","position":3,"name":"Project picker wallpapers"}]}</script>
+  <link rel="alternate" hreflang="en" href="https://gori.hahwul.com/guide/wallpapers/">
+<link rel="alternate" hreflang="ko" href="https://gori.hahwul.com/ko/guide/wallpapers/">
+<link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/guide/wallpapers/">
+  <link rel="alternate" hreflang="x-default" href="https://gori.hahwul.com/guide/wallpapers/">
+  
+  
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/style.css">
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/docs.css">
+  
+  <link rel="stylesheet" href="https://gori.hahwul.com/css/wallpapers.css">
+  
+  
+  
+  
+  
+  
+</head>
+<body class="is-doc" data-section="guide" data-table-scroll="Scroll sideways for more columns">
+  <a class="skip-link" href="#main">Skip to content</a>
+<header class="docs-header">
+  <a href="https://gori.hahwul.com/" class="logo" aria-label="gori home">
+    <span class="logo-mark" aria-hidden="true" style="--logo-src: url('https://gori.hahwul.com/images/gori.png'); --logo-webp: url('https://gori.hahwul.com/images/gori.webp')" title="Right-click to download logo"></span>
+    <span class="logo-word" aria-hidden="true">𝓰𝓸𝓻𝓲</span>
+  </a>
+
+  <nav class="top-nav" aria-label="Primary">
+    <a href="https://gori.hahwul.com/getting-started/">Start</a>
+    <a href="https://gori.hahwul.com/playbooks/">Playbooks</a>
+    <a href="https://gori.hahwul.com/guide/" class="active" aria-current="true">Guide</a>
+    <a href="https://gori.hahwul.com/reference/">Reference</a>
+    <a href="https://gori.hahwul.com/themes/">Themes</a>
+  </nav>
+
+  
+  <details class="nav-compact">
+    <summary class="nav-compact-trigger" aria-label="Primary">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </summary>
+    <div class="nav-compact-panel" role="navigation" aria-label="Primary">
+      <a href="https://gori.hahwul.com/getting-started/">Start</a>
+      <a href="https://gori.hahwul.com/playbooks/">Playbooks</a>
+      <a href="https://gori.hahwul.com/guide/" class="active" aria-current="true">Guide</a>
+      <a href="https://gori.hahwul.com/reference/">Reference</a>
+      <a href="https://gori.hahwul.com/themes/">Themes</a>
+      <a href="https://gori.hahwul.com/getting-started/installation/">Install</a>
+    </div>
+  </details>
+
+  
+  <div class="header-right">
+    <button class="search-trigger" onclick="openSearch()" aria-label="Search documentation" title="Search documentation (&#8984;K)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+      <span>Search docs</span><kbd aria-hidden="true">⌘K</kbd>
+    </button>
+    
+    
+    <nav class="lang-switch" aria-label="Language">
+      
+      <a href="https://gori.hahwul.com/guide/wallpapers/" hreflang="en" lang="en" aria-label="EN: English" title="English" class="is-current" aria-current="true">EN</a>
+      
+      <a href="https://gori.hahwul.com/ko/guide/wallpapers/" hreflang="ko" lang="ko" aria-label="KO: 한국어" title="한국어">KO</a>
+      
+    </nav>
+    
+    <a class="github-link" href="https://github.com/hahwul/gori" target="_blank" rel="noopener noreferrer" aria-label="View on GitHub" title="View on GitHub">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.37.5 0 5.87 0 12.5c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.8 5.62-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.9-.01 3.29 0 .32.22.7.83.58C20.57 22.29 24 17.79 24 12.5 24 5.87 18.63.5 12 .5z"/></svg>
+    </a>
+    <button id="themeToggle" class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4.2"/>
+        <path d="M12 2v2.2M12 19.8V22M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2 12h2.2M19.8 12H22M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<div class="logo-menu" id="logo-menu" hidden role="menu" aria-label="Download logo">
+  <div class="logo-menu-sep" aria-hidden="true">PNG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.png" download="gori-logo.png">Mark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.png" download="gori-logo-dark.png">Dark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.png" download="gori-logo-color.png">Color</a>
+  <div class="logo-menu-sep" aria-hidden="true">WebP</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.webp" download="gori-logo.webp">Mark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.webp" download="gori-logo-dark.webp">Dark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.webp" download="gori-logo-color.webp">Color</a>
+  <div class="logo-menu-sep" aria-hidden="true">SVG</div>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori.svg" download="gori-logo.svg">Mark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_dark.svg" download="gori-logo-dark.svg">Dark</a>
+  <a role="menuitem" href="https://gori.hahwul.com/images/gori_white.svg" download="gori-logo-color.svg">Color</a>
+  <div class="logo-menu-sep logo-menu-sep--rule" aria-hidden="true"></div>
+  <button type="button" role="menuitem" id="copy-logo-url" data-logo-url="https://gori.hahwul.com/images/gori.svg" data-label="Copy SVG URL" data-copied="Copied">Copy SVG URL</button>
+  <a role="menuitem" href="https://gori.hahwul.com/reference/brand/">Brand kit →</a>
+</div>
+<dialog aria-label="Search documentation" class="search-overlay" id="searchOverlay" onclick="if(event.target===this)closeSearch()">
+  <div class="search-modal">
+    <div class="search-input-wrap">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"></circle>
+        <path d="m21 21-4.3-4.3"></path>
+      </svg>
+      <input type="search" autofocus id="searchInput" aria-label="Search" placeholder="Search the docs…" autocomplete="off" spellcheck="false">
+      <button type="button" class="search-esc" aria-label="close" onclick="closeSearch()">ESC</button>
+    </div>
+    <div class="search-results" id="searchResults"
+      data-index="https://gori.hahwul.com/search/en.json"
+      data-guide="Guide"
+      data-getting-started="Start"
+      data-reference="Reference"
+      data-playbooks="Playbooks"
+      data-empty="No results for “{query}”"></div>
+    <div class="search-no-results" id="searchError" role="alert" hidden>
+      Could not load the search index. <button type="button">Try again</button>
+    </div>
+    <div class="search-hint" hidden>
+      <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+      <span><kbd>Enter</kbd> open</span>
+      <span><kbd>ESC</kbd> close</span>
+    </div>
+  </div>
+</dialog>
+
+
+<div class="docs-container">
+  <aside class="docs-sidebar">
+  <details class="docs-navigation" open>
+    <summary class="docs-navigation-toggle">Browse documentation</summary>
+
+    
+    
+    <nav class="manual-nav" aria-label="Documentation">
+      
+      <details class="nav-section">
+        <summary>Start</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/getting-started/">Overview</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/installation/">Installation</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/quick-start/">Quick Start</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/ai-setup/">AI Agent Setup</a></li>
+          
+          <li><a href="https://gori.hahwul.com/getting-started/configuration/">Configuration and Root CA</a></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <details class="nav-section" open>
+        <summary>Guide</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/guide/">Overview</a></li>
+          
+          
+          
+          
+          <li><details class="nav-group">
+            <summary>Core</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/space-menu-and-palette/">Space Menu &amp; Palette</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/proxy/">Proxy &amp; History</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/repeater-and-fuzzer/">Repeater &amp; Fuzzer</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/scanning/">Web Security Scanning and Issues</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>Workbenches</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/decoder/">Decoder: Encode, Decode, and Hash</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/jwt/">JWT Security Testing</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/cookie/">Session Cookie Security</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/sequencer/">Token Randomness Testing</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/oast/">OAST for Blind Vulnerabilities</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/steps/">Testing Multi-Step Flows</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/authorize/">Authorization Testing</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group">
+            <summary>Automation</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/scripting/">CLI Scripting with gori run</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/mcp/">MCP Server</a></li>
+          
+          
+          
+          </ul></details></li>
+          <li><details class="nav-group" open>
+            <summary>Customize</summary>
+            <ul class="nav-links">
+          
+              <li><a href="https://gori.hahwul.com/guide/settings/">TUI Settings</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/themes/">TUI Themes</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/wallpapers/" class="active" aria-current="page">Project picker wallpapers</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/hotkeys/">Keyboard Shortcuts</a></li>
+          
+          
+          
+              <li><a href="https://gori.hahwul.com/guide/statusline/">Custom TUI Statusline</a></li>
+          </ul></details></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <details class="nav-section">
+        <summary>Reference</summary>
+        <ul class="nav-links">
+          <li><a href="https://gori.hahwul.com/reference/">Overview</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/capabilities/">Capability Matrix</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/platform-support/">Platform Support</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/cli/">CLI Reference</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/config/">Configuration Reference</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/query-language/">Query Language</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/probe-rules/">Probe Scan Rules</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/brand/">Brand Kit</a></li>
+          
+          <li><a href="https://gori.hahwul.com/reference/miss-ring/">Miss Ring</a></li>
+          
+        </ul>
+      </details>
+      
+
+      
+      <a class="book-promo" href="https://gori.hahwul.com/playbooks/">
+        <span>The gori field guide</span>
+        <strong>Playbooks →</strong>
+      </a>
+      
+    </nav>
+    
+  </details>
+</aside>
+  <main id="main" class="docs-main">
+    <nav class="document-path" aria-label="You are here">
+      <a href="https://gori.hahwul.com/">gori</a>
+      <span aria-hidden="true">/</span><a href="https://gori.hahwul.com/guide/">Guide</a>
+      <span aria-hidden="true">/</span><span>Customize</span>
+    </nav>
+    
+    <header class="document-heading">
+      
+      <h1>Project picker wallpapers</h1>
+      
+    </header>
+    <div class="toc-placeholder" aria-hidden="true"></div>
+    <section class="wp" id="wallpaper-editor" hidden data-samples="https://gori.hahwul.com/samples/wallpapers/"
+  aria-label="Project picker preview">
+  <p>Choose a sample, open a text file or paste a drawing. Files and edits stay in this browser.</p>
+  <div class="wp-tools">
+    <select id="wp-sample" aria-label="Starting drawing">
+      <option value="">My drawing</option>
+    </select>
+    <input hidden type="file" id="wp-file" accept=".txt">
+    <button type="button" id="wp-open">Open .txt</button>
+    <select id="wp-size" aria-label="Terminal size">
+      <option value="80">80 × 24</option>
+      <option value="120">120 × 36</option>
+      <option value="160">160 × 48</option>
+    </select>
+  </div>
+  <svg id="wp-preview" role="img" aria-label="Project picker preview"
+    data-mark="https://gori.hahwul.com/images/gori.svg" viewBox="0 0 80 48"></svg>
+  <output id="wp-fit" aria-live="polite" data-left="Left of card"
+    data-below="Below card" data-stars="Too large here. The picker will show stars."></output>
+  <label for="wp-art">Edit ASCII drawing</label>
+  <textarea id="wp-art" rows="8" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+  <div class="wp-tools">
+    <label class="wp-name"><input id="wp-name" autocapitalize="off" spellcheck="false"
+      aria-label="Filename">.txt</label>
+    <button type="button" id="wp-share">Copy link</button>
+    <button type="button" id="wp-download">Download .txt</button>
+  </div>
+  <output id="wp-status" role="status" data-empty="Add a drawing using printable ASCII."
+    data-ascii="Use printable ASCII and spaces. Remove tabs, controls and colour codes." data-large="Keep the file within 64 KiB, 512 columns and 256 lines."
+    data-invalid="Use 1–64 lowercase letters, digits, hyphens or underscores. Start with a letter or digit and avoid device names." data-long="This drawing is too long for a link. Share the .txt file."
+    data-file="Could not open this file. Choose a plain .txt drawing."
+    data-shared="Link copied. Anyone with the link can read this drawing." data-failed="Could not load the sample. Try a download below."
+    data-privacy="Shared links contain the drawing and filename. Leave out private information." data-link="This link is invalid. Choose a sample or paste your drawing."></output>
+  <input id="wp-link" readonly hidden aria-label="Copy link">
+</section>
+<script src="https://gori.hahwul.com/js/wallpapers.js" defer></script>
+    <article class="document-body"><h2 id="built-in">Choose a built-in wallpaper</h2>
+<p>Press <code>Ctrl-,</code>, go to <strong>Appearance → Display → Picker wallpaper</strong> and press <code>Space</code>. Preview with <code>↑</code> and <code>↓</code>, press <code>Enter</code> to choose, then press <code>Enter</code> again on the settings row to save. These backgrounds ship with gori.</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Wallpaper</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>stars</code></td>
+<td><a href="/images/picker-stars.png">Twinkling stars</a> (default)</td>
+</tr>
+<tr>
+<td><code>gold</code></td>
+<td><a href="/images/picker-gold.png">Five Peaks in Gold</a></td>
+</tr>
+<tr>
+<td><code>orbit</code></td>
+<td>Orbital Rings</td>
+</tr>
+<tr>
+<td><code>hanriver</code></td>
+<td>Han River at Night</td>
+</tr>
+<tr>
+<td><code>neon</code></td>
+<td>Neon Horizon</td>
+</tr>
+<tr>
+<td><code>plum</code></td>
+<td>Plum Blossoms</td>
+</tr>
+<tr>
+<td><code>contours</code></td>
+<td>Jade Contours</td>
+</tr>
+<tr>
+<td><code>aurora</code></td>
+<td>Aurora Forest</td>
+</tr>
+</tbody>
+</table>
+<p><img src="/images/picker-scenes.png" alt="Project picker with Orbit, Han River, Neon, Plum, Contours and Aurora backgrounds" /></p>
+<h2 id="install">Install an ASCII wallpaper</h2>
+<ol>
+<li><a href="/samples/wallpapers/wallpapers.zip">Download the gallery as a ZIP</a> or pick a single file below. Extract the ZIP first.</li>
+<li>Create <code>~/.gori/wallpapers/</code> and copy the <code>.txt</code> files you want into it. On Windows use <code>%USERPROFILE%\.gori\wallpapers\</code>. If you set <code>GORI_HOME</code>, use its <code>wallpapers/</code> directory. <code>--config</code> and <code>GORI_CONFIG</code> only relocate the settings file.</li>
+<li>Press <code>Ctrl-,</code> to open <a href="/guide/settings/#appearance">Settings</a>. Search for <code>picker wallpaper</code> or go to <strong>Appearance → Display → Picker wallpaper</strong>. This works before opening a project too.</li>
+<li>Press <code>Space</code> to browse, then <code>↑</code> or <code>↓</code> to preview. Press <code>Enter</code> to choose or <code>Esc</code> to cancel. Back on the row, <strong>press <code>Enter</code> again to save Display</strong>. To save several sections together, review with <code>Ctrl-S</code> and press <code>Ctrl-S</code> again to save.</li>
+</ol>
+<p>You can also cycle with <code>←</code> and <code>→</code> on the settings row. Files appear in name order after the built-in wallpapers. For long filenames, look at the end of the name and the position in the list. Reopen the list to pick up new or edited files. Resetting Display and saving restores the stars and leaves your drawings in place.</p>
+<h2 id="examples">Download examples</h2>
+<p>These original gori drawings are available under <a href="https://github.com/hahwul/gori/blob/main/LICENSE">Apache-2.0</a>. The last column gives one screen size where each drawing fits. Try the cat, coffee or rocket on an 80×24 terminal.</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Drawing</th>
+<th>Columns × rows</th>
+<th>Example placement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="/samples/wallpapers/terminal-cat.txt" download>terminal-cat.txt</a></td>
+<td>Cat with a laptop</td>
+<td>11×6</td>
+<td>Left at 80×24</td>
+</tr>
+<tr>
+<td><a href="/samples/wallpapers/coffee.txt" download>coffee.txt</a></td>
+<td>Steaming mug</td>
+<td>12×8</td>
+<td>Left at 80×24</td>
+</tr>
+<tr>
+<td><a href="/samples/wallpapers/rocket.txt" download>rocket.txt</a></td>
+<td>Rocket at liftoff</td>
+<td>12×8</td>
+<td>Left at 80×24</td>
+</tr>
+<tr>
+<td><a href="/samples/wallpapers/sailboat.txt" download>sailboat.txt</a></td>
+<td>Sailboat and gulls</td>
+<td>27×12</td>
+<td>Left at 120×36</td>
+</tr>
+<tr>
+<td><a href="/samples/wallpapers/moon-ridge.txt" download>moon-ridge.txt</a></td>
+<td>Moonlit mountain lake</td>
+<td>109×8</td>
+<td>Below the card at 160×48</td>
+</tr>
+</tbody>
+</table>
+<p>The picker centres the drawing in the left margin first. Below the project details, a wide drawing can sit beside or just above Miss Ring. If neither area has enough room, you see stars until you enlarge the terminal. The preview can crop a thumbnail. The picker always displays the whole drawing.</p>
+<h3 id="cat-with-a-laptop">Cat with a laptop</h3>
+<pre><code class="language-text hljs">  /\_/\
+ ( o.o )
+  &gt; ^ &lt;
+ /|-----|\
+( | &gt;_  | )
+  '-----'
+</code></pre>
+<h3 id="coffee">Coffee</h3>
+<pre><code class="language-text hljs">  (  )  )
+   )(  (
+ .------.
+ |      |__
+ |  &gt;_  |  )
+ |      |-'
+  \____/
+'--------'
+</code></pre>
+<h3 id="rocket">Rocket</h3>
+<pre><code class="language-text hljs">.     /\
+     /  \
+    | () | *
+    |    |
+ + /|    |\
+  /_|____|_\
+     /\/\
+      \/
+</code></pre>
+<h2 id="share">Create and share</h2>
+<p>Choose <strong>Open .txt</strong> to preview a file someone sent you. The editor reads it locally and keeps the current drawing if the file is invalid. You can also paste text or start with a sample.</p>
+<p>You can move between sections of this guide without losing your edits. After trying another sample, choose <strong>My drawing</strong> to return to your last edit and terminal size. Choose <strong>Download .txt</strong> to keep a copy before reloading, leaving the page or editing another drawing.</p>
+<ul>
+<li>Use a monospaced editor and save as <code>my-cat.txt</code>. Use 1–64 lowercase English letters, digits, hyphens or underscores before <code>.txt</code>. Start with a letter or digit. Avoid Windows device names such as <code>con</code> and <code>nul</code>. Use regular files directly in the folder, without symlinks.</li>
+<li>Use printable ASCII, spaces and line breaks (LF or CRLF). Replace tabs with spaces and remove ANSI colours. One leading UTF-8 BOM is fine. Each file can contain up to 64 KiB, 512 columns per line and 256 lines. gori trims blank edges and shared indentation, keeps the internal spacing and uses your <a href="/guide/themes/">theme colours</a>.</li>
+<li><strong>Send just the <code>.txt</code> file</strong> to share one drawing. For several drawings, bundle the files in a ZIP. Recipients can extract the files and copy their favourites. Rename a duplicate to <code>my-cat-2.txt</code> to keep both.</li>
+<li><strong>Copy link</strong> in the editor on this page gives you a short link for a sample. An edited drawing and its filename travel in the part after <code>#</code>. Anyone who has the link can read it, so leave out private information. Send larger drawings as files. Opening a link previews the drawing locally. Recipients choose whether to download and install it.</li>
+</ul>
+<p>Your <a href="/reference/config/">settings file</a> and exported profile store only the selection in <code>display.picker_wallpaper</code>. Choosing <code>terminal-cat.txt</code> gives the following entry. If the drawing is missing on another machine, gori keeps the selection and displays stars. Install the same filename and reopen the list to restore it.</p>
+<pre><code class="language-json hljs">{
+  &quot;display&quot;: {
+    &quot;picker_wallpaper&quot;: &quot;custom:terminal-cat&quot;
+  }
+}
+</code></pre>
+<h2 id="contribute">Contribute a drawing</h2>
+<ol>
+<li>Download your drawing, then reopen it with <strong>Open .txt</strong> and check which terminal size shows the whole picture.</li>
+<li>Add the file to <code>docs/static/samples/wallpapers/</code> in a fork of <a href="https://github.com/hahwul/gori">gori</a>. Use a new filename so existing links keep pointing to the original drawing.</li>
+<li>In both <code>docs/content/guide/wallpapers.md</code> and <code>wallpapers.ko.md</code>, copy a gallery row and update its download link, title, dimensions and example placement. Include credit and a source link alongside the title. The editor picks up the new entry from the table.</li>
+<li>Run <code>python3 docs/tools/check-wallpapers.py --pack</code> from the repository root and include the updated ZIP in your pull request.</li>
+</ol>
+<p>Keep credits outside the drawing. In your pull request, include the title, creator, source and permission to redistribute the work under the <a href="https://github.com/hahwul/gori/blob/main/.github/CONTRIBUTING.md#licensing">project license</a>. A screenshot or a preview link helps reviewers check spacing.</p>
+</article>
+    
+
+
+<nav class="page-navigation" aria-label="Continue reading">
+  
+  <a href="https://gori.hahwul.com/guide/themes/" rel="prev"><span>← Previous</span><strong>TUI Themes</strong></a>
+  
+  
+  <a href="https://gori.hahwul.com/guide/hotkeys/" rel="next"><span>Next →</span><strong>Keyboard Shortcuts</strong></a>
+  
+</nav>
+
+  </main>
+  <aside class="docs-toc-rail" id="tocRail" aria-label="On this page" data-title="On this page"></aside>
+</div>
+
+
+<footer class="docs-footer">
+  <p class="footer-meta">
+    <a class="footer-sig" href="https://www.hahwul.com" target="_blank" rel="noopener" aria-label="hahwul, Built with Love">
+      <span class="hahwul-img" aria-hidden="true"></span>
+      <span class="footer-love">Built with Love</span>
+    </a>
+    <span aria-hidden="true">·</span>
+    <span>Apache-2.0 · © HAHWUL</span>
+  </p>
+</footer>
+<script src="https://gori.hahwul.com/js/navigation.js" defer></script>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
+<script>hljs.highlightAll();</script>
+<script src="https://gori.hahwul.com/js/search.js" defer></script>
+
+
+<script src="https://gori.hahwul.com/js/toc.js" defer></script>
+<script src="https://gori.hahwul.com/js/docs.js" defer></script>
+
+
+
+<script src="https://gori.hahwul.com/js/codecopy.js" defer></script>
+
+
+</body>
+</html>

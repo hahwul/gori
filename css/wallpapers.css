@@ -1,0 +1,60 @@
+.wp {
+  margin: 1.5rem 0 2rem;
+  padding: clamp(12px, 3vw, 22px);
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 14px;
+  color: var(--text);
+}
+.wp p { margin: 0 0 1rem; }
+.wp-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wp-tools select:last-child { margin-left: auto; }
+.wp :is(select, button, input, textarea) {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xs);
+  padding: 8px 11px;
+  background: var(--bg-panel);
+  color: var(--heading);
+  font: 13px/1.4 var(--font-mono);
+}
+.wp :is(button, select) { cursor: pointer; min-height: 38px; }
+.wp button { font-family: inherit; font-weight: 600; border-radius: 2rem; }
+.wp button:disabled { opacity: .55; cursor: default; }
+.wp :is(select, button:enabled):hover { border-color: var(--accent); }
+.wp :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wp-name { display: flex; align-items: center; gap: 5px; flex: 1 1 150px; min-width: 0; font: 13px var(--font-mono); }
+.wp-name input, #wp-link { width: 100%; }
+.wp output { display: block; font-size: 13px; margin: 8px 0; color: var(--muted); }
+.wp [data-error="true"], #wp-fit { color: var(--accent-strong); }
+#wp-download { background: var(--accent-strong); border-color: transparent; color: var(--accent-ink); }
+#wp-preview {
+  display: block;
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  width: 100%;
+  background: var(--bg);
+  font-family: var(--font-mono);
+  white-space: pre;
+  font-variant-ligatures: none;
+}
+#wp-preview text { white-space: pre; }
+.wp textarea {
+  display: block;
+  width: 100%;
+  margin: 6px 0 12px;
+  resize: vertical;
+  white-space: pre;
+  font-variant-ligatures: none;
+  background: var(--pre-bg);
+  line-height: 1.25;
+}
+@media (max-width: 560px) {
+  #wp-sample { flex: 1 1 100%; }
+  .wp-name { flex-basis: 100%; }
+  .wp :is(input, textarea) { font-size: 16px; }
+  .wp button { flex: 1 1 auto; }
+}
