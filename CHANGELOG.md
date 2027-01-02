@@ -19,6 +19,7 @@
 
 ### Changes
 
+- History details show the Flow ID beside the list position. Enter that number in Ctrl-P → Go to flow… to reopen the request (#2065)
 - The Fuzzer uses about half the processor time on large pages that echo the payload or carry a new token, because it compares each response only where it differs from earlier ones. Cluster ids no longer match those of runs saved by older versions (#2546)
 - The proxy forwards buffered HTTP/1.1 data with fewer writes and allocates less memory for HTTP/1 and HTTP/2 headers. Checking chunk boundaries no longer copies the entire body (#2523, #2531)
 - A divider now separates the tab bar from horizontal sub-tabs and underlines the active tab without taking a row from the workspace (#2510)

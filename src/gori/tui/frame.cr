@@ -62,7 +62,7 @@ module Gori::Tui
     #
     # `pos` is the cursor's place in the list behind ("12/123"). It is also the affordance
     # for the item step — without a visible position, stepping is a key nobody finds.
-    record Crumb, tab : String, subject : String, pos : String? = nil do
+    record Crumb, tab : String, subject : String, pos : String? = nil, badge : String? = nil do
       # The full run, padded the way every other border decoration in this module pads
       # itself. ONE derivation, read by the draw AND by the click hit-test, so the `‹`
       # cannot be drawn in cells the pointer misses.
@@ -70,9 +70,25 @@ module Gori::Tui
         String.build do |io|
           io << " ‹ " << @tab
           io << " · " << @pos if @pos
+          io << " · " << @badge if @badge
           io << " · " << @subject unless @subject.empty?
           io << ' '
         end
+      end
+
+      # Keep an identifier whole. Drop the list position first, then the badge
+      # if even the tab and badge alone would show a misleading partial ID.
+      def fit_badge(limit : Int32) : {Crumb, Int32?}
+        badge = @badge || return {self, nil}
+        start = 3 + Screen.draw_width(@tab) + 3     # " ‹ " + tab + " · "
+        last = limit - Screen.draw_width(badge) - 1 # trailing space
+        return {copy_with(badge: nil), nil} if start > last
+        if pos = @pos
+          offset = start + Screen.draw_width(pos) + 3
+          return {copy_with(pos: nil), start} if offset > last
+          start = offset
+        end
+        {self, start}
       end
     end
 
@@ -87,14 +103,15 @@ module Gori::Tui
       crumb_layout(inner, crumb).try(&.first)
     end
 
-    private def self.crumb_layout(inner : Rect, crumb : Crumb) : {Rect, String}?
+    private def self.crumb_layout(inner : Rect, crumb : Crumb) : {Rect, String, Int32?}?
       y = inner.y - 1
       return nil if y < 0 || inner.w <= 8
-      text = crumb.text
       limit = inner.w - 2
+      fitted, badge_x = crumb.fit_badge(limit)
+      text = fitted.text
       w = {Screen.draw_width_upto(text, limit), limit}.min
       return nil if w < 6
-      {Rect.new(inner.x + 1, y, w, 1), text}
+      {Rect.new(inner.x + 1, y, w, 1), text, badge_x}
     end
 
     # The CLICKABLE run within that: ` ‹ TAB `, and not the position or the subject after it.
@@ -110,7 +127,7 @@ module Gori::Tui
 
     # Draws it. Call AFTER the frame, like every border decoration here — it overwrites the
     # hairline. The `‹` is accent-bold because it IS the button (its hit-test is
-    # `crumb_hit_rect`, the run this draws bright); the rest stays muted so the subject does
+    # `crumb_hit_rect`, the run this draws bright); the subject stays muted so it does
     # not compete with the content underneath.
     #
     # `meta` rides the same row, right-aligned: the keys that CHANGE the position the crumb
@@ -120,11 +137,14 @@ module Gori::Tui
     # whole when it would collide with the crumb, like every other border decoration here.
     def self.crumb(screen : Screen, inner : Rect, crumb : Crumb, bg : Color = Theme.bg,
                    meta : String? = nil) : Nil
-      r, text = crumb_layout(inner, crumb) || return
+      r, text, badge_x = crumb_layout(inner, crumb) || return
       screen.text(r.x, r.y, text, Theme.muted, bg, width: r.w)
       screen.text(r.x + 1, r.y, "‹", Theme.accent, bg, Attribute::Bold)
       screen.text(r.x + 3, r.y, crumb.tab, Theme.text_bright, bg, Attribute::Bold,
         width: {r.w - 3, 0}.max)
+      if badge_x && (badge = crumb.badge)
+        screen.text(r.x + badge_x, r.y, badge, Theme.focus_gold, bg, Attribute::Bold)
+      end
       return unless meta && !meta.empty?
       mx = inner.right - 1 - Screen.draw_width(meta) - 2
       return if mx <= r.right
