@@ -5002,8 +5002,7 @@ module Gori::Tui
         # true end of the line, not at every wrap break inside it.
         eol = vr.b >= line.size && vr.li < total - 1
         styled = detail_slice(vr, cw + xs) do
-          text = vr.a == 0 && vr.b == line.size ? line : line[vr.a...vr.b]
-          Reveal.styled(text, eol, cw + xs)
+          Reveal.styled(Highlight.cut(line, vr.a, vr.b), eol, cw + xs)
         end
         Highlight.draw(screen, body.x + gw, y, styled, width: cw, start_col: xs)
         paint_detail_line_chrome(screen, body.x + gw, y, vr.li, line, focused, total, vr.a, vr.b,

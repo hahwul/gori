@@ -317,4 +317,20 @@ describe "Gori::Tui::ReadPane soft wrap" do
     b.row(0)[0, 5].should eq("SHORT")
     b.row(1)[0, 5].should eq("     ") # nothing left over from the wrapped line it replaced
   end
+
+  # Past `CharSeek::MIN_BYTES` a row is cut from a checkpoint instead of from the first character.
+  it "draws the right characters deep in a long multi-byte line" do
+    line = String.build { |io| 6000.times { |i| io << "가" << i << "나" } }
+    line.bytesize.should be > CharSeek::MIN_BYTES * 2
+    pane = wrapped_pane([line])
+    {line.size // 2, line.size}.each do |cx|
+      render_pane(pane, h: 8) # measures the width the caret moves over
+      pane.cursor.sync(0, cx)
+      b = render_pane(pane, h: 8, focused: true)
+      shown = (0...8).join { |y| b.row(y).delete(' ') } # a wide glyph's second cell reads as a space
+      shown.size.should be > 100
+      line.should contain(shown)
+      line.ends_with?(shown).should eq(cx == line.size)
+    end
+  end
 end

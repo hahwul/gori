@@ -100,6 +100,27 @@ describe Gori::Tui::Wrap do
         got.map(&.to_slice).should eq(want.map(&.to_slice))
       end
     end
+
+    # A long line's span is cut from a checkpoint, not from its first character.
+    it "yields the span's own clusters deep in a long line, and row_col measures them" do
+      unit = String.new("한글 cafe\u0301 👨‍👩‍👧 \xC3x\x82é\t".to_slice)
+      line = unit * 2000
+      line.bytesize.should be > CharSeek::MIN_BYTES * 2
+      want = [] of String
+      Wrap.each_cluster(unit, 0, unit.size) { |seg| want << seg }
+      [3, 700, 1000, 1990].each do |n|
+        a = unit.size * n
+        b = a + unit.size
+        got = [] of String
+        Wrap.each_cluster(line, a, b) { |seg| got << seg }
+        got.map(&.to_slice).should eq(want.map(&.to_slice))
+        {false, true}.each do |reveal|
+          width = Wrap.draw_width(unit, reveal)
+          Wrap.row_col(line, nil, a, b, reveal: reveal).should eq(width)
+          Wrap.row_col(line, [{a + 1, a + 2}], a, b, reveal: reveal).should eq(width - Wrap.draw_width("글", reveal))
+        end
+      end
+    end
   end
 
   describe "layout" do
