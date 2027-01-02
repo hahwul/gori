@@ -12,6 +12,7 @@ require "./mcp"
 require "./proxy/tls/cert_authority"
 
 require "./cli/ca"
+require "./cli/doctor"
 require "./cli/mcp"
 require "./cli/mcp_usage"
 require "./cli/settings"
@@ -26,6 +27,7 @@ module Gori
   # - `gori mcp`                    → MCP (Model Context Protocol) server over stdio
   # - `gori wizard`                 → interactive first-run setup wizard (bind/theme/companion)
   # - `gori tutorial`               → guided TUI tour (navigation, menu, palette, edit, traffic)
+  # - `gori doctor [--report]`      → local environment summary or Markdown bug report draft
   # - `gori update`                 → channel-aware self-update (binary / brew / snap / AUR)
   module CLI
     # A trailing version flag can be global even after a surface name.
@@ -36,8 +38,10 @@ module Gori
         arg = argv.first
         return :version if VERSION_FLAGS.includes?(arg)
         return :help if HELP_FLAGS.includes?(arg) || arg == "help"
+        return :doctor if arg == "doctor"
         return
       end
+      return :doctor if argv.size == 2 && argv.first == "doctor" && argv.last == "--report"
       return unless VERSION_FLAGS.includes?(argv.last?)
       return if config_flag_present?(argv)
       sub, subargs = split_subcommand(argv)
@@ -120,6 +124,7 @@ module Gori
       case standalone_info(argv)
       when :version then print_version
       when :help    then print_main_help
+      when :doctor  then run_doctor(argv[1..])
       else               return false
       end
       true
@@ -248,6 +253,8 @@ module Gori
         run_tutorial(subargs)
       when "mcp"
         run_mcp(subargs)
+      when "doctor"
+        run_doctor(subargs)
       when "update"
         run_update(subargs)
       when "help"
@@ -272,7 +279,7 @@ module Gori
       raise ex
     end
 
-    COMMANDS = %w[tui settings ca run wizard tutorial mcp update]
+    COMMANDS = %w[tui settings ca run wizard tutorial mcp doctor update]
 
     # The refusal for a word that is no command. `gori history` is a `gori run` subcommand with
     # the `run` left out, which the whole help on stdout never said.
@@ -419,6 +426,7 @@ module Gori
       puts "  wizard    Interactive setup wizard (bind, theme, companion) — also runs on first launch"
       puts "  tutorial  Guided TUI tour with try-it steps (nav, menu, palette, edit, proxy, intercept)"
       puts "  mcp       Start an MCP server over stdio (AI/tool integration)"
+      puts "  doctor    Print a local environment summary or a bug report draft (--report)"
       puts "  update    Update gori (channel-aware: binary download or package manager)"
       puts ""
       puts "See 'gori <command> --help' for more."

@@ -5,10 +5,15 @@ only — please keep contributions aligned with that purpose.
 
 ## Reporting bugs and ideas
 
-Open an [issue](https://github.com/hahwul/gori/issues) — a bug report is most useful with
-the gori version (`gori --version`), your OS, and the steps that reproduce it. For a
-feature, say what you were trying to do, not only what to build. Small fixes are welcome
-as a PR without an issue first; for anything that adds a subsystem or changes behaviour,
+Run `gori doctor --report` in the affected terminal to print a Markdown bug report
+draft. It includes the gori and SQLite versions, OS, architecture and terminal
+details. Fill in the steps to reproduce, what you expected and what happened.
+Review the draft for sensitive details before pasting it into an
+[issue](https://github.com/hahwul/gori/issues). The command works offline, leaves
+`GORI_HOME` untouched and submits nothing.
+
+For a feature, describe what you were trying to do. Small fixes are welcome as a PR
+without an issue first. For anything that adds a subsystem or changes behaviour,
 open an issue so the design can be settled before you write it.
 
 ## Getting set up

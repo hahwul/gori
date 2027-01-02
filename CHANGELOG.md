@@ -6,6 +6,7 @@
 
 ### New features
 
+- `gori doctor` prints a local environment summary. Use `gori doctor --report` to draft a Markdown bug report without sharing settings or project data (#2532)
 - Privacy Mode masks hosts and paths in the read-only History table. Choose which fields to share, including time, protocol, source and media type (#2533)
 - Trusted Unix hosts can review pending MCP approvals alongside the TUI. You can allow Match & Replace edits for one project and session while keeping global rules and other writes separate (#2503)
 

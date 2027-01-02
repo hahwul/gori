@@ -218,6 +218,23 @@ describe Gori::CLI, ".local_listing?" do
   end
 end
 
+describe "gori doctor dispatch" do
+  it "allows only the two complete requests to skip application startup" do
+    Gori::CLI.standalone_info(%w[doctor]).should eq(:doctor)
+    Gori::CLI.standalone_info(%w[doctor --report]).should eq(:doctor)
+    Gori::CLI.standalone_info(%w[doctor --report --version]).should eq(:version)
+    [%w[doctor extra], %w[doctor -- --report], %w[doctor --report extra],
+     %w[doctor --config], %w[run doctor], %w[--db doctor]].each do |args|
+      Gori::CLI.standalone_info(args).should be_nil
+    end
+  end
+
+  it "advertises doctor and keeps the one-line version output" do
+    stdout_captured { Gori::CLI.print_standalone_info(%w[--help]) }.should contain("doctor")
+    stdout_captured { Gori::CLI.print_standalone_info(%w[--version]) }.should eq("gori #{Gori::VERSION}\n")
+  end
+end
+
 describe "gori — global version flag" do
   it "handles standalone version and help before application startup" do
     %w[-v -V --version].each { |arg| Gori::CLI.standalone_info([arg]).should eq(:version) }
