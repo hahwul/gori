@@ -1707,3 +1707,76 @@ describe "Intercept toggle-off toast" do
     InterceptController.toggle_status(r, true).should contain("NOT applied")
   end
 end
+
+describe "Intercept preview source lifetime" do
+  it "reuses wrapped text across frames and gestures until edited bytes replace it" do
+    previous_wrap = Gori::Settings.wrap_lines?
+    Gori::Settings.wrap_lines = true
+    tmp_interceptor do |ic|
+      hold_req(ic, "acme.test", "/one", "GET /one HTTP/1.1\r\nHost: acme.test\r\n\r\n#{"payload 한글 " * 200}")
+      view = InterceptView.new
+      view.reload(ic)
+      backend = MemoryBackend.new(100, 12)
+      screen = Screen.new(backend)
+      rect = Rect.new(0, 0, 100, 12)
+      view.render(screen, rect)
+      pane = view.@preview
+      source = pane.@line_at
+      layouts = pane.@wrap_cache.dup
+      layouts.should_not be_empty
+
+      view.render(screen, rect)
+      view.preview_copy_all.should contain("payload")
+      pane.@line_at.should eq(source)
+      layouts.values.any? { |layout| !layout.@starts.nil? }.should be_true
+      layouts.each do |line, layout|
+        if starts = layout.@starts
+          pane.@wrap_cache[line].@starts.should be(starts)
+        end
+      end
+
+      y = (0...12).find { |row| backend.row(row).includes?("payload") }.not_nil!
+      x = backend.row(y).index("payload").not_nil! + 1
+      view.preview_click(rect, x, y)
+      view.render(screen, rect)
+      view.preview_select_word(rect, x, y).should be_true
+      view.preview_copy_text.should eq("payload")
+
+      view.toggle_edit
+      view.replace_editor("PUT /edited HTTP/1.1\nHost: acme.test\n\nreplacement")
+      view.toggle_edit
+      view.preview_copy_all.should contain("replacement")
+      view.preview_copy_all.should_not contain("payload")
+      pane.@line_at.should_not eq(source)
+    end
+  ensure
+    Gori::Settings.wrap_lines = previous_wrap unless previous_wrap.nil?
+  end
+
+  it "refreshes on selection and theme changes and releases a removed hold" do
+    old_theme = Theme.active_name
+    tmp_interceptor do |ic|
+      view = three_holds(ic)
+      screen = Screen.new(MemoryBackend.new(100, 12))
+      rect = Rect.new(0, 0, 100, 12)
+      view.render(screen, rect)
+      view.preview_copy_all.should contain("GET /one")
+      source = view.@preview.@line_at
+      Theme.apply(old_theme == "goriday" ? "goridark" : "goriday")
+      view.render(screen, rect)
+      view.@preview.@line_at.should_not eq(source)
+      view.preview_copy_all.should contain("GET /one")
+
+      view.move(1)
+      view.preview_copy_all.should contain("GET /two")
+      view.render(screen, Rect.new(0, 0, 80, 12))
+      view.preview_copy_all.should contain("GET /two")
+      ic.forward_all
+      view.reload(ic)
+      view.@preview.@size.should eq(0)
+      view.preview_copy_all.should eq("")
+    end
+  ensure
+    Theme.apply(old_theme) if old_theme
+  end
+end

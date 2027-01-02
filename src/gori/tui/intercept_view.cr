@@ -1564,8 +1564,7 @@ module Gori::Tui
     end
 
     private def sync_preview(it : Interceptor::Item) : Nil
-      win = detail_window_for(it)
-      @preview.source(win.total, ->(i : Int32) { win.plain_at(i) })
+      detail_window_for(it)
     end
 
     # Scroll the read-only preview so a held body taller than the pane is fully readable WITHOUT
@@ -1688,7 +1687,13 @@ module Gori::Tui
       @detail_win_id = it.id
       @detail_win_rev = Theme.revision
       @detail_win_edit_rev = edit_rev
-      @detail_win = it.kind.ws? ? ws_window_for(it, edited) : http_window_for(it, edited)
+      win = it.kind.ws? ? ws_window_for(it, edited) : http_window_for(it, edited)
+      @detail_win = win
+      # Replacing the source clears ReadPane's wrap and search caches and its double-click
+      # anchor. Do it only when the window changes, including edits and theme changes.
+      # Unchanged frames and pointer gestures must keep the same document.
+      @preview.source(win.total, ->(i : Int32) { win.plain_at(i) })
+      win
     end
 
     private def http_window_for(it : Interceptor::Item, edited : Bool) : Highlight::Windowed
