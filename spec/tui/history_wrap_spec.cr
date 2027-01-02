@@ -334,4 +334,27 @@ describe "Gori::Tui::HistoryView detail soft wrap" do
   ensure
     Gori::Settings.wrap_lines = true
   end
+
+  # The whitespace view cuts its rows out of the raw line itself, from a checkpoint once the line
+  # is long (`Highlight.cut`).
+  it "reveals the right characters at the end of a long multi-byte line" do
+    with_store do |store|
+      line = String.build { |io| 6000.times { |i| io << "가" << i << "나" } }
+      view = response_view(store, line)
+      view.reveal = true
+      rect = Rect.new(0, 0, 80, 20)
+      view.render_detail(Screen.new(MemoryBackend.new(80, 20)), rect)
+      view.goto_detail_line(BODY_LI + 1, line.size)
+      view.detail_scroll_view(-8) # the jump seats the last row at the top
+      b = MemoryBackend.new(80, 20)
+      view.render_detail(Screen.new(b), rect)
+      body = detail_body_rect(rect)
+      gw = Gori::Settings.show_gutter ? Gutter.width(4) : 0
+      # A wide glyph's second cell reads as a space; the rest is the caret past the end and the gauge.
+      shown = (0...body.h).join { |i| b.row(body.y + i)[body.x + gw..].delete(" ·┃│") }
+      shown.size.should be > 100
+      line.should contain(shown)
+      shown.should end_with("가5999나")
+    end
+  end
 end

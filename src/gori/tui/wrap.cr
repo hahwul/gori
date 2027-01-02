@@ -229,7 +229,7 @@ module Gori::Tui
           return
         end
       end
-      sub = line[a...b]
+      sub = Highlight.cut(line, a, b)
       cur = Offsets.new(sub)
       i = 0
       sub.each_grapheme do |g|
@@ -1076,7 +1076,7 @@ module Gori::Tui
         return draw_width(line, reveal) if lo.zero? && hi == line.size
         return hi - lo if printable_row_prefix?(line, lo, hi, hi - lo)
         return draw_width(Offsets.at(line, lo).slice(line, lo, hi), reveal) if lo > line.size - lo
-        return draw_width(line[lo...hi], reveal)
+        return draw_width(Highlight.cut(line, lo, hi), reveal)
       end
       w = 0
       pos = lo
@@ -1084,11 +1084,11 @@ module Gori::Tui
         next if rb <= lo
         break if ra >= hi
         s = {ra, lo}.max
-        w += draw_width(line[pos...s], reveal) if s > pos
+        w += draw_width(Highlight.cut(line, pos, s), reveal) if s > pos
         return w if rb >= hi # cx lands inside the run → the run's own start column
         pos = {rb, pos}.max
       end
-      w + draw_width(line[pos...hi], reveal)
+      w + draw_width(Highlight.cut(line, pos, hi), reveal)
     end
 
     # Inverse of `row_col` for click hit-testing: the raw char index whose drawn cell holds

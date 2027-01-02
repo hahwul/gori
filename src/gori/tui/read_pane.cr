@@ -626,7 +626,7 @@ module Gori::Tui
         sl = Highlight.slice_left(sl, @xscroll) if @xscroll > 0
         Highlight.draw(screen, rect.x + gw, y, sl, bg: bg, width: cw)
       else
-        text = whole ? plain : plain[vr.a...vr.b]
+        text = Highlight.cut(plain, vr.a, vr.b)
         text = Highlight.slice_left_text(text, @xscroll) if @xscroll > 0
         screen.text(rect.x + gw, y, text, fg, bg, width: cw)
       end
