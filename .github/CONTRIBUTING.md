@@ -38,7 +38,7 @@ printed by `ruto quic-deps` in each new shell. On macOS,
 those were built against. The snap uses core26's OpenSSL 3.5, and the Windows
 build selects one vcpkg OpenSSL for Crystal and ngtcp2. Both include HTTP/3.
 
-Use [Ruto](https://github.com/hahwul/ruto/) 1.45 or newer for task argument validation.
+Use [Ruto](https://github.com/hahwul/ruto/) 0.2.0 or newer for task argument validation and dependency arguments.
 
 ```sh
 shards install   # fetch dependencies (incl. ameba, into lib/)
