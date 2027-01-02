@@ -41,7 +41,7 @@
 
 - “Open browser” accepts extra spaces, shows launch progress and supports Home, End and page keys. The TUI and `gori run browser` report final browser errors and Firefox setup warnings, and the TUI checks capture status before announcing success (#2509, #2512, #2514, #2516)
 - Response previews keep the TUI responsive, use separate files across windows and preserve recent files when timestamps tie or the clock changes. History and Repeater flag partial responses, copied tabs retain errors, and viewer failures keep preview warnings and show only available files (#2509, #2512, #2514, #2516)
-- `--rate` in the Fuzzer now covers race warm-ups and requests sent again on a new connection. Clusters keep long error names apart, a range written backwards such as `299-200` is refused, and a note says when a payload sits inside a chunked body (#2546)
+- `--rate` now covers requests sent again on a new connection in the Fuzzer, Miner, Discover and Sequencer, retries in the Sequencer, and race warm-ups in the Fuzzer. Clusters keep long error names apart, a range written backwards such as `299-200` is refused, and a note says when a payload sits inside a chunked body (#2546, #2550)
 - The Fuzzer tab answers keys while Probe scans a fast run, opens long responses faster, keeps an Advanced value it cannot read instead of saving a blank, and no longer takes the focus or changes a payload set by itself (#2546)
 - Saved fuzz runs store results within a second, and MCP pages a running one without repeating or missing rows. MCP shortens long payloads in lists and frees the memory of finished jobs (#2546)
 - Wide characters reappear correctly after the terminal accepts only part of an update (#2502)

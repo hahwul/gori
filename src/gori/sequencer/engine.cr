@@ -77,6 +77,7 @@ module Gori::Sequencer
       @dispatched = 0
       @outstanding = 0
       @last_dispatch = Time.instant
+      @backend.try(&.resend_slot = -> { pace(pace_interval) })
     end
 
     # The progress denominator: the goal in live mode, the pasted-token count in manual.
@@ -343,7 +344,8 @@ module Gori::Sequencer
         # neither a stop that arrived during the send nor one during the pause costs another.
         return raw if @stopped
         sleep @config.retry_pause
-        return raw if @stopped
+        # A retry takes a rate slot like any other request, but waits for none the cap will refuse.
+        return raw if @stopped || backend.cap_reached? || !pace(pace_interval)
       end
     end
 

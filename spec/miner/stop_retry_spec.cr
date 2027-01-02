@@ -49,6 +49,29 @@ private class DeadBackend < F::Backend
   end
 end
 
+# Every send finds its parked connection closed, so each goes out twice when the cap lets it.
+private class StaleBackend < F::Backend
+  getter origin : F::Origin = F::Origin.new("http", "t.test", 80)
+  getter times = [] of Time::Instant
+  getter refusals = 0
+  @veto : Proc(String?, String?)? = nil
+
+  def resend_veto=(veto : Proc(String?, String?)) : Nil
+    @veto = veto
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @times << Time.instant
+    if @veto.try(&.call(nil))
+      @refusals += 1 # the probe keeps the failure its first copy got
+      return Gori::Repeater::Result.new(Bytes.empty, nil, nil, 1_i64, "connection closed before a response")
+    end
+    @times << Time.instant
+    head = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, "page".to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64)
+  end
+end
+
 private RAW = "GET /s?q=hi HTTP/1.1\r\nHost: t.test\r\n\r\n"
 
 describe "a stop ends the miner's retry chain" do
@@ -89,5 +112,30 @@ describe "a stop ends the miner's retry chain" do
     stopped = -> { asked += 1; asked > 2 }
     M::Baseline.new(backend, RAW.to_slice, cfg, stopped).calibrate([] of M::Location)
     backend.sent.should eq(1)
+  end
+end
+
+describe "a miner's probe sent again on a fresh connection" do
+  # It went out at once, so a run held to 20 a second sent 40.
+  it "takes a rate slot of its own, and one request of the cap" do
+    stale = StaleBackend.new
+    cfg = M::Config.new(locations: [M::Location::Query], concurrency: 1, retries: 0, rps: 20.0, max_requests: 6_i64)
+    M::Engine.new(RAW.to_slice, false, %w[a b c], stale, cfg).run { }
+    stale.times.size.should eq(6)
+    (stale.times.last - stale.times.first).should be >= 220.milliseconds # five gaps of 50 ms
+  end
+
+  it "is not sent, nor counted, once the run is stopped in that wait" do
+    stale = StaleBackend.new
+    cfg = M::Config.new(locations: [M::Location::Query], concurrency: 1, retries: 1, retry_pause: 5.seconds, rps: 0.1)
+    engine = M::Engine.new(RAW.to_slice, false, %w[a b c], stale, cfg)
+    spawn { sleep 50.milliseconds; engine.stop }
+    done = nil.as(M::DoneEvent?)
+    began = Time.instant
+    engine.run { |ev| done = ev if ev.is_a?(M::DoneEvent) }
+    (Time.instant - began).should be < 3.seconds
+    stale.times.size.should eq(1)
+    stale.refusals.should eq(1)
+    done.should_not(be_nil).progress.sent.should eq(1)
   end
 end

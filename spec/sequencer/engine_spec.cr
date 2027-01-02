@@ -101,12 +101,14 @@ end
 private class RefusedBackend < F::Backend
   getter origin : F::Origin
   getter sent : Int32 = 0
+  getter times = [] of Time::Instant
 
   def initialize(@origin : F::Origin)
   end
 
   def send(bytes : Bytes) : Gori::Repeater::Result
     @sent += 1
+    @times << Time.instant
     Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection refused")
   end
 end
@@ -146,6 +148,29 @@ private class PoolRetryBackend < F::Backend
     head = "HTTP/1.1 200 OK\r\nSet-Cookie: SID=#{"%08x" % (@sent &* 7919)}; Path=/\r\nContent-Length: 2\r\n\r\n"
     resp = Gori::Proxy::Codec::Http1.parse_response_head(head.to_slice)
     Gori::Repeater::Result.new(head.to_slice, "ok".to_slice, resp, 100_i64)
+  end
+end
+
+# Every send finds its parked connection closed, so each goes out twice when the cap lets it.
+private class StaleBackend < F::Backend
+  getter origin : F::Origin = F::Origin.new("http", "h", 80)
+  getter times = [] of Time::Instant
+  getter refusals = 0
+  @veto : Proc(String?, String?)? = nil
+
+  def resend_veto=(veto : Proc(String?, String?)) : Nil
+    @veto = veto
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @times << Time.instant
+    if @veto.try(&.call(nil))
+      @refusals += 1 # the sample keeps the failure its first copy got
+      return Gori::Repeater::Result.new(Bytes.empty, nil, nil, 1_i64, "connection closed before a response")
+    end
+    @times << Time.instant
+    head = "HTTP/1.1 200 OK\r\nSet-Cookie: SID=#{1000 + @times.size}; Path=/\r\nContent-Length: 2\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, "ok".to_slice, Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64)
   end
 end
 
@@ -468,6 +493,52 @@ describe Gori::Sequencer::Engine do
     d.stopped.should be_true
     # The in-flight request may still be counted; the remaining ~17 retries may not.
     (backend.sent - at_stop).should be <= 1
+  end
+
+  # Only the dispatcher asked for a slot, so against a failing origin each retry came on top.
+  it "takes a rate slot for a retry, and waits for none past the cap" do
+    backend = RefusedBackend.new(F::Origin.new("http", "h", 80))
+    config = Q::Config.new(token_loc: Q::TokenLoc.cookie("SID"), goal: 5, concurrency: 1, retries: 20,
+      retry_pause: 1.millisecond, rps: 20.0, max_requests: 5_i64)
+    done = collect_done(Q::Engine.new("GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false, backend: backend, config: config))
+    backend.sent.should eq(5)
+    (backend.times.last - backend.times.first).should be >= 180.milliseconds # four gaps of 50 ms
+    done.requests.should eq(5)
+  end
+
+  it "ends with its run a retry that waits for a slot" do
+    backend = RefusedBackend.new(F::Origin.new("http", "h", 80))
+    config = Q::Config.new(token_loc: Q::TokenLoc.cookie("SID"), goal: 5, concurrency: 1, retries: 20,
+      retry_pause: 1.millisecond, rps: 0.1)
+    engine = Q::Engine.new("GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false, backend: backend, config: config)
+    spawn { sleep 50.milliseconds; engine.stop }
+    began = Time.instant
+    collect_done(engine).stopped.should be_true
+    (Time.instant - began).should be < 3.seconds
+    backend.sent.should eq(1)
+  end
+
+  # A pool's re-send went out at once, so a collection held to 20 a second sent 40.
+  it "takes a rate slot for a request sent again on a fresh connection" do
+    stale = StaleBackend.new
+    config = Q::Config.new(token_loc: Q::TokenLoc.cookie("SID"), goal: 3, concurrency: 1, retries: 0, rps: 20.0)
+    collect_done(Q::Engine.new("GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false, backend: stale, config: config))
+    stale.times.size.should eq(6)
+    (stale.times.last - stale.times.first).should be >= 220.milliseconds # five gaps of 50 ms
+  end
+
+  it "does not send it, nor count it, once the run is stopped in that wait" do
+    stale = StaleBackend.new
+    config = Q::Config.new(token_loc: Q::TokenLoc.cookie("SID"), goal: 3, concurrency: 1, retries: 1,
+      retry_pause: 5.seconds, rps: 0.1)
+    engine = Q::Engine.new("GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_slice, http2: false, backend: stale, config: config)
+    spawn { sleep 50.milliseconds; engine.stop }
+    began = Time.instant
+    done = collect_done(engine)
+    (Time.instant - began).should be < 3.seconds
+    stale.times.size.should eq(1)
+    stale.refusals.should eq(1)
+    done.requests.should eq(1)
   end
 
   # `""` is truthy in Crystal, so an empty extraction counted toward the goal and carried no
