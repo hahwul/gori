@@ -152,15 +152,18 @@ module Gori
       listing_stats[:last_modified]
     end
 
-    # One stat per file for all the metadata on a listing row. Report the
-    # main file's size and the latest activity of either file, without caching.
-    def listing_stats : NamedTuple(db_size: Int64, last_modified: Time?)
+    # One stat per file for the size and latest activity. CLI and MCP report
+    # the main file alone. The picker includes pending writes in its size.
+    def listing_stats(*, include_wal : Bool = false) : NamedTuple(db_size: Int64, last_modified: Time?)
       db = file_info?(@db_path)
+      size = db.try(&.size) || 0_i64
       modified = db.try(&.modification_time)
-      if wal = file_info?("#{@db_path}-wal").try(&.modification_time)
-        modified = wal if !modified || wal > modified
+      if wal = file_info?("#{@db_path}-wal")
+        size += wal.size if include_wal
+        stamp = wal.modification_time
+        modified = stamp if !modified || stamp > modified
       end
-      {db_size: db.try(&.size) || 0_i64, last_modified: modified}
+      {db_size: size, last_modified: modified}
     end
 
     private def file_info?(path : String) : File::Info?

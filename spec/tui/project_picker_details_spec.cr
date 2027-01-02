@@ -40,6 +40,10 @@ private class DetailsProjectPicker < ProjectPicker
     render
   end
 
+  def refresh : Nil
+    reload_projects
+  end
+
   def tick : Nil
     tick_census
   end
@@ -254,6 +258,26 @@ describe "ProjectPicker details under the card" do
     end
   end
 
+  it "refits the same project's details on resize and drops old tags on reload" do
+    with_registry(["one"], {"one" => ["staging"]}) do |registry|
+      picker = DetailsProjectPicker.new(registry, 120, 34)
+      picker.tick
+      picker.draw
+      box, _ = ProjectPicker.card_metrics(120, 34)
+      picker.grid.row(box.bottom).should contain("created")
+      picker.grid.row(box.bottom + 1).should contain("#staging")
+
+      picker.resize(40, 34)
+      picker.draw
+      narrow, _ = ProjectPicker.card_metrics(40, 34)
+      picker.grid.row(narrow.bottom).strip.should eq("7 flows · 2 issues")
+      registry.set_tags(registry.list.first, ["production"])
+      picker.refresh
+      picker.draw
+      picker.grid.row(narrow.bottom + 1).strip.should eq("#production")
+    end
+  end
+
   it "spells the facts line, singular and unknown counts included" do
     now = Time.instant
     day = Time.local(2026, 9, 14, 12, 0, 0)
@@ -289,6 +313,32 @@ describe "ProjectPicker details under the card" do
 end
 
 describe "ProjectPicker census scheduling" do
+  it "refreshes row size, activity and counts together after a WAL write" do
+    with_registry(["one"]) do |registry|
+      project = registry.list.first
+      File.write(project.db_path, "base")
+      File.touch(project.db_path, Time.utc(2020, 1, 1))
+      picker = DetailsProjectPicker.new(registry, 120, 34)
+      picker.draw
+      picker.tick
+      row = ProjectPicker.card_metrics(120, 34)[0].y + 5
+      picker.grid.row(row).should contain("4B")
+      old = picker.@running_cache[project.dir]
+      picker.census[project.dir].seen.should eq(old.last_modified)
+
+      File.write(project.db_path + "-wal", "pending")
+      now = Time.instant
+      picker.@running_cache[project.dir] = old.copy_with(at: now - ProjectPicker::RUNNING_PROBE_TTL)
+      picker.census[project.dir] = picker.census[project.dir].copy_with(measured_at: now - ProjectPicker::CENSUS_REFRESH)
+      picker.draw
+      picker.tick
+      picker.grid.row(row).should contain("11B")
+      picker.grid.row(row).should contain("just now")
+      picker.census[project.dir].seen.should eq(project.last_modified)
+      picker.census_calls.should eq(["one", "one"])
+    end
+  end
+
   it "counts a project that is missing, or written to since and not too recently" do
     now = Time.instant
     t1, t2 = Time.utc(2026, 1, 1), Time.utc(2026, 1, 2)

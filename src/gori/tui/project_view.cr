@@ -563,14 +563,21 @@ module Gori::Tui
       {(vw > 0 ? rect.w - vw - 1 : rect.w) - 2, 0}.max
     end
 
-    # Reserve the strip even on the smallest terminals. Only Overview splits the
-    # remaining height between the facts band and an editable description.
-    # Contract: `spec/tui/contract_render_bounds_spec.cr`.
-    private def overview_h(rect : Rect, strip_h : Int32) : Int32
+    # Keep the measured groups for one paint only. The project name, theme
+    # and live status can all change between frames without a reload.
+    private record Cards, plan : OvPlan?, height : Int32, recent : Rect?, active : Rect?
+
+    private def cards(rect : Rect, strip_h : Int32) : Cards
       # Both cards need two borders and a content row. Give the editor
       # priority when the facts band would leave the caret off screen.
-      return 0 unless @pane == :desc && rect.h - strip_h >= 6
-      plan = overview_plan(rect)
+      plan = overview_plan(rect) if @pane == :desc && rect.h - strip_h >= 6
+      height = plan ? overview_h(rect, strip_h, plan) : 0
+      recent = recent_card(rect, height, strip_h)
+      offset = height + (recent.try(&.h) || 0)
+      Cards.new(plan, height, recent, content_card(rect, strip_h, offset))
+    end
+
+    private def overview_h(rect : Rect, strip_h : Int32, plan : OvPlan) : Int32
       {plan.rows + (plan.signpost ? 1 : 0) + 2, overview_budget(rect) + 2, OVERVIEW_CAP, {rect.h - strip_h, 0}.max}.min
     end
 
@@ -622,12 +629,14 @@ module Gori::Tui
       sidebar = SubtabSidebar.layout(:project, rect)
       strip_h = sidebar ? 0 : strip_rect(rect).h
       rect = sidebar.content if sidebar
-      oh = overview_h(rect, strip_h)
-      oh += recent_card(rect, oh, strip_h).try(&.h) || 0
-      content = Rect.new(rect.x, rect.y + oh, rect.w, {rect.h - oh, 0}.max)
-      return nil if content.w < 4 || content.h <= strip_h
-      return nil if @pane != :desc && content.h < 3
-      Rect.new(content.x, content.y + strip_h, content.w, {content.h - strip_h, 0}.max)
+      cards(rect, strip_h).active
+    end
+
+    private def content_card(rect : Rect, strip_h : Int32, offset : Int32) : Rect?
+      height = rect.h - offset
+      return nil if rect.w < 4 || height <= strip_h
+      return nil if @pane != :desc && height < 3
+      Rect.new(rect.x, rect.y + offset + strip_h, rect.w, height - strip_h)
     end
 
     # The card rect IFF `pane` is the sub-tab currently showing. Every per-pane hit-test goes
@@ -671,13 +680,15 @@ module Gori::Tui
       return nil if rect.empty? || !rect.contains?(mx, my)
       if sidebar = SubtabSidebar.layout(:project, rect)
         return strip_chip_at(rect, mx, my) if sidebar.rect.contains?(mx, my)
-        return :overview if my < rect.y + overview_h(sidebar.content, 0)
+        rect = sidebar.content
+        strip_h = 0
       else
         return strip_chip_at(rect, mx, my) if strip_rect(rect).contains?(mx, my)
         strip_h = strip_rect(rect).h
-        return :overview if my < rect.y + strip_h + overview_h(rect, strip_h)
       end
-      return nil unless card = active_card(rect)
+      layout = cards(rect, strip_h)
+      return :overview if my < rect.y + strip_h + layout.height
+      return nil unless card = layout.active
       card.contains?(mx, my) ? @pane : nil
     end
 
@@ -1598,7 +1609,6 @@ module Gori::Tui
       @capturing = capturing
       @live_bind = live_bind
       @proxy = proxy
-      outer = rect
       sidebar = SubtabSidebar.layout(:project, rect)
       if sidebar
         @strip_start = sidebar.render(screen, PANE_LABELS, pane_index, strip_focused, @strip_start)
@@ -1607,21 +1617,16 @@ module Gori::Tui
         @strip_start = Chrome.render_tab_strip(screen, strip_rect(rect), PANE_LABELS, pane_index, strip_focused, @strip_start)
       end
       strip_h = sidebar ? 0 : strip_rect(rect).h
-      oh = overview_h(rect, strip_h)
-      band = Rect.new(rect.x, rect.y + strip_h, rect.w, oh)
-      vw = viz_width(band.w)
-      ov_rect = vw > 0 ? Rect.new(band.x, band.y, band.w - vw - 1, band.h) : band
-      # The plan is derived from the BODY rect (the one `overview_h` sized the band from) and
-      # handed down, not recomputed from the band: `render_overview` receives the band, whose
-      # height is the ANSWER to the plan, so planning again from it decides a second, smaller
-      # tier and paints one line into a nine-row box. Same draw/measure divergence `frame.cr`
-      # documents for badges — one decision, passed along, is the only safe shape.
-      if oh > 0
-        render_overview(screen, ov_rect, overview_plan(rect))
+      layout = cards(rect, strip_h)
+      if plan = layout.plan
+        band = Rect.new(rect.x, rect.y + strip_h, rect.w, layout.height)
+        vw = viz_width(band.w)
+        ov_rect = vw > 0 ? Rect.new(band.x, band.y, band.w - vw - 1, band.h) : band
+        render_overview(screen, ov_rect, plan)
         render_analytics(screen, Rect.new(band.right - vw, band.y, vw, band.h)) if vw > 0
       end
-      render_recent(screen, recent_card(rect, oh, strip_h))
-      return unless card = active_card(outer)
+      render_recent(screen, layout.recent)
+      return unless card = layout.active
       case @pane
       when :scope     then render_scope_card(screen, card, focused)
       when :overrides then render_overrides_card(screen, card, focused)
@@ -1648,7 +1653,7 @@ module Gori::Tui
 
     # How hard the band is folding, and the exact inner row count that costs. `render_overview`
     # paints precisely `rows` rows, so no fact is ever left to a `break` to discard.
-    private record OvPlan, level : Symbol, rows : Int32, two_col : Bool, signpost : Bool
+    private record OvPlan, groups : Array(OvGroup), level : Symbol, rows : Int32, signpost : Bool, split : Int32? = nil
 
     # The band's layout decision, made ONCE and read by both `overview_h` (which sizes the
     # band, and through it everything below) and `render_overview` (which paints it).
@@ -1664,35 +1669,20 @@ module Gori::Tui
     private def overview_plan(rect : Rect) : OvPlan
       signpost = @flow_count == 0
       avail = overview_budget(rect) - (signpost ? 1 : 0)
-      two_col = overview_inner_w(rect) >= OVERVIEW_2COL_MIN_W
-      # Both branches go through the SAME height functions the renderers use, so the band can
-      # never be sized for one arrangement and painted with another.
-      expanded = two_col ? ov_two_col_rows : overview_row_count
-      return OvPlan.new(:expanded, expanded, two_col, signpost) if avail >= expanded
-      return OvPlan.new(:compact, OV_GROUPS, false, signpost) if avail >= OV_GROUPS
-      return OvPlan.new(:paired, 3, false, signpost) if avail >= 3
-      OvPlan.new(:single, 1, false, signpost)
-    end
-
-    # `overview_groups` count, fixed: identity, proxy, volume, provenance, tech.
-    OV_GROUPS = 5
-
-    private def overview_row_count : Int32
-      ov_group_sizes.sum + 1 # + the full-width Tech row
-    end
-
-    # Row counts of every group but Tech, which always spans.
-    #
-    # DERIVED from `overview_groups`, deliberately, rather than restated as a literal
-    # `[ident, 1, 4, 2]`. That literal was a second definition of the band's shape running
-    # beside the real one: they agreed on the day they were written, and the day they stopped
-    # agreeing the band would be sized SHORT and `draw_ov_column`'s bounds `break` would resume
-    # silently dropping rows — the precise defect this whole arrangement exists to remove,
-    # reintroduced through a parallel-definition seam. Same trap as the Scope SQL/in-memory
-    # pair. Building the groups costs a handful of small strings and is not on a hot path
-    # (the TUI repaints on demand, and hit-tests are mouse-rate).
-    private def ov_group_sizes : Array(Int32)
-      overview_groups[0..-2].map(&.rows.size)
+      groups = overview_groups
+      # Measure the actual rows, keeping the full-width Technologies row
+      # outside the column split. Pass that same split to the renderer.
+      if overview_inner_w(rect) >= OVERVIEW_2COL_MIN_W
+        sizes = Array(Int32).new(groups.size - 1) { |i| groups[i].rows.size }
+        split = ov_split_at(sizes)
+        expanded = {sizes[0, split].sum, sizes[split..].sum}.max + groups.last.rows.size
+      else
+        expanded = groups.sum(&.rows.size)
+      end
+      return OvPlan.new(groups, :expanded, expanded, signpost, split) if avail >= expanded
+      return OvPlan.new(groups, :compact, groups.size, signpost) if avail >= groups.size
+      return OvPlan.new(groups, :paired, 3, signpost) if avail >= 3
+      OvPlan.new(groups, :single, 1, signpost)
     end
 
     # How many LEADING groups go in the left column. Splitting on a group boundary rather than
@@ -1707,13 +1697,6 @@ module Gori::Tui
         run += n
       end
       sizes.size
-    end
-
-    # Rows the two-column arrangement occupies: the taller column, plus Tech's own row.
-    private def ov_two_col_rows : Int32
-      sizes = ov_group_sizes
-      at = ov_split_at(sizes)
-      {sizes[0, at].sum, sizes[at..].sum}.max + 1
     end
 
     # The groups, in display order. Ordered so the first row of the band is still the project
@@ -1840,12 +1823,17 @@ module Gori::Tui
         y += 1
       end
 
-      groups = overview_groups
+      groups = plan.groups
       case plan.level
-      when :expanded then plan.two_col ? draw_ov_two_col(screen, inner, y, groups) : draw_ov_rows(screen, inner, y, groups)
-      when :compact  then draw_ov_lines(screen, inner, y, groups.map(&.folded))
-      when :paired   then draw_ov_lines(screen, inner, y, ov_paired_lines(groups))
-      else                draw_ov_lines(screen, inner, y, [ov_single_line(screen, groups, ov_line_w(inner))])
+      when :expanded
+        if split = plan.split
+          draw_ov_two_col(screen, inner, y, groups, split)
+        else
+          draw_ov_rows(screen, inner, y, groups)
+        end
+      when :compact then draw_ov_lines(screen, inner, y, groups.map(&.folded))
+      when :paired  then draw_ov_lines(screen, inner, y, ov_paired_lines(groups))
+      else               draw_ov_lines(screen, inner, y, [ov_single_line(screen, groups, ov_line_w(inner))])
       end
     end
 
@@ -1921,15 +1909,13 @@ module Gori::Tui
 
     # Two columns of label:value, with the last row (Technologies) spanning the full width —
     # it is the longest and most variable value, so a half-width cell truncates it first.
-    private def draw_ov_two_col(screen : Screen, inner : Rect, y0 : Int32, groups : Array(OvGroup)) : Nil
-      body = groups[0..-2] # every group but Tech, which spans below both columns
-      at = ov_split_at(body.map(&.rows.size))
-      left = body[0, at].flat_map(&.rows)
-      right = body[at..].flat_map(&.rows)
+    private def draw_ov_two_col(screen : Screen, inner : Rect, y0 : Int32, groups : Array(OvGroup), at : Int32) : Nil
+      left = groups[0, at].flat_map(&.rows)
+      right = groups[at..-2].flat_map(&.rows)
       col_w = {(inner.w - 2) // 2, 1}.max
       draw_ov_column(screen, inner, y0, left, inner.x + 1, OV_LABEL_W, inner.x + 1 + col_w)
       draw_ov_column(screen, inner, y0, right, inner.x + 1 + col_w + 1, OV_LABEL_W, inner.right)
-      # Tech sits under the TALLER column — the same height `ov_two_col_rows` charged the band.
+      # Tech sits under the TALLER column — the same height `overview_plan` charged the band.
       draw_ov_column(screen, inner, y0 + {left.size, right.size}.max, groups.last.rows,
         inner.x + 1, OV_LABEL_W, inner.right)
     end
