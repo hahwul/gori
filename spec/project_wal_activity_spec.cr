@@ -97,8 +97,10 @@ describe "Gori::Project#listing_stats" do
       File.utime(stamp, stamp, path)
       File.utime(stamp + 1.hour, stamp + 1.hour, path + "-wal")
       project.listing_stats.should eq({db_size: 4_i64, last_modified: stamp + 1.hour})
+      project.listing_stats(include_wal: true).should eq({db_size: 12_i64, last_modified: stamp + 1.hour})
       File.delete(path + "-wal")
       project.listing_stats.should eq({db_size: 4_i64, last_modified: stamp})
+      project.listing_stats(include_wal: true).should eq(project.listing_stats)
     end
   end
 end

@@ -75,7 +75,7 @@ module Gori::Tui
     REGISTRY_POLL = 1.second
 
     record RunningProbe, at : Time::Instant, held : Bool, status : CaptureStatus::Status?,
-      agents : Int32 = 0, size : Int64 = 0_i64
+      agents : Int32, size : String, idle : String, last_modified : Time?
 
     # A project's flow and issue counts (`Store.project_census`; nil = could not tell) and the
     # `last_modified` they were counted at.
@@ -1406,7 +1406,10 @@ module Gori::Tui
       w, h = @backend.size
       return unless fits?(w, h) && ProjectPicker.card_metrics(w, h)[0].bottom < h - 3
       now = Time.instant
-      seen = proj.last_modified
+      # Normally the row was just drawn. A missing timestamp is itself a
+      # valid observation, so only fall back when the probe is absent or old.
+      probe = @running_cache[proj.dir]?
+      seen = probe && now - probe.at < RUNNING_PROBE_TTL ? probe.last_modified : proj.last_modified
       return unless ProjectPicker.census_due?(@census[proj.dir]?, now, seen)
       # A compress or a delete has it (and keeps moving its mtime): a reader inside the VACUUM
       # blocks its checkpoint, then pays for that checkpoint here. Counted once it lets go.
@@ -2702,16 +2705,37 @@ module Gori::Tui
       row
     end
 
+    # Keep just the selected project's fitted lines. The registry owns the
+    # tags, and the date can change for legacy projects without an ID file.
+    private record Details, dir : String, census : Census?, room : Int32, theme : UInt32,
+      at : Time::Instant, lines : Array(Array({String, Color}))
+
+    @details : Details?
+
+    private def detail_lines(proj : Project, room : Int32) : Array(Array({String, Color}))
+      now = Time.instant
+      census = @census[proj.dir]?
+      if (cached = @details) && cached.dir == proj.dir && cached.census == census &&
+         cached.room == room && cached.theme == Theme.revision && now - cached.at < RUNNING_PROBE_TTL
+        return cached.lines
+      end
+      lines = [ProjectPicker.detail_facts(census, proj.created, room)]
+      if tags = @tags_by_dir[proj.dir]?
+        lines << ProjectPicker.fit_tags(tags, room)
+      end
+      lines.reject!(&.empty?)
+      @details = Details.new(proj.dir, census, room, Theme.revision, now, lines)
+      lines
+    end
+
     # The cursor project's details, centred under the card: its counts and creation date, then
     # its tags. Tags are found by search (`#tag`) and read here, never drawn on the rows. Only
     # on rows clear of the notice row (h - 3) and the hint.
     private def render_details(screen : Screen, box : Rect, h : Int32) : Nil
+      return if box.bottom >= h - 3
       return unless proj = selected_project
       room = {box.w - 4, 1}.max
-      lines = [ProjectPicker.detail_facts(@census[proj.dir]?, proj.created, room)]
-      tags = @tags_by_dir[proj.dir]?
-      lines << ProjectPicker.fit_tags(tags, room) if tags
-      lines.reject(&.empty?).first(DETAIL_ROWS).each_with_index do |cells, i|
+      detail_lines(proj, room).each_with_index do |cells, i|
         y = box.bottom + i
         break if y >= h - 3
         x = box.x + (box.w - cells.sum { |(text, _)| Screen.display_width(text) }) // 2
@@ -3207,17 +3231,13 @@ module Gori::Tui
 
     private def invalidate_running_cache : Nil
       @running_cache.clear
-    end
-
-    private def idle_phrase(proj : Project) : String
-      proj.last_modified.try { |t| Fmt.ago_phrase(Time.utc - t) } || "new"
+      @details = nil
     end
 
     # A project row: the label, then the meta cell flush right.
     private def draw_row(screen : Screen, box : Rect, y : Int32, proj : Project, fg : Color, bg : Color) : Nil
       probe = probe_running(proj)
-      segs, mdw = ProjectPicker.row_layout(probe.held, probe.status, probe.agents, idle_phrase(proj),
-        Fmt.size(probe.size), box.w)
+      segs, mdw = ProjectPicker.row_layout(probe.held, probe.status, probe.agents, probe.idle, probe.size, box.w)
       name_w = {ProjectPicker.row_name_w(box.w, mdw), 1}.max
       label = ProjectPicker.fit_label(proj.name, @discriminators[proj.dir]?, name_w)
       screen.text(box.x + 3, y, label, fg, bg, width: name_w)
@@ -3368,7 +3388,10 @@ module Gori::Tui
       cached = @running_cache[proj.dir]?
       return cached if cached && now - cached.at < RUNNING_PROBE_TTL
       held, status, agents = fetch_running(proj)
-      @running_cache[proj.dir] = RunningProbe.new(now, held, status, agents, proj.db_size_with_wal)
+      stats = proj.listing_stats(include_wal: true)
+      modified = stats[:last_modified]
+      idle = modified ? Fmt.ago_phrase(Time.utc - modified) : "new"
+      @running_cache[proj.dir] = RunningProbe.new(now, held, status, agents, Fmt.size(stats[:db_size]), idle, modified)
     end
 
     private def fetch_running(proj : Project) : {Bool, CaptureStatus::Status?, Int32}

@@ -75,7 +75,35 @@ private def add_flow(store, host : String = "h.test")
     head: "GET / HTTP/1.1\r\nHost: #{host}\r\n\r\n".to_slice, body: nil, source: Gori::FlowSource::Kind::Proxy))
 end
 
+private class MeasuredProjectView < ProjectView
+  getter measurements = 0
+
+  private def overview_groups
+    @measurements += 1
+    super
+  end
+end
+
 describe "ProjectView OVERVIEW row budget" do
+  it "builds one set of rows per frame and keeps the editor aligned after a resize" do
+    with_project(id: "5a3f9c1e", workspace: "/tmp/ws") do |project, store|
+      view = MeasuredProjectView.new(Gori::Scope.load(store), Gori::HostOverrides.load(store))
+      view.reload(project, store)
+      view.replace_desc("Editor text")
+      [{160, 40}, {80, 24}, {60, 16}].each_with_index do |(w, h), i|
+        view.project = Gori::Project.new("name-#{i}", project.db_path)
+        rendered = render_tab(view, w, h)
+        rendered.contains?("name-#{i}").should be_true
+        y = row_of(rendered, "Editor text").not_nil!
+        area = Rect.new(0, 0, w, h)
+        before = view.measurements
+        view.pane_at(area, 5, y).should eq(:desc)
+        view.measurements.should eq(before + 1)
+        view.measurements.should eq((i + 1) * 2)
+      end
+    end
+  end
+
   it "keeps every group at 80x24, where the old fixed list dropped two rows" do
     with_project(id: "5a3f9c1e") do |project, store|
       add_flow(store)
@@ -149,10 +177,7 @@ describe "ProjectView OVERVIEW row budget" do
       view = fresh_view(store)
       view.reload(project, store)
       b = render_tab(view, 160, 40)
-      # `overview_h` sizes the band from `ov_group_sizes`, and `draw_ov_column` still carries a
-      # bounds `break` that is only unreachable BECAUSE that count is right. If the count ever
-      # under-reports, the band is short and the break silently drops rows again — so assert the
-      # whole set, not a sample. (Sabotage check: make `ov_group_sizes` under-count a group.)
+      # An undercount in the plan would silently clip the last rows of a column.
       ["Name:", "Path:", "ID:", "Workspace:", "Proxy:", "Flows:", "Captured:",
        "Issues:", "DB Size:", "Created:", "Technologies:"].each do |label|
         b.contains?(label).should be_true
