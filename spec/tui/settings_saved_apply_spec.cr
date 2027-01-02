@@ -16,6 +16,13 @@ private def runner_method(name : String) : String
 end
 
 describe "settings save → live apply" do
+  it "uses the requested bind when checking ephemeral ports and clears a completed fallback" do
+    body = runner_method("apply_settings")
+    body.should contain("proxy.matches_bind?(eff_host, eff_port)")
+    body.should contain("@bind_fallback = nil")
+    body.should contain("@session.sync_capture_status!")
+  end
+
   # The editor keyset is baked into the keymap when it is built. The Keys section's save only
   # reloaded Help, so the hints advertised the new keyset while dispatch answered the old one
   # until a restart.

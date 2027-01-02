@@ -132,9 +132,8 @@ describe "Runner.port_fallback_stands?" do
   end
 
   it "is SELF-CLEARING — once a rebind moves the socket the memo can never suppress again" do
-    # No explicit invalidation anywhere: the live port is part of the match, so the first
-    # successful rebind (to 9000 here) makes the recorded pair permanently unmatchable, and a
-    # later return to 8080 is treated as the deliberate edit it is.
+    # The live port is part of the match; Runner also clears the memo after success,
+    # so returning to the fallback port later cannot resurrect it.
     Runner.port_fallback_stands?(fb, "127.0.0.1", 8080, "127.0.0.1", 9000).should be_false
   end
 end

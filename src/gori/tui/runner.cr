@@ -7541,10 +7541,9 @@ module Gori::Tui
     # and silently moving the listener out from under a client the startup toast told the
     # operator to point at the fallback.
     #
-    # SELF-CLEARING, so it needs no explicit invalidation: it also requires the proxy to still
-    # be ON the fallback port, so the first rebind that actually moves the socket makes the
-    # memo permanently inert. An operator who edits the port to something else fails the
-    # `eff_port == fallback[0]` arm and rebinds normally.
+    # This also requires the proxy to still be on the fallback port. A successful explicit
+    # rebind clears the memo, so returning to that port later cannot resurrect the startup
+    # exception. A different requested port bypasses the memo immediately.
     def self.port_fallback_stands?(fallback : Tuple(Int32, Int32)?, eff_host : String, eff_port : Int32,
                                    live_host : String, live_port : Int32) : Bool
       return false unless fallback
@@ -7571,7 +7570,7 @@ module Gori::Tui
       # unchanged), and a Project-pane edit rebinds because the effective address moved.
       eff_host = Settings.effective_bind_host
       eff_port = Settings.effective_bind_port
-      return save_msg if eff_host == proxy.host && eff_port == proxy.port
+      return save_msg if proxy.matches_bind?(eff_host, eff_port)
       # …but config and live also differ, for the whole session, after a startup port fallback.
       # That gap is not drift to correct, so say where we actually are instead of yanking the
       # accept socket back: this save is the one screen the operator edits bind config on, so
@@ -7581,6 +7580,7 @@ module Gori::Tui
       end
       begin
         proxy.rebind(eff_host, eff_port)
+        @bind_fallback = nil
         @session.sync_capture_status!
         # These toasts tell the user where to REPOINT a client, so they carry the full
         # BindAddress render — a wildcard bind must not tell them to type "0.0.0.0:8070".
@@ -7592,7 +7592,9 @@ module Gori::Tui
           "#{moved_msg} — bind set to #{addr}; press c to start capture"
         end
       rescue ex
-        "settings saved, but rebind failed: #{ex.message} (kept #{BindAddress.display(proxy.host, proxy.port)})"
+        @session.sync_capture_status!
+        state = proxy.listening? ? "kept #{BindAddress.display(proxy.host, proxy.port)}" : "capture is stopped"
+        "#{save_msg}, but rebind failed: #{ex.message} (#{state})"
       end
     end
 
