@@ -61,6 +61,11 @@ module Gori
       # "truncated at".
       TRUNCATED_REQUEST_PHRASE = "truncated at"
 
+      # The same condition in h1's and h3's words: an answer, to a request that never went out
+      # whole. Asked before the other lists, because the sentence goes on to quote whatever the
+      # transport said ("Broken pipe", "connection closed", "timed out").
+      EARLY_ANSWER_PHRASE = "answered before the request was fully sent"
+
       # The one `flow_stalled` variant that is a DEADLINE, not origin misbehaviour: gori's own
       # budget for the whole exchange expired while the origin was still granting window in
       # increments too small to finish the body. Its siblings — "the origin closed the
@@ -102,13 +107,13 @@ module Gori
         return budget_kind(message) if Outbound.budget_refusal?(message)
         m = message.downcase
         return "connect" if m.starts_with?("connect failed")
+        return "truncated_request" if m.includes?(EARLY_ANSWER_PHRASE)
         return "timeout" if m.includes?("timed out") || m.includes?("timeout")
         # Ahead of PROTOCOL_ERROR_PHRASES (the sentence says "h2 ") — see the constant.
         return "timeout" if m.includes?(EXCHANGE_BUDGET_PHRASE)
-        # Both ahead of PROTOCOL_ERROR_PHRASES on purpose — see their own comments.
-        return "other" if RETRYABLE_H2_PHRASES.any? { |p| m.includes?(p) }
-        return "no_response" if NO_RESPONSE_PHRASES.any? { |p| m.includes?(p) }
-        return "protocol" if PROTOCOL_ERROR_PHRASES.any? { |p| m.includes?(p) }
+        if listed = listed_kind(m)
+          return listed
+        end
         # AFTER the three lists above, on purpose. A GOAWAY/RST_STREAM reason APPENDS the
         # truncation clause rather than replacing it, so those sentences must keep the verdict
         # their error code already earns them (REFUSED_STREAM stays retryable, CANCEL stays
@@ -116,6 +121,14 @@ module Gori
         return "truncated_request" if m.includes?(TRUNCATED_REQUEST_PHRASE)
         return "no_response" if m.includes?("closed")
         "other"
+      end
+
+      # The kind a phrase list gives, or nil. The first two lists are asked ahead of
+      # PROTOCOL_ERROR_PHRASES on purpose — see their own comments.
+      private def self.listed_kind(m : String) : String?
+        return "other" if RETRYABLE_H2_PHRASES.any? { |p| m.includes?(p) }
+        return "no_response" if NO_RESPONSE_PHRASES.any? { |p| m.includes?(p) }
+        "protocol" if PROTOCOL_ERROR_PHRASES.any? { |p| m.includes?(p) }
       end
 
       # A busy project database that would not lease a slot spent nothing: worth a retry.

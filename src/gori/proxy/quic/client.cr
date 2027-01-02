@@ -22,7 +22,8 @@ require "./conn"
       # connection already torn down.
       def self.connect(remote : ::Socket::IPAddress, context : OpenSSL::SSL::Context::Client, *,
                        sni : String?, verify_host : String?, timeout : Time::Span = 10.seconds,
-                       alpn : String = "h3", limits : Limits = Limits.new) : Conn
+                       alpn : String = "h3", limits : Limits = Limits.new,
+                       cancel : Proc(Bool)? = nil) : Conn
         socket = nil.as(UDPSocket?)
         begin
           socket = Upstream.connect_udp(remote)
@@ -40,7 +41,7 @@ require "./conn"
           raise ex
         end
         wire.attach(conn)
-        conn.await_handshake(timeout)
+        conn.await_handshake(timeout, cancel)
         conn
       end
 

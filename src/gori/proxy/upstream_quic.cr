@@ -34,7 +34,8 @@ require "./quic/client"
                                 pin : String? = nil,
                                 tls_preset : String? = nil,
                                 limits : Quic::Limits = Quic::Limits.new,
-                                refuse_self : Bool = false) : {Quic::Conn?, DialError?}
+                                refuse_self : Bool = false,
+                                cancel : Proc(Bool)? = nil) : {Quic::Conn?, DialError?}
         unless resolved = dial_target(host, port, overrides, pin, true)
           return {nil, DialError.new(DialErrorKind::Connect,
             "host override for #{host} is not a dialable address (IP, IP:PORT or [v6]:PORT) — " \
@@ -54,7 +55,7 @@ require "./quic/client"
         end
         context = client_context(verify, "h3", Settings.outbound_tls_for(host, tls_preset))
         name = sni || host
-        quic_connect(bare_host(target), target_port, context, name, connect_timeout, limits, refuse_self)
+        quic_connect(bare_host(target), target_port, context, name, connect_timeout, limits, refuse_self, cancel)
       rescue ex
         {nil, DialError.new(DialErrorKind::Tls, cause: exception_cause(ex))}
       end
@@ -65,7 +66,8 @@ require "./quic/client"
       # budget for the WALK, split across the addresses still to try, not a fresh one for each.
       private def self.quic_connect(host : String, port : Int32, context : OpenSSL::SSL::Context::Client,
                                     name : String, timeout : Time::Span,
-                                    limits : Quic::Limits, refuse_self : Bool = false) : {Quic::Conn?, DialError?}
+                                    limits : Quic::Limits, refuse_self : Bool = false,
+                                    cancel : Proc(Bool)? = nil) : {Quic::Conn?, DialError?}
         addresses = begin
           ResolverCache.shared.resolve(host, port)
         rescue ex : Socket::Addrinfo::Error
@@ -84,12 +86,14 @@ require "./quic/client"
                 "#{host}:#{port} resolves to gori's own QUIC listener (forwarding loop) — add a host " \
                 "override naming the origin's real address; nothing was sent")}
             end
-            return {Quic::Client.connect(address, context, sni: name, verify_host: name, timeout: share), nil}
+            return {Quic::Client.connect(address, context, sni: name, verify_host: name, timeout: share,
+              cancel: cancel), nil}
           rescue ex : Quic::Error
             last = ex
             # A certificate the origin presented and gori rejected is the origin's answer on
             # every address; trying the next one would only repeat it.
             break if ex.kind.tls_verify? || ex.kind.tls?
+            return {nil, DialError.new(DialErrorKind::Timeout, "the QUIC handshake was cancelled")} if cancel.try(&.call)
           end
         end
         ResolverCache.shared.forget(host, port)

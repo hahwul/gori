@@ -507,6 +507,55 @@ private def start_h2_origin_early_response(init_window : Int32, after : Int32, s
   port
 end
 
+# A connection whose answer is already in, and whose socket is gone by the time the body is flushed.
+private class FlushFailsIO < IO
+  @body_written = false
+
+  def initialize(answer : Bytes)
+    @answer = IO::Memory.new(answer)
+  end
+
+  def read(slice : Bytes) : Int32
+    @answer.read(slice)
+  end
+
+  def write(slice : Bytes) : Nil
+    @body_written ||= slice.size > 9 && slice[3] == Frame::Type::Data.value
+  end
+
+  def flush
+    raise IO::Error.new("Broken pipe") if @body_written
+  end
+end
+
+# Answers once `after` body bytes are in, ends its own side and closes, with the send window wide
+# open: what a server with an upload limit does.
+private def start_h2_origin_answer_then_close(after : Int32, status : Int32) : Int32
+  origin = TCPServer.new("127.0.0.1", 0)
+  port = origin.local_address.port
+  spawn do
+    next unless conn = origin.accept?
+    conn.sync = true
+    Frame.read_preface(conn)
+    wide = Bytes[0x00, 0x04, 0x7f, 0xff, 0xff, 0xff] # SETTINGS_INITIAL_WINDOW_SIZE = 2^31-1
+    send_server_preface(conn, wide)
+    conn.write(Frame::Header.new(Frame::Type::WindowUpdate.value, 0_u8, 0_u32, Bytes[0x3f, 0xff, 0xff, 0xff]).to_bytes)
+    got = 0
+    while got < after && (frame = Frame.read(conn))
+      got += frame.payload.size if frame.frame_type == Frame::Type::Data
+    end
+    block = HPACK::Encoder.new.encode([{":status", status.to_s}])
+    conn.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS, 1_u32, block).to_bytes)
+    conn.write(Frame::Header.new(Frame::Type::Data.value, Frame::END_STREAM, 1_u32, "too large".to_slice).to_bytes)
+    conn.close_write
+    sleep 50.milliseconds
+  rescue
+  ensure
+    conn.try(&.close) rescue nil
+  end
+  port
+end
+
 # An origin that answers a tight window with an INTERIM 1xx and then expects the rest of the
 # body — the complement of `start_h2_origin_early_response`, and the shape that decides
 # whether "a header block on stream 1" may be read as "stop writing". It advertises
@@ -1513,6 +1562,19 @@ describe Gori::Repeater::H2Engine do
     result.body.not_nil!.size.should eq(100_000)
   end
 
+  it "opens with a browser's receive window, not one round trip per 64 KiB" do
+    wire = IO::Memory.new(Gori::Repeater::H2Engine::OPENING)
+    Frame.read_preface(wire)
+    settings = Frame.read(wire).not_nil!
+    settings.frame_type.should eq(Frame::Type::Settings)
+    settings.payload.hexstring.should eq("000200000000" + "000400600000") # no push, 6 MiB a stream
+    raise_conn = Frame.read(wire).not_nil!
+    raise_conn.frame_type.should eq(Frame::Type::WindowUpdate)
+    raise_conn.stream_id.should eq(0)
+    (65_535 + IO::ByteFormat::BigEndian.decode(UInt32, raise_conn.payload)).should eq(15 * 1024 * 1024)
+    Frame.read(wire).should be_nil
+  end
+
   describe ".send_fields" do
     # The whole reason the field-native path exists: an HTTP/1.1 head cannot carry a duplicate
     # pseudo-header, a pseudo AFTER a regular field, a `:scheme` that disagrees with the
@@ -1724,6 +1786,40 @@ describe Gori::Repeater::H2Engine do
         result.response.try(&.status).should eq(413)
         error = result.error.should_not be_nil # was `ok:true, error:null`
         error.should contain("truncated at 4096 of 20000 bytes")
+      end
+
+      it "keeps an answer the origin sent before it closed on the rest of the body" do
+        # The window is open the whole time, so it is the WRITE that fails: the answer is
+        # already in gori's receive buffer, and a raise there used to throw it away.
+        port = start_h2_origin_answer_then_close(after: 65_536, status: 413)
+        body = Bytes.new(12 * 1024 * 1024, 65_u8)
+        result = Gori::Repeater::H2Engine.send_fields(
+          [{":method", "POST"}, {":path", "/big"}, {":scheme", "http"}, {":authority", "h"},
+           {"content-length", body.size.to_s}], body,
+          scheme: "http", host: "127.0.0.1", port: port, verify_upstream: false,
+          timeout: 3.seconds)
+
+        result.response.try(&.status).should eq(413)
+        String.new(result.body || Bytes.empty).should eq("too large")
+        error = result.error.not_nil!
+        error.should match(/truncated at \d+ of #{body.size} bytes/)
+        error.should contain("the connection failed while it was being written")
+        Gori::Repeater::SendError.kind(error).should eq("truncated_request")
+      end
+
+      it "does not call a body sent when its last flush failed" do
+        answer = IO::Memory.new
+        send_server_preface(answer, Bytes.empty)
+        block = HPACK::Encoder.new.encode([{":status", "413"}])
+        answer.write(Frame::Header.new(Frame::Type::Headers.value, Frame::END_HEADERS | Frame::END_STREAM, 1_u32, block).to_bytes)
+        conn = Gori::Repeater::H2Engine::Conn.new(FlushFailsIO.new(answer.to_slice))
+        result = Gori::Repeater::H2Engine.exchange(conn,
+          [{":method", "POST"}, {":path", "/"}, {":scheme", "http"}, {":authority", "h"}], "small".to_slice,
+          "h", 80, Time.instant, 1.second)
+
+        result.response.try(&.status).should eq(413)
+        Gori::Repeater::SendError.kind(result.error.not_nil!).should eq("truncated_request")
+        conn.poisoned?.should be_true
       end
 
       it "leaves a body that DID go out whole reporting clean" do
