@@ -238,6 +238,8 @@ module Gori::Tui
       @read_failure = nil
       @act_seen = {page.through, narrowing}
       @act_rows = page.rows
+      @row_text.clear
+      @detail_text = nil
       @act_next_before = page.next_before
       @act_scanned = page.window
       @act_walked = false
@@ -383,7 +385,7 @@ module Gori::Tui
         # A page that read down to `seen` holds every arrival, and the head is the next match.
         idx ||= page.rows.size if seen && (page.next_before || 0_i64) <= seen + 1
         if idx
-          fresh.concat(page.rows[0...idx])
+          idx.times { |j| fresh << page.rows[j] }
           @act_seen = {through, act_narrowing}
           return if fresh.empty? # nothing new above the head
           prepend_activity(fresh, hold)
@@ -431,15 +433,11 @@ module Gori::Tui
         @act_anchor = @act_follow_held
         following = false
       end
-      # Read BEFORE the concat below, which grows `fresh` into the whole list — taking it
-      # afterwards credited the border's "↑N new" with every row on screen (`↑8 new` over five
-      # arrivals). The count is what ARRIVED, and after the concat `fresh` no longer means that.
       arrived = fresh.size
       @act_held_burst = 0 # the head moved, so a later miss counts from the new one
-      # `fresh.concat`, not `fresh + @act_rows`: the sum allocates a THIRD array and copies
-      # both halves into it, and this runs on the render fiber on every poll. `fresh` is the
-      # walk's own scratch list and is dropped by its caller, so growing it in place is free.
-      @act_rows = fresh.concat(@act_rows)
+      # Reuse the loaded buffer across polls. At the cap, trimming in place
+      # below leaves room for the next burst and releases the dropped rows.
+      @act_rows.insert_all(0, fresh)
       if following
         @act_sel = 0
         @act_anchor = @act_rows.first.id
@@ -473,7 +471,7 @@ module Gori::Tui
       keep = {ACT_MAX_ROWS, @act_sel + 1 + ACT_PAGE}.max
       return if @act_rows.size <= keep
       @act_next_before = @act_rows[keep - 1].id
-      @act_rows = @act_rows[0, keep]
+      @act_rows.truncate(0, keep)
       @act_walked = true
     end
 
@@ -666,6 +664,23 @@ module Gori::Tui
     # The actor column costs 6 more cells than the source one, so it needs its own floor.
     ACT_ACTOR_MIN_W = 52
 
+    # One slot per visible row. Consecutive indices occupy distinct slots
+    # even when filters leave gaps in event ids. A one-row scroll replaces
+    # just the departing row. Check the id too, since arrivals shift indices.
+    # Avoid retaining a large normalized string for a single oversized cluster.
+    ACT_CACHE_BYTES = 4096
+
+    private record RowText, id : Int64, stamp : String, message : String
+    @row_text = [] of RowText?
+    @row_context : {Int32, {Int32, Int32, Int32}, Time::Location}?
+
+    private def prepare_row_text(shown : Int32, width : Int32, today : Time) : Nil
+      context = {width, today.date, today.location}
+      return if @row_text.size == shown && @row_context == context
+      @row_context = context
+      @row_text = Array(RowText?).new(shown, nil)
+    end
+
     def render(screen : Screen, rect : Rect, focused : Bool) : Nil
       return if rect.w < 2 || rect.h < 2
       Frame.card(screen, rect, bg: Theme.bg, border: Frame.pane_border(focused))
@@ -743,6 +758,7 @@ module Gori::Tui
       today = Time.local
       scroll = scroll_for(@act_sel, @act_rows.size, list.h)
       shown = {list.h, @act_rows.size - scroll}.min
+      prepare_row_text(shown, list.w, today)
       shown.times do |i|
         idx = scroll + i
         ry = list.y + i
@@ -753,7 +769,7 @@ module Gori::Tui
         bg = selected ? (focused ? Theme.accent_bg : Theme.selection_dim) : Theme.bg
         screen.fill(Rect.new(list.x, ry, list.w, 1), bg) if selected
         screen.cell(list.x, ry, selected ? '▎' : ' ', Theme.accent, bg)
-        render_activity_row(screen, list, ry, @act_rows[idx], selected, bg, today)
+        render_activity_row(screen, list, ry, idx, selected, bg, today)
       end
       Frame.scroll_gauge(screen, list, @act_rows.size, scroll, focused, native_click: true) do |pos|
         activity_select_at(pos.anchored_row(list.h // 2))
@@ -828,11 +844,15 @@ module Gori::Tui
     end
 
     private def render_activity_row(screen : Screen, list : Rect, ry : Int32,
-                                    row : Store::EventRow, selected : Bool, bg : Color,
+                                    idx : Int32, selected : Bool, bg : Color,
                                     today : Time) : Nil
       x = list.x + 1
       right = list.right - 1 # the scroll gauge rides the last column
-      stamp = ActivityView.act_stamp(row.created_at, today)
+      row = @act_rows[idx]
+      slot = idx % @row_text.size
+      cached = @row_text[slot]
+      cached = nil unless cached.try(&.id) == row.id
+      stamp = cached.try(&.stamp) || ActivityView.act_stamp(row.created_at, today)
       screen.text(x, ry, stamp, Theme.muted, bg)
       x += stamp.size + 1
       glyph, gc = ActivityView.act_glyph(row.level)
@@ -855,7 +875,14 @@ module Gori::Tui
       w = right - x
       return if w <= 0
       fg = selected ? Theme.text_bright : Theme.text
-      screen.text(x, ry, ActivityView.act_one_line(row.message, w, 1), fg, bg, width: w)
+      message = cached.try(&.message) || cache_message(slot, row, stamp, w)
+      screen.text(x, ry, message, fg, bg, width: w)
+    end
+
+    private def cache_message(slot, row, stamp, width) : String
+      message = ActivityView.act_one_line(row.message, width, 1)
+      @row_text[slot] = RowText.new(row.id, stamp, message) if message.bytesize <= ACT_CACHE_BYTES
+      message
     end
 
     # `HH:MM:SS` for today, `MM-DD` for anything older. A bare clock on a feed that retains
@@ -897,7 +924,7 @@ module Gori::Tui
         line = act_one_line(message.byte_slice(0, take.to_i32))
         # The cut can only have changed the last row, and that one is not drawn. A head that is
         # mostly blanks or zero-width marks comes out shorter, so read further.
-        return line if Wrap.layout(line, width).rows > rows + 1
+        return line if Wrap.layout(line, width, limit: rows + 1).rows > rows + 1
         take *= 8
       end
       act_one_line(message)
@@ -954,19 +981,33 @@ module Gori::Tui
       Frame.tee_divider(screen, card, list.bottom, bg: Theme.bg)
       w = inner.w - 1
       return if w <= 0
+      detail_lines(row, w).each_with_index do |line, i|
+        screen.text(inner.x + 1, list.bottom + 1 + i, line, Theme.muted, Theme.bg, width: w)
+      end
+    end
+
+    private record DetailText, id : Int64, width : Int32, lines : Array(String)
+    @detail_text : DetailText?
+
+    private def detail_lines(row : Store::EventRow, w : Int32) : Array(String)
+      if (saved = @detail_text) && saved.id == row.id && saved.width == w
+        return saved.lines
+      end
       text = ActivityView.act_one_line(row.message, w, ACT_DETAIL_H - 1)
       if client = row.actor_label
         text = "#{ActivityView.act_one_line(client)} · #{text}"
       end
-      lay = Wrap.layout(text, w)
+      lay = Wrap.layout(text, w, limit: ACT_DETAIL_H - 1)
       rows = {lay.rows, ACT_DETAIL_H - 1}.min
-      rows.times do |i|
+      lines = Array.new(rows) do |i|
         line = text[lay.start_of(i)...lay.end_of(i)]
         # The last drawn row carries an ellipsis when the message runs past the band, so a
         # truncated explanation cannot be read as a complete one.
         line = "#{line[0, {line.size - 1, 0}.max]}…" if i == rows - 1 && lay.rows > rows
-        screen.text(inner.x + 1, list.bottom + 1 + i, line, Theme.muted, Theme.bg, width: w)
+        line
       end
+      @detail_text = DetailText.new(row.id, w, lines) if text.bytesize <= ACT_CACHE_BYTES
+      lines
     end
 
     private def scroll_for(sel : Int32, total : Int32, h : Int32) : Int32
