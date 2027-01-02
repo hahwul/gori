@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Print the spec files that mirror what changed against BASE_REF, one per line — the input
-# to `just test-changed` and CI's fast pull-request test lane.
+# to `ruto test-changed` and CI's fast pull-request test lane.
 #
 # Usage: scripts/spec_for_changes.sh [BASE_REF]   (default origin/main)
 #

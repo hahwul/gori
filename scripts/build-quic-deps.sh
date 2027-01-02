@@ -9,10 +9,10 @@
 # uses SSL_set_quic_tls_cbs. On an older one, build gori with -Dwithout_http3 instead.
 #
 # usage: scripts/build-quic-deps.sh [PREFIX]     (default: .quic-deps in the repo)
-#        scripts/build-quic-deps.sh --if-needed  (just build, with PKG_CONFIG_PATH set)
+#        scripts/build-quic-deps.sh --if-needed  (ruto build, with PKG_CONFIG_PATH set)
 #
 # Then put PREFIX/lib/pkgconfig on PKG_CONFIG_PATH (the last line printed says how; the
-# justfile does it by itself when .quic-deps exists).
+# Rutofile does it by itself when .quic-deps exists).
 #
 # pkg-config is always required. A local build also needs cmake, curl, and tar with xz.
 set -euo pipefail

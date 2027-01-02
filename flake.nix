@@ -188,14 +188,14 @@
           # crystal + the linked libraries, straight from the package definition.
           inputsFrom = [ gori ];
           # `shards` is absent from a format = "crystal" build; the dev loop needs it,
-          # plus `just` for the task runner and `crystal2nix` to regenerate
+          # plus `ruto` for the task runner and `crystal2nix` to regenerate
           # packaging/nix/shards.nix whenever shard.lock moves.
-          nativeBuildInputs = with pkgs; [ shards crystal2nix just git ];
+          nativeBuildInputs = with pkgs; [ shards crystal2nix (callPackage ./packaging/nix/ruto.nix { }) git ];
 
           shellHook = ''
             echo "gori dev shell (crystal $(crystal version | head -n1 | cut -d' ' -f2))"
-            echo "  just build   # bin/gori (debug)   just test   # crystal spec"
-            echo "  after editing shard.lock: just nix-shards && just nix-shards-check"
+            echo "  ruto build   # bin/gori (debug)   ruto test   # crystal spec"
+            echo "  after editing shard.lock: ruto nix-shards && ruto nix-shards-check"
           '';
         };
       });

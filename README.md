@@ -110,7 +110,7 @@ nix profile install github:hahwul/gori   # install
 
 ### From source
 
-The default build needs [Crystal](https://crystal-lang.org/) `>= 1.21.0`, `pkg-config`, SQLite, Brotli, Zstd and OpenSSL 3.5+. For a debug build, [run `just build`](#development). For a release build, the script below uses CMake to build the pinned HTTP/3 libraries locally. Install CMake first (`brew install cmake` on macOS, `apt install cmake curl xz-utils` on Debian or Ubuntu). Skip the script and the export if your system already provides ngtcp2 with its OpenSSL adapter and nghttp3.
+The default build needs [Crystal](https://crystal-lang.org/) `>= 1.21.0`, `pkg-config`, SQLite, Brotli, Zstd and OpenSSL 3.5+. For a debug build, [run `ruto build`](#development). For a release build, the script below uses CMake to build the pinned HTTP/3 libraries locally. Install CMake first (`brew install cmake` on macOS, `apt install cmake curl xz-utils` on Debian or Ubuntu). Skip the script and the export if your system already provides ngtcp2 with its OpenSSL adapter and nghttp3.
 
 ```bash
 git clone https://github.com/hahwul/gori.git
@@ -211,19 +211,19 @@ All three share one project database. The full guide is in the
 
 ## Development
 
-With [just](https://just.systems/) 1.45+, one command builds the debug binary. If `pkg-config` cannot find all three HTTP/3 libraries, `just build` downloads the pinned sources, verifies their checksums and builds them in `.quic-deps` for reuse. That step needs CMake, curl, and tar with xz support. Install CMake with `brew install cmake` on macOS, or `apt install cmake curl xz-utils` on Debian or Ubuntu.
+With [Ruto](https://github.com/hahwul/ruto/) 0.1.0+, one command builds the debug binary. If `pkg-config` cannot find all three HTTP/3 libraries, `ruto build` downloads the pinned sources, verifies their checksums and builds them in `.quic-deps` for reuse. That step needs CMake, curl, and tar with xz support. Install CMake with `brew install cmake` on macOS, or `apt install cmake curl xz-utils` on Debian or Ubuntu.
 
 ```bash
-just build            # debug binary at bin/gori
-just build light      # lower compiler memory, without debug info
+ruto build            # debug binary at bin/gori
+ruto build -- light      # lower compiler memory, without debug info
 ./bin/gori            # run without installing
 ```
 
 On x86-64 Debian or Ubuntu with Crystal 1.22.3, install `llvm-19` and
 `libjemalloc2` to [reduce build and test memory](.github/CONTRIBUTING.md#build-memory).
-The first `just build light` prepares a compiler that subsequent builds and tests reuse.
+The first `ruto build -- light` prepares a compiler that subsequent builds and tests reuse.
 
-If `shards build` fails with `ld: library 'nghttp3' not found`, repeat the [export above](#from-source) in your current shell or run `just build`. To omit HTTP/3, run `shards build -Dwithout_http3`.
+If `shards build` fails with `ld: library 'nghttp3' not found`, repeat the [export above](#from-source) in your current shell or run `ruto build`. To omit HTTP/3, run `shards build -Dwithout_http3`.
 
 If linking fails with undefined `BrotliDecoder*` symbols, `libbrotlidec` is missing or
 `pkg-config` cannot find it. The
@@ -236,7 +236,7 @@ experimental C API for note bodies. Install the full shared library with
 `simdutf_validate_utf8` available to the linker and runtime loader (tested with
 simdutf 9.6.0). Both builds use Crystal to replace invalid bytes.
 
-For a small local test run, try `just test-light spec/local_time_spec.cr`. The
+For a small local test run, try `ruto test-light -- spec/local_time_spec.cr`. The
 [test guide](.github/CONTRIBUTING.md#choosing-a-task) covers testing changed files,
 running isolated specs and splitting larger suites into batches.
 

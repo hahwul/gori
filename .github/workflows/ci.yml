@@ -6,7 +6,7 @@ on:
     paths:
       - .github/workflows/ci.yml
       - .github/actions/setup-build/**
-      - justfile
+      - Rutofile
       - scripts/build-light.sh
       - spec/scripts/build_quic_deps_spec.sh
       - spec/scripts/ci_packages_spec.sh
@@ -109,7 +109,7 @@ jobs:
           libraries-key: ${{ needs.spec-libraries.outputs.key }}
       - name: Check packaging/nix/shards.nix against shard.lock
         # The Nix flake builds from `packaging/nix/shards.nix`, which crystal2nix generates
-        # from shard.lock (`just nix-shards`). Nothing forced the regeneration, and skipping
+        # from shard.lock (`ruto nix-shards`). Nothing forced the regeneration, and skipping
         # it fails silently in the worst way: the flake goes on linking the OLD
         # revisions and `nix build` stays green, so the packaged binary stops matching
         # the tree that produced it.
@@ -166,9 +166,12 @@ jobs:
         run: bash spec/scripts/ci_packages_spec.sh
       - name: Check spec runners
         run: bash spec/scripts/spec_runners_spec.sh
-      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
-        with:
-          just-version: '1.59.0'
+      - name: Install Ruto
+        run: |
+          curl -fsSL https://github.com/hahwul/ruto/releases/download/v0.1.0/ruto-v0.1.0-linux-x86_64.tar.gz -o /tmp/ruto.tar.gz
+          echo "29b25ee44c68caf9a393e62aaf9941cbca270d1d063b55b37efa4e6f85aa9e11  /tmp/ruto.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/ruto.tar.gz -C /tmp
+          echo "/tmp/ruto-v0.1.0-linux-x86_64" >> "$GITHUB_PATH"
       - name: Check build modes and native dependency setup
         run: bash spec/scripts/build_quic_deps_spec.sh
   benchmarks:
@@ -211,7 +214,7 @@ jobs:
     # so a whole-tree gate is either always red (a check nobody reads) or green by
     # excluding that category (worse: new offences of the same kind would pass). The
     # per-file comparison neither pays the backlog down nor hides it; it only stops a
-    # change from adding to it, and a new file starts from zero. `just lint` runs
+    # change from adding to it, and a new file starts from zero. `ruto lint` runs
     # the same script locally.
     #
     # Pull requests only: the comparison needs a base, and on a push to main there is

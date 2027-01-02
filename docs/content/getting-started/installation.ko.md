@@ -158,7 +158,7 @@ NixOS / home-manager 설정에 입력(input)으로 고정할 수도 있습니다
 
 Linux(x86_64 및 arm64)와 Apple Silicon macOS를 지원합니다. nixpkgs가 Intel macOS 지원을 중단했으므로, 그쪽에서는 [Homebrew](#homebrew)나 [사전 빌드 바이너리](#pre-built-binary)를 사용하세요.
 
-`nix develop`을 실행하면 Crystal, shards, `just`와 링크되는 라이브러리가 갖춰진 셸로 들어갑니다. [gori를 개발](https://github.com/hahwul/gori/blob/main/.github/CONTRIBUTING.md)하는 데 필요한 것이 모두 들어 있습니다.
+`nix develop`을 실행하면 Crystal, shards, `ruto`와 링크되는 라이브러리가 갖춰진 셸로 들어갑니다. [gori를 개발](https://github.com/hahwul/gori/blob/main/.github/CONTRIBUTING.md)하는 데 필요한 것이 모두 들어 있습니다.
 
 ## Docker {#docker}
 
@@ -300,7 +300,7 @@ macOS 번들에는 tarball과 같은 `lib/` 디렉터리가 들어 있고, 바�
 
 HTTP/3을 위해 네이티브 라이브러리 둘을 더 링크합니다. OpenSSL 어댑터 `libngtcp2_crypto_ossl`을 포함한 **ngtcp2**와 **nghttp3**입니다. 이 둘은 **OpenSSL 3.5 이상**이 필요합니다.
 
-`scripts/build-quic-deps.sh`는 `pkg-config`가 찾은 OpenSSL로 ngtcp2 1.26.0과 nghttp3 1.19.0을 빌드해 `.quic-deps`에 정적 라이브러리로 설치합니다. `just quic-deps`가 이 스크립트를 실행합니다. `just build`는 `pkg-config`가 HTTP/3 라이브러리 세 개를 찾지 못할 때 같은 스크립트를 실행합니다. 이 빌드에는 CMake, curl, xz를 푸는 tar가 필요합니다.
+`scripts/build-quic-deps.sh`는 `pkg-config`가 찾은 OpenSSL로 ngtcp2 1.26.0과 nghttp3 1.19.0을 빌드해 `.quic-deps`에 정적 라이브러리로 설치합니다. `ruto quic-deps`가 이 스크립트를 실행합니다. `ruto build`는 `pkg-config`가 HTTP/3 라이브러리 세 개를 찾지 못할 때 같은 스크립트를 실행합니다. 이 빌드에는 CMake, curl, xz를 푸는 tar가 필요합니다.
 
 | 플랫폼 | 명령 |
 |--------|------|
@@ -331,7 +331,7 @@ shards build --release
 cp bin/gori /usr/local/bin/
 ```
 
-디버그 빌드는 클론한 뒤 `just build`를 실행하면 됩니다. `pkg-config`가 HTTP/3 라이브러리 세 개 중 하나라도 찾지 못하면 고정 버전의 소스를 내려받아 SHA256 해시를 검증하고 `.quic-deps`에 빌드합니다. 그 단계 전에 CMake를 설치하세요. 패키지 이름은 [HTTP/3 라이브러리](#http3-libraries-ngtcp2-nghttp3) 절에 있습니다. 이후 `just build`와 `just test`는 별도 `export` 없이 이 디렉터리를 사용합니다. 라이브러리만 미리 준비하려면 `just quic-deps`를 실행하세요.
+디버그 빌드는 클론한 뒤 `ruto build`를 실행하면 됩니다. `pkg-config`가 HTTP/3 라이브러리 세 개 중 하나라도 찾지 못하면 고정 버전의 소스를 내려받아 SHA256 해시를 검증하고 `.quic-deps`에 빌드합니다. 그 단계 전에 CMake를 설치하세요. 패키지 이름은 [HTTP/3 라이브러리](#http3-libraries-ngtcp2-nghttp3) 절에 있습니다. 이후 `ruto build`와 `ruto test`는 별도 `export` 없이 이 디렉터리를 사용합니다. 라이브러리만 미리 준비하려면 `ruto quic-deps`를 실행하세요.
 
 ### Brotli / Zstd 없이 빌드 {#building-without-brotli-zstd}
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Run from the repo root. Exercise just's first-build environment without a
+# Run from the repo root. Exercise Ruto's first-build environment without a
 # compiler or network access. A download attempt stops at the curl stub.
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{bin,scripts/spec_compiler,system}
-cp justfile "$tmp/"
+cp Rutofile "$tmp/"
+cp scripts/ruto-tasks.sh "$tmp/scripts/"
 cp scripts/build-{quic-deps,light}.sh "$tmp/scripts/"
 cd "$tmp"
 export PATH="$PWD/bin:$PATH" PKG_CONFIG_PATH="$PWD/system" PKG_CONFIG_LIBDIR="$PWD/system"
@@ -35,7 +36,7 @@ package() {
 
 expect_fetch() {
   rm -f built fetched
-  if just build >log 2>&1 || [[ ! -f fetched || -f built ]]; then
+  if ruto build -- >log 2>&1 || [[ ! -f fetched || -f built ]]; then
     cat log >&2
     echo 'expected an attempted download and no shards build' >&2
     exit 1
@@ -48,19 +49,19 @@ package libngtcp2
 package libnghttp3
 expect_fetch
 package libngtcp2_crypto_ossl
-just build
+ruto build
 [[ -f built && ! -d .quic-deps/lib ]]
 [[ $(cat built) == 'build||' ]]
 
 # The light profile uses the same library setup. Preserve user GC settings
 # and the production-only, frozen dependency policy of the CI build.
-just build light
+ruto build -- light
 [[ $(cat built) == 'build --no-debug --single-module|8|4' ]]
-GC_FREE_SPACE_DIVISOR=12 GC_MARKERS=2 just build light
+GC_FREE_SPACE_DIVISOR=12 GC_MARKERS=2 ruto build -- light
 [[ $(cat built) == 'build --no-debug --single-module|12|2' ]]
 PKG_CONFIG_PATH="$PWD/.quic-deps/lib/pkgconfig:$PWD/system" scripts/build-light.sh --production
 [[ $(cat built) == 'build --no-debug --single-module --production|8|4' ]]
-if just build unknown >log 2>&1; then exit 1; fi
+if ruto build -- unknown >log 2>&1; then exit 1; fi
 
 # A prepared compiler gets the application entry point in a temporary
 # directory. Never replace the previous binary after a failed compile.
@@ -96,16 +97,16 @@ printf '%s|%s|%s\n' "$GC_FREE_SPACE_DIVISOR" "$GC_MARKERS" "$MALLOC_CONF" > "$1"
 test -z "${FAIL:-}"
 SH
 chmod +x bin/crystal bin/spec-compiler/fixture scripts/spec_compiler/build.sh
-just build light
+ruto build -- light
 [[ $(cat built) == 'install||4' && $(cat bin/gori) == '4|4|dirty_decay_ms:0,muzzy_decay_ms:0,narenas:1' ]]
-DEPS_READY=1 just build light
+DEPS_READY=1 ruto build -- light
 [[ $(cat built) == 'check||4' ]]
 PKG_CONFIG_PATH="$PWD/.quic-deps/lib/pkgconfig:$PWD/system" GC_FREE_SPACE_DIVISOR=14 GC_MARKERS=2 MALLOC_CONF=narenas:2 scripts/build-light.sh --production
 [[ $(cat built) == 'install --production|14|2' && $(cat bin/gori) == '14|2|narenas:2' ]]
-if FAIL=1 just build light >log 2>&1; then exit 1; fi
+if FAIL=1 ruto build -- light >log 2>&1; then exit 1; fi
 [[ $(cat bin/gori) == '14|2|narenas:2' && -z $(find bin -name 'build.*') ]]
 for flag in STALE=1 GORI_SPEC_COMPILER=0 CRYSTAL_OPTS=-Dexample; do
-  env "$flag" just build light
+  env "$flag" ruto build -- light
   [[ $(cat built) == 'build --no-debug --single-module|8|4' ]]
 done
 
@@ -118,7 +119,7 @@ done
 pin() { sed -n "s/^$1_VERSION=//p" scripts/build-quic-deps.sh; }
 echo "ngtcp2 $(pin NGTCP2) nghttp3 $(pin NGHTTP3) openssl 3.5.0" >.quic-deps/.versions
 rm -f built fetched
-just build
+ruto build
 [[ -f built && ! -f fetched ]]
 rm .quic-deps/lib/libnghttp3.a
 expect_fetch

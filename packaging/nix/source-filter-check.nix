@@ -20,7 +20,7 @@ assert builtins.all (rel: !(accepts rel "directory")) [
   "docs/static" "docs/content/guide" "packaging"
 ];
 assert builtins.all (rel: !(accepts rel "regular")) [
-  ".git" "README.md" "flake.nix" "justfile" "home-test/project.db"
+  ".git" "README.md" "flake.nix" "Rutofile" "home-test/project.db"
   "docs/content/guide/mcp.md" "eval/out/results.json" "result"
 ];
 true

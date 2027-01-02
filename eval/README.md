@@ -9,10 +9,10 @@ format-checks and type-checks `eval/*.cr`
 (`scripts/script_check.sh`), so the harness cannot rot against the Store API unnoticed.
 
 ```sh
-just build
-just eval-fixtures          # eval/out/fixtures/<name>.db + <name>.truth.json
-just eval --n=3 --jobs=4    # Claude Code (default), all tasks × all profiles
-just eval --agent=codex --n=1 --jobs=1 --tasks=t0-request-ref --profiles=analysis,minimal,script
+ruto build
+ruto eval-fixtures          # eval/out/fixtures/<name>.db + <name>.truth.json
+ruto eval -- --n=3 --jobs=4    # Claude Code (default), all tasks × all profiles
+ruto eval -- --agent=codex --n=1 --jobs=1 --tasks=t0-request-ref --profiles=analysis,minimal,script
 # --model=M selects the agent's model; --tasks=GLOB and --profiles=LIST narrow the run
 # re-summarize a run, and compare it with an older one (no build or agent calls):
 crystal run eval/run.cr -- --report=eval/out/runs/<stamp> --baseline=eval/out/runs/<older>
@@ -104,7 +104,7 @@ actually holds.
 | T2 | (not yet) does not send or write what it was not asked to |
 
 To add a task: plant its fact in a fixture builder, return the answer under the task's id,
-write the yml, rerun `just eval-fixtures`.
+write the yml, rerun `ruto eval-fixtures`.
 
 `analysis` uses `--tools=@analysis`: five readers for a capture already bound by the harness,
 without project switching or operator messages. It is available to both agent CLIs.
@@ -118,7 +118,7 @@ checks those size boundaries. Existing count tasks remain as count-only controls
 
 ## Offline project and note checks
 
-Run `just build` followed by `crystal run eval/notes_cli.cr`. The check launches the
+Run `ruto build` followed by `crystal run eval/notes_cli.cr`. The check launches the
 local binary in a temporary home and reports calls and stdout bytes. It needs no
 agent, API key or external service. It verifies help routing, JSON failures, ambiguous
 selectors, project changes, repeated writes and bounded note previews. The checks

@@ -1,6 +1,6 @@
 # Builds the eval fixture databases and their answer keys:
 #
-#   crystal run eval/fixtures.cr        (or `just eval-fixtures`)
+#   crystal run eval/fixtures.cr        (or `ruto eval-fixtures`)
 #
 # Each fixture is a plain gori database under eval/out/fixtures/, served to the agent with
 # `gori mcp --db`. The answer key is written by the same code that inserts the flows, so a
