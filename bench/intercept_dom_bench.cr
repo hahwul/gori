@@ -126,6 +126,9 @@ with_bench_store do |store|
     view.filter.handle_key(Termisu::Event::Key.new(key, Termisu::Input::Modifier::None, i.even? ? 'd' : nil))
     view.refilter
   end
+  view.filter.handle_key(Termisu::Event::Key.new(Termisu::Input::Key.from_char('d'), Termisu::Input::Modifier::None, 'd'))
+  view.refilter
+  measure("dom: filter cursor movement, unchanged query", 50) { view.refilter }
 end
 
 # What the connection that carries a page's report waits for. Over HTTP/2 that is the one fiber

@@ -57,7 +57,7 @@ module Gori::Tui
       return if idx == @sub
       view.filter.keep
       @sub = idx
-      reload
+      reading { |store| view.refresh(store) }
     end
 
     # --- rendering ---
@@ -364,7 +364,7 @@ module Gori::Tui
     # --- lifecycle ---
 
     def on_enter : Nil
-      reload
+      reading { |store| view.refresh(store) }
     end
 
     def on_external_change : Nil

@@ -42,6 +42,8 @@ module Gori::Tui
       @read_at = UNREAD
       # What the list draws of each row, by row id. Every frame draws them again.
       @cells = {} of Int64 => Cells
+      # Built only while filtering, bounded by the held rows and discarded on reload.
+      @search = {} of Int64 => String
     end
 
     # --- data ---------------------------------------------------------------
@@ -61,13 +63,14 @@ module Gori::Tui
       @read_at = UNREAD
       read_at = store.dom_events_fingerprint
       @cells.clear
+      @search.clear
       sourced = @kind.sink? && !@unmatched
       @all = store.dom_events(@kind, sourced: sourced, limit: LIMIT)
       @total = @all.size < LIMIT ? @all.size.to_i64 : store.dom_event_count(@kind, sourced: sourced)
       keep_selected(store, sourced) if @total > @all.size
       @hidden = sourced ? store.dom_event_count(@kind) - @total : 0_i64
       @read_at = read_at
-      refilter
+      refilter(force: true)
       sync_detail(store)
     end
 
@@ -89,10 +92,12 @@ module Gori::Tui
     end
 
     # The filter's text changed, or the rows did. The cursor stays on its row while that shows.
-    def refilter : Nil
+    def refilter(*, force : Bool = false) : Nil
+      q = @filter.query
+      return if !force && q == @query
       keep = selected.try(&.id)
-      q = @query = @filter.query
-      @rows = q.empty? ? @all : @all.select { |e| @filter.matches?(haystack(e), q) }
+      @query = q
+      @rows = q.empty? ? @all : @all.select { |e| (@search[e.id] ||= haystack(e).downcase).includes?(q) }
       @selected = keep.try { |id| @rows.index { |e| e.id == id } } || @selected.clamp(0, {@rows.size - 1, 0}.max)
     end
 
