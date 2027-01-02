@@ -19,6 +19,7 @@ gori [command] [options]
 | `settings` | `settings.json` 표시 또는 편집 |
 | `wizard` | 대화형 최초 실행 설정 |
 | `tutorial` | 가이드형 TUI 투어 (탐색, space 메뉴, 팔레트, 편집 모드, 프록시와 CA, 캡처, 인터셉트) |
+| [`doctor`](#gori-doctor) | 로컬 환경 요약 또는 Markdown 버그 보고서 초안 출력 |
 | `update` | 채널 인식 자체 업데이트 (바이너리 / Chocolatey / Homebrew / Snap / AUR / Nix) |
 
 전역 플래그: `-v` / `-V` / `--version`, `-h` / `--help`, `--config PATH`(이번 실행에만 쓸 설정 파일, 아래 [`--config PATH`](#config-path) 참고).
@@ -2493,6 +2494,19 @@ gori tutorial
 ```
 
 목업 UI에서 TUI를 대화형으로 둘러봅니다. 탭/패널 탐색(서브탭 줄 포함), space 메뉴(`Space`)와 두 번째 카드, 커맨드 팔레트 검색(`Ctrl-P`), READ/INS 편집 모드, 클라이언트를 어디로 향하게 하고 CA를 어떻게 신뢰시키는지, 캡처 스위치, 인터셉트(편집기 밖의 `i`), 도움말과 종료를 다룹니다. 목업 메뉴와 투어가 언급하는 모든 키는 설치된 gori에서 읽어 옵니다. 각 레슨은 동작을 시연하고 직접 해 보도록 안내하며, 단계 표시줄의 ✓는 동작을 끝까지 해냈을 때만 켜집니다(◐는 들르기만 한 단계). 연습 단계에는 앞의 네 가지 동작에 걸친 선택적 확인 항목 여섯 개가 있습니다. 마지막 카드는 투어를 마친 뒤 이어질 프로젝트 선택 화면, `--db` 프로젝트(열기에 실패하면 선택 화면), 셸, 현재 세션에 맞는 다음 단계를 안내합니다. 단독으로 실행한 `gori tutorial`을 마치면 다음에 실행할 명령을 출력합니다. `gori wizard` 끝에서 제공되고, 세션 안에서는 팔레트 명령 **Guided tour**(`Ctrl-P`)로 열 수 있습니다. 실제 프록시 세션 없이도 언제든 안전하게 다시 실행할 수 있습니다. [빠른 시작](/ko/getting-started/quick-start/)과 [space 메뉴와 팔레트](/ko/guide/space-menu-and-palette/)를 참고하세요.
+
+## gori doctor {#gori-doctor}
+
+```bash
+gori doctor
+gori doctor --report > bug-report.md
+```
+
+문제가 발생한 터미널에서 `gori doctor`를 실행하면 gori와 SQLite 버전, 운영체제 종류, CPU 아키텍처, 터미널 종류와 크기(열 × 행), WSL, X11, Wayland, SSH, tmux 등의 세션 정보를 확인할 수 있습니다. 확인할 수 없는 항목은 `unknown`으로 표시합니다.
+
+`--report`를 붙이면 같은 요약을 담은 Markdown 초안을 표준 출력으로 내보냅니다. 재현 단계, 예상한 동작, 실제 동작을 빈 섹션에 채우고 내용을 검토한 뒤 직접 공유하세요.
+
+두 명령 모두 대화형 터미널, 설정 파일, 프로젝트 없이 오프라인에서 실행할 수 있습니다. `GORI_HOME`을 변경하지 않으며 사용자명, 호스트명, 경로, 환경변수 원문을 출력하지 않습니다. 로그 수집, 클립보드 접근, 보고서 자동 제출도 하지 않습니다.
 
 ## gori update {#gori-update}
 
