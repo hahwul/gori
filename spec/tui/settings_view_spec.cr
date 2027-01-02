@@ -1118,6 +1118,36 @@ describe SettingsView do
 
   # Preferences › Network edits the GLOBAL bind, so a `-p` run or a project pin listens
   # elsewhere; the row says so under the Project pane's rule (`Settings.bind_run_note`).
+  it "keeps the CLI port when only the global bind IP changes, and vice versa" do
+    with_wordlist_home do
+      prev = {Gori::Settings.bind_host, Gori::Settings.bind_port,
+              Gori::Settings.cli_bind_host, Gori::Settings.cli_bind_port}
+      begin
+        Gori::Settings.bind_host = "127.0.0.1"
+        Gori::Settings.bind_port = 8070
+        Gori::Settings.cli_bind_host = "127.0.0.2"
+        Gori::Settings.cli_bind_port = 18981
+        v = SettingsView.new
+        v.reload(:network)
+        v.set_field(SettingsView::NETWORK_BIND_HOST)
+        set_text(v, "0.0.0.0")
+        v.save
+        Gori::Settings.cli_bind_host.should be_nil
+        Gori::Settings.effective_bind_port.should eq(18981)
+
+        Gori::Settings.cli_bind_host = "127.0.0.2"
+        v.reload(:network)
+        v.set_field(SettingsView::NETWORK_BIND_PORT)
+        set_text(v, "19000")
+        v.save
+        Gori::Settings.cli_bind_port.should be_nil
+        Gori::Settings.effective_bind_host.should eq("127.0.0.2")
+      ensure
+        Gori::Settings.bind_host, Gori::Settings.bind_port, Gori::Settings.cli_bind_host, Gori::Settings.cli_bind_port = prev
+      end
+    end
+  end
+
   it "notes the port this run listens on beside the global Bind rows" do
     prev = {Gori::Settings.bind_host, Gori::Settings.bind_port}
     begin

@@ -1274,10 +1274,8 @@ module Gori::Tui
         # in-session way to clear it. Only on an actual CHANGE: a save that left the bind alone
         # (an upstream-proxy or timeout edit) must not silently drop the override and yank the
         # proxy off the port the operator launched it on.
-        if @values[NETWORK_BIND_HOST].strip != Settings.bind_host || port != Settings.bind_port
-          Settings.cli_bind_host = nil
-          Settings.cli_bind_port = nil
-        end
+        Settings.cli_bind_host = nil if @values[NETWORK_BIND_HOST].strip != Settings.bind_host
+        Settings.cli_bind_port = nil if port != Settings.bind_port
         Settings.bind_host = @values[NETWORK_BIND_HOST].strip
         Settings.bind_port = port
         Settings.upstream_proxy = up

@@ -25,6 +25,7 @@ module Gori::Proxy
   class Server
     getter host : String
     getter port : Int32
+    getter requested_port : Int32
 
     # Ceiling on simultaneously-handled client connections. A connection flood or
     # many slow/keep-alive clients otherwise spawns unbounded fibers (each with a
@@ -77,6 +78,7 @@ module Gori::Proxy
                    @origin : {String, String, Int32}? = nil, @rewrite_host : Bool = false,
                    @extractor : ResponseExtract? = nil, @socks5 : Bool = false,
                    @http3 : Bool = false)
+      @requested_port = @port
       @listener = nil.as(Listener?)
       @slots = Channel(Nil).new(max_connections) # counting semaphore: send=acquire, receive=release
       # Per-LISTENER, not per-process: two transparent listeners on one host can legitimately get
@@ -267,23 +269,61 @@ module Gori::Proxy
       end
     end
 
-    # Move the listener to a new host:port WITHOUT dropping in-flight connections
-    # (only the accept socket is swapped; existing ClientConn fibers run on their
-    # own accepted sockets). The new socket is bound FIRST, so a failure (port in
-    # use / bad address) raises and leaves the current listener intact. When the
-    # proxy isn't currently listening (capture off) it just records the new bind so
-    # the next `start` uses it.
+    # Move only the accept socket; accepted connections keep running. Bind first
+    # where possible. A same-port address change can overlap our own socket (for
+    # example loopback → wildcard), so release it and restore the old bind on failure.
     def rebind(host : String, port : Int32) : Nil
       unless listener = @listener
         @host = host
         @port = port
+        @requested_port = port
         return
       end
-      new_server = open_listener(host, port) # raises before we touch the old listener
+      if host == @host && port == @port && port != 0
+        @requested_port = port
+        return
+      end
+      move_listener(listener, host, port)
+      @requested_port = port
+    end
+
+    private def move_listener(listener : Listener, host : String, port : Int32) : Nil
+      old_host, old_port = @host, @port
+      begin
+        new_server = replacement_socket(listener, host, port)
+        listener.close
+        stop_quic
+        @host = host
+        start_listener(new_server)
+      rescue ex
+        # A failure before releasing the old socket needs no recovery. After release,
+        # restore both the metadata and the TCP/QUIC listeners before reporting failure.
+        if listener.stopped.closed?
+          @listener = nil
+          stop_quic
+          @host, @port = old_host, old_port
+          begin
+            start_listener(open_listener(@host, @port))
+          rescue error
+            raise Gori::Error.new("rebind failed: #{ex.message}; restoring #{BindAddress.authority(@host, @port)} failed: #{error.message}")
+          end
+        end
+        raise ex
+      end
+    end
+
+    private def replacement_socket(listener : Listener, host : String, port : Int32) : TCPServer
+      open_listener(host, port)
+    rescue ex : Socket::BindError
+      raise ex unless port == @port
       listener.close
-      stop_quic
-      @host = host
-      start_listener(new_server)
+      open_listener(host, port)
+    end
+
+    # Port zero is satisfied by the OS-assigned port, until the requested bind changes.
+    # Comparing only the actual port makes unrelated settings saves move this listener.
+    def matches_bind?(host : String, port : Int32) : Bool
+      host == @host && port == @requested_port && (port == 0 || port == @port)
     end
 
     def listening? : Bool

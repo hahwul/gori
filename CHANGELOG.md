@@ -39,6 +39,8 @@
 
 ### Fixes
 
+- Bind IP changes work on the same port, failed TCP or HTTP/3 changes restore the previous listener, and saving settings keeps an OS-assigned port and unrelated launch overrides (#2553)
+
 - “Open browser” accepts extra spaces, shows launch progress and supports Home, End and page keys. The TUI and `gori run browser` report final browser errors and Firefox setup warnings, and the TUI checks capture status before announcing success (#2509, #2512, #2514, #2516)
 - Response previews keep the TUI responsive, use separate files across windows and preserve recent files when timestamps tie or the clock changes. History and Repeater flag partial responses, copied tabs retain errors, and viewer failures keep preview warnings and show only available files (#2509, #2512, #2514, #2516)
 - `--rate` now covers requests sent again on a new connection in the Fuzzer, Miner, Discover and Sequencer, retries in the Sequencer, and race warm-ups in the Fuzzer. Clusters keep long error names apart, a range written backwards such as `299-200` is refused, and a note says when a payload sits inside a chunked body (#2546, #2550)
