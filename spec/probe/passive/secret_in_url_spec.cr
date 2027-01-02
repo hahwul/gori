@@ -1,5 +1,6 @@
 require "../../spec_helper"
 require "../../support/probe_harness"
+require "../../support/relative_time"
 
 private alias Severity = Gori::Store::Severity
 
@@ -132,10 +133,14 @@ describe Gori::Probe::Passive::SecretInUrl do
 
   it "is through a URL of nothing but token beginnings at once" do
     with_store do |store|
-      ["/?q=#{"-eyJ" * 50_000}%.", "/?#{"token=eyJ.A&" * 16_000}"].each do |target|
+      check = ->(target : String) {
         flow = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target)
-        Time.measure { probe_check(Gori::Probe::Passive::SecretInUrl.new, flow) }.should be < 250.milliseconds
-      end
+        -> { probe_check(Gori::Probe::Passive::SecretInUrl.new, flow) }
+      }
+      few = check.call("/?q=#{"-eyJ" * 6_250}%.")
+      should_take_no_longer(check.call("/?q=#{"-eyJ" * 50_000}%."), than: -> { 8.times { few.call } }) # not from each one to the end
+      # Base64 is not left to refuse each of them: it raises, which takes ten times as long as the rest.
+      should_take_no_longer(check.call("/?#{"token=eyJ.A&" * 16_000}"), than: check.call("/?#{"token=eyK.A&" * 16_000}"))
     end
   end
 
