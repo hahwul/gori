@@ -349,6 +349,24 @@ describe "MCP create_repeaters" do
     end
   end
 
+  # `create_repeater{flow_id}` seeds it; the bulk tool dropped it, so a fronted flow replayed
+  # with the Host's own name in the ClientHello.
+  it "seeds the capture's SNI when it is not just the host" do
+    with_store_env do |store|
+      fronted, plain = {"cdn.test", "api.test"}.map do |sni|
+        store.insert_flow(Gori::Store::CapturedRequest.new(
+          created_at: 1_i64, scheme: "https", host: "api.test", port: 443, sni: sni,
+          method: "GET", target: "/", http_version: "HTTP/1.1",
+          head: "GET / HTTP/1.1\r\nHost: api.test\r\n\r\n".to_slice,
+          body: nil, source: Gori::FlowSource::Kind::Import))
+      end
+      call_json(store, "create_repeaters", %({"flow_ids":[#{fronted},#{plain}]}))
+      store.repeaters_mcp.map(&.sni).should eq(["cdn.test", nil])
+      call_json(store, "create_repeater", %({"flow_id":#{fronted}}))
+      store.repeaters_mcp.last.sni.should eq("cdn.test")
+    end
+  end
+
   it "refuses the WHOLE call when any flow is unknown, creating nothing" do
     with_store_env do |store|
       f1 = seed_flow(store, "GET", "/one")

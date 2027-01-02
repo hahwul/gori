@@ -96,6 +96,19 @@ module Gori
       list
     end
 
+    # Every tab's id in strip order, and nothing else.
+    def repeater_ids : Array(Int64)
+      @db.query_all("SELECT id FROM repeaters ORDER BY position, id", as: Int64)
+    end
+
+    # Which stored frames session `id` holds, as {newest row, when it was written}, or nil when
+    # it has none. Every write replaces the whole set, so this moves whenever they do. The time
+    # is needed beside the id: a deleted newest row hands its id to the next insert.
+    def repeater_frames_stamp(id : Int64) : {Int64, Int64}?
+      @db.query_one?("SELECT id, created_at FROM ws_messages WHERE repeater_id = ? ORDER BY id DESC LIMIT 1",
+        id, as: {Int64, Int64})
+    end
+
     # Persisted repeater tabs for MCP: request-side fields plus the last response HEAD
     # (no response body, only its `length()`, which SQLite answers without reading the BLOB).
     # An empty body is stored as NULL (an empty `Bytes` binds as NULL), so an ANSWERED row

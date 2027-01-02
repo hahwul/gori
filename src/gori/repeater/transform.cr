@@ -1037,17 +1037,20 @@ module Gori::Repeater
     end
 
     # `body` with the contents of every CDATA section cut out (an unterminated one runs to the
-    # end; the parser refuses it anyway).
+    # end; the parser refuses it anyway). By byte offset: a character offset into a body that is
+    # not all ASCII is counted from its start again on every call, and 26k sections in 1 MB of
+    # Korean text held the UI fiber for minutes.
     private def outside_cdata(body : String) : String
       return body unless body.includes?("<![CDATA[")
-      String.build do |io|
+      bytes = body.to_slice
+      String.build(body.bytesize) do |io|
         pos = 0
-        while open = body.index("<![CDATA[", pos)
-          io << body[pos...open]
-          close = body.index("]]>", open + 9) || body.size
-          pos = {close + 3, body.size}.min
+        while open = body.byte_index("<![CDATA[", pos)
+          io.write(bytes[pos...open])
+          close = body.byte_index("]]>", open + 9) || body.bytesize
+          pos = {close + 3, body.bytesize}.min
         end
-        io << body[pos..]
+        io.write(bytes[pos..])
       end
     end
 

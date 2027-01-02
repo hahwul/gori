@@ -189,7 +189,8 @@ describe Gori::MCP::Server do
         # A stop gori chose is not a failed response on the History row either.
         detail = store.get_flow(payload["recorded_flow_id"].as_i64).not_nil!
         detail.row.state.complete?.should be_true
-        detail.event_times.not_nil!.size.should eq(2) # `t_ms` in a later get_flow
+        detail.response_body_truncated?.should be_true # …and still holds only a prefix of the body
+        detail.event_times.not_nil!.size.should eq(2)  # `t_ms` in a later get_flow
       end
     end
 

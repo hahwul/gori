@@ -23,4 +23,21 @@ describe "gori run repeater minimize text output" do
     code.should contain("wanted_apply = apply && !interrupted_run && report.applicable?")
     code.should contain("exit 1 if report.aborted || withheld ||")
   end
+
+  # The search sends for seconds from the row it read at the start: an edit saved meanwhile was
+  # written over by a request trimmed from text the session no longer holds.
+  it "writes only over the request it started from, and says what happened otherwise" do
+    minimize_code.should contain("expected: rec)")
+    with_store do |store|
+      id = store.insert_repeater(target: "http://a.test", request: "GET /1 HTTP/1.1\r\n\r\n".to_slice,
+        http2: false, auto_cl: true, flow_id: nil, position: 0)
+      rec = store.get_repeater(id).not_nil!
+      Gori::CLI::Run.minimize_not_applied(store, rec).should contain("still holds the original request")
+      store.update_repeater(id, rec.target, "GET /2 HTTP/1.1\r\n\r\n".to_slice, false, true)
+      store.update_repeater(id, rec.target, "GET / HTTP/1.1\r\n\r\n".to_slice, false, true, expected: rec).should be_false
+      Gori::CLI::Run.minimize_not_applied(store, rec).should contain("was edited during the search")
+      store.delete_repeater(id)
+      Gori::CLI::Run.minimize_not_applied(store, rec).should contain("was deleted during the search")
+    end
+  end
 end

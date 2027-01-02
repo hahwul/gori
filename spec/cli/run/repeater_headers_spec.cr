@@ -15,6 +15,17 @@ module Gori::CLI::Run
   end
 end
 
+describe "gori run repeater <flow-id> --target" do
+  # The captured name went to the origin the operator moved the request to.
+  it "does not carry the capture's SNI onto it" do
+    run = Gori::CLI::Run
+    run.replay_sni(nil, nil, "prod.test").should eq("prod.test")
+    run.replay_sni(nil, "https://staging.test", "prod.test").should be_nil
+    run.replay_sni("edge.test", "https://staging.test", "prod.test").should eq("edge.test")
+    run.replay_sni("", "https://staging.test", "prod.test").should be_nil
+  end
+end
+
 # `gori run repeater <flow-id>` header editing: `-H` and `--rm-header`.
 #
 # The two shapes pinned here are ones an operator testing a target's header handling has to
