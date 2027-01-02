@@ -164,7 +164,7 @@ class Gori::Tui::RepeaterView
 
   # The source History flow id for a ^R-opened tab (nil for a hand-authored ^N).
   def source_flow_id : Int64?
-    @flow.try(&.row.id)
+    @flow_id
   end
 
   def clear_dirty : Nil
@@ -174,10 +174,11 @@ class Gori::Tui::RepeaterView
 
   # One past send of this tab (#1808): the request side as the editor held it (`$KEY` tokens
   # unexpanded, which is why it is not read back from the History flow) and what came back.
+  # `markers`: were the `§` in `request` markers (`@markers_declared`)?
   # Session-only, oldest first; a restore-then-send appends, it never truncates.
   record SendEntry, target : String, request : String, http2 : Bool, auto_cl : Bool, sni : String?,
     tls_preset : String?, result : Repeater::Result, at : Time, stopped : Bool = false, http3 : Bool = false,
-    wire : Bytes? = nil do
+    wire : Bytes? = nil, markers : Bool = false do
     def bytesize : Int64
       request.bytesize.to_i64 + (wire.try(&.size) || 0) + result.head.size + (result.body.try(&.size) || 0)
     end
@@ -224,7 +225,7 @@ class Gori::Tui::RepeaterView
     return unless send_history_kind? && (sent = @sent_request)
     target, text, http2, auto_cl, sni, http3 = sent
     @send_history << SendEntry.new(target, text, http2, auto_cl, sni, @tls_preset, result, Time.local, @result_stopped,
-      http3, @answered_request)
+      http3, @answered.try(&.request), @sent_markers)
     @send_history.shift if @send_history.size > SEND_HISTORY_CAP
     held = @send_history.sum(0_i64, &.bytesize)
     while held > SEND_HISTORY_BYTES && @send_history.size > 1
@@ -255,15 +256,17 @@ class Gori::Tui::RepeaterView
     @http3 = entry.http3
     @auto_content_length = entry.auto_cl
     @tls_preset = Settings.tls_preset_normalize(entry.tls_preset)
-    @editor.replace_all(entry.request, 0)
+    replace_with_sent(entry.request, entry.markers)
     # One undoable edit that also moved TARGET: undoing it takes TARGET back (`retarget_undone`),
     # and the records of the hops before it stay reachable for the undos after that one.
     record_retarget(before)
     @dirty = true
-    @sent_request = {entry.target, entry.request, entry.http2, entry.auto_cl, entry.sni, entry.http3}
-    @prev_result = @result
+    self.sent_request = {entry.target, entry.request, entry.http2, entry.auto_cl, entry.sni, entry.http3}
+    retire_result
     @result = entry.result
-    @answered_request = entry.wire || entry.request.to_slice
+    text = entry.request.to_slice
+    wire = entry.wire
+    @answered = Answered.new(entry.target, wire || text, !wire.nil? && wire != text)
     @result_stopped = entry.stopped
     @result_times = nil
     @follows_peer = false
@@ -284,7 +287,7 @@ class Gori::Tui::RepeaterView
   # the pane caches dropped (`reset_result_caches` also resets the wrap memo), a clean tab.
   private def fresh_panes(focus : Symbol, diffable : Bool) : Nil
     @result = nil
-    @answered_request = nil
+    @answered = nil
     @result_times = nil
     @prev_result = nil
     @follows_peer = false
@@ -297,7 +300,7 @@ class Gori::Tui::RepeaterView
     @dirty = false
     @req_hex_edit = nil # a fresh load/restore replaces the request → drop any hex buffer
     @scroll_req = 0
-    @redeclared_text = nil
+    forget_marker_steps
     forget_redirect_chain # and ends any followed redirect chain
   end
 
@@ -313,7 +316,7 @@ class Gori::Tui::RepeaterView
   end
 
   def load(detail : Store::FlowDetail) : Nil
-    @flow = detail
+    @flow_id = detail.row.id
     @evidence = true          # a CAPTURED request — see `evidence?`
     @markers_declared = false # a fresh capture: any § in it is the origin's (see markers_live?)
     @http2 = detail.http_version == "HTTP/2"
@@ -348,8 +351,8 @@ class Gori::Tui::RepeaterView
               tls_preset : String? = nil,
               evidence : Bool = false,
               http3 : Bool = false, response_incomplete : Bool? = nil) : Nil
-    @flow = nil
-    # `@flow` is deliberately cleared on a restore (the FlowDetail is not persisted), so
+    @flow_id = nil
+    # `@flow_id` is deliberately cleared on a restore (the row keeps the link, not the view), so
     # provenance has to arrive from the caller: the store row's `captured?`, which is the
     # same carrier `FuzzerView`/`MinerView` restore from. Without it a reopened capture
     # silently reverted to a draft on the next gori start.
@@ -367,7 +370,7 @@ class Gori::Tui::RepeaterView
     # URL is a placeholder.
     fresh_panes(:request, diffable: false)
     @result = stored_result(response_head, response_body, response_error, response_duration_us, response_incomplete)
-    @answered_request = request.to_slice
+    @answered = Answered.new(target, request.to_slice, false)
     reflect_row_content_length(request)
   end
 
@@ -407,12 +410,12 @@ class Gori::Tui::RepeaterView
   def adopt_response(head : Bytes?, body : Bytes?, error : String?, duration_us : Int64?, incomplete : Bool?) : Nil
     return if inflight? || (answered? && !follows_peer?)
     return unless result = stored_result(head, body, error, duration_us, incomplete)
-    @prev_result = @result
+    retire_result
     @result = result
     @result_times = nil
     @result_stopped = false
     @sent_request = nil # what this tab sent got another answer; Follow redirect reads the pair
-    @answered_request = request_text.to_slice
+    @answered = Answered.new(@target, request_text.to_slice, false)
     reset_result_caches
     @resp_mode = :response unless @resp_mode == :diff && result.ok? && diff_baseline?
     @scroll = 0
@@ -635,7 +638,7 @@ class Gori::Tui::RepeaterView
   # rather than diffing against nothing. Focus starts on the target field — the
   # scaffold URL is a placeholder you almost always change first.
   def load_blank : Nil
-    @flow = nil
+    @flow_id = nil
     @evidence = false         # ^N: a draft the operator is about to type
     @markers_declared = false # moot on a draft (markers_live? is true either way) — kept in lockstep
     @http2 = false
@@ -655,7 +658,7 @@ class Gori::Tui::RepeaterView
   # request (all modes: HTTP / WS / gRPC / SAML / GraphQL), flags, last response, and
   # chip name (+ " copy"). Drops source flow linkage, inflight state, and scroll/cursor.
   def duplicate_from(src : RepeaterView) : Nil
-    @flow = nil
+    @flow_id = nil
     @evidence = src.evidence?                 # the same bytes carry the same provenance
     @markers_declared = src.@markers_declared # …and the same reading of their §
     @own_chains = src.@own_chains.dup
@@ -736,7 +739,7 @@ class Gori::Tui::RepeaterView
     else
       @result = nil
     end
-    @answered_request = src.@answered_request
+    @answered = src.@answered
     @result_stopped = src.@result_stopped
     @result_times = src.@result_times.try(&.dup)
     @prev_result = nil

@@ -195,6 +195,13 @@ class Gori::Tui::RepeaterView
     @resp_hex && !resp_transcript?
   end
 
+  # Are the pane's lines the whitespace view's? That is a view of a plain response's raw bytes: a
+  # transcript and a diff draw their own rows with the reveal preference on or off, so every
+  # measure of a drawn row asks this and not `@reveal`. (A hex dump has no lines to measure.)
+  private def resp_reveal? : Bool
+    @reveal && @resp_mode != :diff && !resp_transcript? && !reveal_lines.nil?
+  end
+
   # The HANDSHAKE RESPONSE card is the one being read/selected right now. The single
   # predicate `resp_line_source`, `resp_line_count` and the two renderers branch on.
   private def resp_handshake_active? : Bool

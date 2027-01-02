@@ -291,7 +291,7 @@ class Gori::Tui::RepeaterView
     # under wrap, and without it a click on a sideways-panned line lands that many columns
     # early.
     hit = Wrap.row_pointer(drawn, nil, vr.a, vr.b, mx - (body.x + gw) + resp_xscroll,
-      nearest: false, reveal: @reveal, left: resp_xscroll, width: cw)
+      nearest: false, reveal: resp_reveal?, left: resp_xscroll, width: cw)
     cx = {hit.caret - off, 0}.max.clamp(0, line_at.call(vr.li).size)
     if selecting
       @resp_cursor.move_to(vr.li, cx, selecting: true) # keeps (or plants) the anchor

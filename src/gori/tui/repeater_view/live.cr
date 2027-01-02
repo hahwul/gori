@@ -55,7 +55,8 @@ class Gori::Tui::RepeaterView
     # scroll (`resp_wrap_reset`) on every update.
     drop_resp_view_cache
     @resp_wrap.clear
-    @resp_hex_bytes = nil # DIFF keeps its rows: it reads the last send's response, not this one
+    @resp_caret_unsettled = true
+    drop_resp_wire_cache # DIFF keeps its rows: it reads the last send's response, not this one
     true
   end
 

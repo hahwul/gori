@@ -120,7 +120,16 @@ module Gori::Tui
     # The request side as it was SENT — {target, request text, http2, auto-CL, SNI, http3} — for
     # the passive Probe scan of the answer. Nothing locks the editor while a send is in flight,
     # so the view's live fields can name another host by the time the result lands.
-    property sent_request : {String, String, Bool, Bool, String?, Bool}? = nil
+    getter sent_request : {String, String, Bool, Bool, String?, Bool}? = nil
+    # Were the `§` in that text markers? Taken with it, because the text alone cannot say: an undo
+    # or another mark while the send is out changes the answer for the editor, not for the send.
+    @sent_markers : Bool = false
+
+    def sent_request=(sent : {String, String, Bool, Bool, String?, Bool}?) : Nil
+      @sent_request = sent
+      @sent_markers = @markers_declared
+    end
+
     # How many FROZEN copies exist of this tab's exchange (#1038) — the RESPONSE border's
     # marker. It says a copy exists, never that the tab is locked: the request stays
     # editable and the next send still replaces the response, which is exactly why the
@@ -171,7 +180,7 @@ module Gori::Tui
       @name = nil
       @tags = [] of String
       @evidence = false
-      @flow = nil.as(Store::FlowDetail?)
+      @flow_id = nil.as(Int64?) # the captured flow this tab was opened from
       @target = ""
       @tcx = 0             # target (URL) cursor
       @sni = ""            # custom TLS SNI host ("" = present the target host)
@@ -189,7 +198,6 @@ module Gori::Tui
       @search_hl = ""             # active ^F query → highlight in the response pane (request is via @editor)
       @reveal = false             # 'w' shows whitespace/CR/LF as glyphs (response from raw bytes, request via @editor)
       @reveal_lines = nil.as(Array(String)?)
-      @reveal_lines_src = Pointer(UInt8).null
       @original = nil.as(Repeater::MessageDiff::Baseline?) # the captured response, the first diff's baseline
       @result = nil.as(Repeater::Result?)
       @prev_result = nil.as(Repeater::Result?) # the previous send's result — the diff baseline
@@ -425,8 +433,6 @@ module Gori::Tui
       # contextually — no mode. On an EVIDENCE tab they are inert until declared, see
       # `@markers_declared` / `markers_live?`.
       @markers_declared = false
-      @undeclared_text = nil.as(String?) # what the declaring edit started from, see `markers_stepped`
-      @redeclared_text = nil.as(String?) # what it had made, once undone
       # The `$NAME` twin of the one above, and a SET rather than a latch because
       # `$` is the one draft syntax whose tokens carry their own identity: `$filter` in a
       # captured OData query and `$TOKEN` an operator types into the same buffer are

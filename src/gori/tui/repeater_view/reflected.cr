@@ -6,14 +6,29 @@ class Gori::Tui::RepeaterView
   # member, whose wire is built inside the sender.
   property sent_wire : Bytes? = nil
 
+  # A request a response answers, and the TARGET it went to. `wire` is false for editor text,
+  # whose tokens and markers are as typed: a stored row's, or a group member's, whose bytes are
+  # built inside the sender.
+  private record Answered, target : String, request : Bytes, wire : Bool
+
   # The request `@result` answers. Kept with the result rather than read off the editor, which
   # holds the operator's NEXT request by the time they look.
-  @answered_request : Bytes? = nil
+  @answered : Answered? = nil
   @reflect_marks : ReflectMarks? = nil
 
   # The request on the wire, or the editor's text of it as `sent_request` took it.
-  private def sent_bytes : Bytes?
-    @sent_wire || @sent_request.try(&.[1].to_slice)
+  private def sent_side : Answered?
+    target = @sent_request.try(&.[0]) || @target
+    if wire = @sent_wire
+      Answered.new(target, wire, true)
+    elsif sent = @sent_request
+      Answered.new(target, sent[1].to_slice, false)
+    end
+  end
+
+  # The request the response on screen answers.
+  private def shown_answered : Answered?
+    @live_result ? sent_side : @answered
   end
 
   # Only over the plain response: a hex dump, a diff, the whitespace view and a transcript each
@@ -29,8 +44,7 @@ class Gori::Tui::RepeaterView
     rv = resp_view # first: a changed theme or response drops the marks here
     return @reflect_marks if @reflect_marks
     return unless (result = shown_result) && !result.head.empty?
-    request = @live_result ? sent_bytes : @answered_request
-    @reflect_marks = ReflectMarks.for(request.try { |bytes| Env.split_head_body(bytes) }, result.head, rv.head_at,
+    @reflect_marks = ReflectMarks.for(shown_answered.try { |a| Env.split_head_body(a.request) }, result.head, rv.head_at,
       rv.body, rv.head.size, rv.source)
   end
 end

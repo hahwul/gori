@@ -39,23 +39,35 @@ class Gori::Tui::RepeaterView
   # same request with one header changed" was the obvious use for this tab and the one
   # thing it could not reach.
   #
-  # nil until a send lands. `request_bytes` can refuse (an unresolved `$ENV`), which is a
-  # statement about SENDING, not about reading: fall back to the response half alone rather
+  # nil until a send lands. The request is the one the response answers, not the editor's, which
+  # the operator may have changed since. `request_bytes` can refuse (an unresolved `$ENV`), which
+  # is a statement about SENDING, not about reading: fall back to the response half alone rather
   # than withholding the whole slot.
   def comparer_slot : ComparerSlot?
     res = shown_result
     return nil unless res
+    answered = shown_answered
     req = begin
-      request_bytes
+      answered_bytes(answered)
     rescue
       nil
     end
     # The request is one wire blob; split it so its body is projected as a body (#1162).
     req_head, req_body = req ? Env.split_head_body(req) : {nil, nil}
     ComparerSlot.from_exchange(
-      "repeater", ComparerSlot.method_of(req), @target,
+      "repeater", ComparerSlot.method_of(req), answered.try(&.target) || @target,
       req_head, req_body, res.head.empty? ? nil : res.head, res.body,
       status: res.response.try(&.status), duration_us: res.duration_us, error: res.error)
+  end
+
+  # The bytes of the answered request. Editor text becomes wire bytes the way a send makes them;
+  # `request_bytes` itself does it while the editor still holds that text, markers and all. After
+  # an edit its markers stay as typed: rendering them here could run an operator's command.
+  private def answered_bytes(answered : Answered?) : Bytes
+    return request_bytes if answered.nil? || @field_list_mode
+    return answered.request if answered.wire
+    text = String.new(answered.request)
+    request_text_matches?(text) ? request_bytes : finalize_wire(expanded_text_to_bytes(text))
   end
 
   def request_bytes : Bytes
@@ -94,7 +106,7 @@ class Gori::Tui::RepeaterView
     expanded_text_to_bytes(@editor.wire_text)
   end
 
-  # The same bytes for a buffer `render_marked` parses as a §…§ template.
+  # The same bytes for a buffer `render_template` renders as a §…§ template.
   private def marked_editor_bytes : Bytes
     expanded_text_to_bytes(@editor.wire_text, marked: true)
   end
@@ -248,7 +260,7 @@ class Gori::Tui::RepeaterView
     if why = captured_command_refusal(bytes)
       raise Fuzz::ChainError.new(why)
     end
-    finalize_wire(render_marked(bytes, refuse: true))
+    finalize_wire(render_template(Fuzz::Template.parse(String.new(bytes)), refuse: true))
   end
 
   # `Fuzz::Plan.env_splice_refusal` for this editor: `expanded` is `marked_editor_bytes`, and the
@@ -264,7 +276,7 @@ class Gori::Tui::RepeaterView
     Fuzz::Plan.env_splice_refusal(@editor.wire_text, String.new(expanded), fragment)
   end
 
-  # Render the §…§ template in `raw` (each marked default through its inline Decoder
+  # Render the §…§ template `tmpl` (each marked default through its inline Decoder
   # chain), returning wire-form bytes with the markers stripped. Shared by the marker
   # send AND the CL reflection so both derive Content-Length from the SAME rendered body —
   # otherwise the visible header showed a CL for the raw marked text while ^R sent one for
@@ -273,8 +285,7 @@ class Gori::Tui::RepeaterView
   # `refuse` is OFF for the render/CL-reflection caller and ON only for the send: this runs
   # on every frame while the operator types, so a broken chain must NOT raise here (it would
   # crash the tab the operator is using to FIX the chain). The send path alone refuses.
-  private def render_marked(raw : Bytes, refuse : Bool = false) : Bytes
-    tmpl = Fuzz::Template.parse(String.new(raw))
+  private def render_template(tmpl : Fuzz::Template, refuse : Bool = false) : Bytes
     registry = Decoder.shared_registry
     # The template-level chain guard is ONE validator now, and it lives in `fuzz/`
     # (`Fuzz::Plan.refuse_unrunnable_chains`) with this surface calling it — §2.1: `tui/` may
@@ -296,7 +307,7 @@ class Gori::Tui::RepeaterView
   # The per-VALUE half: `base64-decode` over a value that isn't base64, a hook that exited
   # non-zero. Read off `apply_chains_reported`'s own report — the single pass that produced the
   # bytes this send would put on the socket — so the refusal is about that exact invocation
-  # rather than a second, earlier one (see `render_marked`). `reported` carries nil for every
+  # rather than a second, earlier one (see `render_template`). `reported` carries nil for every
   # position whose chain ran, or had none.
   private def refuse_failed_chains(reported : Array({String, String?})) : Nil
     refuse_chains(reported.compact_map(&.[1]))
@@ -316,10 +327,20 @@ class Gori::Tui::RepeaterView
     @inflight
   end
 
+  # A send went out and its answer has not reached the pane. Outlasts `inflight?`, which the
+  # send fiber clears as it hands the answer over, by the moment until the run loop drains it.
+  getter? answer_undrawn : Bool = false
+
   def inflight=(value : Bool) : Nil
     @inflight_since = Time.instant if value && !@inflight
+    @ws_dialed = Answered.new(@target, ws_upgrade_bytes, true) if value && ws_mode?
     @inflight = value
+    @answer_undrawn = true if value
   end
+
+  # The handshake of the WebSocket send in flight. Taken here because a live connect sets no
+  # `sent_request`, and every send path comes through `inflight=`.
+  @ws_dialed : Answered? = nil
 
   ANSWER_DUE = 2.seconds
 
@@ -374,13 +395,14 @@ class Gori::Tui::RepeaterView
   def toggle_auto_content_length : Bool
     return @auto_content_length if @req_hex_edit || @field_list_mode # meaningless on raw bytes — refuse in hex mode
     @dirty = true
+    commit_decoded # an edit still waiting in DECODED is part of the body this length counts
     # Reflected on BOTH sides of the flip, and both with the hook gate lifted. Exactly one of
     # the two runs (the flag is on for one of them), so `^L` costs at most one reflection.
     #
     # Turning it OFF is the half that matters: from the next line on the operator owns the
     # header — `finalize_wire` stops resyncing — so this is the last moment gori can make the
     # number true, and a tab whose `§…§` chain runs a command has been declining to update it
-    # on every keystroke (see `marker_chain_runs_command?`). It must run BEFORE the flip, or
+    # on every keystroke (see `length_source`). It must run BEFORE the flip, or
     # the reflection's own `return unless @auto_content_length` swallows it. An explicit `^L`
     # may spend one run of the operator's command; a keystroke may not.
     reflect_content_length_in_editor(allow_hooks: true) if @auto_content_length
@@ -467,6 +489,7 @@ class Gori::Tui::RepeaterView
     if ws_mode? && @req_pane == :decoded
       return "websocket messages editor doesn't support pretty-printing"
     end
+    commit_decoded # the body to format is the one with the DECODED edit in it
 
     text = @editor.text
     sep = text.index("\n\n") || return "no request body"
@@ -556,7 +579,7 @@ class Gori::Tui::RepeaterView
     graphql_split = @decode_kind == :graphql
     # The ENVELOPE is the request on a GraphQL split tab, as for the introspection rewrite. A
     # pending decoded edit is committed only once the rewrite is known to go ahead: committing
-    # resets the editor's undo, so a refusal decided after it would still have changed the tab.
+    # rewrites the envelope, so a refusal decided after it would still have changed the tab.
     if graphql_split && @decoded_dirty
       spliced = graphql_splice_text(@editor.text)
       if refusal = transform_dry_run(@auto_content_length ? sync_cl_text(spliced) : spliced, change_method, body_as)
@@ -642,6 +665,15 @@ class Gori::Tui::RepeaterView
     legacy_group_refusal("the rewrite would drop every request after the first")
   end
 
+  # The answer about to be replaced becomes the diff baseline. A failed send has no response to
+  # diff against, so the last good one stays: a timeout between two sends does not lose it. Once
+  # there is one, the captured original is never the baseline again and is let go.
+  private def retire_result : Nil
+    return unless (result = @result) && result.ok?
+    @prev_result = result
+    @original = nil
+  end
+
   # `remember: false` for a send gori refused before dialling: it never reached the wire, so it
   # is no attempt to go back to (#1808), and a run of scope refusals would push real sends out.
   # The last applied result ended on the operator's own Stop (`LiveBody#stop`). The engine
@@ -653,13 +685,14 @@ class Gori::Tui::RepeaterView
     # The prior send becomes the diff baseline (diff vs the *previous* request,
     # not always the original captured flow). For the first send we still fall
     # back to the captured original (when loaded from History).
-    @prev_result = @result
+    @answer_undrawn = false
+    retire_result
     # A resend is read against the last answer, so the pane stays where it was; the first draw
     # brings it back inside a shorter response (`settle_resend`).
     kept = {@scroll, @scroll_sub} if result.ok? && !undrawn_stream?(result)
     mode = @resp_mode
     @result = result
-    @answered_request = sent_bytes # before `remember_send` too
+    @answered = sent_side # before `remember_send` too
     @sent_wire = nil
     @follows_peer = false
     @result_stopped = @live.try(&.stopped?) || false # before `remember_send`, which keeps it

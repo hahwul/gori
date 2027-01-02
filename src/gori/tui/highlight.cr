@@ -911,11 +911,13 @@ module Gori::Tui
       sliced
     end
 
-    # `text[a...b]`, which counts from the first character however far in `a` is.
-    private def self.cut(text : String, a : Int32, b : Int32) : String
+    # `text[a...b]` for a row of a wrapped line, without counting from the first character: 44
+    # rows near the end of one long line counted the whole line 44 times a frame.
+    def self.cut(text : String, a : Int32, b : Int32) : String
+      return text if a <= 0 && b >= text.size
       return text[a...b] if text.bytesize < CharSeek::MIN_BYTES || text.single_byte_optimizable?
       from = Screen.byte_offset(text, a)
-      text.byte_slice(from, Screen.byte_offset(text, b) - from)
+      text.byte_slice(from, Screen.byte_offset(text, {b, text.size}.min) - from)
     end
 
     # The styled line's own characters, colour dropped. The bridge for a pane whose ONLY source

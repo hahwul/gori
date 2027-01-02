@@ -1,6 +1,7 @@
 # The Repeater tab's own costs, on the UI fiber the proxy shares (P6): a keystroke in the
 # request, a caret step, an idle frame, a send's assembly, an answer landing, and — over a whole
-# project of tabs — the open and the poll that follows every commit.
+# project of tabs — the open and the poll that follows every commit. The same for a WebSocket
+# tab, whose lists grow with the session.
 #
 # `text_area_keystroke_bench.cr` measures the editor alone. What the Repeater adds on top of it
 # (Content-Length reflection, `§…§` regions, the chain tooltip) is measured here.
@@ -99,6 +100,29 @@ SIZES.each do |name, size|
   measure("response step: #{name}") { v.resp_move(1, 0); v.render(SCREEN, RECT); v.resp_move(-1, 0); v.render(SCREEN, RECT) }
 end
 
+# --- a WebSocket tab: its MESSAGES list, and the transcript a send brings back ---
+
+WS_UPGRADE = "GET /chat HTTP/1.1\r\nHost: api.example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+
+{100, 5000}.each do |count|
+  v = RepeaterView.new
+  v.restore("wss://api.example.com", WS_UPGRADE, false, true,
+    ws_messages: Array.new(count) { |i| Gori::Store::WsOutMessage.text(%({"id":#{i},"op":"subscribe","room":"general-#{i}"})) })
+  v.focus_pane(:request)
+  v.render(SCREEN, RECT)
+  measure("ws idle frame: #{count} messages") { v.render(SCREEN, RECT) }
+  v.enter_request_insert!
+  measure("ws key: #{count} messages", 10) { v.edit_insert('x'); v.render(SCREEN, RECT); v.edit_backspace; v.render(SCREEN, RECT) }
+  frames = Array.new(count) do |i|
+    Gori::Repeater::WsEngine::Message.new(i.even? ? "out" : "in", 1, %({"id":#{i},"event":"message","text":"hello there #{i}"}).to_slice)
+  end
+  answer = Gori::Repeater::WsEngine::Result.new("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n".to_slice,
+    frames, 1000_i64, upgraded: true)
+  measure("ws answer: #{count} frames", 4) { v.apply_ws(answer); v.render(SCREEN, RECT) }
+  measure("ws idle frame: #{count} frames shown") { v.render(SCREEN, RECT) }
+end
+
 # --- a project of tabs ---
 
 private def with_project(tabs : Int32, req_size : Int32, resp_size : Int32, & : FakeHost ->)
@@ -136,7 +160,8 @@ end
     kept = RepeaterController.new(host)
     GC.collect
     after = GC.stats
-    puts "#{"held: #{label}".ljust(44)} #{(((after.heap_size - after.free_bytes) - (before.heap_size - before.free_bytes)).to_i64 / 1048576).round(1).to_s.rjust(10)} MB"
+    held = (after.heap_size - after.free_bytes).to_i64 - (before.heap_size - before.free_bytes).to_i64
+    puts "#{"held: #{label}".ljust(44)} #{(held / 1048576).round(1).to_s.rjust(10)} MB"
     kept.reconcile
     measure("poll: #{label}", 5) { kept.reconcile }
     measure("strip: #{label}") { kept.render_body(SCREEN, RECT, :body) }

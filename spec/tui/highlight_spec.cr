@@ -1098,4 +1098,21 @@ describe "History detail text access" do
       end
     end
   end
+
+  # Every pane that draws a wrapped row cuts it with this, so it must be `text[a...b]` to the
+  # character in any text, on both sides of the length it starts seeking at.
+  it "cuts the same characters as a range index, in long and broken text too" do
+    pieces = ["a", "plain ascii ", "한글", "ㅎㅏㄴ", "👩‍💻", "e\u0301", "\t", "\u{1}", "，", "\xff", "\xed\xa0\x80", "\xe2\x82"]
+    random = Random.new(20270102)
+    [40, 400, CharSeek::MIN_BYTES - 64, CharSeek::MIN_BYTES + 64, CharSeek::MIN_BYTES * 6].each do |bytes|
+      text = Array.new(bytes // 3) { pieces.sample(random) }.join
+      cuts = Array.new(300) { random.rand(0..text.size) }.map { |a| {a, {a + random.rand(0..200), text.size}.min} }
+      cuts.concat([{0, 0}, {0, text.size}, {text.size, text.size}, {text.size - 1, text.size}, {3, text.size + 9}])
+      cuts.each do |a, b|
+        cut = Highlight.cut(text, a, b)
+        cut.to_slice.should eq(text[a...b].to_slice)
+        cut.size.should eq(text[a...b].size)
+      end
+    end
+  end
 end

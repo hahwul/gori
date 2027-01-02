@@ -73,7 +73,8 @@ class Gori::Tui::RepeaterView
   # 'x' toggles a raw hex dump of the response bytes (overrides response/diff).
   def toggle_resp_hex : Nil
     @resp_hex = !@resp_hex
-    @scroll = 0 # row-based offset differs from the line-based one
+    @resp_hex_bytes = nil unless @resp_hex # a copy of the whole response, and only the dump reads it
+    @scroll = 0                            # row-based offset differs from the line-based one
     resp_wrap_reset
   end
 
@@ -106,15 +107,24 @@ class Gori::Tui::RepeaterView
     {result.head, result.body, result.incomplete?}
   end
 
-  # Combined head+body of the last result (hex source), cached; nil when not sent
-  # or no bytes were received. Invalidated when a new result is applied (reset_result_caches).
+  # Combined head+body of the last result (hex source), kept while the dump is on; nil when not
+  # sent or no bytes were received.
   private def resp_hex_bytes : Bytes?
-    return @resp_hex_bytes if @resp_hex_bytes
+    @resp_hex_bytes ||= resp_wire_bytes
+  end
+
+  private def resp_wire_bytes : Bytes?
     result = shown_result
     return nil unless result
     body = result.body
     return nil if result.head.empty? && (body.nil? || body.empty?)
-    @resp_hex_bytes = combine(result.head, body)
+    combine(result.head, body)
+  end
+
+  # The two copies of the response's bytes, for a response that is no longer the one shown.
+  private def drop_resp_wire_cache : Nil
+    @resp_hex_bytes = nil
+    @reveal_lines = nil
   end
 
   # Scroll the response pane by `delta` DRAWN rows. In hex the pane draws its own fixed
@@ -260,7 +270,7 @@ class Gori::Tui::RepeaterView
     return nil if size <= 0
     _, line_at = resp_line_source
     li, dcx = Wrap.step_caret(@resp_cursor.cy, @resp_cursor.cx + off, dr, size,
-      drawn_at, resp_layout_fn(@resp_last_cw, drawn_at), reveal: @reveal)
+      drawn_at, resp_layout_fn(@resp_last_cw, drawn_at), reveal: resp_reveal?)
     {li, {dcx - off, 0}.max.clamp(0, line_at.call(li).size)}
   end
 
@@ -295,6 +305,7 @@ class Gori::Tui::RepeaterView
   # caret consistent with what it is showing.
   def request_scroll_view_at(step : Int32, rect : Rect, mx : Int32, my : Int32) : Nil
     return if request_hex?
+    return request_scroll_view(step) if @grpc_fields # the form stands where the head editor was
     pane = request_hit(rect, mx, my)
     return request_scroll_view(step) unless pane
     (pane == :decoded ? @decoded : @editor).scroll_view(step)

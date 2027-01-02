@@ -101,7 +101,7 @@ class Gori::Tui::RepeaterView
     elsif @resp_mode == :diff
       data = diff_lines
       {data.size, ->(i : Int32) { data[i].text }}
-    elsif @reveal && (rl = reveal_lines)
+    elsif resp_reveal? && (rl = reveal_lines)
       {rl.size, ->(i : Int32) { rl[i] }}
     else
       rv = resp_view

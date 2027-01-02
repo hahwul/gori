@@ -35,8 +35,12 @@ module Gori::Tui
     property db_id : Int64?
     # The row as this tab last read or wrote it: what its next save expects to still find.
     property row : Store::RepeaterRecord?
+    # The stored WebSocket frames this tab last compared itself with (`repeater_frames_stamp`).
+    property frames_stamp : {Int64, Int64}? = nil
+    # Its INSERT did not commit, so the next save makes the row. A session-only tab never owes one.
+    property? owes_row : Bool
 
-    def initialize(@view, @flow_id, @db_id, @row = nil)
+    def initialize(@view, @flow_id, @db_id, @row = nil, @owes_row = false)
     end
   end
 
@@ -1948,7 +1952,7 @@ module Gori::Tui
         v.name = row.name
         v.tags = Repeater::Tags.parse(row.tags)
         next if repeater_tab_locked?(tab)
-        sync_peer_request(v, row)
+        sync_peer_request(v, row, peer_frames: peer_frames?(tab, row.id))
         tab.row = row unless tab.row.try(&.request_side) == row.request_side
         adopt_peer_response(v, row) # after the request: the answer is for that one
       end
@@ -1990,7 +1994,7 @@ module Gori::Tui
       view = new_view
       request_text = String.new(r.request)
       ws_msgs = persisted_ws_messages(r.id, request_text)
-      # `r.captured?` is the only provenance that survives a restart: `@flow` is not
+      # `r.captured?` is the only provenance that survives a restart: the view's own is not
       # persisted. Same carrier the Fuzzer and Miner tabs restore from. See
       # `RepeaterView#evidence?`.
       view.restore(r.target, request_text, r.http2?, r.auto_content_length?,
@@ -2004,7 +2008,7 @@ module Gori::Tui
       # One count per tab here — the marker has to be right on the first frame of every tab
       # the operator can land on.
       view.frozen_count = @host.session.store.evidence_count_for(Store::LinkRefKind::Repeater, r.id)
-      RepeaterTab.new(view, r.flow_id, r.id, r)
+      RepeaterTab.new(view, r.flow_id, r.id, r.without_answer)
     end
 
     # `row` with its stored answer, or nil when it was never sent. `repeaters_meta` says which
@@ -2020,11 +2024,24 @@ module Gori::Tui
         row.tls_preset, http3: row.http3?)
     end
 
+    # Did a peer replace the WebSocket frames of a tab nobody is editing here? They are rows of
+    # their own, so the request row says nothing about them. The frames are read only when their
+    # stamp moved, which keeps the ordinary poll at one indexed row per WebSocket tab.
+    private def peer_frames?(tab : RepeaterTab, id : Int64) : Bool
+      return false unless tab.view.ws_content?
+      stamp = @host.session.store.repeater_frames_stamp(id)
+      had = tab.frames_stamp
+      return false if stamp == had
+      tab.frames_stamp = stamp
+      # No rows where there were some: a peer cleared the list, unless this tab did.
+      stamp ? peer_ws_messages?(tab.view, id) : !tab.view.ws_out_messages_raw.empty?
+    end
+
     # The request side a peer committed, into a tab nobody is editing here.
-    private def sync_peer_request(view : RepeaterView, row : Store::RepeaterRecord) : Nil
+    private def sync_peer_request(view : RepeaterView, row : Store::RepeaterRecord, peer_frames : Bool) : Nil
       # Only re-apply when the PERSISTED request side actually changed (data_version
       # also bumps on capture/response writes, so most polls touch an identical row).
-      return if holds_row?(view, row)
+      return if !peer_frames && holds_row?(view, row)
       # Soft sync: request/target/flags only. Full restore() would reset the
       # focus and clear @result (no response BLOBs on this path) — that is the
       # "send then response vanishes / focus jumps" bug.
@@ -2290,7 +2307,7 @@ module Gori::Tui
       db_id = view.session_only? ? nil : persist_new_repeater(view, nil)
       persist_clone_extras(db_id, view, stored_digest(src)) if db_id
       frames_lost = !persist_clone_frames(db_id, view)
-      @repeaters << new_tab(view, nil, db_id)
+      @repeaters << new_tab(view, nil, db_id, owes_row: !view.session_only?)
       @current_repeater_idx = @repeaters.size - 1
       reveal_active_subtab
       frames_lost
@@ -2320,7 +2337,7 @@ module Gori::Tui
       src = tab.view
       digest = src.sent_result ? stored_digest(src) : nil
       src.flush_decoded_edits if src.decode_mode?
-      saved = !tab.db_id.nil?
+      saved = !tab.db_id.nil? || tab.owes_row?
       copy = new_view
       copy.reopen_from(src)
       -> {
@@ -2344,7 +2361,7 @@ module Gori::Tui
       frames_saved = persist_clone_frames(db_id, view)
       seed_repeater_original(view, flow_id)
       at = idx.clamp(0, @repeaters.size)
-      @repeaters.insert(at, new_tab(view, flow_id, db_id))
+      @repeaters.insert(at, new_tab(view, flow_id, db_id, owes_row: saved))
       store.set_repeater_positions(@repeaters.compact_map(&.db_id)) if db_id
       @current_repeater_idx = at
       reveal_active_subtab
@@ -2366,9 +2383,11 @@ module Gori::Tui
       store.update_repeater_response(id, res.head, res.body, res.error, res.duration_us, request_sha256: digest, incomplete: res.incomplete?)
     end
 
-    # A tab over the row `persist_new_repeater` just wrote (nil = not saved).
-    private def new_tab(view : RepeaterView, flow_id : Int64?, db_id : Int64?) : RepeaterTab
-      RepeaterTab.new(view, flow_id, db_id, db_id.try { |id| @host.session.store.get_repeater(id) })
+    # A tab over the row `persist_new_repeater` just wrote. nil = not saved, which the next save
+    # makes good when `owes_row`.
+    private def new_tab(view : RepeaterView, flow_id : Int64?, db_id : Int64?, owes_row : Bool = true) : RepeaterTab
+      RepeaterTab.new(view, flow_id, db_id, db_id.try { |id| @host.session.store.get_repeater(id) },
+        owes_row: owes_row && db_id.nil?)
     end
 
     # Insert a freshly-opened repeater tab into the store so it has a stable row id (the
@@ -2623,7 +2642,15 @@ module Gori::Tui
     private def send_marked_one(tab : RepeaterTab) : Nil
       return send_or_split(tab) if current_repeater_tab.try(&.view.same?(tab.view))
       @host.confirm("SEND THE MARKED SUB-TAB", "Send #{subtab_ref_label(tab.view)}?\nIt is marked; the sub-tab on screen is not.",
-        confirm_label: "send", danger: false) { send_or_split(tab) }
+        confirm_label: "send", danger: false) { still_open?(tab) && send_or_split(tab) }
+    end
+
+    # Is the tab a dialog was about still here? A peer can delete its session while the operator
+    # reads the question, and the answer must not send a request no tab holds.
+    private def still_open?(tab : RepeaterTab) : Bool
+      return true if @repeaters.any?(&.view.same?(tab.view))
+      @host.status("the sub-tab was closed meanwhile — nothing was sent")
+      false
     end
 
     # A tab saved with several requests in it (the old `%%%` syntax) offers to open each in a
@@ -2636,7 +2663,9 @@ module Gori::Tui
       @host.confirm_or_alt("SPLIT INTO SUB-TABS",
         "This tab holds #{requests.size} requests separated by %%%.\nOpen each in its own sub-tab, marked to send?",
         confirm_label: "split", alt_label: "send as is", danger: false) do |as_is|
-        as_is ? send_repeater_tab(tab) : split_legacy_group(tab, requests)
+        if still_open?(tab)
+          as_is ? send_repeater_tab(tab) : split_legacy_group(tab, requests)
+        end
       end
     end
 
@@ -2740,6 +2769,7 @@ module Gori::Tui
     # toasts of which only the last survives.
     private def send_repeater_tab(tab : RepeaterTab, quiet : Bool = false, slot_overlay : Bool = true) : Bool
       return false unless (view = tab.view).loaded?
+      land_answer(view)
       # Before the preparation below, all of which edits HTTP/1.1 text.
       return send_field_list_tab(tab, quiet) if view.field_list_mode?
       settle_editor(view)
@@ -2748,10 +2778,7 @@ module Gori::Tui
         return false
       end
       view.terminate_head_in_editor # the head terminator ^R adds, in the saved row too (headless sends the row as written)
-      if view.ws_mode?
-        send_ws_tab(tab)
-        return true
-      end
+      return send_ws_tab(tab) if view.ws_mode?
       # A §…§ marker's `¦chain` that can't run refuses the send here rather than putting the
       # raw, untransformed value on the wire (`RepeaterView#refuse_chains`, which calls the
       # shared `Fuzz::Plan.refuse_unrunnable_chains`). Reported in the tab's own status line,
@@ -2768,6 +2795,16 @@ module Gori::Tui
       return false unless plan = repeater_plan(view, [wire], http2: view.http2?, http3: view.http3?, sse: Repeater::StreamBound.new(live: live),
                             slot_overlay: slot_overlay)
       dispatch_send(tab, plan, live, quiet)
+    end
+
+    # Put an answer `view` is still owed on screen before its next send starts. A send fiber
+    # clears `inflight` as it hands its result over, so a second `^R` can arrive before the run
+    # loop has drained the first answer. That answer then landed on the new send: it dropped the
+    # new send's stream sink, leaving nothing for Stop to end, and Past sends paired it with the
+    # new request.
+    private def land_answer(view : RepeaterView) : Nil
+      return if view.inflight? || !view.answer_undrawn?
+      @refusal_applied = true if drain_results
     end
 
     # The edits every send owes the visible request before it reads it.
@@ -2853,9 +2890,13 @@ module Gori::Tui
         @host.status(in_flight_line(view))
         return
       end
+      land_answer(view) # the hop is off the newest answer
       hop = view.redirect_hop
-      if hop.is_a?(String)
-        @host.status("follow redirect: #{hop}")
+      # The gate is asked before the tab changes: past this line the hop's request is in the
+      # editor and, saved, in the row.
+      refused = hop.is_a?(String) ? hop : outbound.send_block(hop.scheme, hop.host, hop.target, hop.port)
+      if hop.is_a?(String) || refused
+        @host.status("follow redirect: #{refused}")
         return
       end
       # Once a hop left the site without the slot, the hops after it on that origin go without
@@ -3117,12 +3158,12 @@ module Gori::Tui
     # Dial + upgrade off the UI fiber (the connect blocks), then hand the opened session and
     # its handshake back through @ws_open_results. Mirrors `ws_repeater_send`'s fiber/inflight
     # discipline; the gate is the handshake's, and the session carries a per-send re-gate.
-    private def ws_session_connect(tab : RepeaterTab) : Nil
+    private def ws_session_connect(tab : RepeaterTab) : Bool
       view = tab.view
-      return unless plan = repeater_plan(view, [view.ws_upgrade_bytes])
+      return false unless plan = repeater_plan(view, [view.ws_upgrade_bytes])
       if reason = plan.refusal
         @host.status("ws session: #{reason}")
-        return
+        return false
       end
       save_repeater_tab(tab) # persist the handshake + frames before we go inflight, as the scripted arm does
       keep_key = view.ws_keep_key?
@@ -3165,6 +3206,7 @@ module Gori::Tui
           view.inflight = false
         end
       end
+      true
     end
 
     # Disconnect: spawn the blocking `close` off the UI fiber. The view keeps its session
@@ -3194,29 +3236,24 @@ module Gori::Tui
 
     # `^R` on a WebSocket tab. Keep-open mode (#1630): connect and hold the socket, then send
     # every MESSAGES line on it — no new dial. Otherwise the scripted one-shot send, unchanged.
-    private def send_ws_tab(tab : RepeaterTab) : Nil
+    # Returns whether anything was started, as `send_repeater_tab` does.
+    private def send_ws_tab(tab : RepeaterTab) : Bool
       view = tab.view
-      unless view.ws_keep_open?
-        ws_repeater_send(tab)
-        return
-      end
-      if view.ws_connected?
-        ws_send_all_lines(tab)
-      elsif !view.inflight?
-        ws_session_connect(tab)
-      else
-        @host.status("still connecting…")
-      end
+      return ws_repeater_send(tab) unless view.ws_keep_open?
+      return ws_send_all_lines(tab) if view.ws_connected?
+      return ws_session_connect(tab) unless view.inflight?
+      @host.status("still connecting…")
+      false
     end
 
     # `^R` while a live session is open (#1630): send every MESSAGES line, in order, on the SAME
     # socket — no new dial. Each sent line gets a `✓ ss.mmm` mark.
-    private def ws_send_all_lines(tab : RepeaterTab) : Nil
+    private def ws_send_all_lines(tab : RepeaterTab) : Bool
       view = tab.view
       lines = view.ws_all_messages
       if lines.empty?
         @host.status("no messages to send — type one in the MESSAGES pane")
-        return
+        return false
       end
       ws_send_text_lines(view, lines)
     end
@@ -3256,16 +3293,16 @@ module Gori::Tui
     # would not). Off the UI fiber: a write can block if the peer stopped reading. A refused
     # send (a mid-session scope/Sandbox change) ends the session inside `WsSession#send`; the
     # live tick then draws the close reason. The marks go on now, on the UI fiber.
-    private def ws_send_text_lines(view : RepeaterView, lines : Array({Int32, String})) : Nil
+    private def ws_send_text_lines(view : RepeaterView, lines : Array({Int32, String})) : Bool
       s = view.ws_session
       unless s && !s.closed?
         @host.status("not connected — turn on the live session and #{send_key} to connect first")
-        return
+        return false
       end
       texts = lines.map(&.[1])
       if why = view.ws_env_refusal(texts)
         @host.status(why)
-        return
+        return false
       end
       lines.each { |(idx, _)| view.mark_ws_sent(idx) }
       @host.status(texts.size == 1 ? "sending on the socket…" : "sending #{texts.size} lines on the socket…", :busy)
@@ -3282,6 +3319,7 @@ module Gori::Tui
       rescue ex
         ::Log.error(exception: ex) { "ws text send fiber died" }
       end
+      true
     end
 
     # The active sub-tab has an open WebSocket live session: what `repeater_ws_send_binary` and
@@ -3317,7 +3355,7 @@ module Gori::Tui
     # WebSocket repeater: re-do the handshake and fire the editor's messages off the UI
     # fiber (a round-trip can block on the drain idle-timeout), handing the transcript
     # back through @ws_results. Mirrors repeater_send's fiber/inflight discipline.
-    private def ws_repeater_send(tab : RepeaterTab) : Nil
+    private def ws_repeater_send(tab : RepeaterTab) : Bool
       view = tab.view
       # Drop any prior live session (#1630): it may be a closed one still referenced, and
       # `ws_transcript_lines` prefers the live ring over the scripted result — so without this
@@ -3325,16 +3363,16 @@ module Gori::Tui
       # keeps the old "✗ closed" transcript. Scripted and live are mutually exclusive.
       view.end_ws_session
       results = @ws_results
-      return unless plan = repeater_plan(view, [view.ws_upgrade_bytes])
+      return false unless plan = repeater_plan(view, [view.ws_upgrade_bytes])
       if reason = plan.refusal
         # Inline, not through @ws_results — see the invariant on #apply_refusal.
         apply_refusal { view.apply_ws(Repeater::WsEngine::Result.new(Bytes.new(0), [] of Repeater::WsEngine::Message, 0_i64, reason)) }
         @host.status("ws repeater: #{reason}")
-        return
+        return false
       end
       if why = view.ws_env_refusal
         @host.status(why)
-        return
+        return false
       end
       messages = view.ws_out_messages
       keep_key = view.ws_keep_key?
@@ -3371,6 +3409,7 @@ module Gori::Tui
       ensure
         view.inflight = false
       end
+      true
     end
 
     # The race and timing transport as the card and status lines name it: one QUIC packet on
@@ -3500,6 +3539,7 @@ module Gori::Tui
     # connection-reuse loop), or synchronized — last-byte sync over N connections on h1, the
     # single-packet attack over one on h2/h3 (#1236). Each answer lands in the tab that sent it.
     private def send_as_group(mode : RepeaterSendCard::Mode, tabs : Array(RepeaterTab)) : Nil
+      tabs.each { |t| land_answer(t.view) }
       return unless group = settled_group(mode, tabs)
       plan = group.plan
       tabs.each { |t| save_repeater_tab(t) } # the rows the answers are stored on
@@ -3898,7 +3938,11 @@ module Gori::Tui
     #
     # A row someone else rewrote while this tab was being edited is not written over: see
     # `save_beside_peer`.
+    #
+    # A row that is not there, because its INSERT never committed or a peer deleted it under an
+    # edit, is written again (`save_in_new_row`).
     def save_repeater_tab(tab : RepeaterTab) : Bool
+      return save_in_new_row(tab) if tab.owes_row?
       return true unless (id = tab.db_id) && tab.view.dirty?
       v = tab.view
       return save_beside_peer(tab, id) if peer_ws_messages?(v, id)
@@ -3914,14 +3958,44 @@ module Gori::Tui
                v.sni_override, ws_keep_key: v.ws_keep_key?, ws_http_only: v.ws_http_only?,
                tls_preset: v.tls_preset, http3: v.http3?, typed_over: v.typed_over_capture?, expected: tab.row)
         theirs = @host.session.store.get_repeater(id)
-        rewritten = theirs && tab.row.try(&.request_side) != theirs.request_side
-        return save_beside_peer(tab, id) if theirs && rewritten && !holds_row?(v, theirs)
+        return save_in_new_row(tab, DELETED_ELSEWHERE) unless theirs
+        rewritten = tab.row.try(&.request_side) != theirs.request_side
+        return save_beside_peer(tab, id) if rewritten && !holds_row?(v, theirs)
         unless rewritten # else the peer wrote what this tab holds
           @host.status(SAVE_REFUSED)
           return false
         end
       end
       tab.row = @host.session.store.get_repeater(id)
+      return false unless save_ws_messages(v, id)
+      v.clear_dirty
+      true
+    end
+
+    DELETED_ELSEWHERE = "session deleted elsewhere — your edit is saved as a new one"
+
+    # Give a tab no row holds a row of its own, with everything it shows. `notice` is for the
+    # operator who had a saved tab: the id an agent or a script knew it by is gone.
+    private def save_in_new_row(tab : RepeaterTab, notice : String? = nil) : Bool
+      v = tab.view
+      store = @host.session.store
+      unless id = persist_new_repeater(v, tab.flow_id)
+        @host.status(SAVE_REFUSED)
+        return false
+      end
+      # Nothing stored says what the answer on screen was for. This tab does, when it sent it.
+      digest = v.ws_mode? ? nil : v.sent_request.try { |sent| Evidence.request_digest(sent[1].to_slice) }
+      persist_clone_extras(id, v, digest)
+      store.set_repeater_tags(id, Repeater::Tags.serialize(v.tags)) unless v.tags.empty?
+      tab.db_id = id
+      tab.row = store.get_repeater(id)
+      tab.owes_row = false
+      store.set_repeater_positions(@repeaters.compact_map(&.db_id))
+      v.frozen_count = 0 # any frozen copies went with the old row
+      if notice
+        @host.notifications.push(:warn, notice, goto: Jobs::Goto.new(:repeater, id))
+        @host.status(notice)
+      end
       return false unless save_ws_messages(v, id)
       v.clear_dirty
       true
@@ -3991,7 +4065,8 @@ module Gori::Tui
       return unless (shown = view.sent_result) && (stored = @host.session.store.get_repeater_full(id))
       # Match stored_result's representation of a failure without a head.
       return unless (stored.response_head || Bytes.empty) == shown.head && stored.response_duration_us == shown.duration_us
-      return unless stored.response_error == shown.error && stored.response_body == shown.body
+      # An empty body is stored as NULL.
+      return unless stored.response_error == shown.error && (stored.response_body || Bytes.empty) == (shown.body || Bytes.empty)
       return unless !!stored.response_incomplete == shown.incomplete?
       stored.response_request_sha256
     end

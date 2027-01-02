@@ -278,7 +278,7 @@ class Gori::Tui::RepeaterView
       render_resp_hex(screen, body)
     elsif @resp_mode == :diff
       render_diff(screen, body, focused)
-    elsif @reveal && (rl = reveal_lines)
+    elsif resp_reveal? && (rl = reveal_lines)
       render_reveal(screen, body, rl, focused)
     else
       render_response_body(screen, body, focused)
@@ -360,7 +360,7 @@ class Gori::Tui::RepeaterView
         text, color = lines[vr.li]
         y = body.y + i
         draw_resp_gutter(screen, body.x, y, gw, vr, lit)
-        shown = text[vr.a...vr.b]
+        shown = Highlight.cut(text, vr.a, vr.b)
         shown = Highlight.slice_left_text(shown, xs) if xs > 0
         screen.text(body.x + gw, y, shown, color, width: cw)
         next unless active
@@ -397,7 +397,7 @@ class Gori::Tui::RepeaterView
       # `last` only on the row that actually ends the line — the ␊ marker belongs at the
       # true end of the line, not at every wrap break inside it.
       eol = vr.b >= line.size && vr.li < total - 1
-      styled = Reveal.styled(line[vr.a...vr.b], eol, cw + xs)
+      styled = Reveal.styled(Highlight.cut(line, vr.a, vr.b), eol, cw + xs)
       styled = Highlight.slice_left(styled, xs) if xs > 0
       Highlight.draw(screen, rect.x + gw, y, styled, width: cw)
       paint_resp_line_chrome(screen, rect.x + gw, y, vr.li, line, focused, sel_total, vr.a, vr.b,
@@ -408,14 +408,9 @@ class Gori::Tui::RepeaterView
     end
   end
 
-  # Revealed response lines, cached + rebuilt only when the response bytes change.
+  # Revealed response lines, kept while the reveal is on and dropped with the response bytes.
   private def reveal_lines : Array(String)?
-    bytes = resp_hex_bytes
-    return nil unless bytes
-    cached = @reveal_lines
-    return cached if cached && @reveal_lines_src == bytes.to_unsafe
-    @reveal_lines_src = bytes.to_unsafe
-    @reveal_lines = Reveal.lines(bytes)
+    @reveal_lines ||= (@resp_hex_bytes || resp_wire_bytes).try { |bytes| Reveal.lines(bytes) }
   end
 
   # Ceiling on the styled-body memo. A visible window is ~tens of lines, so this covers
@@ -558,7 +553,7 @@ class Gori::Tui::RepeaterView
               else            Theme.muted
               end
       draw_resp_gutter(screen, rect.x, y, gw, vr, focused)
-      shown = decorated.call(vr.li)[vr.a...vr.b]
+      shown = Highlight.cut(decorated.call(vr.li), vr.a, vr.b)
       shown = Highlight.slice_left_text(shown, xs) if xs > 0
       screen.text(rect.x + gw, y, shown, color, width: cw)
       # Re-base the row onto `text`: on the first row the text starts DIFF_PREFIX_COLS in,

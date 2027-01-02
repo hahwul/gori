@@ -60,7 +60,7 @@ class Gori::Tui::RepeaterView
   # decoded = the payload, focus on the envelope, decoded pane clean (so an untouched
   # payload re-sends byte-for-byte). Session-only (db_id nil) — see the controller.
   private def seed_decode(detail : Store::FlowDetail, kind : Symbol, payload : String) : Nil
-    @flow = detail
+    @flow_id = detail.row.id
     @evidence = true
     @markers_declared = false
     @decode_kind = kind
@@ -129,9 +129,19 @@ class Gori::Tui::RepeaterView
     # Honour the Auto-Content-Length toggle like the plain / MARK send paths do; with
     # Auto-CL off, an intentionally-desynced length (a smuggling test) must survive.
     spliced = graphql_splice_text(@editor.text)
-    @editor.set_text_keeping_head_eols(@auto_content_length ? sync_cl_text(spliced) : spliced)
+    spliced = sync_cl_text(spliced) if @auto_content_length
+    rewrite_envelope { @editor.replace_all_keeping_head_eols(spliced, 0) } unless spliced == @editor.text
     @dirty = true # the envelope holds the edit now
     @decoded_dirty = false
+  end
+
+  # Run a commit's `replace_all` with the envelope's caret put back on its line: the operator is
+  # in the other pane, or pressed `^L`, and comes back to where they were. One undoable edit, so
+  # the envelope's own history is still there too.
+  private def rewrite_envelope(&) : Nil
+    cy, cx = @editor.cy, @editor.cx
+    yield
+    @editor.place_cursor(cy, cx)
   end
 
   # Re-decode the envelope's current param into the DECODED pane (and re-sync the SAML
@@ -179,17 +189,21 @@ class Gori::Tui::RepeaterView
     lines = head.lines(chomp: false)
     if @saml_location == :query # Redirect: rewrite the request-line query (no body)
       with_line(lines, 0) { |line| saml_query_line(line, saml_value) }
-      @editor.set_text("#{lines.join}#{body}")
+      commit_saml_envelope("#{lines.join}#{body}")
     elsif body # POST: replace the body param, keep the rest
       body = Saml.replace_param(body, @saml_param, saml_value)
       # The Auto-Content-Length toggle decides, as in `commit_decoded`.
       if @auto_content_length && (idx = resyncable_cl_index(lines.map(&.chomp)))
         with_line(lines, idx) { "Content-Length: #{body.bytesize}" }
       end
-      @editor.set_text("#{lines.join}#{body}")
+      commit_saml_envelope("#{lines.join}#{body}")
     end
     @dirty = true # the envelope holds the edit now
     @decoded_dirty = false
+  end
+
+  private def commit_saml_envelope(wire : String) : Nil
+    rewrite_envelope { @editor.replace_all(wire, 0) } unless wire == @editor.wire_text
   end
 
   # Replace one line of a head, and leave the terminator it has.

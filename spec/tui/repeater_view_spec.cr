@@ -429,6 +429,30 @@ describe Gori::Tui::RepeaterView do
     backend.contains?("+ TWO").should be_true # current response body added
   end
 
+  it "diffs against the last answer when a send between the two failed" do
+    head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_slice
+    view = RepeaterView.new
+    view.restore("https://api.test", "GET / HTTP/1.1\n\n", false, true)
+    view.seed_original(head, "CAPTURED".to_slice)
+    view.apply(Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection refused"))
+    view.apply(Gori::Repeater::Result.new(head, "ONE".to_slice, nil, 1000_i64))
+    view.toggle_resp_mode # response → diff
+    drawn = -> do
+      backend = MemoryBackend.new(120, 20)
+      view.render(Screen.new(backend), Rect.new(0, 0, 120, 20))
+      backend
+    end
+    drawn.call.contains?("- CAPTURED").should be_true # nothing answered before this one
+
+    view.apply(Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "timed out"))
+    view.apply(Gori::Repeater::Result.new(head, "TWO".to_slice, nil, 1000_i64))
+    view.toggle_resp_mode # the failed send fell back to the response
+    backend = drawn.call
+    backend.contains?("- ONE").should be_true
+    backend.contains?("+ TWO").should be_true
+    backend.contains?("CAPTURED").should be_false
+  end
+
   it "lays out one-line JSON before the diff, against the previous send and the captured original" do
     head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_slice
     answer = ->(id : Int32) { %({"id":#{id},"item":"mug"}).to_slice }

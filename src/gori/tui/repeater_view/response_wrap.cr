@@ -53,11 +53,12 @@ class Gori::Tui::RepeaterView
       return
     end
     line = drawn_at.call(@resp_cursor.cy.clamp(0, size - 1))
-    if Wrap.draw_width_upto(line, cw + 1, @reveal) <= cw
+    reveal = resp_reveal?
+    if Wrap.draw_width_upto(line, cw + 1, reveal) <= cw
       @resp_xscroll = 0 # the line fits whole — never hold an offset for it
       return
     end
-    curx = Wrap.row_col(line, nil, 0, (@resp_cursor.cx + off).clamp(0, line.size), reveal: @reveal)
+    curx = Wrap.row_col(line, nil, 0, (@resp_cursor.cx + off).clamp(0, line.size), reveal: reveal)
     if find
       @resp_xscroll = Wrap.find_xscroll(curx, cw)
       return
@@ -114,6 +115,7 @@ class Gori::Tui::RepeaterView
     @resp_xscroll = 0
     @resp_wrap.clear
     @resp_text_i = -1 # keyed by row index like the wrap memo — see `resp_line_text`
+    @resp_caret_unsettled = true
   end
 
   # Publish the geometry the active response pane just drew with, so hit-testing and the
@@ -132,7 +134,7 @@ class Gori::Tui::RepeaterView
       return hit
     end
     @resp_wrap.clear if @resp_wrap.size >= RESP_WRAP_CACHE_CAP
-    @resp_wrap[li] = Wrap.layout(line_at.call(li), cw, reveal: @reveal)
+    @resp_wrap[li] = Wrap.layout(line_at.call(li), cw, reveal: resp_reveal?)
   end
 
   private def resp_layout_fn(cw : Int32, line_at : Int32 -> String) : Int32 -> Wrap::Layout
@@ -146,6 +148,7 @@ class Gori::Tui::RepeaterView
   # band, the search overdraw) on one model in both modes.
   private def resp_rows(cw : Int32, h : Int32, size : Int32, line_at : Int32 -> String) : Array(Wrap::Row)
     return [] of Wrap::Row if size <= 0 || h <= 0 || cw <= 0
+    settle_resp_caret
     settle_resend(size, h, cw, line_at)
     @scroll = @scroll.clamp(0, size - 1)
     unless resp_wrap?
@@ -177,6 +180,23 @@ class Gori::Tui::RepeaterView
     @scroll, @scroll_sub = last if ({@scroll, @scroll_sub} <=> last) > 0
   end
 
+  @resp_caret_unsettled = false
+
+  # The caret, against the lines now in the pane: one past the end of a shorter answer was drawn
+  # nowhere and copied nothing until the next arrow key. One the new lines still have stays. Here
+  # rather than where the answer lands, so a tab nobody looks at never lays its answer out.
+  private def settle_resp_caret : Nil
+    return unless @resp_caret_unsettled
+    @resp_caret_unsettled = false
+    size, line_at = resp_line_source
+    return if size <= 0
+    cy = @resp_cursor.cy.clamp(0, size - 1)
+    cx = @resp_cursor.cx.clamp(0, line_at.call(cy).size)
+    return if cy == @resp_cursor.cy && cx == @resp_cursor.cx
+    @resp_cursor.clear_selection # its far end was in the old lines
+    @resp_cursor.sync(cy, cx)
+  end
+
   # Rows for a response card that is NOT the one holding the cursor — only ever the WS
   # HANDSHAKE/TRANSCRIPT pair, whichever half `@resp_pane` isn't on. Pinned to row 0 with a
   # LOCAL layout: it has no anchor to scroll and none to pan, which is what it always did (7
@@ -195,7 +215,7 @@ class Gori::Tui::RepeaterView
   # different grids. The third element is that decoration's width, the single constant
   # that converts between the two coordinate systems (see `render_diff`).
   private def resp_drawn_source : {Int32, Proc(Int32, String), Int32}
-    if transcript_rows?.nil? && !@reveal && @resp_mode == :diff
+    if !resp_transcript? && @resp_mode == :diff
       data = diff_lines
       return {data.size, ->(i : Int32) { diff_decorated(data[i]) }, DIFF_PREFIX_COLS}
     end

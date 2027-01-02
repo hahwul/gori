@@ -104,6 +104,16 @@ describe "an exec: chain on a display path" do
     end
   end
 
+  it "is not run by ^L when the request has no Content-Length to refresh" do
+    with_counting_hook do |hook, runs|
+      view = RepeaterView.new
+      view.restore("https://h.test", "POST /x HTTP/1.1\r\nHost: h.test\r\n\r\n§abc¦exec:#{hook}§", false, true)
+      view.toggle_auto_content_length.should be_false
+      view.toggle_auto_content_length.should be_true
+      runs.call.should eq 0
+    end
+  end
+
   # A Fuzzer row whose request the retention policy dropped is re-rendered from the template
   # every time it is selected. The engine already ran the hook on the send this row records;
   # redrawing the row must not fire it again for a request that is over.

@@ -114,6 +114,7 @@ class Gori::Tui::RepeaterView
   # Install a freshly-opened session and seed the handshake render from its result. The
   # controller's connect fiber hands both back once the 101 landed.
   def begin_ws_session(session : Repeater::WsSession, result : Repeater::WsEngine::Result) : Nil
+    @answer_undrawn = false
     @ws_session = session
     @ws_result = result
     @ws_live_seq = 0_i64
@@ -123,6 +124,7 @@ class Gori::Tui::RepeaterView
     @ws_sent_marks.clear
     # Seed @result so the HANDSHAKE RESPONSE card renders the 101, the seed `apply_ws` makes.
     @result = Repeater::Result.new(result.handshake_head, Bytes.empty, nil, result.duration_us, result.error)
+    @answered = @ws_dialed
     @result_stopped = false
     @resp_alt = {0, 0, 0, 0}
     @scroll = 0 # a new session starts at its first row, as `apply_ws` does
@@ -152,7 +154,8 @@ class Gori::Tui::RepeaterView
     @ws_live_at = now
     @ws_closed_shown = s.closed?
     @ws_lines_cache = nil
-    @resp_wrap.clear # the wrap memo describes the old rows; the transcript grew
+    @resp_wrap.clear             # the wrap memo describes the old rows; the transcript grew
+    @resp_caret_unsettled = true # a full ring drops its oldest rows
     true
   end
 

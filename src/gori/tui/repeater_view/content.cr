@@ -19,7 +19,7 @@ class Gori::Tui::RepeaterView
       (bytes = resp_hex_bytes) ? HexView.rows(bytes.size, @resp_hex_cols) : 1
     elsif @resp_mode == :diff
       diff_lines.size
-    elsif @reveal && (rl = reveal_lines)
+    elsif resp_reveal? && (rl = reveal_lines)
       rl.size
     else
       resp_view.total
@@ -72,7 +72,7 @@ class Gori::Tui::RepeaterView
     resp_wrap_reset # the wrap memo describes the OLD rows; a new result replaces them
     drop_resp_view_cache
     @diff_lines_cache = nil
-    @resp_hex_bytes = nil
+    drop_resp_wire_cache
     @ws_lines_cache = nil
     @grpc_lines_cache = nil
   end
