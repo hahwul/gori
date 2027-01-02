@@ -48,26 +48,35 @@ module Gori::Tui
       indices ? indices[pos] : pos
     end
 
+    private def render_header(screen : Screen, focused : Bool, find : Bool, total : Int32) : Nil
+      rule = content.y > rect.y
+      screen.cell(rect.x + 1, rect.y, Frame::TL, Theme.border, Theme.bg)
+      screen.hline(rect.x + 2, rect.y, rect.w - 3)
+      screen.cell(rect.right - 1, rect.y, rule ? '┬' : Frame::TR, Theme.border, Theme.bg)
+      screen.hline(content.x, rect.y, content.w) if rule
+
+      title = find ? " ⌕ Sub-tabs " : " Sub-tabs "
+      x = screen.text(rect.x + 3, rect.y, title, focused ? Theme.focus_gold : Theme.muted, attr: Attribute::Bold)
+      count = " #{total} "
+      left = rect.right - 2 - count.size
+      screen.text(left, rect.y, count, Theme.muted) if left > x
+    end
+
     def render(screen : Screen, labels : Array(String), active : Int32, focused : Bool, previous : Int32,
                hidden : Set(Int32)? = nil, *, find : Bool = false, marked : Set(Int32)? = nil) : Int32
       indices, start, total = window(labels.size, active, previous, hidden)
-      border = focused ? Theme.focus_gold : Theme.border
-      screen.fill(rect, Theme.panel)
-      rect.h.times { |dy| screen.cell(rect.right - 1, rect.y + dy, '│', border, Theme.bg) }
-      if content.y > rect.y
-        screen.hline(content.x, rect.y, content.w, fg: Theme.border, bg: Theme.bg)
-      end
-      title = find ? "⌕ Sub-tabs" : "Sub-tabs"
-      screen.text(rect.x + 1, rect.y, title, focused ? Theme.focus_gold : Theme.muted, Theme.panel, Attribute::Bold)
+      screen.fill(rect, Theme.bg)
+      render_header(screen, focused, find, total)
+      screen.rule_column(rect.right - 1, rect.y + 1, rect.h - 1, Theme.border, Theme.bg)
       last = {start + rect.h - 1, total}.min
       rows = Rect.new(rect.x, rect.y + 1, rect.w - 1, rect.h - 1)
       if seek = screen.on_subtab_seek
-        Frame.scroll_gauge(screen, rows, total, start, focused) do |position|
+        Frame.scroll_gauge(screen, rows, total, start, focused, solid: false) do |position|
           # The track counts visible rows. Its target is an absolute tab.
           seek.call(indices ? indices[position.row] : position.row, position.top)
         end
       else
-        Frame.scroll_gauge(screen, rows, total, start, focused)
+        Frame.scroll_gauge(screen, rows, total, start, focused, solid: false)
       end
       (start...last).each do |pos|
         i = indices ? indices[pos] : pos

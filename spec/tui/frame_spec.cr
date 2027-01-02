@@ -5,6 +5,17 @@ require "../support/memory_backend"
 include Gori::Tui
 
 describe Gori::Tui::Frame do
+  it "can draw the same thumb as a line without changing the default solid gauge" do
+    backend = MemoryBackend.new(6, 4)
+    screen = Screen.new(backend)
+    Frame.scroll_gauge(screen, Rect.new(0, 0, 2, 4), 8, 0, true)
+    Frame.scroll_gauge(screen, Rect.new(3, 0, 2, 4), 8, 0, true, solid: false)
+    backend.grid[0][5].should eq('┃')
+    backend.fg_at(5, 0).should eq(Theme.focus_gold)
+    backend.bg_at(5, 0).should eq(Theme.bg)
+    backend.bg_at(2, 0).should eq(Theme.focus_gold)
+  end
+
   it "keeps a narrow option row inside its border with or without a fixed value column" do
     [nil, 9].each do |value_x|
       (0..24).each do |width|

@@ -92,11 +92,17 @@ describe SubtabSidebar do
       hidden = Set{0, 2, 4}
       start = bar.render(Screen.new(backend), labels, 9, true, 0, hidden, find: true, marked: Set{9})
       start.should eq(3)
-      backend.bg_at(bar.rect.right - 1, 4).should eq(Theme.bg)
-      backend.bg_at(bar.rect.right - 1, 7).should eq(Theme.focus_gold)
+      backend.row(3).should contain("⌕ Sub-tabs")
+      backend.grid[3][bar.rect.right - 1].should eq('┬')
+      (bar.rect.y...bar.rect.bottom).each do |y|
+        (bar.rect.x...bar.rect.right).each do |x|
+          backend.bg_at(x, y).should eq(Theme.bg) unless backend.cont_grid[y][x]
+        end
+      end
+      backend.fg_at(bar.rect.right - 1, 7).should eq(Theme.focus_gold)
       backend.row(7).should contain("10:")
       backend.row(7).should contain("200")
-      backend.bg_at(2, 7).should eq(Theme.focus_gold)
+      backend.fg_at(3, 7).should eq(Theme.focus_gold)
       backend.row(7)[2].should eq(Chrome::MARK)
       bar.index_at(3, 3, 10, 9, start, hidden).should be_nil
       bar.index_at(3, 4, 10, 9, start, hidden).should eq(6)
@@ -422,6 +428,7 @@ describe "sidebar input ownership" do
           backend.row(0).should contain("Sub-tabs")
           backend.row(0).should contain("filter")
           backend.row(2).should contain("Extract")
+          backend.bg_at(1, height - 1).should eq(Theme.bg)
           ctl.handle_wheel_at(3, 5, 2, area)
           ctl.list_filter_editing?.should be_true
           2.times { ctl.handle_click(area, 5, 2) }
