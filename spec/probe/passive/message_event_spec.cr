@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/relative_time"
 
 private alias MessageEvent = Gori::Probe::Passive::MessageEvent
 
@@ -71,7 +72,12 @@ describe MessageEvent do
   end
 
   it "is through declarations of nothing at once" do
-    body = "{let t=e.data;#{"let ," * 20_000}go(t)}"
-    Time.measure { MessageEvent.read(body, "e") }.should be < 250.milliseconds
+    read = ->(declarations : String) {
+      body = "{let t=e.data;#{declarations}go(t)}"
+      -> { MessageEvent.read(body, "e") }
+    }
+    many, few = read.call("let ," * 10_000), read.call("let ," * 1_250)
+    should_take_no_longer(many, than: -> { 8.times { few.call } }) # not from each one to the end
+    should_take_no_longer(many, than: read.call("let  " * 10_000)) # nor a name at every comma
   end
 end

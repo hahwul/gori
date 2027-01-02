@@ -386,14 +386,14 @@ describe Gori::Probe::Passive::WeakSigningSecret do
         detail = probe_capture_flow(store, head, status: 401, req_headers: "Cookie: #{jar}\r\n")
         rule = Rule.new
         probe_check(rule, detail)
-        elapsed = Time.measure { probe_check(rule, detail).should be_empty }
-        elapsed.total_milliseconds.should be < 20.0
+        elapsed = (1..3).min_of { Time.measure { probe_check(rule, detail).should be_empty } }
+        elapsed.should be < 150.milliseconds # 4 ms, and over 5 s with a request scan per candidate
       end
     end
 
-    # Every Set-Cookie carries an Expires no date parser reads, and a bad date costs a raised
-    # exception: the expiry test may run only after a hit, never per Set-Cookie line, whether
-    # the lines name other cookies or the request's own.
+    # Every Set-Cookie carries an Expires: the expiry test may run only after a hit, never per
+    # Set-Cookie line, whether the lines name other cookies or the request's own. Told by what
+    # it allocates, over 2 MiB for the lines of a full head: the time it takes hardly shows.
     it "parses no Set-Cookie Expires on a flow whose request token does not verify" do
       {->(i : Int32) { "c#{i}" }, ->(_i : Int32) { "session" }}.each do |name|
         head = String.build do |io|
@@ -409,11 +409,15 @@ describe Gori::Probe::Passive::WeakSigningSecret do
           rule = Rule.new
           {"plain", flask("an-unlisted-secret")}.each do |value|
             detail = probe_capture_flow(store, head, req_headers: "Cookie: session=#{value}\r\n")
-            probe_check(rule, detail)
-            elapsed = Time.measure { probe_check(rule, detail).should be_empty }
-            # 20ms failed at 21ms on a Windows runner. Parsing Expires on every
-            # line of a full head is far slower than this.
-            elapsed.total_milliseconds.should be < 50.0
+            probe_check(rule, detail).should be_empty
+            ctx = Gori::Probe::Passive::Context.new(detail)
+            ctx.req
+            ctx.response
+            acc = [] of Gori::Probe::Detection
+            before = GC.stats.total_bytes
+            rule.check(ctx, acc)
+            (GC.stats.total_bytes - before).should be < 8 * 1024
+            acc.should be_empty
           end
         end
       end

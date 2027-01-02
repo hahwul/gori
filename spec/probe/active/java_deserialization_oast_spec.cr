@@ -3,6 +3,7 @@ require "base64"
 require "../../spec_helper"
 require "../../support/probe_harness"
 require "../../support/probe_sim_origin"
+require "../../support/relative_time"
 require "../../support/serialized_vectors"
 
 private alias A = Gori::Probe::Active
@@ -235,13 +236,16 @@ describe J do
     end
 
     it "a GET whose Cookie header holds a full head of crumbs, in linear time" do
-      jar = (0...24_000).map { |i| "c#{i}=1" }.join("; ")
-      jar.bytesize.should be < Gori::Proxy::Codec::Http1::MAX_HEAD_BYTES
       rule = J.new
       with_store do |store|
-        detail = capture(store, target: "/app", req_headers: "Cookie: #{jar}\r\n")
-        elapsed = Time.measure { rule.dedup_key(detail, opts).should be_nil }
-        elapsed.total_milliseconds.should be < 100.0
+        check = ->(crumbs : Int32) {
+          jar = (0...crumbs).map { |i| "c#{i}=1" }.join("; ")
+          jar.bytesize.should be < Gori::Proxy::Codec::Http1::MAX_HEAD_BYTES
+          detail = capture(store, target: "/app", req_headers: "Cookie: #{jar}\r\n")
+          -> { rule.dedup_key(detail, opts).should be_nil }
+        }
+        few = check.call(3_000)
+        should_take_no_longer(check.call(24_000), than: -> { 8.times { few.call } })
       end
     end
 
