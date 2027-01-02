@@ -1,3 +1,5 @@
+require "../ascii_bytes"
+
 module Gori::Tui
   # OUTPUT keeps the original text for Copy. Unlike Highlight::BodyLines, a CR
   # before a newline belongs to the line and occupies a selectable cell.
@@ -13,11 +15,16 @@ module Gori::Tui
     def initialize(@text : String)
       bytes = @text.to_slice
       pos = 0
-      while nl = bytes.index(10_u8, pos)
-        pos = nl + 1
+      while pos < bytes.size
+        # Skip empty lines without a separate memchr for each one.
+        unless bytes[pos] == 10
+          pos = bytes.index(10_u8, pos) || break
+        end
+        pos += 1
         @starts << pos if @size.divisible_by?(STRIDE)
         @size += 1
       end
+      @visible = Array.new({@size, CACHE_LINES}.min, {-1, ""})
     end
 
     # Searches and multi-line copies already visit lines in order.
@@ -45,22 +52,46 @@ module Gori::Tui
     def self.sanitize(text : String, *, row : Bool = false) : String
       # Avoid decoding a large single-line ASCII document character by
       # character. Non-ASCII still needs the full Unicode control test.
-      return text if text.to_slice.all? { |b| 32 <= b < 127 }
+      bytes = text.to_slice
+      return text if AsciiBytes.printable?(bytes)
+      return sanitize_ascii(text, row) if AsciiBytes.ascii_only?(bytes)
       return text unless text.each_char.any? { |c| (row || c != '\n') && c.control? }
       text.gsub { |c| (row || c != '\n') && c.control? ? '·' : c }
     end
 
-    # ReadPane asks for a visible line many times per frame. A search
-    # traverses the whole document and must not permanently cache it.
+    # Each ASCII control replaced by a middle dot adds exactly one byte.
+    # Size the string once instead of growing and then shrinking a large buffer.
+    private def self.sanitize_ascii(text : String, row : Bool) : String
+      extra = text.to_slice.count { |b| replace?(b, row) }
+      return text if extra == 0
+      String.build(text.bytesize + extra) do |io|
+        text.each_byte do |b|
+          if replace?(b, row)
+            io << '·'
+          else
+            io.write_byte(b)
+          end
+        end
+      end
+    end
+
+    private def self.replace?(byte : UInt8, row : Bool) : Bool
+      (row || byte != 10) && byte.chr.ascii_control?
+    end
+
+    # Consecutive rows occupy distinct slots. Scrolling one row into a
+    # full cache evicts just one line, keeping the rest of the viewport.
     CACHE_LINES = 128
-    @visible = {} of Int32 => String
+    @visible : Array({Int32, String})
 
     def line(i : Int32) : String
-      if hit = @visible[i]?
-        return hit
-      end
-      @visible.clear if @visible.size >= CACHE_LINES
-      @visible[i] = DecoderOutput.sanitize(raw(i), row: true)
+      return "" unless 0 <= i < @size
+      slot = i % CACHE_LINES
+      index, cached = @visible[slot]
+      return cached if index == i
+      text = DecoderOutput.sanitize(raw(i), row: true)
+      @visible[slot] = {i, text}
+      text
     end
   end
 end

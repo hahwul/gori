@@ -36,6 +36,29 @@ describe Gori::Tui::DecoderOutput do
     Gori::Tui::DecoderOutput.sanitize(plain).same?(plain).should be_true
   end
 
+  it "matches the character renderer for all ASCII bytes and both newline modes" do
+    text = String.new(Bytes.new(128, &.to_u8))
+    {true, false}.each do |row|
+      expected = text.gsub { |c| (row || c != '\n') && c.control? ? '·' : c }
+      Gori::Tui::DecoderOutput.sanitize(text, row: row).should eq(expected)
+    end
+    plain = "a\nb\n"
+    Gori::Tui::DecoderOutput.sanitize(plain).same?(plain).should be_true
+  end
+
+  it "evicts just the colliding row when scrolling past the cache limit" do
+    count = Gori::Tui::DecoderOutput::CACHE_LINES
+    lines = Array.new(count + 1) { |i| "line\t#{i}" }
+    output = Gori::Tui::DecoderOutput.new(lines.join('\n'))
+    count.times { |i| output.line(i) }
+    retained = output.line(1)
+    output.line(count).should eq("line·#{count}")
+    output.line(1).same?(retained).should be_true
+    output.line(0).should eq("line·0")
+    output.line(-1).should be_empty
+    output.line(output.size).should be_empty
+  end
+
   it "bounds retained rows when reading through a large document" do
     output = Gori::Tui::DecoderOutput.new("a\tb\n" * 1000)
     output.line(5).same?(output.line(5)).should be_true
