@@ -33,6 +33,9 @@ module Gori
         # With a space in it, or as `Administrator`, it is a job.
         RIGHT = "(?:role[_\\-])?(?:(?:normal|regular|standard|basic|default|registered|authenticated|end|app|site|super|system|global)[_\\-]?)?(?:user|customer|member|subscriber|admin|(?-i:administrator|ADMINISTRATOR)|moderator|root|superuser)(?:[_\\-]?role)?"
         class_getter right : Regex { /\A(?:#{RIGHT})\z/i }
+        # Spring's own word for one, and where eGovFrame and those that follow it put it: `authorCode=ROLE_USER`.
+        class_getter authority : Regex { /\AROLE_[A-Z][A-Z_]{2,30}\z/ }
+        class_getter authority_code : Regex { /\A(?:user|member|mem)?auth(?:or|ority)?(?:cd|code|id|type|grade|level|gb)\z/ }
         class_getter number : Regex { /\A\d{1,3}\z/ }
         class_getter flag : Regex { /\A(?:true|false|0|1|yes|no|y|n|on|off)\z/i }
         class_getter grant : Regex { /\A(?:\*|#{RIGHT}|[\w\-]{1,40}[:.](?:read|write|view|edit|create|update|delete|manage|admin|all|\*)|(?:read|write|manage|delete|view|edit|create|update|list)[_:.\-][\w\-]{1,40})\z/i }
@@ -88,18 +91,20 @@ module Gori
           inputs.each_with_index.select do |input, i|
             name = names[i]
             next false if name.empty? || input.where == "query" || !own?(listed ? input.path.lchop("[]") : input.path)
-            if AccountRoleParam.admin.matches?(name)
-              AccountRoleParam.flag.matches?(input.value)
-            elsif survey
-              false
-            elsif AccountRoleParam.role.matches?(name)
-              AccountRoleParam.right.matches?(input.value) || AccountRoleParam.number.matches?(input.value)
-            elsif AccountRoleParam.kind.matches?(name)
-              AccountRoleParam.right.matches?(input.value) && input.value.compare("customer", case_insensitive: true) != 0
-            elsif AccountRoleParam.permission.matches?(name)
-              AccountRoleParam.grant.matches?(input.value)
-            end
+            AccountRoleParam.admin.matches?(name) ? AccountRoleParam.flag.matches?(input.value) : !survey && right?(name, input.value)
           end.map(&.[0]).to_a
+        end
+
+        private def right?(name : String, value : String) : Bool
+          if AccountRoleParam.role.matches?(name)
+            AccountRoleParam.right.matches?(value) || AccountRoleParam.number.matches?(value)
+          elsif AccountRoleParam.kind.matches?(name)
+            AccountRoleParam.right.matches?(value) && value.compare("customer", case_insensitive: true) != 0
+          elsif AccountRoleParam.permission.matches?(name)
+            AccountRoleParam.grant.matches?(value)
+          else
+            AccountRoleParam.authority_code.matches?(name) && AccountRoleParam.authority.matches?(value)
+          end
         end
 
         # `user.role`, `user[role]`, `roles[]`, and not `members[].role` or `messages[].role`.

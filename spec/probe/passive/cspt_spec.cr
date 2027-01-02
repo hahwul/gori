@@ -53,6 +53,9 @@ describe Gori::Probe::Passive::Cspt do
 
   it "reads a value taken from the page's own address, at the front or inside the URL" do
     with_store do |store|
+      # No `:` of a pattern ends it.
+      cspt_dets(store, %(var id = /^#user:/.test(location.hash) ? location.hash.slice(6) : ""; fetch("/api/users/" + id);)).size.should eq(1)
+      cspt_dets(store, %(id=/^#user:/.test(location.hash)?location.hash.slice(6):"",fetch("/api/users/"+id))).size.should eq(1)
       {
         %(fetch(location.href.split("path=")[1] + "/data");)           => "location.href → fetch",
         %(fetch("/api/" + location.pathname.split("/")[2] + "/x");)    => "location.href → fetch",

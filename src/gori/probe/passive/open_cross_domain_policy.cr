@@ -38,7 +38,7 @@ module Gori
         class_getter wildcard : Regex { Utf8.tolerant(/<(?:allow-access-from|allow-http-request-headers-from)\b[^>]*\bdomain\s*=\s*["']\*["']|<domain\b[^>]*\buri\s*=\s*["'](?:https?:\/\/)?\*["']/i) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless ctx.response
+          return unless ctx.response && ctx.sieve.may?(OpenCrossDomainPolicy.root)
           text = ctx.body_text
           return if text.nil? || !OpenCrossDomainPolicy.root.matches?(text) || !OpenCrossDomainPolicy.opening.matches?(text)
           # A commented-out grant is not one: sample policies ship `<allow-access-from domain="*"/>`

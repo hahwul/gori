@@ -96,17 +96,18 @@ module Gori
           ct = ctx.req.headers.get?("Content-Type").try(&.downcase) || ""
           body = pairs(ctx.multipart_fields) if Gori::MediaType.multipart?(ct)
           check_saml(ctx, body, acc) if ctx.req.method == "POST" && MediaType.essence(ct) == "application/x-www-form-urlencoded"
-          name = if json_body?(ct, body)
+          sent = if json_body?(ct, body)
                    json_password(body)
                  elsif xml_body?(ct, body)
                    xml_password(body)
                  else
                    form_password(body)
                  end
-          return if name.nil?
+          return if sent.nil?
+          name, encrypted = sent
           acc << det(ctx, "cleartext_credentials",
-            "Password submitted in a request body over cleartext HTTP",
-            Store::Severity::High, name)
+            "Password #{"encrypted by the page " if encrypted}submitted in a request body over cleartext HTTP",
+            encrypted ? Store::Severity::Low : Store::Severity::High, name)
         end
 
         # JSON by its label, or by its first byte when the label says nothing: `fetch` sends a string
@@ -147,7 +148,7 @@ module Gori
         # before the user ever types into it. Medium: nothing has leaked yet.
         private def check_response(ctx : Context, acc : Array(Detection)) : Nil
           return unless ctx.response
-          return unless ctx.html?
+          return unless ctx.html? && ctx.sieve.may?(CleartextCredentials.password_gate)
           text = ctx.client_body_text
           return if text.nil? || !CleartextCredentials.password_gate.matches?(text)
           # HTML comments are not rendered; a documentation example must not look like a login form.
@@ -157,14 +158,17 @@ module Gori
             "<input type=password>")
         end
 
+        # The name of a password that was sent, and whether the page had encrypted it.
+        alias Sent = {String, Bool}
+
         # The first form-encoded pair whose name is credential-shaped and whose value is a real
-        # one; nil when there is none. Parsed by hand rather than through `URI::Params` so a
+        # one; nil when there is none, and an encrypted one only when no other is. Parsed by hand rather than through `URI::Params` so a
         # malformed body (a stray `&&`, a pair with no `=`) is skipped rather than raising — the
         # request body is operator/target bytes, not something to be trusted into a parser.
         # Whether the body is a login's is asked once: a page can have the browser submit thousands of
         # `pw` pairs, and an answer for each read the whole body again.
-        private def form_password(body : String) : String?
-          login = nil.as(Bool?)
+        private def form_password(body : String) : Sent?
+          login, encrypted = nil.as(Bool?), nil.as(Sent?)
           body.split('&').each do |pair|
             eq = pair.index('=')
             next if eq.nil? || eq == 0
@@ -176,9 +180,10 @@ module Gori
               login = form_login?(body) if login.nil?
               next unless login
             end
-            return safe_name(name)
+            return {safe_name(name), false} unless encrypted?(name, value)
+            encrypted ||= {safe_name(name), true}
           end
-          nil
+          encrypted
         end
 
         private def no_password?(name : String, value : String) : Bool
@@ -190,8 +195,8 @@ module Gori
           name.compare("secret", case_insensitive: true) == 0 && (value.size < 4 || value.compare("secret", case_insensitive: true) == 0)
         end
 
-        private def json_password(body : String) : String?
-          login = nil.as(Bool?)
+        private def json_password(body : String) : Sent?
+          login, encrypted = nil.as(Bool?), nil.as(Sent?)
           body.scan(CleartextCredentials.json_credential) do |m|
             # A quoted boolean-ish value (`"showPassword":"false"`) is UI state, not a
             # transmitted secret. Keep walking: a real password can be a later member.
@@ -203,9 +208,11 @@ module Gori
               login = json_login?(body) if login.nil?
               next unless login
             end
-            return safe_name(name) if suffixed || password_name?(name)
+            next unless suffixed || password_name?(name)
+            return {safe_name(name), false} unless encrypted?(name, m[2])
+            encrypted ||= {safe_name(name), true}
           end
-          inline_password(body)
+          inline_password(body).try { |name| {name, false} } || encrypted
         end
 
         # The argument of a GraphQL field that is written into the query: `login(password:\"…\")`.
@@ -225,18 +232,38 @@ module Gori
         # A method that WordPress and other blogs take with the user's name and password behind it.
         class_getter blog_method : Regex { Utf8.tolerant(/<methodName>\s*+((?:wp|metaWeblog|blogger|mt)\.\w{1,40})\s*+<\/methodName>[\s\S]*?<value>[\s\S]*?<value>/) }
 
-        private def xml_password(body : String) : String?
-          CleartextCredentials.blog_method.match(body).try { |m| return safe_name(m[1]) unless m[1].starts_with?("mt.supported") }
+        private def xml_password(body : String) : Sent?
+          CleartextCredentials.blog_method.match(body).try { |m| return {safe_name(m[1]), false} unless m[1].starts_with?("mt.supported") }
           return unless CleartextCredentials.password_tag_gate.matches?(body)
+          encrypted = nil
           body.scan(CleartextCredentials.xml_credential) do |m|
-            next if m[2].blank? || no_secret?(m[2].strip)
-            return safe_name(m[1]) if password_name?(m[1])
+            next if m[2].blank? || no_secret?(m[2].strip) || !password_name?(m[1])
+            return {safe_name(m[1]), false} unless encrypted?(m[1], m[2].strip)
+            encrypted ||= {safe_name(m[1]), true}
           end
-          nil
+          encrypted
         end
 
         private def no_secret?(value : String) : Bool
           NON_SECRET_VALUES.includes?(value.downcase) || SecretInUrl.masked.matches?(value) || SecretInUrl.public_value?(value)
+        end
+
+        # What RSA makes of a password in the page (JSEncrypt, which many a Korean or Chinese site on http
+        # signs in with): one block of 1024, 2048 or 4096 bits, in hex or Base64. A hash is shorter, and is
+        # as good as the password. So is the block to whoever sends it again, or who gives the page a key of
+        # his own on the way, so that it is Low and not nothing. A client secret is no password that a page
+        # encrypts, and may be as long.
+        CIPHER_SIZES = {128, 256, 512}
+        class_getter hex : Regex { /\A[0-9a-fA-F]++\z/ }
+        class_getter base64 : Regex { /\A[A-Za-z0-9+\/_\- ]++={0,2}\z/ }
+
+        private def encrypted?(name : String, value : String) : Bool
+          return false unless 171 <= value.bytesize <= 2100 # the longest, percent-encoded
+          return false if CREDENTIAL_NAMES.includes?(bare_name(name))
+          value = URI.decode_www_form(value, plus_to_space: false) if value.includes?('%')
+          return CleartextCredentials.hex.matches?(Utf8.subject(value)) if CIPHER_SIZES.any? { |size| value.bytesize == size * 2 }
+          bare = value.rstrip('=').bytesize
+          CIPHER_SIZES.any? { |size| bare == (size * 4 + 2) // 3 } && CleartextCredentials.base64.matches?(Utf8.subject(value))
         end
 
         # `pw` alone is as often a width; beside a login name it is the password (`id=…&pw=…`).
@@ -277,10 +304,14 @@ module Gori
         # The open-ended forms (`confirm_password`, Django's `new_password1`, WordPress' `pass1`)
         # are `SecretInUrl.password_name?`, so a query and a body read the same names.
         private def password_name?(name : String) : Bool
-          norm = name.downcase.gsub(/[^a-z0-9]/, "")
+          norm = bare_name(name)
           return false if norm.empty?
           return true if CREDENTIAL_NAMES.includes?(norm)
           SecretInUrl.password_name?(norm)
+        end
+
+        private def bare_name(name : String) : String
+          name.downcase.gsub(/[^a-z0-9]/, "")
         end
 
         private def decode(s : String) : String

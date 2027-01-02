@@ -248,4 +248,17 @@ describe Gori::Probe::Passive::Cookies do
       cookie_codes(store, "s\xE9ssion=k7Qx2Rv9TzLm4Wp8; Path=/").should contain("cookie_no_httponly")
     end
   end
+
+  it "knows the cookies of firewalls, load balancers and trackers, and not what only begins like one" do
+    with_store do |store|
+      severity = ->(name : String) do
+        found = probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: #{name}=k7Qx2Rv9TzLm4Wp8; Path=/\r\n\r\n")
+        {found.find(&.code.==("cookie_no_secure")).try(&.severity.to_s), found.any?(&.code.==("cookie_no_httponly"))}
+      end
+      {"reese84", "acw_tc", "___utmvc", "BEC", "INGRESSCOOKIE", "hwwafsesid", "rbzsessionid", "citrix_ns_id_.acme.test_%2F_wat", "FPID", "PCID", "_harry_hsid", "XTSID",
+       "kampyleUserSession", "LPSID-9518691", "mage-cache-sessid", "wp-settings-time-1"}.each { |name| {name, severity.call(name)}.should eq({name, {"Low", false}}) }
+      {"bec_session", "apache_session", "pcid_login", "fpid_auth", "gtmx_user", "uids_list", "wp-user", "mage-login", "acwuser", "K", "\u{130}de"}
+        .each { |name| {name, severity.call(name)}.should eq({name, {"Medium", true}}) }
+    end
+  end
 end

@@ -89,6 +89,146 @@ module Gori
           tail = /(?<!\\)\/(?!\\\.)(?:[\w\-]|\\[.\-])++\$\/i?/
           Utf8.tolerant(/(?<!\blocation\.)(?<!\bself\.)(?<!\bwindow\.)\borigin(?:\s*\)\s*\.\s*host(?:name)?|\s*\.\s*toLowerCase\s*\(\s*\))?\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{literal}|(?:indexOf|includes)\s*\(\s*#{own_name}|endsWith\s*\(\s*#{own_host}\s*\)|startsWith\s*\(\s*["'`]https?:\/\/[^"'`\/]+["'`]\s*\)|endsWith\s*\(\s*["'`](?!\.|localhost["'`])[^"'`:\/]+["'`]|(?:match|search)\s*\(\s*\/(?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\s*\)(?=\s*(?:\)|&&|\|\|(?!\s*\[)|\?(?!\.)|[<>=!]))|(?:match|search)\s*\(\s*#{tail}\s*\))|#{tail}\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)|(?<!\$)(?<!\$\))(?<!\$\|:\))\/i?\.test\s*\(\s*(?:[\w$]+\.)?(?<!\blocation\.)origin\s*\)/)
         end
+        # A pattern on the origin or its host, `/…/.test(e.origin)`, `e.origin.match(/…/)`, and one written as text.
+        class_getter origin_pattern : Regex do
+          literal = /\/((?:[^\/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++)\/[a-z]{0,3}/
+          sender = /(?:new\s++URL\(\s*+)?[\w$]++(?<!\blocation)(?<!\bself)(?<!\bwindow)(?<!\bdata)\.origin\b(?:\s*+\)\s*+\.\s*+host(?:name)?\b)?/
+          asked = /(?=\s*+(?:\)|&&|\|\|(?!\s*+\[)|\?(?!\.)|[<>=!]))/
+          Utf8.tolerant(/(?|(?|#{literal}|new\s++RegExp\(\s*+["']([^"'\n]{1,200}+)["']\s*+(?:,\s*+["']\w*+["']\s*+)?\))\s*+\.\s*+test\(\s*+#{sender}\s*+\)|#{sender}\s*+\??\.\s*+(?:match|search)\(\s*+#{literal}\s*+\)#{asked})/)
+        end
+        class_getter tests_pattern : Regex { Utf8.tolerant(/\.\s*+(?:test\(|(?:match|search)\(\s*+\/)/) }
+        # What lets a name of the attacker's own in, though it may end in `$`: `^https:\/\/.*acme\.com$`, where
+        # anything stands in front of the host, `(.+\.)?acme\.com$`, where nothing says what does, and the first
+        # of `^https:\/\/a\.com|https:\/\/b\.com$`, which has no end.
+        class_getter loose_pattern : Regex do
+          port = /(?:\((?:\?:)?:[^()]*+\)\??|:\\d[+*]|\\\/\??)?/
+          anything = /(?:(?<!\\)\.|\\[wSD]|\[(?:[^\]\\]|\\.)++\])[+*]\??/
+          Utf8.tolerant(/(?:#{anything}\)?|(?:\A|\|)(?:\((?:\?:)?[^()|]++\)[?*])*+(?:\\\.\?)?)(?:\\\.\?)?#{pattern_host}#{port}\$(?:\z|\|)|\A\^?[^|()$]{0,60}?(?<![\w\-])#{pattern_host}(?:\z|\|)/i)
+        end
+        # The name of a host in such a pattern: `acme\.com`, `(acme|beta)\.co\.kr`.
+        class_getter pattern_host : Regex { /(?:[a-z0-9][\w\-]*+|\((?:\?:)?[a-z0-9][\w\-|]*+\))\\?\.(?:(?:com?|net|org|gov|ac|edu|or|ne|go)\\?\.)?(?:[a-z]{2,}+|\((?:\?:)?[a-z.|\\]++\))/i }
+
+        # Does a name of the attacker's own pass the check of the origin in `body`, whose event is `param`?
+        def self.weak?(body : String, param : String? = nil) : Bool
+          text = without_addresses(body)
+          return true if weak_in?(text, param) && weak_in?(text.gsub(and_source, ""), param)
+          host_kept.matches?(text) && weak_by_name?(text, param)
+        end
+
+        private def self.weak_in?(text : String, param : String?) : Bool
+          weak_origin.matches?(text) || !each_pattern(text, param) { |pattern, at| break at if loose_pattern.matches?(pattern) }.nil?
+        end
+
+        # Yields the patterns that the origin of the event `param` is held against, and where.
+        private def self.each_pattern(text : String, param : String?, & : String, Int32 ->)
+          return unless tests_pattern.matches?(text)
+          text.scan(origin_pattern) do |m|
+            next if param && param.matches?(/\A[\w$]+\z/) && !m[0].includes?("#{param}.origin") && !m[0].includes?("originalEvent.origin")
+            yield m[1].gsub("\\\\", "\\"), m.byte_begin(0)
+          end
+          nil # what a block that breaks is told from
+        end
+
+        # The same of a handler in which the origin, or its host, is written out for a name that it is kept under. Much is
+        # asked of a name that is no check (`o.indexOf("//")`, `h.indexOf(".")`, and `o.includes("staging")` once the sender is
+        # known), so it has to be looked at for a host, and not behind a check that holds.
+        def self.weak_by_name?(body : String, param : String?) : Bool
+          text = with_hosts(body)
+          at = weak_name_at(text, param) || return false
+          !known_before?(text.byte_slice(0, at)) && !weak_name_at(text.gsub(and_source, ""), param).nil?
+        end
+
+        private def self.weak_name_at(text : String, param : String?) : Int32?
+          named_origin.match(text).try(&.byte_begin(0)) || each_pattern(text, param) do |pattern, at|
+            break at if loose_pattern.matches?(pattern) || (pattern_host.matches?(pattern) && !ends_host.matches?(pattern))
+          end
+        end
+
+        class_getter ends_host : Regex { /\$\)?\z|\$\|:\)\z/ }
+        class_getter named_origin : Regex do
+          host = /["'`](?!\^[^"'`]*\$["'`]|https?:\/\/[^"'`\/:]+[\/:])(?=[^"'`]*\.[a-zA-Z])/
+          name = /(?:[\w$]++\.)*+(?:[A-Z][A-Z_]{2,}|[\w$]*(?i:origin|host|domain|site|trust|allow)[\w$]*)\s*\)/
+          own_host = /(?:(?:window|self|document)\s*\.\s*)?(?:location\s*\.\s*hostname|document\s*\.\s*domain)\b/
+          tail = /\/(?!\\\.)(?:[\w\-]|\\[.\-])*+\\\.(?:[\w\-]|\\[.\-])++\$\/i?\s*\)/
+          # `HOSTS.some(h=>o.includes(h))`
+          each = /\.\s*(?:some|find)\(\s*+(?:function\s*+\(\s*+(?<one>[\w$]++)\s*+\)\s*+\{\s*+return\b|\(?\s*+(?<two>[\w$]++)\s*+\)?\s*+=>)\s*+#{origin_taken}\s*\.\s*(?:indexOf|includes|startsWith|endsWith)\(\s*+(?:\k<one>|\k<two>)\s*+\)/
+          Utf8.tolerant(/#{each}|#{origin_taken}(?:\s*\.\s*toLowerCase\s*\(\s*\))?\s*\??\.\s*(?:(?:indexOf|includes|search|match)\s*\(\s*#{host}|(?:search|match)\(\s*#{tail}|endsWith\s*\(\s*#{own_host}\s*\)|(?:indexOf|includes)\s*\(\s*#{name}|startsWith\s*\(\s*(?=["'`]https?:\/\/[^"'`\/:]+["'`]\s*\))#{host}|endsWith\s*\(\s*(?!["'`]\.)#{host})/)
+        end
+        # `e.origin`, `new URL(e.origin).host`. Not one that the message only says.
+        class_getter origin_taken : Regex { /(?:\bnew\s++URL\(\s*+)?(?<![\w$.])(?!(?:location|self|window)\b)[\w$]++\.origin\b(?:\s*+\)\s*+\.\s*+(?:host(?:name)?|origin)\b)?/ }
+
+        # Is every sender sent away in front of it that is not a known one: `if(o!==HOST)return`, `if(!ALLOWED.includes(o))return`,
+        # or does it stand in an `if(o===HOST){…`?
+        private def self.known_before?(text : String) : Bool
+          return true if sent_away.matches?(text)
+          text.scan(let_in).any? do |m|
+            depth = 0
+            m.post_match.each_char.none? { |char| (depth += char == '{' ? 1 : char == '}' ? -1 : 0) < 0 }
+          end
+        end
+
+        class_getter sent_away : Regex do
+          list = /(?:[\w$.]++|\[[^\[\]{};]*+\]\s*+\.\s*+\w++)\(\s*+#{origin_taken}\s*+\)/
+          other = /(?!null\b|undefined\b|void\b|["'`]{2})[^|&;{}]{1,200}?/
+          strict = /(?:#{origin_taken}\s*+!==?\s*+#{other}|(?<![=!])(?!null\b|undefined\b)[\w$."'`:\/\-]++\s*+!==?\s*+#{origin_taken}|!\s*+#{list}|#{list}\s*+(?:<\s*+0|===?\s*+-\s*+1)|-\s*+1\s*+===?\s*+#{list}|(?<![\w$.])[\w$]++\.source\s*+!==?\s*+#{other})/
+          Utf8.tolerant(/\bif\s*+\((?:[^{};&]{0,200}?\|\|)?\s*+#{strict}\s*+(?:\|\|[^{};&]{0,200})?\)\s*+(?:\{\s*+)?(?:return|throw)\b/)
+        end
+        class_getter let_in : Regex do
+          Utf8.tolerant(/\bif\s*+\(\s*+(?:#{origin_taken}\s*+===?\s*+(?!null\b|undefined\b|void\b|["'`]{2})[^|;{}]{1,200}?|[\w$."'`:\/\-]++\s*+===?\s*+#{origin_taken}|[\w$.]++\.(?:includes|has)\(\s*+#{origin_taken}\s*+\))\s*+(?:&&[^|;{}]{0,200})?\)\s*+\{/)
+        end
+
+        # `u=new URL(e.origin)`, `h=new URL(e.origin).hostname`, `{hostname:h}=new URL(e.origin)`. The groups are
+        # the names, the address and what of it.
+        class_getter host_kept : Regex do
+          address = /(new\s++URL\(\s*+[\w$]++(?<!\blocation)(?<!\bself)(?<!\bwindow)\.origin\s*+\))/
+          Utf8.tolerant(/(?|(?<![\w$.])([\w$]++)\s*+=\s*+#{address}(\s*+\.\s*+host(?:name)?)?|\{\s*+(?=host(?:name)?\b)(?:\w++\s*+:\s*+)?([\w$]++)\s*+\}\s*+=\s*+#{address}())\s*+(?=[;,\n}]|\z)/)
+        end
+
+        # What the name of an address is asked for its host with: `h.endsWith(`, `u.host.indexOf(`, `/…/.test(h`.
+        class_getter host_asked : Regex do
+          Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+\??\.\s*+(?:(?:host(?:name)?|origin)\s*+\??\.\s*+)?(?:toLowerCase|indexOf|includes|search|match|startsWith|endsWith)\s*+\(|\.\s*+test\(\s*+([\w$]++)/)
+        end
+
+        # `text` with the host of the origin written out where a name stands for it.
+        private def self.with_hosts(text : String) : String
+          hosts = {} of String => String
+          text.scan(host_kept) do |m|
+            hosts[m[1]] = m[3]? == "" ? "#{m[2]}.host" : "#{m[2]}#{m[3]?}"
+            break if hosts.size >= MAX_ADDRESSES
+          end
+          return text unless asked?(text, hosts)
+          keep_sure(text, hosts)
+          return text if hosts.empty?
+          named = Utf8.tolerant(/(?<![\w$.])(?:#{hosts.keys.map { |name| Regex.escape(name) }.join('|')})(?![\w$]|\s*+[:=])/)
+          text.gsub(named) { |name| hosts[name] }
+        end
+
+        # Is one of the names of `hosts` asked for its host?
+        private def self.asked?(text : String, hosts : Hash(String, String)) : Bool
+          read = 0
+          text.scan(host_asked) do |m|
+            return true if hosts.has_key?(m[1]? || m[2])
+            break if (read += 1) > MAX_ASKED
+          end
+          false
+        end
+
+        # Takes out of `hosts` each name that is given more than one value in `text`, or is a parameter of a function in it.
+        private def self.keep_sure(text : String, hosts : Hash(String, String)) : Nil
+          given = Set(String).new
+          text.scan(name_given) do |m|
+            name = m[1]
+            hosts.delete(name) if hosts.has_key?(name) && !given.add?(name)
+          end
+          text.scan(name_taken) do |m|
+            (m[1]? || m[2]).scan(/[\w$]+/) { |name| hosts.delete(name[0]) }
+            break if hosts.empty?
+          end
+        end
+
+        class_getter name_given : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=(?![=>])/) }
+        class_getter name_taken : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]++)\s*+=>|(?:\bfunction\b\s*+[\w$]*+\s*+|(?<=[,(=]))\(([^()]{1,400}+)\)\s*+(?:=>|\{)/) }
+
         # The window itself is asked for as well, and not one that any site can be: `e.origin.startsWith(HOST)&&e.source===frame.contentWindow`.
         class_getter and_source : Regex { Utf8.tolerant(/\.origin\b[^;{}|]{0,200}&&\s*+[\w$]++(?<!\bdata)\.source\s*+===?+\s*+(?:(?=[^;{}|()]{0,80}(?:contentWindow\b|\bframes\s*+\[|(?i:frame|child|popup|player|embed|widget)))(?![^;{}|()]{0,80}\b(?:parent|top|opener)\b)|(?:window|self)\s*+[&)])[^;{}|]{0,100}/) }
         # The consent frameworks' messages (IAB TCF, GPP, US Privacy), which any frame may send by
@@ -315,8 +455,9 @@ module Gori
           end
 
           def weak? : Bool
-            text = PostMessage.without_addresses(body)
-            PostMessage.weak_origin.matches?(text) && PostMessage.weak_origin.matches?(text.gsub(PostMessage.and_source, ""))
+            return true if PostMessage.weak?(body, param)
+            # `{data:t,origin:n}`, `var n=e.origin`: the same check of the origin by another name.
+            (@destructured || MessageEvent.keeps_sender?(body)) && event.renamed && PostMessage.weak_by_name?(event.body, event.param)
           end
 
           def unchecked? : Bool
@@ -564,7 +705,8 @@ module Gori
 
         class_getter address : Regex { Utf8.tolerant(/(?<![\w$.])([\w$]{1,40}+)\s*+=\s*+new\s++URL\(\s*+([\w$.?]{1,80}+)/) }
         class_getter from_data : Regex { Utf8.tolerant(/((?<![\w$.])[\w$]{1,40}+|\{[^{}]{0,200}+\})\s*+=\s*+[\w$.?]{1,60}(?<=\.)data\b/) }
-        MAX_ADDRESSES = 8
+        MAX_ADDRESSES =   8
+        MAX_ASKED     = 200
 
         # The origin that an answer is sent to, `e.source.postMessage(x,e.origin)`: whoever asked gets it.
         # Group 1 is what it says.

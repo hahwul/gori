@@ -180,7 +180,7 @@ module Gori
             # `(?!\))` keeps the ARGUMENT-LESS form out: `$(el).html()` READS the markup, it does not
             # write it — the same distinction the `(?!=)` guards above draw between `=` and `==`.
             # `\s*` before it so a newline-wrapped argument still counts as a sink.
-            {/\.html\s*\(\s*(?!\))/, "jQuery.html()"},
+            {/\.html\s*\(\s*(?!\))/, JQUERY_HTML},
             # Navigation sinks. A tainted navigation target is how `javascript:`-URL XSS and
             # client-side open redirect both land, and neither is reachable through the HTML/eval
             # sinks above. The bare-`location` form deliberately also matches `document.location =`
@@ -1171,6 +1171,7 @@ module Gori
         # cursor moves forward and a script costs one walk; an earlier offset restarts it.
         private class Twin
           getter kept : Bytes
+          property walks = 0 # that `arrives` took in the script
           @c = 0
           @k = 0
 

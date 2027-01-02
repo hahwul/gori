@@ -142,7 +142,8 @@ describe Gori::Probe::Passive::CredentialToThirdParty do
       sent(store, origin: "", body: page).should be_empty
       sent(store, headers: "Sec-Fetch-Site: same-site\r\n", body: page).should be_empty
       {"https://app.acme.test/?page=2&utm_source=x", "https://app.acme.test/reset?token=", "https://other.test/reset?token=#{RESET}",
-       "https://app.acme.test/articles/how-to-write-a-good-spec-2026", "https://app.acme.test/cb?code=abc&state=def", "https://app.acme.test/flags?sessionId=824174986&appName=ui"}.each do |url|
+       "https://app.acme.test/articles/how-to-write-a-good-spec-2026", "https://app.acme.test/cb?code=abc&state=def", "https://app.acme.test/flags?sessionId=824174986&appName=ui",
+       "https://t.acme.test/rest/v1/delivery?client=acme&sessionId=e6c38db48a834cc6b233d481e32f9df1&version=2.11"}.each do |url|
         sent(store, body: {url: url}.to_json).should be_empty, url
       end
     end

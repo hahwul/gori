@@ -34,7 +34,7 @@ module Gori
       #     HATEOAS omits it when false), listing at least two known endpoint ids, Spring Cloud's
       #     included, at `self.href + "/" + id`, one of them beyond the `health` and `info` a
       #     default install exposes;
-      #   * Spring Boot Actuator request history, mappings, beans, conditions, threads and loggers:
+      #   * Spring Boot Actuator request history, mappings, beans, conditions, threads, loggers and metrics:
       #     the opening members of each, under the media type only an actuator sends
       #     (`application/vnd.spring-boot.actuator…`). `env` and `configprops` are `exposed_config`'s;
       #   * HAProxy statistics: its `<title>` in the first KiB of an HTML page and its "Statistics
@@ -111,6 +111,8 @@ module Gori
             {/\A\s*\{\s*"contexts"\s*:\s*\{\s*#{name}\{\s*"positiveMatches"\s*:/, Kind.new("Spring Boot Actuator conditions", Store::Severity::Medium)},
             {/\A\s*\{\s*"threads"\s*:\s*\[\s*\{\s*"threadName"/, Kind.new("Spring Boot Actuator thread dump", Store::Severity::Medium)},
             {/\A\s*\{\s*"levels"\s*:\s*\[[^\]]{0,255}\]\s*,\s*"loggers"\s*:/, Kind.new("Spring Boot Actuator loggers", Store::Severity::Medium)},
+            # Their names alone, each of which is the path of its values.
+            {/\A\s*\{\s*"names"\s*:\s*\[\s*"[\w.\-]{1,100}"/, Kind.new("Spring Boot Actuator metrics", Store::Severity::Low)},
           ].map { |(opening, kind)| {Utf8.tolerant(opening), kind} }
         end
 

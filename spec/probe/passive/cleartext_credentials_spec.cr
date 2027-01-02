@@ -399,4 +399,23 @@ describe Gori::Probe::Passive::CleartextCredentials do
       dets(store, req_body: "client_id=a&secret=Xy12345abcd").map(&.code).should eq(["cleartext_credentials"])
     end
   end
+
+  it "rates a password Low that the page encrypted with RSA, and no hash of one" do
+    with_store do |store|
+      block = Random.new(1).random_bytes(256)
+      encoded = Base64.strict_encode(block)
+      {block.hexstring, block[0, 128].hexstring, URI.encode_www_form(encoded), Base64.urlsafe_encode(block, padding: false), URI.encode_www_form(Base64.strict_encode(block[0, 128]))}
+        .each { |value| dets(store, req_body: "userid=kim&passwd=#{value}").map { |d| {d.code, d.severity.to_s, d.evidence} }.should eq([{"cleartext_credentials", "Low", "passwd"}]), value }
+      {block[0, 64].hexstring, block[0, 32].hexstring, block[0, 16].hexstring, encoded[0, 340], "Str0ng!pw" * 38}
+        .each { |value| dets(store, req_body: "userid=kim&passwd=#{value}").map(&.severity.to_s).should eq(["High"]), value }
+      # One that is not encrypted goes first, wherever it stands, and a client secret is as long as a block.
+      {"userid=kim&encPw=#{block.hexstring}&password=Xy12345" => {"High", "password"}, "client_id=a&client_secret=#{block[0, 128].hexstring}" => {"High", "client_secret"},
+       "userid=kim&password=#{block.hexstring}&api_secret=#{block.hexstring}" => {"High", "api_secret"}}
+        .each { |sent, found| dets(store, req_body: sent).map { |d| {d.severity.to_s, d.evidence} }.should eq([found]), sent }
+      {"application/json" => %({"user":"kim","password":"%s"}), "text/xml" => "<Login><Password>%s</Password></Login>"}.each do |type, form|
+        {Base64.strict_encode(block[0, 128]) => ["Low"], "Xy12345" => ["High"]}
+          .each { |value, found| dets(store, req_content_type: type, req_body: form % value).map(&.severity.to_s).should eq(found), type }
+      end
+    end
+  end
 end

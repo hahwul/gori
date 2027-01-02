@@ -184,4 +184,14 @@ describe Gori::Probe::Passive::Repeats do
     of.call(id).should_not eq(of.call("GA1.1.5.7"))
     of.call("rum=1&id=#{id}").should_not eq(of.call("GA1.1.5.7"))
   end
+
+  it "reads a cookie again that Express signed, whatever its name, and no address in a Referer" do
+    known = key(flow(1_i64, req: {"Cookie" => "sid=1"}))
+    {"theme", "lang", "fpid"}.each do |name|
+      key(flow(2_i64, req: {"Cookie" => "sid=1; #{name}=dark"})).should eq(known)
+      {"s%3Adark.abc", "s%3adark.abc", %("s%3Adark.abc")}.each { |value| key(flow(2_i64, req: {"Cookie" => "sid=1; #{name}=#{value}"})).should_not eq(known), value }
+    end
+    page = ->(id : Int64, url : String) { key(flow(id, req: {"Referer" => "https://app.acme.test/go?to=https%3A%2F%2Facme.test%2F#{url}"})) }
+    page.call(1_i64, "a").should eq(page.call(2_i64, "b"))
+  end
 end

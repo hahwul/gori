@@ -183,7 +183,7 @@ module Gori
         private def report(ctx : Context, acc : Array(Detection), text : String,
                            table : Array({Array(Regex), Regex, String, Store::Severity}), & : String -> Bool) : Nil
           table.each do |(prefilters, pattern, label, severity)|
-            next unless prefilters.empty? || prefilters.any?(&.matches?(text))
+            next unless ctx.sieve.may?(pattern) && (prefilters.empty? || prefilters.any?(&.matches?(text)))
             acc << det(ctx, label, severity) if pattern.matches?(text) && yield label
           end
         end
@@ -220,7 +220,7 @@ module Gori
         class_getter aspnet_banner : Regex { Utf8.tolerant(/Server Error in '[^']*' Application/) }
 
         private def check_aspnet(ctx : Context, acc : Array(Detection), text : String) : Nil
-          return unless DebugModeExposed.aspnet_banner.matches?(text)
+          return unless ctx.sieve.may?(DebugModeExposed.aspnet_banner) && DebugModeExposed.aspnet_banner.matches?(text)
           return unless ASPNET_DETAILS.any? { |detail| text.includes?(detail) }
           # An answer about the page quotes its words, not its markup, and is no error itself.
           return unless ctx.response.try(&.status.>=(500)) || DebugModeExposed.aspnet_detail_heading.matches?(text)

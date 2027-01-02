@@ -94,7 +94,7 @@ module Gori
 
         # `location` where a script keeps it, whole or taken apart: `var l=location`, `const{search:q}=window.location`.
         # The one before is asked for first: every script says `location`, and few keep it.
-        class_getter location_kept : Regex { Utf8.tolerant(/(?<==|= |window\.|document\.|self\.|globalThis\.)location(?=\s*+(?:[;,\n}]|\z))/) }
+        class_getter location_kept : Regex { Utf8.tolerant(/location(?<==location|= location|window\.location|document\.location|self\.location|globalThis\.location)(?=\s*+(?:[;,\n}]|\z))/) }
         # What stands in front of it. The groups are the names, or the name.
         class_getter location_keeper : Regex { Utf8.tolerant(/(?:(\{[^{}=]{1,120}\})|(?<![\w$.])([\w$]{1,40}))\s*=\s*(?:(?<![\w$.])(?:window|self|document|globalThis)\s*\.\s*)?\z/) }
         class_getter location_member : Regex { Utf8.tolerant(/(?<![\w$])(search|hash|href)\s*(?::\s*([\w$]+)\s*)?(?=[,}])/) }
@@ -429,6 +429,7 @@ module Gori
         # Does the method `name` that is called at `open` give a piece of the text that can hold anything?
         private def self.gives_piece?(bytes : Bytes, twin : Twin, name : Bytes, open : Int32, value : Value) : Bool
           return !JsScan.own_piece.matches?(twin.text_at(open, MARKUP_WINDOW)) if whole_link?(value) && name != MATCH
+          return false if whole_link?(value) && JsScan.own_front.matches?(twin.text_at(open, MARKUP_WINDOW))
           return cuts?(twin, name, open) unless PIECES.includes?(name)
           name != MATCH || !words_only?(Utf8.text(bytes[open, {PATTERN_SPAN, bytes.size - open}.min]).match(JsScan.asked_for))
         end
@@ -456,6 +457,13 @@ module Gori
 
         # What a split of the page's own URL leaves is its own, without the scheme, or the host alone.
         class_getter own_piece : Regex { Utf8.tolerant(%r{\A\(\s*["'`](?:(?:(?:https?)?:(?://)?|//)["'`]\s*\)|/["'`]\s*\)\s*\[\s*[0-2]\s*\]|\s*[\w$.]{1,40}\.length\s*\))}) }
+
+        # A match of nothing but what it begins with: `.match(/(^[^#]*)/)`, `.match(/^https?:\/\/[^\/]+/)`. Not one that
+        # goes on into the hash (`/^.*$/`, `/^[^#]*#.*/`), or that has a second choice (`/^.*next=|[^=]+$/`).
+        class_getter own_front : Regex do
+          char = %r{[^/\\\n()\[.#|]|\.(?![*+]|\x7B)|\\[^SWDxu\n]|\[(?!\^)(?:[^\]\\\n#]|\\[^SWDxu\n])++\]|\[\^(?=[^\]\n]*[#?/])(?:[^\]\\\n]|\\.)++\]}
+          Utf8.tolerant(%r{\A\(\s*/(?:\^\((?!\?)|\(\^|\^(?!\((?!\?:)))(?:#{char}|\)|\(\?:(?:#{char}|\|)*+\))*+/[a-z]*\s*\)})
+        end
 
         # The pattern of `.match(/…/)`, and of `/…/.exec(`.
         class_getter asked_for : Regex { Utf8.tolerant(%r{\A\(\s*/((?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*+\])++)/}) }

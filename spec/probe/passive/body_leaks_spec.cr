@@ -881,4 +881,122 @@ describe Gori::Probe::Passive::BodyLeaks do
       found.call("application/json", %({"error":"java.lang.NullPointerException: Cannot invoke"}), 500, "/api").should eq(["Java exception"])
     end
   end
+
+  it "tells an address from the numbers of a path and from the network of every home" do
+    with_store do |store|
+      ip = ->(body : String) { probe_analyze_html(store, body).select(&.code.==("private_ip_leak")).map(&.evidence) }
+      drawing = ->(data : String) { ip.call(%(<svg><path class="st2" d="#{data}"/></svg>)) }
+      drawing.call("M160.1,109.2c2.2.9,8.1.5,10.7.5.4-1,.8-2.1,1.2-3.1").should be_empty
+      drawing.call("M160.1,109.2c8.1.5,10.7.5.4 12-3.5,2.1,1.2").should be_empty
+      ip.call("<svg><path d='M1 1'/></svg><p>v1.5,10.7.5.4, 20 ms</p>").should eq(["10.7.5.4"])
+      ip.call("<p>HBA 192.168.1.0/24, docker0 172.17.0.0/16</p>").should be_empty
+      ip.call("<p>allow 10.20.30.0/24</p>").should be_empty # a page tells how to set one up
+      probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "application/json", body: %({"allow":"10.20.30.0/24"}))
+        .select(&.code.==("private_ip_leak")).map(&.evidence).should eq(["10.20.30.0"])
+      ip.call("<p>HBA 192.168.1.0/24 on 192.168.1.7</p>").should eq(["192.168.1.7"])
+      # A log beside a drawing: the time taken, the address, the status and the time again.
+      ["0.004 10.20.30.40 200 0.512", "t1,0.5,10.20.30.40,443,0.25"].each { |line| ip.call("<svg><path d='M1 1'/></svg><pre>#{line}</pre>").should eq(["10.20.30.40"]) }
+    end
+  end
+
+  it "reads a private address in a script where it is the host of a URL or behind a key that says so" do
+    with_store do |store|
+      found = ->(body : String) do
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", content_type: "application/javascript", body: body)
+          .select(&.code.==("private_ip_leak")).map(&.evidence)
+      end
+      {
+        %(//var url = "http://10.47.58.98/search/service.do";) => "10.47.58.98",
+        %(new WebSocket(`wss://172.20.4.11:9001/live`))        => "172.20.4.11",
+        %(JSON.parse('{"gw":"http:\\/\\/10.20.30.41\\/v1"}'))  => "10.20.30.41",
+        "NetFunnel.TS_HOST        \t= '192.168.140.2';"        => "192.168.140.2",
+        %(k={uru:{hostname:"10.83.33.55",basePath:"/v1/"}})    => "10.83.33.55",
+        %(s="{\\"apiHost\\":\\"10.83.33.55\\"}")               => "10.83.33.55",
+        # Far behind in a bundle, where the first megabytes are read.
+        %(#{"function a(e){return e}\n" * 12_000}b="http://10.40.3.7/api") => "10.40.3.7",
+      }.each { |body, address| {address, found.call(body)}.should eq({address, [address]}) }
+      [%(t.VERSION="10.13.1.2";n.serverVersion="10.2.33.4"), %(w=["w43","10.1.5.0"]), %({status:"10.20.0.15"}), %(u.startsWith("http://10.")),
+       %({example:"http://10.1.2.80:8080/hook"}), %(a({placeholder:"http://192.168.20.15:11434"})), %(examples:["https://10.20.0.4/webhook"]),
+       %(x={description:"The proxy, such as 'http://10.1.2.3:3128'"}), %({server:"10.4.1.0",client:"3.2"}), %(localhost="10.0.9.3"),
+       %(fetch("http://10.0.2.2:3000/api")), %(d="http://172.17.0.1:11434"), %(m="http://192.168.1.1"), %(src="//cdn.test/10.2.4.1/p.js"),
+       %(d="M5.778 23.429a24.8 24.8 0 0 1 5.426-10.418.75.75 0 0 0-.224-1.162")].each { |body| {body, found.call(body)}.should eq({body, [] of String?}) }
+    end
+  end
+
+  it "takes the address that a page only explains something with for no host" do
+    with_store do |store|
+      found = ->(body : String, status : Int32) do
+        probe_analyze(store, resp_head: "HTTP/1.1 #{status} X\r\nContent-Type: text/html\r\n\r\n", content_type: "text/html", status: status, body: body)
+          .select(&.code.==("private_ip_leak")).map(&.evidence)
+      end
+      ["<h1>How to leave 192.168.1.0/24 out?</h1>", "<p>It hands out 10.8.0.0/24.</p>", "<p>Type http://192.168.0.1/ in the address bar.</p>",
+       %(<a href="/d/jdk-10.0.2.1-linux.tar.gz">Get 10.0.2.1</a>), "<h2>Version 10.2.4.1</h2><td>10.2.4.1</td>", "<p>Run <code>ssh admin@10.20.4.18</code></p>"]
+        .each { |body| {body, found.call(body, 200)}.should eq({body, [] of String?}) }
+      {"<p>http://192.168.1.1:8443/cgi-bin/luci</p>" => "192.168.1.1", "<p>host-10.20.4.18 is down</p>" => "10.20.4.18",
+       "<code>npm i</code> on 10.20.4.18 <code>x</code>" => "10.20.4.18"}.each { |body, address| {body, found.call(body, 200)}.should eq({body, [address]}) }
+      found.call("<p>upstream 192.168.1.1 refused</p>", 502).should eq(["192.168.1.1"])
+      # What explains it in one place says nothing of another, unless it was called a version.
+      {"<td>Last build: 10.20.1.5</td><td>http://10.20.1.5:8080/job/a/</td>"                         => "10.20.1.5",
+       %(<script src="/http/10.20.1.5/static/app.js"></script><a href="/http/10.20.1.5/login">x</a>) => "10.20.1.5",
+       "<p>Router 192.168.1.1</p><a href='http://192.168.1.1:8443/admin'>x</a>"                      => "192.168.1.1",
+       "<script>window.APP={api:'http://192.168.0.1'}</script>"                                      => "192.168.0.1",
+       "<form action='http://192.168.1.1'></form>"                                                   => "192.168.1.1",
+       %(<a href="/f/fw-10.20.30.40-cfg.tgz">cfg</a><p>firewall 10.20.30.40:22 up</p>)               => "10.20.30.40"}
+        .each { |body, address| {body, found.call(body, 200)}.should eq({body, [address]}) }
+      found.call(%(<a href="http://192.168.1.1">http://192.168.1.1</a>), 200).should be_empty
+      # A `<code>` with nothing but the address in it shows a value.
+      {"<li>Pod IP: <code>10.244.1.17</code></li>" => "10.244.1.17", "<td><code class=\"v\">10.20.0.11:5432</code></td>" => "10.20.0.11",
+       "<code>ssh a@10.1.1.7</code> or <code>http://10.20.0.11:9090</code>" => "10.20.0.11", "<code>redis://10.42.3.17:6379/0</code>" => "10.42.3.17",
+       "<code>jdbc:mysql://10.42.3.17/app</code>" => "10.42.3.17", "<code>root@10.42.3.17</code>" => "10.42.3.17"}
+        .each { |body, address| {body, found.call(body, 200)}.should eq({body, [address]}) }
+      ["Version <code>10.2.3.4</code>", "bind <code>10.20.0.0/16</code>", "open <code>http://192.168.1.1</code>"]
+        .each { |body| {body, found.call(body, 200)}.should eq({body, [] of String?}) }
+    end
+  end
+
+  it "does not read a number of a path for an address, whatever its command" do
+    with_store do |store|
+      code = ->(body : String) { probe_codes_of(probe_analyze_html(store, body)).includes?("private_ip_leak") }
+      ["M12.7 1c-8.1.5-1.2.3-3.6 1-4.2 1.1-5.3 2.2-8.1.5,10.7.5.4-1,.8-2.1 1.2-3.2z", "M8.1 2c.5.4-.6 1.2-.2 1.7 2.5 3.4 4.6 7.1 6.3 10.9.3.6 1 .9 1.6.6",
+       "M1.72 3c-.231.15-.136.272.054.095.218.095.272 0m-10.939.041.054-.054c.014-.041.109-.136.19-.204z"]
+        .each { |path| {path, code.call(%(<svg><path d="#{path}"/></svg>))}.should eq({path, false}) }
+      code.call(%(<svg><path d="M1 2z"/></svg><p>m5 10.20.4.18, 10.20.4.19</p>)).should be_true
+    end
+  end
+
+  it "is through a body of nothing but addresses at once" do
+    with_store do |store|
+      {"application/javascript" => %("10.1.1.1",), "text/html" => "10.1.1.0/24 "}.each do |type, unit|
+        detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", content_type: type, body: unit * (256 * 1024 // unit.size))
+        Time.measure { Gori::Probe::Passive::BodyLeaks.new.check(Gori::Probe::Passive::Context.new(detail), [] of Gori::Probe::Detection) }
+          .should be < 1.second
+      end
+    end
+  end
+
+  it "reads a list of frames, a classic ASP error and SQL Server in other languages" do
+    with_store do |store|
+      [%({"stacktrace":["a.HomeController.index(HomeController.scala:22)","play.api.Action.apply(Action.scala:380)"]}),
+       %({"trace":"[com.acme.Foo.bar(Foo.java:42), java.base/java.lang.Thread.run(Thread.java:840)]"})]
+        .each { |body| {body, leaks(store, body)}.should eq({body, ["Java stack frame"]}) }
+      leaks(store, %({"note":"see bar(Foo.java:42), and run() again","files":["Foo.java:42","Bar.java:10"]})).should be_empty
+      leaks(store, "<p>Microsoft VBScript runtime </font> <font size=2>error '800a000d'</font>").should eq(["Classic ASP error"])
+      leaks(store, "<p>The Microsoft VBScript runtime library and its error handling</p>").should be_empty
+      ["')' 근처의 구문이 잘못되었습니다.", "')' 付近に不適切な構文があります。", "“)”附近有语法错误。", "Falsche Syntax in der Nähe von ')'."]
+        .each { |message| {message, leaks(store, %({"error":"#{message}"}))}.should eq({message, ["SQL Server error"]}) }
+    end
+  end
+
+  it "reads PHP's own line by its two spaces on a page, and by its name in an error" do
+    with_store do |store|
+      found = ->(body : String) { probe_codes_of(probe_analyze_html(store, body)).includes?("error_stack_leak") }
+      found.call("PHP Warning:  Undefined variable $a in /srv/a.inc:3").should be_true
+      found.call(%(<p>PHP Warning: what does "Undefined array key" mean?</p>)).should be_false
+      leaks(store, "PHP Parse error: unexpected end of file").should eq(["PHP error"])
+      # A log wrapper leaves one space, and the file.
+      found.call("<p>PHP Fatal error: Uncaught Error: Call to undefined function x() in /var/www/html/a.php:33</p>").should be_true
+      found.call("<p>PHP Notice: Undefined index: a in /srv/includes/menu.inc on line 12</p>").should be_true
+      found.call("<p>PHP Warning: what does it mean? Open index.php and look</p>").should be_false
+    end
+  end
 end

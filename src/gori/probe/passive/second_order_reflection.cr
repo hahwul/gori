@@ -63,7 +63,7 @@ module Gori
           lookup = ctx.planted || return NONE
           seen = nil.as(Set(Bytes)?)
           ctx.detail.response_head.try { |head| seen = collect(head, seen) }
-          (ctx.client_body_text || ctx.body_text).try { |text| seen = collect(text.to_slice, seen) }
+          (ctx.client_body_text || ctx.body_text).try { |text| seen = collect(text.to_slice, seen) if SecondOrderReflection.token.matches?(text) }
           return NONE unless found = seen
           ctx.once!
           sent = request_tokens(ctx.detail)
@@ -74,6 +74,10 @@ module Gori
           end
           candidates.empty? ? NONE : lookup.call(candidates)
         end
+
+        # A token in either case. PCRE looks for the pair it opens with, where `each_token` stops at every `g`:
+        # 1 µs over a script of 100 KB against 10.
+        class_getter token : Regex { Utf8.tolerant(Regex.new("gq[0-9a-f]{#{Miner::Canary::LEN - 2}}", Regex::Options::IGNORE_CASE)) }
 
         # Slices into `bytes`, so the common response (no token) allocates nothing: 0 B and
         # 2.7-21 µs per body-bearing shape in bench/probe_passive_bench --rules. Its two slow

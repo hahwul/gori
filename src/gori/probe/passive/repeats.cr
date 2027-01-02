@@ -120,8 +120,9 @@ module Gori
           hasher
         end
 
-        # How a token or a serialized object opens, wherever it stands.
-        class_getter object : Regex { Utf8.tolerant(/eyJ|\.eJ|rO0|Tzo|YTo|BAh|gA[JNSW]|AAEAAAD|\/wE|%2FwE|aced0005|(?:[Oa]|%4F|%61)(?::|%3A)\d/i) }
+        # How a token or a serialized object opens, wherever it stands, or a cookie that Express signed
+        # (`s%3A`, which is not the end of `https%3A`).
+        class_getter object : Regex { Utf8.tolerant(/eyJ|\.eJ|rO0|Tzo|YTo|BAh|gA[JNSW]|AAEAAAD|\/wE|%2FwE|aced0005|(?<![a-z])s%3A|(?:[Oa]|%4F|%61)(?::|%3A)\d/i) }
 
         # All but those of analytics scripts and of the edge, which change from page to page and which no rule
         # counts, unless one holds an object, a state in JSON or what the URL holds too.

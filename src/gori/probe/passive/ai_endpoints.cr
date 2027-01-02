@@ -73,8 +73,12 @@ module Gori
             "LLM system prompt is supplied by the browser", Store::Severity::Low, evidence, ctx.fid)
         end
 
+        # Not `includes?`, which takes ten times as long over the body of an upload.
+        class_getter role : Regex { Utf8.tolerant(/"role"/) }
+        class_getter tools_list : Regex { Utf8.tolerant(/#{TOOLS_LIST}/) }
+
         private def prompt_in(body : String) : String?
-          chat = body.includes?(%("role")) && AiEndpoints.messages.matches?(body)
+          chat = AiEndpoints.role.matches?(body) && AiEndpoints.messages.matches?(body)
           return "a system message in the request" if chat && AiEndpoints.system_role.matches?(body)
           return unless m = AiEndpoints.prompt_member.match(body)
           talks = case m[1]
@@ -102,7 +106,7 @@ module Gori
 
         private def check_tools(ctx : Context, acc : Array(Detection)) : Nil
           body = ctx.request_body_text
-          return unless body && body.includes?(TOOLS_LIST)
+          return unless body && AiEndpoints.tools_list.matches?(body)
           return if LOCAL_HOSTS.includes?(ctx.host.downcase) || !ctx.anonymous? || keyed?(ctx)
           tools = listed(ctx)
           names = tools.compact_map(&.["name"]?.try(&.as_s?))

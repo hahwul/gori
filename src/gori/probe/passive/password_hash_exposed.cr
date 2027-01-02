@@ -95,6 +95,8 @@ module Gori
         DIGESTS = {32 => "MD5-length digest", 40 => "SHA-1-length digest", 64 => "SHA-256-length digest", 68 => "ASP.NET Identity", 128 => "SHA-512-length digest"}
 
         class_getter json_key : Regex { Utf8.tolerant(/"((?:[^"\\]|\\.){1,64})"\s*:\s*\z/) }
+        # Nuxt and SvelteKit write a page's data as a script, whose keys need no quotes.
+        class_getter script_key : Regex { Utf8.tolerant(/[{,]\s*([A-Za-z_$][\w$]{0,63})\s*:\s*\z/) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           # An error often repeats the row or the statement that it stumbled on.
@@ -119,7 +121,7 @@ module Gori
           return ctx.body_text if Gori::MediaType.essence(ctx.content_type) == "text/x-component"
           return ctx.body_text.try { |body| body if PasswordHashExposed.jsonp.matches?(body) } if ctx.js?
           return unless ctx.html? && (text = ctx.client_body_text)
-          return text if PasswordHashExposed.next_marker.matches?(text)
+          return text if ctx.sieve.may?(PasswordHashExposed.next_marker) && PasswordHashExposed.next_marker.matches?(text)
           page_state(text) if PasswordHashExposed.page_gate.matches?(text)
         end
 
@@ -141,10 +143,16 @@ module Gori
 
         class_getter next_marker : Regex { Utf8.tolerant(/__next_(?:f|data__)\b/i) }
 
+        # Can `pattern` match? Of a text that is not the body as it came the sieve knows nothing.
+        private def may?(ctx : Context, pattern : Regex, text : String) : Bool
+          !text.same?(ctx.body_text) || ctx.sieve.may?(pattern)
+        end
+
         # Reports the first hash in a format of its own; true when there was one.
         private def check_formats(ctx : Context, acc : Array(Detection), text : String, *, page : Bool) : Bool
           asked = 0
           PasswordHashExposed.candidates.each do |candidate|
+            next unless may?(ctx, candidate, text)
             text.scan(candidate) do |m|
               raw = m[0]
               # A string literal escapes the closing quote, JSON within JSON does, and PHP each `/`. No hash
@@ -190,7 +198,7 @@ module Gori
 
         private def check_digests(ctx : Context, acc : Array(Detection), text : String) : Nil
           check_salted_pair(ctx, acc, text)
-          return unless PasswordHashExposed.digest_gates.any?(&.matches?(text))
+          return unless PasswordHashExposed.digest_gates.any? { |gate| may?(ctx, gate, text) && gate.matches?(text) }
           asked = 0
           text.scan(PasswordHashExposed.keyed_digest) do |m|
             next if Secrets.masked.matches?(m[1]) || sent_by_request?(ctx, m[1], m[1])
@@ -209,7 +217,7 @@ module Gori
         class_getter user_record : Regex { Utf8.tolerant(/"(?:email|user_?[Nn]ame|login)"\s*:\s*"/) }
 
         private def check_salted_pair(ctx : Context, acc : Array(Detection), text : String) : Nil
-          return unless m = PasswordHashExposed.salted_pair.match(text)
+          return unless may?(ctx, PasswordHashExposed.salted_pair, text) && (m = PasswordHashExposed.salted_pair.match(text))
           return if !PasswordHashExposed.user_record.matches?(text) || sent_by_request?(ctx, m[1]? || m[2], m[1]? || m[2])
           emit(ctx, acc, "digest with its salt", %("hash"))
         end
@@ -245,8 +253,11 @@ module Gori
           from = {quote_end - 1 - 96, 0}.max
           head = text.byte_slice(from, quote_end - 1 - from)
           # In a script's string literal every quote is escaped, this value's too.
-          head = head.rchop('\\').gsub("\\\"", "\"") if head.ends_with?('\\')
-          if m = PasswordHashExposed.json_key.match(head)
+          if quoted = head.ends_with?('\\')
+            head = head.rchop('\\').gsub("\\\"", "\"")
+          end
+          # A script within a string is one that the page shows (`"md":"db.users.insert({password:\"$2b$…`).
+          if m = PasswordHashExposed.json_key.match(head) || (PasswordHashExposed.script_key.match(head) unless quoted)
             return %("#{m[1]}")
           end
           # A key too long for the window still ends in its colon; only a bare element does not.

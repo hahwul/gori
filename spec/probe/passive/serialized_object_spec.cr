@@ -270,4 +270,50 @@ describe "Gori::Probe::Passive::SerializedObject (viewstate_mac_disabled)" do
       found.call("{" + (1..80).map { |i| %("m#{i}":"BAh") }.join(',') + %(,"state":"rO0ABXNyAAAA"})).should eq(name)
     end
   end
+
+  it "rates what is posted back behind its signature Low" do
+    with_store do |store|
+      low, medium = Gori::Store::Severity::Low, Gori::Store::Severity::Medium
+      found = ->(type : String, body : String) {
+        probe_analyze(store, resp_head: HTML_HEAD, method: "POST", req_headers: "Content-Type: #{type}\r\n", req_body: body)
+          .select(&.code.==("serialized_object")).map { |d| {d.evidence, d.severity} }
+      }
+      form = "application/x-www-form-urlencoded"
+      # A version, a count and the hashes of what the page accepts, then the MAC.
+      validation = Bytes[0xff, 0x01, 0x1d, 0x00, 2] + Bytes.new(32, 0x41_u8)
+      name = "ASP.NET ViewState (unencrypted) in parameter '__EVENTVALIDATION'"
+      found.call(form, "__EVENTVALIDATION=#{URI.encode_www_form(b64(validation + Bytes.new(32, 0x5a_u8)))}").should eq([{name, low}])
+      found.call(form, "__EVENTVALIDATION=#{URI.encode_www_form(b64(validation))}").should eq([{name, medium}])
+      session = "BAh7CEkiD3Nlc3Npb25faWQGOgZFVG86HVJhY2s6OlNlc3Npb246OlNlc3Npb25J"
+      name = "Ruby Marshal object in JSON member 'data'"
+      found.call("application/json", %({"data":"#{session}--#{"9f" * 20}"})).should eq([{name, low}])
+      found.call("application/json", %({"data":"#{session}"})).should eq([{name, medium}])
+    end
+  end
+
+  it "opens the compressed state of a JSF page" do
+    with_store do |store|
+      zip = ->(data : Bytes) {
+        io = IO::Memory.new
+        Compress::Gzip::Writer.open(io) { |gz| gz.header.modification_time = Time.unix(0); gz.write(data) }
+        bytes = io.to_slice.dup
+        bytes[4, 4].fill(0_u8) # no time, as Java writes it
+        bytes[8], bytes[9] = 0_u8, 0_u8
+        b64(bytes)
+      }
+      state = zip.call(Bytes[0xac, 0xed, 0x00, 0x05] + ("ur..[Ljava.lang.Object;" * 20).to_slice)
+      found = ->(body : String) {
+        probe_analyze(store, resp_head: HTML_HEAD, method: "POST", body: "", req_headers: "Content-Type: application/x-www-form-urlencoded\r\n", req_body: body)
+          .select(&.code.==("serialized_object")).map(&.evidence)
+      }
+      found.call("f=1&javax.faces.ViewState=#{URI.encode_www_form(state)}").should eq(["Java serialized object in parameter 'javax.faces.ViewState'"])
+      found.call("javax.faces.ViewState=#{URI.encode_www_form(zip.call((%({"a":1}) * 20).to_slice))}").should be_empty
+      found.call("javax.faces.ViewState=H4sIAAAAAAAAAAAAAAAA").should be_empty
+      found.call("data=#{URI.encode_www_form(state)}").should be_empty
+      detail = probe_capture_flow(store, HTML_HEAD, body: page(state, name: "javax.faces.ViewState"))
+      probe_check(Gori::Probe::Passive::SerializedObject.new, detail).map(&.evidence).should eq(["Java serialized object in javax.faces.ViewState field"])
+      many = "javax.faces.ViewState=H4sIAAAAAAAAAAAAAAAA&" * 5_000
+      Time.measure { found.call(many) }.should be < 400.milliseconds
+    end
+  end
 end

@@ -40,8 +40,18 @@ module Gori
         # Does `text` hold a real match of one `patterns` entry, a placeholder not being one?
         def self.leaked?(pattern : Regex, prefilter : Regex?, text : String) : Bool
           return false unless (prefilter.nil? || prefilter.matches?(text)) && pattern.matches?(text)
-          text.scan(pattern) { |m| return true unless placeholder?(m[0]) }
+          text.scan(pattern) { |m| return true unless placeholder?(m[0]) || typed_out?(m[0]) }
           false
+        end
+
+        # A vendor's prefix and a key somebody made up for a guide (`ghp_abc123def456ghi789…`, `hf_a1b2c3d4e5f6…`).
+        # Not a part of `placeholder?`, which other rules ask about values of any kind. A password (`Abcd1234!`) is
+        # often typed like that and real, so nothing is asked of an address or a tag that holds one.
+        class_getter made_up : Regex { Utf8.tolerant(/(?i:abc123|abcd1234|1234abcd|deadbeef|qwertyui|abcdef12)|a1b2c3d4e5|A1B2C3D4E5/) }
+
+        private def self.typed_out?(match : String) : Bool
+          !match.includes?('@') && !match.includes?(';') && !match.starts_with?('-') && !match.starts_with?('<') &&
+            !match.starts_with?("jdbc:") && made_up.matches?(match)
         end
 
         # Behind the last letter of an escape (`"key:\nghp_…"`, `\u003dAKIA…`, `%3Dsk_live_…`) no word starts, and
@@ -285,6 +295,14 @@ module Gori
             {/\bnfp_[A-Za-z0-9]{36}\b/, "Netlify token"},
             {/\bEZAK[A-Za-z0-9]{54}\b/, "EasyPost API key"},
             {/\bFLWSECK-[0-9a-f]{32}-X\b/, "Flutterwave secret key"},
+            # The live ones only. `live_ck_` and `live_gck_` are for the page.
+            {/(?:_sk_|_gsk_)(?<=\blive_sk_|\blive_gsk_)[A-Za-z0-9]{24,40}\b/, "Toss Payments secret key"},
+            {/\bpdl_live_apikey_[a-z0-9]{26}_[A-Za-z0-9]{22}_[A-Za-z0-9]{3}\b/, "Paddle API key"},
+            # DeepSeek, Alibaba's Model Studio and the gateways that speak OpenAI's protocol. The prefix is that of
+            # a file in Slovak too (`data/sk-<md5>.json`), so the key's name or `Bearer` has to stand in front, and for 32
+            # hex digits no name that any list has (`"cacheKey"`, `key:` of a row). A guide's `curl -H "Authorization: Bearer
+            # sk-…"` is no such string. The key is looked at first, which costs the least. One with `T3BlbkFJ` in it is OpenAI's own, above.
+            {/sk-(?=[0-9a-f]{32}|[A-Za-z0-9]{48})(?<="Bearer sk-|'Bearer sk-|`Bearer sk-|#{behind_key("sk-")})(?:(?<="Bearer sk-|'Bearer sk-|`Bearer sk-|#{behind_key("sk-", API_KEY_NAMES)})[0-9a-f]{32}|(?![A-Za-z0-9]{20}T3BlbkFJ)(?=[a-zA-Z]*\d)(?=[a-z\d]*[A-Z])[A-Za-z0-9]{48})(?![\w\-.\/])/, "AI service API key"},
             {/\bsecret_[A-Za-z0-9]{43}\b/, "Notion token"},
             {/\bsk-lf-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/, "Langfuse secret key"},
             {/\b(?:#{hex_behind("sk_")})[0-9a-f]{47}\b/, "ElevenLabs API key"},
@@ -327,6 +345,17 @@ module Gori
         private def self.hex_behind(prefix : String) : String
           "0123456789abcdef".each_char.join('|') { |digit| "#{prefix}#{digit}" }
         end
+
+        # `prefix` behind each way to give a value to a name that ends in `key`. Written out, which a look-behind
+        # and `TextSieve` both ask for.
+        private def self.behind_key(prefix : String, names = {"[Kk]ey", "KEY"}) : String
+          signs = {'"', '\'', '`'}.flat_map { |quote| ["=", " = ", ":", ": "].map { |sign| "#{sign}#{quote}" } }
+          signs.concat({"=", %q(":"), %q(": "), "':'", "': '", %q([\\]":[\\]")})
+          signs.flat_map { |sign| names.to_a.map { |name| "#{name}#{sign}#{prefix}" } }.join('|')
+        end
+
+        private API_KEY_NAMES = {"[Aa]pi[Kk]ey", "[Aa]pi_key", "[Aa]pi-[Kk]ey", "API_KEY", "APIKEY", "[Ss]ecret[Kk]ey", "[Ss]ecret_key", "SECRET_KEY",
+                                 "[Ss]eek[Kk]ey", "seek_key", "SEEK_KEY"}
 
         # By the name of its password, `key`.
         private def self.connection_string(key : Regex) : Regex

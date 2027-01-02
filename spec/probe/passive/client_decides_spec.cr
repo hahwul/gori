@@ -241,4 +241,16 @@ describe Gori::Probe::Passive::ClientDecides do
        {"/api/checkout", "amount=5000&currency=usd&prod=true"} => 0, {"/api/order", "prodCd=A1&ordAmt=71000"} => 1 }.each { |(path, body), count| decided(store, path, body, type: form).size.should eq(count), "#{path} #{body}" }
     end
   end
+
+  it "reads the result of a payment where the page comes back from the payment window" do
+    with_store do |store|
+      paid = %({"imp_uid":"imp_448280090638","status":"paid"})
+      {"/pay/complete", "/api/payComplete.do", "/pay/result"}.each { |path| {path, decided(store, path, paid)}.should eq({path, [{LOW, "status=paid (JSON)"}]}) }
+      # The number alone is how it should be done.
+      decided(store, "/pay/complete", %({"imp_uid":"imp_448280090638","merchant_uid":"A1"})).should be_empty
+      decided(store, "/pay/complete", %({"imp_uid":"imp_448280090638","status":"cancelled"})).should be_empty
+      {"/payroll/confirm", "/pay/approve", "/pay/bills/12", "/replay/result", "/display/complete"}
+        .each { |path| {path, decided(store, path, %({"transactionId":"T1","status":"success"}))}.should eq({path, [] of {Gori::Store::Severity, String?}}) }
+    end
+  end
 end

@@ -24,6 +24,10 @@ private def rack(secret : String) : String
   Gori::Cookie::Rack.forge(Base64.strict_encode("\x04\b{\x06I\"\x0Fsession_id\x06:\x06ETI\"\x06x\x06;\x00T"), secret)
 end
 
+private def express(id : String, secret : String) : String
+  "s%3A#{id}.#{URI.encode_www_form(Base64.strict_encode(OpenSSL::HMAC.digest(:sha256, secret, id)).rstrip('='))}"
+end
+
 # One flow through the rule's own `check` (a fresh instance: the verdict memo starts cold).
 private def run(*, req_headers = "", resp_head = RESP_200, status = 200, body : String? = nil,
                 method = "GET", req_body : String? = nil, rule = Rule.new,
@@ -144,6 +148,14 @@ describe Gori::Probe::Passive::WeakSigningSecret do
       c = rack("change_me")
       run(resp_head: "HTTP/1.1 302 Found\r\nSet-Cookie: rack.session=#{c}; path=/\r\n\r\n", status: 302)
         .map(&.evidence).should eq(["Set-Cookie rack.session: Rack"])
+    end
+
+    it "on the signed cookie of Express" do
+      weak = express("aXo3kQ.9fLm2", "keyboard cat")
+      run(req_headers: "Cookie: theme=dark; connect.sid=#{weak}\r\n").map(&.evidence).should eq(["Cookie connect.sid: Express"])
+      run(resp_head: "HTTP/1.1 200 OK\r\nSet-Cookie: connect.sid=#{weak}; Path=/; HttpOnly\r\n\r\n").map(&.code).should eq(["cookie_weak_secret"])
+      {express("aXo3kQ", "9f2c7d41b6e85a03"), weak.rchop, "s%3A5", "s%3A.", "s%3A%ff%fe.abc", "s%3Aa.#{"!" * 43}"}
+        .each { |value| run(req_headers: "Cookie: connect.sid=#{value}\r\n").should be_empty, value }
     end
 
     it "on a Set-Cookie whatever the status, and on a request token answered 2xx or 3xx" do
@@ -349,6 +361,16 @@ describe Gori::Probe::Passive::WeakSigningSecret do
     it "verifies at most MAX_NEW_TOKENS unseen tokens per flow" do
       jar = (1..6).map { |i| "t#{i}=#{jwt("secret", payload: %({"n":#{i}}))}" }.join("; ")
       run(req_headers: "Cookie: #{jar}\r\n").size.should eq(Rule::MAX_NEW_TOKENS)
+    end
+
+    it "gives the cookies of Express a budget of their own" do
+      strong = (1..Rule::MAX_CANDIDATES + 1).map { |i| "c#{i}=#{express("id#{i}", "9f2c7d41b6e85a03")}" }.join("; ")
+      token = jwt("secret")
+      run(req_headers: "Cookie: #{strong}; token=#{token}\r\n").map(&.code).should eq(["jwt_weak_secret"])
+      run(req_headers: "Cookie: #{strong}\r\n#{bearer(token)}").map(&.code).should eq(["jwt_weak_secret"])
+      weak = (1..6).map { |i| "c#{i}=#{express("id#{i}", "keyboard cat")}" }.join("; ")
+      run(req_headers: "Cookie: #{weak}\r\n").size.should eq(Rule::MAX_NEW_TOKENS)
+      run(req_headers: "Cookie: #{weak}; token=#{token}\r\n").map(&.code).tally.should eq({"cookie_weak_secret" => Rule::MAX_NEW_TOKENS, "jwt_weak_secret" => 1})
     end
 
     # The memo is observable through the budget: on the second sight of a flow the first two

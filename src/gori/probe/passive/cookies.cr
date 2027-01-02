@@ -7,6 +7,24 @@ require "../../ascii_bytes"
 module Gori
   module Probe
     module Passive
+      # Names of cookies, and what others begin with, without case. By length and by first letter: each crumb
+      # of a request is looked up, and comparing it with every name in turn cost more than reading it.
+      class CookieNames
+        def initialize(names : Enumerable(String), openings : Enumerable(String))
+          @names = Array(Array(Bytes)).new(names.max_of(&.bytesize) + 1) { [] of Bytes }
+          names.each { |name| @names[name.bytesize] << name.to_slice }
+          @openings = Array(Array(Bytes)).new(128) { [] of Bytes }
+          openings.each { |text| @openings[text.byte_at(0)] << text.to_slice }
+        end
+
+        def includes?(name : Bytes) : Bool
+          return false if name.empty?
+          same = @names[name.size]?
+          return true if same && same.any? { |known| AsciiBytes.starts_with_ci?(name, known) }
+          @openings[AsciiBytes.downcase(name[0])]?.try(&.any? { |text| AsciiBytes.starts_with_ci?(name, text) }) || false
+        end
+      end
+
       # Set-Cookie flag hygiene (category "cookies"): Secure / HttpOnly / SameSite, the
       # SameSite=None-without-Secure misconfiguration, and the browser-enforced `__Host-`/
       # `__Secure-` cookie-prefix rules. Response-gated. The name is split from the attribute
@@ -37,13 +55,20 @@ module Gori
         # application's, and nothing its code can set a flag on. Exact names, except where the vendor
         # issues a family under one prefix. `AWSELBAuthSessionCookie-0` is none of them: a load balancer
         # that signs its visitors in keeps the login there.
-        EDGE_NAMES = {"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss", "bm_lso",
-                      "ak_bmsc", "_abck", "sbsd", "sbsd_o", "aka_a2", "gclb", "gaesa", "pxcts", "tipmix",
-                      "x-ms-routing-name", "awselb", "awselbcors", "aws-waf-token", "cookiesession1",
-                      "ak-inject-mpulse", "akamai_generated_location", "barra_counter_session", "kp_uidz", "scouter", "wmonid", "whatap"}.map(&.to_slice)
-        EDGE_PREFIXES = {"__cf", "awsalb", "arraffinity", "applicationgatewayaffinity", "bigipserver",
-                         "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px", "akacd_", "akaalb_", "akavpau_", "akaas_",
-                         "bni_", "f5avr", "_fs_ch_st_", "_fs_ch_cp_"}.map(&.to_slice)
+        #
+        # Of the names that say less: Imperva's (`reese84`, `___utmvc`), those of the clouds of Alibaba, Huawei
+        # and Tencent, Baishan's `BEC`, PIOLINK's, Reblaze's, Citrix's, Kasada's, Azure Front Door's (`ASLBSA`).
+        # Korean monitoring agents number a browser as well (`WMONID`, `elevisor_for_j2ee_uid`).
+        EDGE = CookieNames.new(
+          {"cf_clearance", "_cfuvid", "datadome", "bm_sv", "bm_sz", "bm_mi", "bm_so", "bm_s", "bm_ss", "bm_lso",
+           "ak_bmsc", "_abck", "sbsd", "sbsd_o", "aka_a2", "gclb", "gaesa", "pxcts", "tipmix",
+           "x-ms-routing-name", "awselb", "awselbcors", "aws-waf-token", "cookiesession1",
+           "ak-inject-mpulse", "akamai_generated_location", "barra_counter_session", "kp_uidz", "scouter", "wmonid", "whatap",
+           "reese84", "aliyungf_tc", "hwwafsesid", "hwwafsestime", "tgw_l7_route", "bec", "waf", "piolinkweb", "rbzid", "rbzsessionid",
+           "kp_uidz-ssn", "aslbsa", "aslbsacors", "ingresscookie", "heroku-session-affinity", "__vdpl", "elevisor_for_j2ee_uid"},
+          {"__cf", "awsalb", "arraffinity", "applicationgatewayaffinity", "bigipserver",
+           "incap_ses_", "visid_incap_", "nlbi_", "__ddg", "_px", "akacd_", "akaalb_", "akavpau_", "akaas_",
+           "bni_", "f5avr", "_fs_ch_st_", "_fs_ch_cp_", "___utmv", "acw_", "qrator_", "citrix_ns_id", "sucuri_cloudproxy_uuid_", "waf_captcha_"})
 
         def self.edge?(name : String) : Bool
           edge?(name.to_slice)
@@ -51,8 +76,7 @@ module Gori
 
         # Over bytes: `CacheableApi.app_cookie?` asks it of every crumb of a Cookie line.
         def self.edge?(name : Bytes) : Bool
-          EDGE_NAMES.any? { |n| n.size == name.size && AsciiBytes.starts_with_ci?(name, n) } ||
-            EDGE_PREFIXES.any? { |prefix| AsciiBytes.starts_with_ci?(name, prefix) } || f5?(name)
+          EDGE.includes?(name) || f5?(name)
         end
 
         # F5 BIG-IP ASM: `TS` and a hex id in lower case (`TS01a2b3c4`, `TS5bc5f3e3027`).

@@ -118,4 +118,37 @@ describe Gori::Probe::Passive::SessionCookieInBody do
       first.call("PHPSESSID", %(<input type="hidden" name="q"><p>#{SID}</p>)).should eq(["PHPSESSID"])
     end
   end
+
+  it "leaves a token that a form sends beside its cookie, and the ids that a site gives its scripts" do
+    with_store do |store|
+      field = %(<form method="post"><input type="hidden" name="t" value="#{SID}"></form>)
+      echoed(store, "github_token=#{SID}", field).should be_empty
+      {"auth_token", "access_token", "token", "PHPSESSID", "admin_token", "member_token", "customer_token", "account_token", "client_token", "app_token",
+       "portal-token", "person_token", "staff_token", "operator_token", "employee_token", "acme.token"}.each { |name| echoed(store, "#{name}=#{SID}", field).should eq([name]) }
+      echoed(store, "github_token=#{SID}", "<script>var t='#{SID}'</script>").should eq(["github_token"])
+      echoed(store, "git\xE9hub_token=#{SID}", field).should be_empty
+      # What GitHub gives out is one all the same, and so is a value that stands elsewhere on the page too.
+      echoed(store, "github_token=gho_#{SID}", field.sub(SID, "gho_#{SID}")).should eq(["github_token"])
+      echoed(store, "form_token=#{SID}", field + field).should be_empty
+      echoed(store, "form_token=#{SID}", "#{field}<script>var t='#{SID}'</script>").should eq(["form_token"])
+      echoed(store, "form_token=#{SID}", field * 2000).should eq(["form_token"])
+      echoed(store, "sessionid=#{SID}", %(<script>var g_sessionID = "#{SID}";</script>)).should be_empty
+      echoed(store, "sessionid=#{SID}", %(<script>var sessionID = "#{SID}";</script>)).should eq(["sessionid"])
+      echoed(store, %(JSESSIONID="ajax:4821907731228860011"), %(<head data-csrf="ajax:4821907731228860011">)).should be_empty
+    end
+  end
+
+  it "leaves what a frame of another site sets on its first answer" do
+    with_store do |store|
+      page = "<script>const id='#{SID}'</script>"
+      set = "Set-Cookie: app_session_id=#{SID}; Secure; HttpOnly; SameSite=None\r\n"
+      frame = "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Dest: iframe\r\n"
+      echoed(store, "theme=dark", page, req_headers: frame, resp_headers: set).should be_empty
+      echoed(store, "theme=dark", page, req_headers: "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Dest: document\r\n", resp_headers: set).should eq(["app_session_id"])
+      echoed(store, "app_session_id=#{SID}", page, req_headers: frame).should eq(["app_session_id"])
+      # A login page in a frame: a name that a framework gives.
+      {"JSESSIONID", "PHPSESSID", "ASP.NET_SessionId", "connect.sid", "sessionid", "_session_id", "acme_session", "__Host-session_id", "login_session_id", "user-session-id"}
+        .each { |name| echoed(store, "theme=dark", page, req_headers: frame, resp_headers: set.sub("app_session_id", name)).should eq([name]) }
+    end
+  end
 end

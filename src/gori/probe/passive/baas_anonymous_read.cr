@@ -49,6 +49,17 @@ module Gori
           ].map { |(rx, severity)| {Utf8.tolerant(rx), severity} }
         end
 
+        # A table of shops or of what a site says of itself, whose telephone and address are there to be found. Not
+        # `contact_info`, where those who wrote to it stand.
+        class_getter premises : Regex { /\A\/?(?:(?:site|website|app|company|business|shop|store|restaurant|clinic|hotel)_?(?:settings?|configs?|info|information|details)|settings|stores?|shops?|branch(?:es)?|restaurants?|clinics?|hospitals?|locations|offices|venues?|hotels?|dealers?|pharmac(?:y|ies))\z/i }
+        class_getter persons : Regex do
+          # In a field of its own or in a record inside: `"ownerPhone":"010…"`, `"owner":{"name":…}`.
+          who = %q((?:owner|ceo|birth|dob|user|manager|customer|member|staff|person|representative|doctor|employee|seller|resident|profile(?!_?(?:ima?ge?|photo|pic))|author|created_?by|first_?name|last_?name|contact_?name))
+          leaf = %q("(?:string|integer|double|boolean|null|timestamp|reference|geoPoint)Value")
+          Utf8.tolerant(/"(?:[a-z]{1,20}_?)??#{who}[a-z_]{0,20}"\s{0,4}:\s{0,4}(?:\{\s{0,4}(?!#{leaf})"|(?:\{\s{0,4}#{leaf}\s{0,4}:\s{0,4})?(?:"[^"]{1,200}[@\d]|\d{6}))|
+            "(?:first|last|contact)_?name"\s{0,4}:\s{0,4}(?:\{\s{0,4}#{leaf}\s{0,4}:\s{0,4})?"[^"]/ix)
+        end
+
         class_getter firestore : Regex { Utf8.tolerant(/"name"\s*:\s*"projects\/[^"\/]{1,64}\/databases\/[^"\/]{1,64}\/documents\/([^"\/]{1,128})\/[^"]{1,1500}"\s*,\s*"(?:fields|createTime)"\s*:/) }
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
@@ -58,6 +69,7 @@ module Gori
           text = ctx.body_text || return
           held = held(text)
           severity = held.try(&.[1]) || (place == "/" ? Store::Severity::Medium : Store::Severity::Low)
+          severity = Store::Severity::Low if severity.medium? && BaasAnonymousRead.premises.matches?(place) && !BaasAnonymousRead.persons.matches?(text)
           # The names are joined by spaces: the store splits evidence at ", ".
           evidence = "#{service} #{evidence_text(place, 80)}"
           evidence += " (#{held[0]})" if held

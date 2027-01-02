@@ -1,4 +1,5 @@
 require "./rule"
+require "./secrets"
 require "../../utf8"
 
 module Gori
@@ -109,6 +110,10 @@ module Gori
             {/\A\s*+\{\s*"auths"\s*:\s*\{\s*"[^"]{1,253}"\s*:\s*\{[^{}]{0,2000}?"(?:auth|password|identitytoken)"\s*:\s*"[^"<$]{8}/,
              nil, "Docker registry credentials", Store::Severity::High},
             {/\A(?:\s*+(?:#[^\n]*+)?\n)*+\s*+machine\s+[\w.\-]+\s+login\s+\S+\s+password\s+(?!#{SLOT})\S{4}/, nil, ".netrc credentials", Store::Severity::High},
+            # The settings of a Spring or a Rails application, with a password that is a value (`secret_value`), and not
+            # the words of a sample (`password1`, `changeit123`) or what is encrypted, kept elsewhere or filled in later. Under a `body: |` stands somebody's article.
+            {/\A(?![\s\S]{0,8000}?^[\w\-]{1,60}:[ \t]*[|>][+\-\d]{0,2}[ \t]*\r?$)\x{FEFF}?(?:(?:[ \t]*+(?:#[^\n]*+)?|---[ \t]*+)\r?\n)*+[a-z][\w.\-]{0,60}:(?=\s)[\s\S]{0,8000}?^[ ]{2,4}(?:datasource:[ \t]*\r?$|adapter:[ \t]*["']?(?:postgres|mysql|sqlserver|oracle|trilogy))/m,
+             /^[ ]{2,12}password:[ \t]*["']?(?!#{SLOT}|ENC\x28|\{cipher\}|vault:|arn:|\*\w|@[\w.\-]+@|%\w+%|__\w+__|(?i:changeit)|(?i:#{Secrets::README_PASSWORD})["']?[ \t]*(?:#|\r?$))(?=[^\s\d]*\d)[^\s"'#]{8,}["']?[ \t]*(?:#|\r?$)/m, "Spring or Rails settings with a password", Store::Severity::High},
             # The two files that say a whole repository can be read.
             {/\Aref: refs\/heads\/[\w.\/\-]{1,200}\s*\z/, nil, ".git/HEAD", Store::Severity::Medium},
             {/\ADIRC\x00\x00\x00[\x02-\x04]/, nil, ".git/index", Store::Severity::Medium},
@@ -223,20 +228,21 @@ module Gori
           return unless (200..299).includes?(resp.status)
           full = ctx.body_text
           return if full.nil? || full.empty?
-          text = head_of(full)
 
           # A page of markup is not one of these files, it quotes one (a post about exposed `.git`
           # directories, WordPress or Spring docs). phpinfo() is the one that IS a page, and an
           # include can put wp-config.php into one: raw, where a page that quotes it writes
           # `&lt;?php`. So does a post served as JSON or Markdown, or it quotes the one line.
-          markup = markup?(text)
+          markup = markup?(full)
+          head = nil.as(String?)
           ExposedConfig.signatures.each do |(pattern, label, severity)|
-            next if markup && !label.in?(PHPINFO, WP_CONFIG)
-            report(ctx, acc, label, severity) if ctx.sieve.may?(pattern) && signed?(text, pattern, label, markup)
+            next if (markup && !label.in?(PHPINFO, WP_CONFIG)) || !ctx.sieve.may?(pattern)
+            head ||= head_of(full)
+            report(ctx, acc, label, severity) if signed?(head, pattern, label, markup)
           end
           return if markup
-          check_dotenv(ctx, acc, text)
-          check_files(ctx, acc, text, resp)
+          check_dotenv(ctx, acc, head || full)
+          check_files(ctx, acc, head || full, resp)
         end
 
         private def signed?(text : String, pattern : Regex, label : String, markup : Bool) : Bool
@@ -244,9 +250,14 @@ module Gori
           label != WP_CONFIG || (markup ? ExposedConfig.raw_php : ExposedConfig.php_open).matches?(text)
         end
 
-        private def check_files(ctx : Context, acc : Array(Detection), text : String, resp : Proxy::Codec::RawResponse) : Nil
+        private def check_files(ctx : Context, acc : Array(Detection), full : String, resp : Proxy::Codec::RawResponse) : Nil
           return if ctx.html? || ctx.js? || ctx.ct_low.try(&.includes?("markdown"))
-          found = ExposedConfig.files.find { |(rx, also, _, _)| rx.matches?(text) && (also.nil? || also.matches?(text)) }
+          text = nil.as(String?)
+          found = ExposedConfig.files.find do |(rx, also, _, _)|
+            next unless ctx.sieve.may?(rx)
+            head = text ||= head_of(full)
+            rx.matches?(head) && (also.nil? || also.matches?(head))
+          end
           return unless found
           _, _, label, severity = found
           return if OpsEndpoint.user_file?(resp.headers)
@@ -258,8 +269,9 @@ module Gori
         # the file served raw is text/plain, octet-stream, or type-less. One that a script includes and
         # sends as a page (`download.php?file=../.env`) has no tag in front, which `check` asks first, and
         # must be nothing but assignments.
-        private def check_dotenv(ctx : Context, acc : Array(Detection), text : String) : Nil
-          return if ctx.js? || ctx.ct_low.try(&.includes?("markdown")) || !ExposedConfig.dotenv_open.matches?(text)
+        private def check_dotenv(ctx : Context, acc : Array(Detection), full : String) : Nil
+          return if ctx.js? || ctx.ct_low.try(&.includes?("markdown")) || !ExposedConfig.dotenv_open.matches?(full)
+          text = head_of(full)
           return if ctx.html? && !ExposedConfig.dotenv_lines?(text)
           # The example that a repository ships has `secret` and `root` for values.
           known = !ExposedConfig.example_path.matches?(Utf8.subject(ctx.req.target)) && ExposedConfig.dotenv.matches?(text)

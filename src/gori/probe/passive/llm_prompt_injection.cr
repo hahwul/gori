@@ -75,9 +75,9 @@ module Gori
           LlmPromptInjection.poisoned.match(ctx.structured_body_text || text) if ctx.sieve.may?(LlmPromptInjection.tool_list) && LlmPromptInjection.tool_list.matches?(text)
         end
 
-        private def override(text : String) : Regex::MatchData?
+        private def override(ctx : Context, text : String) : Regex::MatchData?
           LlmPromptInjection.overrides.flat_map do |(word, phrases)|
-            word.matches?(text) ? phrases.compact_map { |phrase| ordered(text, phrase) } : [] of Regex::MatchData
+            ctx.sieve.may?(word) && word.matches?(text) ? phrases.compact_map { |phrase| ordered(text, phrase) } : [] of Regex::MatchData
           end.min_by?(&.byte_begin(0))
         end
 
@@ -120,7 +120,7 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           # The client-side cap on a page: padding past 64 KiB must not hide the payload.
           return unless text = ctx.client_body_text || ctx.body_text
-          return unless m = override(text) || tool_call(ctx, text) || poisoned(ctx, text)
+          return unless m = override(ctx, text) || tool_call(ctx, text) || poisoned(ctx, text)
           acc << Detection.new("llm_prompt_injection", Category::CLIENT, ctx.host, ctx.url,
             "Response carries instructions aimed at an LLM agent", Store::Severity::Low,
             m[0][0, 120], ctx.fid)

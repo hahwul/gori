@@ -40,8 +40,12 @@ module Gori
                        "mobileverificationcode", "mfacode", "2facode", "twofacode", "twofactorcode", "resetcode",
                        "resetotp", "passwordresetcode", "resetpasswordcode", "resetpasswordotp", "forgotpasswordcode", "forgotpasswordotp",
                        "debugotp", "otpdebug", "devotp", "testotp", "generatedotp", "userotp", "signupotp", "registerotp", "otpnumber"}
-        # What Korean services call one. A card payment's approval has the same names.
-        PROOF_NUMBER_KEYS = Set{"authno", "certno", "authnum", "certnum", "authnumber", "certnumber", "authcode", "certcode"}
+        # What Korean and Chinese services call one. A card payment's approval has the same names, a document its number.
+        PROOF_NUMBER_KEYS = Set{"authno", "certno", "authnum", "certnum", "authnumber", "certnumber", "authcode", "certcode",
+                                "smsauthno", "smsauthnum", "smsauthcode", "smscertno", "smscertnum", "hpauthno", "hpcertno",
+                                "phoneauthno", "phoneauthcode", "mobileauthno", "emailauthno", "emailauthnum", "emailauthcode"}
+        # The same where a telephone or a mailbox was named. Else they are the digits of a product or of a case.
+        CHECK_NUMBER_KEYS = Set{"verifyno", "verifynum", "verifynumber", "vcode", "validatecode", "checkcode"}
         # In the answer of a forgotten-password step only.
         STEP_KEYS        = Set{"token", "link", "url"}
         RESET_TOKEN_KEYS = Set{"resettoken", "passwordresettoken", "resetpasswordtoken", "forgotpasswordtoken",
@@ -70,16 +74,18 @@ module Gori
 
         KINDS = {OTP_KEYS => :code, RESET_TOKEN_KEYS => :token, RESET_LINK_KEYS => :link, SEED_KEYS => :seed,
                  PASSWORD_KEYS => :password, ISSUED_KEYS => :issued, MESSAGE_KEYS => :message,
-                 PROOF_NUMBER_KEYS => :proof_number, STEP_KEYS => :step}
+                 PROOF_NUMBER_KEYS => :proof_number, CHECK_NUMBER_KEYS => :check_number, STEP_KEYS => :step}
           .each_with_object({} of String => Symbol) { |(keys, kind), all| keys.each { |key| all[key] = kind } }
 
-        # Nearly every JSON answer holds none of these, and each opens on a byte pair PCRE can skip to.
+        # Nearly every JSON answer holds none of these. Each opens on a literal, with what stands in front of
+        # it looked back for, so that PCRE can skip to it or `TextSieve` turn it down.
         # `code` needs a letter in front: a bare one is the status member of half the APIs there are.
         class_getter gates : Array(Regex) do
-          [/[Oo][Tt][Pp]/, /ass[wW](?:or)?d/, /[Pp][wW](?:d|(?<=[rnm]P[wW]|[rnm]_[pP][wW])")/, /ASSWORD/, /(?:[Rr]eset|[Ff]orgot|RESET)[A-Za-z_\-]{0,16}\\?"\s*:\s*\\?"/,
-           /[a-zA-Z_\-][Cc]ode"\s*:\s*"?(?:\d{4,8}|[A-Z0-9]{6,8})[",}\s]/, /(?:[Mm]fa|2fa|[Ff]actor|uthenticator|[Aa]uth|ga)_?(?:[Ss]ecret|[Kk]ey)"/,
+          [/[Oo][Tt][Pp]/, /ass[wW](?:or)?d/, /[Pp][wW](?:d|(?<=[rnm]P[wW]|[rnm]_[pP][wW])")/, /ASSWORD/, /eset(?<=[Rr]eset)[A-Za-z_\-]{0,16}\\?"\s*:\s*\\?"/, /orgot(?<=[Ff]orgot)[A-Za-z_\-]{0,16}\\?"\s*:\s*\\?"/, /RESET[A-Za-z_\-]{0,16}\\?"\s*:\s*\\?"/,
+           /ode"(?<=[a-zA-Z_\-][Cc]ode")\s*:\s*"?(?:\d{4,8}|[A-Z0-9]{6,8})[",}\s]/, # of `mfa`, `2fa`, `factor`, `authenticator`, `auth` and `ga`
+           /ecret"(?<=(?:fa|or|th|ga)[Ss]ecret"|(?:fa|or|th|ga)_[Ss]ecret")/, /ey"(?<=(?:fa|or|th|ga)[Kk]ey"|(?:fa|or|th|ga)_[Kk]ey")/,
            /ne[_\- ]?[Tt]ime[_\- ]?(?:[Pp]ass|[Pp]in|[Cc]ode)/, /(?:erification|ecurity|ogin) [Cc]ode/,
-           /(?:auth|cert)_?(?:[Nn]o|[Nn]um(?:ber)?)"/, /인증 ?번호|验证码|驗證碼|認証コード|digo de verifica/].map { |rx| Utf8.tolerant(rx) }
+           /(?:[Aa]uth|[Cc]ert|erify)_?(?:[Nn]o|[Nn]um(?:ber)?)"/, /인증 ?번호|验证码|驗證碼|認証コード|digo de verifica/].map { |rx| Utf8.tolerant(rx) }
         end
 
         # Letters count in an answer to a request that asks for something: on a page that is read, a code of
@@ -115,15 +121,15 @@ module Gori
         MAX_VALUES = 64
 
         LABELS = {:code => "one-time code", :message => "one-time code", :token => "password reset token", :link => "password reset link",
-                  :seed => "TOTP seed", :password => "plaintext password", :issued => "plaintext password", :proof_number => "one-time code"}
+                  :seed => "TOTP seed", :password => "plaintext password", :issued => "plaintext password", :proof_number => "one-time code", :check_number => "one-time code"}
 
         FLOW_TOKEN = "flow token"
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless text = answer(ctx)
           exchange = Exchange.new(ctx, text)
-          return unless exchange.renews_password? || AuthSecretInResponse.gates.any?(&.matches?(text))
-          return if JsonObjects.described.matches?(text)
+          return unless exchange.renews_password? || AuthSecretInResponse.gates.any? { |gate| ctx.sieve.may?(gate) && gate.matches?(text) }
+          return if ctx.sieve.may?(JsonObjects.described) && JsonObjects.described.matches?(text)
           seen = Set(String).new
           JsonObjects.each(text) do |members|
             judge_record(ctx, acc, members, exchange, seen)
@@ -188,20 +194,20 @@ module Gori
         private def leaked?(kind : Symbol, member : JsonObjects::Member, record : Record, exchange : Exchange) : Bool
           value = member.value
           case kind
-          when :code         then one_time_code?(member, record, exchange)
-          when :message      then told_code?(value, exchange)
-          when :token        then reset_token?(value, exchange)
-          when :link         then reset_link?(value, exchange)
-          when :step         then exchange.renews_password? && next_step?(member, exchange)
-          when :proof_number then proof_number?(member, record, exchange)
-          when :seed         then seed?(value, record, exchange)
-          when :password     then own_password?(member, record, exchange)
-          else                    exchange.asked_openly? && password?(value, record, exchange)
+          when :code                        then one_time_code?(member, record, exchange)
+          when :message                     then told_code?(value, exchange)
+          when :token                       then reset_token?(value, exchange)
+          when :link                        then reset_link?(value, exchange)
+          when :step                        then exchange.renews_password? && next_step?(member, exchange)
+          when :proof_number, :check_number then proof_number?(kind, member, record, exchange)
+          when :seed                        then seed?(value, record, exchange)
+          when :password                    then own_password?(member, record, exchange)
+          else                                   exchange.asked_openly? && password?(value, record, exchange)
           end
         end
 
-        private def proof_number?(member : JsonObjects::Member, record : Record, exchange : Exchange) : Bool
-          exchange.sends_code? && !member.value.to_i?.nil? && one_time_code?(member, record, exchange)
+        private def proof_number?(kind : Symbol, member : JsonObjects::Member, record : Record, exchange : Exchange) : Bool
+          exchange.sends_code? && (kind == :proof_number || exchange.to_phone?) && !member.value.to_i?.nil? && one_time_code?(member, record, exchange)
         end
 
         private def seed?(value : String, record : Record, exchange : Exchange) : Bool
@@ -326,7 +332,7 @@ module Gori
           class_getter code_path : Regex do
             to = %q((?:cert(?!ificat)|phone|mobile|e?mail))
             asks = %q((?:send|req(?:uest)?|issue))
-            /sms|otp|verif|(?:auth|cert)[_\-]?(?:no|num|code|key)|#{to}[a-z_\-]{0,20}\/?#{asks}|#{asks}[a-z_\-]{0,20}\/?#{to}|(?:phone|e?mail)[\/_\-]?(?:auth(?!or)|cert(?!ificate))|(?:auth|cert)[\/_\-]?(?:phone|e?mail)|mobile[_\-]?(?:auth(?!or)|cert(?!ificate))|certification[\/_\-]?send/i
+            /sms|otp|verif|(?:auth|cert)[_\-]?(?:no|num|code|key)|#{to}[a-z_\-]{0,20}\/?#{asks}|#{asks}[a-z_\-]{0,20}\/?#{to}|(?:phone|e?mail)[\/_\-]?(?:auth(?!or)|cert(?!ificate))|(?:auth|cert)[\/_\-]?(?:phone|e?mail)|mobile[_\-]?(?:auth(?!or)|cert(?!ificate))|certification[\/_\-]?send|(?:auth(?!or)|member|user)[a-z_\-]{0,12}\/send[_\-]?code|\/send[_\-]?auth(?!or)/i
           end
           class_getter paid_path : Regex { /pay|order|card|approv|purchase|checkout|receipt|invoice/i }
 
@@ -359,6 +365,13 @@ module Gori
           # sends a credential.
           getter? asked_openly : Bool do
             @ctx.req.method == "GET" || @ctx.anonymous? || (!@ctx.credentialed? && Exchange.open_path.matches?(@path))
+          end
+
+          class_getter mailbox : Regex { Utf8.tolerant(/sms|phone|mobile|e-?mail|(?<![A-Za-z])(?:hp|tel)(?![a-z])/i) }
+
+          # Does the request speak of where a code is sent?
+          def to_phone? : Bool
+            {@ctx.req.target, @ctx.request_body_text}.any? { |text| text && Exchange.mailbox.matches?(Utf8.subject(text)) }
           end
 
           # A name of the request with a value: query and form pairs, JSON members, multipart fields.
