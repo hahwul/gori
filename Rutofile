@@ -1,165 +1,220 @@
 # @group build
 # @alias d
 # Build and launch the TUI. Use light to omit debug info.
-dev [bash]:
-    bash scripts/ruto-tasks.sh dev "$@"
+# @args 0..1
+# @arg 1 debug|light
+dev: build($@)
+    . ./scripts/quic-env.sh && ./bin/gori
 
 # @group build
 # @alias b
 # Build bin/gori and any missing HTTP/3 libraries (cmake). Use light to reduce compiler memory.
-build [bash]:
-    bash scripts/ruto-tasks.sh build "$@"
+# @args 0..1
+# @arg 1 debug|light
+build [shards]: _quic
+    . ./scripts/quic-env.sh && if [ "${1-debug}" = light ]; then scripts/build-light.sh; else shards build; fi
+
+# @private
+# @args 0
+_quic [bash]:
+    . ./scripts/quic-env.sh && scripts/build-quic-deps.sh --if-needed
 
 # @group build
 # Build pinned ngtcp2 and nghttp3 for HTTP/3. Needs cmake.
+# @args 0
 quic-deps [bash]:
-    bash scripts/ruto-tasks.sh quic-deps "$@"
+    . ./scripts/quic-env.sh && scripts/build-quic-deps.sh
 
 # @group build
 # Pack a release binary or macOS tarball for Claude Desktop.
-package-mcpb [bash]:
-    bash scripts/ruto-tasks.sh package-mcpb "$@"
+# @args 4
+package-mcpb [crystal]:
+    crystal run scripts/package_mcpb.cr -- --os "$1" --arch "$2" --input "$3" --output "$4"
 
 # @group build
 # Build gori with the Nix flake.
-nix-build [bash]:
-    bash scripts/ruto-tasks.sh nix-build "$@"
+# @args 0
+nix-build [nix]:
+    nix build .#gori
 
 # @group build
 # Regenerate packaging/nix/shards.nix from shard.lock.
-nix-shards [bash]:
-    bash scripts/ruto-tasks.sh nix-shards "$@"
+# @args 0
+nix-shards [nix]:
+    nix run nixpkgs#crystal2nix
+    mv shards.nix packaging/nix/shards.nix
 
 # @group build
 # Check Nix dependency pins against shard.lock.
-nix-shards-check [bash]:
-    bash scripts/ruto-tasks.sh nix-shards-check "$@"
+# @args 0
+nix-shards-check [crystal]:
+    crystal run scripts/nix_shards_check.cr
 
 # @group docker
 # Build with docker (ruto db -- [tag]) or Apple container.
-image-build [bash]:
-    bash scripts/ruto-tasks.sh image-build "$@"
+# @args 0..2
+# @arg 1 docker|container
+image-build:
+    if [ "${1-docker}" = docker ]; then export DOCKER_BUILDKIT=1; fi; "${1-docker}" build -f packaging/docker/Dockerfile -t "${2-gori:dev}" .
 
 # Keep the original `ruto db -- [tag]` shorthand with Docker as the engine.
-db [bash]:
-    bash scripts/ruto-tasks.sh db "$@"
+# @args 0..1
+db: image-build(docker,$@)
 
 # @group docker
 # Run the TUI or pass a command after the engine and tag.
-image-run [bash]:
-    bash scripts/ruto-tasks.sh image-run "$@"
+# @args 0..
+# @arg 1 docker|container
+image-run:
+    engine=${1-docker}; tag=${2-gori:dev}; shift "$(( $# < 2 ? $# : 2 ))"; "$engine" run --rm -it -v gori:/data "$tag" "$@"
 
 # @group development
 # @alias t
 # Run all specs or one area in sequential batches, e.g. ruto test -- tui.
+# @args 0..1
+# @arg 1 /[a-z0-9_-]*/
 test [bash]:
-    bash scripts/ruto-tasks.sh test "$@"
+    test -d "spec/${1-}" || { echo "Unknown spec area: ${1-}" >&2; exit 1; }
+    . ./scripts/quic-env.sh && scripts/run_specs.sh local "spec/${1-}"
 
 # @group development
 # Prepare the Linux compiler for light builds and large spec batches.
+# @args 0
 spec-compiler [bash]:
-    bash scripts/ruto-tasks.sh spec-compiler "$@"
+    scripts/spec_compiler/build.sh
 
 # @group development
 # Run specs for changes against a Git ref.
+# @args 0..1
 test-changed [bash]:
-    bash scripts/ruto-tasks.sh test-changed "$@"
+    . ./scripts/quic-env.sh && scripts/run_specs.sh local changed "${1-origin/main}"
 
 # @group development
 # Run up to 20 changed specs or one small spec path with one compiler thread.
+# @args 0..1
 test-light [bash]:
-    bash scripts/ruto-tasks.sh test-light "$@"
+    . ./scripts/quic-env.sh && scripts/test-light.sh "$@"
 
 # @group development
 # Run all specs in an area, root or all in batches of 1 to 20 files.
+# @args 1..2
 test-batched [bash]:
-    bash scripts/ruto-tasks.sh test-batched "$@"
+    . ./scripts/quic-env.sh && scripts/spec_batches.sh all "$1" "${2-20}"
 
 # @group development
 # Run only specs using a unit, settings or store helper in an area, root or all.
+# @args 1..2
 test-isolated [bash]:
-    bash scripts/ruto-tasks.sh test-isolated "$@"
+    . ./scripts/quic-env.sh && scripts/spec_batches.sh isolated "$1" "${2-20}"
 
 # @group development
 # Run one CI test shard by zero-based index.
+# @args 1..2
+# @arg 1 /0|[1-9][0-9]*/
+# @arg 2 /[1-9][0-9]*/
 test-shard [bash]:
-    bash scripts/ruto-tasks.sh test-shard "$@"
+    . ./scripts/quic-env.sh && scripts/run_specs.sh local shard "$1" "${2-9}"
 
 # @group development
 # Run a spec file or directory with debug info.
+# @args 1
 test-file [bash]:
-    bash scripts/ruto-tasks.sh test-file "$@"
+    . ./scripts/quic-env.sh && scripts/run_specs.sh debug "$1"
 
 # @group development
 # Check formatting, Nix pins, and new lint findings.
-check [bash]:
-    bash scripts/ruto-tasks.sh check "$@"
+# @args 0..1
+check: _format-check nix-shards-check lint(gate,$@)
+
+# @private
+# @args 0
+_format-check [crystal]:
+    crystal tool format --check src spec bench scripts eval
 
 # @group development
 # Check new lint findings (gate) or list all findings (all).
+# @args 0..2
+# @arg 1 gate|all
 lint [bash]:
-    bash scripts/ruto-tasks.sh lint "$@"
+    if [ "${1-gate}" = gate ]; then scripts/ameba_gate.sh "${2-origin/main}"; else lib/ameba/bin/ameba.cr; fi
 
 # @group development
 # Format code and apply automatic lint fixes.
-fix [bash]:
-    bash scripts/ruto-tasks.sh fix "$@"
+# @args 0
+fix [crystal]:
+    crystal tool format src spec bench scripts eval
+    lib/ameba/bin/ameba.cr --fix
 
 # @group version
 # @alias vc
 # Check that version numbers agree across files.
-version-check [bash]:
-    bash scripts/ruto-tasks.sh version-check "$@"
+# @args 0
+version-check [crystal]:
+    crystal run scripts/version.cr
 
 # @group version
 # @alias vu
 # Prompt for a version and update all version markers.
-version-update [bash]:
-    bash scripts/ruto-tasks.sh version-update "$@"
+# @args 0
+version-update [crystal]:
+    crystal run scripts/version.cr -- update
 
 # @group development
 # Type-check all, bench, or scripts (including eval).
-typecheck [bash]:
-    bash scripts/ruto-tasks.sh typecheck "$@"
+# @args 0..1
+# @arg 1 all|bench|scripts
+typecheck [bash, crystal]:
+    case "${1-all}" in all|bench) . ./scripts/quic-env.sh && scripts/bench_check.sh ;; esac
+    case "${1-all}" in all|scripts) . ./scripts/quic-env.sh && scripts/script_check.sh ;; esac
 
 # @group benchmark
 # @alias bm
 # Build and run the release proxy benchmark.
-benchmark [bash]:
-    bash scripts/ruto-tasks.sh benchmark "$@"
+# @args 0
+benchmark [crystal]:
+    . ./scripts/quic-env.sh && crystal build bench/proxy_bench.cr -o bin/proxy_bench --release
+    ./bin/proxy_bench
 
 # @group demo
 # Populate the local demo project.
-seed-demo [bash]:
-    bash scripts/ruto-tasks.sh seed-demo "$@"
+# @args 0
+seed-demo [crystal]:
+    . ./scripts/quic-env.sh && crystal run scripts/seed_demo.cr
 
 # @group eval
 # Build evaluation databases and answer keys.
-eval-fixtures [bash]:
-    bash scripts/ruto-tasks.sh eval-fixtures "$@"
+# @args 0
+eval-fixtures [crystal]:
+    . ./scripts/quic-env.sh && GORI_HOME="$(mktemp -d)" crystal run eval/fixtures.cr
 
 # @group eval
 # Run the agent evaluation with Claude Code or Codex (paid).
-eval [bash]:
-    bash scripts/ruto-tasks.sh eval "$@"
+# @args 0..
+eval [crystal]: build
+    . ./scripts/quic-env.sh && crystal run eval/run.cr -- "$@"
 
 # @group development
 # Start a local mock release server for update tests.
-update-mock [bash]:
-    bash scripts/ruto-tasks.sh update-mock "$@"
+# @args 0..3
+update-mock [crystal]:
+    crystal run scripts/mock_update_server.cr -- --port "${1-8765}" --size "${2-4M}" --throttle "${3-400k}"
 
 # @group documents
 # @alias ds
 # Serve the docs at http://localhost:3000.
-docs-serve [bash]:
-    bash scripts/ruto-tasks.sh docs-serve "$@"
+# @args 0
+docs-serve [hwaro]:
+    hwaro serve -i docs --base-url=http://localhost:3000
 
 # @group documents
 # Capture TUI screenshots for all themes, dark, or light.
-docs-shots [bash]:
-    bash scripts/ruto-tasks.sh docs-shots "$@"
+# @args 0..1
+# @arg 1 all|dark|light
+docs-shots [bash]: build
+    case "${1-all}" in dark) export SHOTS=goridark: ;; light) export SHOTS=goriday:light ;; esac; docs/tools/tui-capture/capture.sh
 
 # @group documents
 # Render the Theme Playground samples from offline TUI fixtures.
-docs-samples [bash]:
-    bash scripts/ruto-tasks.sh docs-samples "$@"
+# @args 0
+docs-samples [crystal]:
+    TZ=UTC crystal run --no-debug -Dwithout_http3 scripts/export_theme_samples.cr

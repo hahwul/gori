@@ -87,7 +87,7 @@ gori run --help                  # list available commands
 
 ## Development
 
-Install [Ruto](https://github.com/hahwul/ruto/) 0.1.0+ and the
+Install [Ruto](https://github.com/hahwul/ruto/) 0.2.0+ and the
 [build dependencies](.github/CONTRIBUTING.md#getting-set-up).
 
 ```bash

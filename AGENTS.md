@@ -206,7 +206,7 @@ key grammar, the 2026-09-25 #1274 entries and the 2026-09-26 #1295 entries).
 
 ## Commands
 
-Use Ruto 0.1.0 or newer. Task helpers validate arguments. Run `ruto` or `ruto --list` to see the available tasks.
+Use Ruto 0.2.0 or newer. Ruto validates task arguments before execution. Run `ruto` or `ruto --list` to see the available tasks.
 
 | Task | Command |
 | --- | --- |

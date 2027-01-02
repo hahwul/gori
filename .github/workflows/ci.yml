@@ -8,6 +8,8 @@ on:
       - .github/actions/setup-build/**
       - Rutofile
       - scripts/build-light.sh
+      - scripts/quic-env.sh
+      - scripts/test-light.sh
       - spec/scripts/build_quic_deps_spec.sh
       - spec/scripts/ci_packages_spec.sh
       - shard.yml
@@ -168,10 +170,10 @@ jobs:
         run: bash spec/scripts/spec_runners_spec.sh
       - name: Install Ruto
         run: |
-          curl -fsSL https://github.com/hahwul/ruto/releases/download/v0.1.0/ruto-v0.1.0-linux-x86_64.tar.gz -o /tmp/ruto.tar.gz
-          echo "29b25ee44c68caf9a393e62aaf9941cbca270d1d063b55b37efa4e6f85aa9e11  /tmp/ruto.tar.gz" | sha256sum -c -
+          curl -fsSL https://github.com/hahwul/ruto/releases/download/v0.2.0/ruto-v0.2.0-linux-x86_64.tar.gz -o /tmp/ruto.tar.gz
+          echo "2062b755bdb77269c4aee8690ac8d3f5a0546b4d1855313bf97312429d2cb494  /tmp/ruto.tar.gz" | sha256sum -c -
           tar -xzf /tmp/ruto.tar.gz -C /tmp
-          echo "/tmp/ruto-v0.1.0-linux-x86_64" >> "$GITHUB_PATH"
+          echo "/tmp/ruto-v0.2.0-linux-x86_64" >> "$GITHUB_PATH"
       - name: Check build modes and native dependency setup
         run: bash spec/scripts/build_quic_deps_spec.sh
   benchmarks:

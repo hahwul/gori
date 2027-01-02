@@ -6,7 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{bin,scripts/spec_compiler,system}
 cp Rutofile "$tmp/"
-cp scripts/ruto-tasks.sh "$tmp/scripts/"
+cp scripts/quic-env.sh "$tmp/scripts/"
 cp scripts/build-{quic-deps,light}.sh "$tmp/scripts/"
 cd "$tmp"
 export PATH="$PWD/bin:$PATH" PKG_CONFIG_PATH="$PWD/system" PKG_CONFIG_LIBDIR="$PWD/system"
@@ -61,7 +61,20 @@ GC_FREE_SPACE_DIVISOR=12 GC_MARKERS=2 ruto build -- light
 [[ $(cat built) == 'build --no-debug --single-module|12|2' ]]
 PKG_CONFIG_PATH="$PWD/.quic-deps/lib/pkgconfig:$PWD/system" scripts/build-light.sh --production
 [[ $(cat built) == 'build --no-debug --single-module --production|8|4' ]]
+# The alias should forward the light profile through the build dependency.
+printf '#!/bin/sh\ntest -s built && touch launched\n' >bin/gori
+chmod +x bin/gori
+ruto d -- light
+[[ -f launched && $(cat built) == 'build --no-debug --single-module|8|4' ]]
+
+# Missing dependencies would trigger the curl stub if validation happened late.
+rm -f built fetched launched system/libngtcp2_crypto_ossl.pc
+if ruto dev -- unknown >log 2>&1; then exit 1; fi
+[[ ! -f built && ! -f fetched ]]
 if ruto build -- unknown >log 2>&1; then exit 1; fi
+if ruto build -- debug extra >log 2>&1; then exit 1; fi
+[[ ! -f built && ! -f fetched && ! -f launched ]]
+package libngtcp2_crypto_ossl
 
 # A prepared compiler gets the application entry point in a temporary
 # directory. Never replace the previous binary after a failed compile.
