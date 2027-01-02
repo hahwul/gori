@@ -1283,4 +1283,231 @@ describe Gori::Probe::Passive::DomXss do
       found.call("#{taken}function g(){const z=new URLSearchParams(location.search).get(\"next\");if(z)location.href=z}").should be_true
     end
   end
+
+  it "follows a name through a statement to the value the sink takes" do
+    with_store do |store|
+      {
+        # Real ones: a hotkey script, a shop's campaign tag and a console maker's page switch.
+        %q(r=new URL(location.href).searchParams.get("p"),r=Number(r),location.href=make({page:r-1})),
+        %q(e=location.hash.slice(1),t=a+1,log(e),location.href=t+"/index.html"),
+        %q(q=location.search.slice(1),q=q+"&x=1",location.replace(base+q)),
+        %q(q=new URLSearchParams(location.search).get("q"),location.href=cfg.url+"?q="+q),
+        %q(q=location.hash.slice(1),window.open(base+"/"+c+q)),
+        %q(e=location.hash.slice(1),"a"===e?location.href=c+"/a.html":"b"===e&&(location.href=c+"/b.html")),
+        %q(e=location.hash.slice(1),log(e),e=cfg.title,el.innerHTML=e),
+        %q(e=location.hash.slice(1),log(e),list.map(x=>el.innerHTML=x)),
+      }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+      {
+        %q(r=new URL(location.href).searchParams.get("p"),k=1,location.href=r),
+        %q(q=location.hash.slice(1),k=q||"/",location.assign(k)),
+        %q(q=location.hash.slice(1),location.href="https://"+q),
+        %q(q=location.hash.slice(1),window.open(q+"?x="+c)),
+        %q(e=location.hash.slice(1),t=e.trim(),el.innerHTML="<b>"+t),
+        %q(e=location.hash.slice(1),log(e),e=e.trim(),el.innerHTML=e),
+        %q(e=location.hash.slice(1),c&&(e=cfg.title),el.innerHTML=e),
+        %q(e=location.hash.slice(1),e.split("&").map(x=>el.innerHTML=x)),
+        %q(e=location.hash.slice(1),[e].forEach((x,i)=>c=x),el.innerHTML=c),
+        %q(e=location.hash.slice(1),$.each(e.split("&"),(i,x)=>c=x),el.innerHTML=c),
+        %q(c?el.innerHTML=location.hash.slice(1):log(c)),
+      }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+    end
+  end
+
+  it "takes an attribute in double quotes that is built from pieces for one" do
+    with_store do |store|
+      {
+        %q($("#q").html('<img src="'+base+"qr?url="+encodeURIComponent(window.location.href)+'" alt="">')),
+      }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+      {
+        %q($("#q").html('<img src="'+base+"qr?url="+decodeURIComponent(location.hash.slice(1))+'" alt="">')),
+        %q($("#q").html("<img src='"+base+"qr?url="+encodeURIComponent(window.location.href)+"' alt=''>")),
+        %q($("#q").html('<img src="'+base+'">'+decodeURIComponent(location.hash.slice(1)))),
+        %q(el.innerHTML = '<a href="' + "javascript:go(" + encodeURIComponent(location.hash.slice(1)) + ')">';),
+        %q(el.innerHTML='<a href="'+'javascript:go('+encodeURIComponent(location.hash.slice(1))+')">'),
+      }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+    end
+  end
+
+  it "knows jQuery's html() by its one argument" do
+    with_store do |store|
+      {
+        %q(t=location.hash.slice(1);t=e.clean.html(t,e.opts.tags,e.opts.attrs)),
+      }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+      {
+        %q($("#a").html(location.hash.slice(1))),
+        %q($("#a").html(f(location.hash.slice(1),c))),
+        %q($("#a").html(location.hash.slice(1),!0)),
+        # As a formatter writes it.
+        "$(\"#a\").html(\n  \"Results for \" + new URLSearchParams(location.search).get(\"q\"),\n);",
+        "$(\"#a\").html(\n  `<b>${decodeURIComponent(location.hash.slice(1))}</b>, sorted by date`,\n);",
+      }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+    end
+  end
+
+  it "knows a match of the front of the page's own address" do
+    with_store do |store|
+      {
+        %q(var t=document.location.href.match(/(^[^#]*)/);$("base").attr("href",t[1])),
+        %q(var t=location.href.match(/^https?:\/\/[^\/]+/);location.href=t[0]+"/x"),
+      }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+      {
+        %q(var t=location.href.match(/next=([^&]*)/);location.href=t[1]),
+        %q(var t=location.href.match(/^[^#]*#(.*)$/);location.href=t[1]),
+        # The hash is in those as well, or the second choice finds it.
+        %q(var m = location.href.match(/^[^#]*#.*/); el.innerHTML = decodeURIComponent(m[0]);),
+        %q(var m=decodeURIComponent(location.href).match(/(^.*$)/);el.innerHTML=m[1]),
+        %q(var t=location.href.match(/^.*next=|[^=]+$/);location.href=t[0]),
+      }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+    end
+  end
+
+  it "tells a function that adds to the query from one that reads it" do
+    with_store do |store|
+      {
+        %q(location.href=(0,c.f)(location.search,!1,o.Y2,"badge")),
+        %q(location.href=addParam(location.search,"a","b")),
+      }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+      {
+        %q(location.href=(0,c.f)(location.search,"next")),
+        %q(location.href=(0,c.f)(location.search)),
+        %q(location.href=getNext(location.search)),
+        # What is read off the result was in the query, and a hash without its sign is an address.
+        %q(window.location = createSearchParams(window.location.search).get("redirect") || "/";),
+        %q(location.href = qs.parse(location.search, { ignoreQueryPrefix: true }).next;),
+        %q(location.href=(0,c.p)(location.search,{ignoreQueryPrefix:!0}).next),
+        %q(location.href=n.p(location.search,!0).next),
+        %q(window.location.href = stripHash(window.location.hash);),
+        %q(location.href=removeLeadingHash(location.hash)),
+        %q(location.href=createRedirectUrl(location.search,c)),
+        %q(location.href=buildNextUrl(location.search)),
+      }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+    end
+  end
+
+  it "takes no ':' of a regex literal for that of a choice" do
+    with_store do |store|
+      {
+        %q(window.location.href = /^javascript:/i.test(next()) ? "/" : new URLSearchParams(location.search).get("next");),
+        "var u = /^#redirect:/.test(location.hash) ? location.hash.slice(10) : \"/\";\nwindow.location.href = u;",
+        %q(u=/^#redirect:/.test(location.hash)?location.hash.slice(10):"/",location.href=u),
+        %q(location.href=/^#redirect:(.+)$/.exec(location.hash)[1]),
+        %q(var t=/^[/:]html:(.*)$/.exec(location.hash);el.innerHTML=t[1]),
+        %q(t=c?/^[a-z]+:/.exec(location.hash):0,el.innerHTML=t),
+        # `?.5` is no `?.`.
+        %q(e=a?.5:new URLSearchParams(location.search).get("next"),location.href=e),
+      }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      dom(store, body: html_script(%q(addEventListener("message",e=>{t=/^html:(.*)$/.exec(e.data),el.innerHTML=t[1]})))).size.should eq(1)
+      {
+        %q(c?a=1:b=location.hash,el.innerHTML=a),
+        %q(c?a=x/2:b=location.hash,el.innerHTML=a),
+        %q(c?el.innerHTML=x/2:y/b(location.hash)),
+      }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+    end
+  end
+
+  it "reads a script that ends within a choice" do
+    with_store do |store|
+      code = "a.innerHTML=location.hash.slice(1);\nfunction z(){b.innerHTML=location.search.slice(1)+a?"
+      {code, "#{code}.", "#{code}?", "#{code}c:"}.each do |text|
+        dom(store, resp_head: "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n", target: "/a.js", content_type: "application/javascript",
+          body: text).size.should eq(2), text
+      end
+    end
+  end
+
+  it "keeps a name that the other branch sets" do
+    with_store do |store|
+      {
+        %q(var t, e; a ? (t = 1, e = location.hash.slice(1)) : (t = 0, e = "/"), el.innerHTML = e;),
+        %q(a?(t=1,e=new URLSearchParams(location.search).get("next")):(t=0,e="/"),location.href=e),
+        %q(a?(e=location.hash.slice(1),g()):(g(),e="y"),el.innerHTML=e),
+        %q(a&&(e=location.hash.slice(1),g()),b&&(g(),e=""),el.innerHTML=e),
+      }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+      {
+        %q(a&&(e=location.hash.slice(1),g(e)),e="",el.innerHTML=e),
+        %q(e=location.hash.slice(1),g(e),e="",el.innerHTML=e),
+      }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+    end
+  end
+
+  it "leaves a name in a URL its say until a path or a host has ended in front of it" do
+    with_store do |store|
+      value = %q(t=new URLSearchParams(location.search).get("next"),)
+      {
+        %q(n=(0,a.decode)(t),location.href=n), %q(location.href=u()(t)), %q(location.href=Object(r.a)(t)), %q(location.href=r[0](t)),
+        %q(window.location.href = location.protocol + "//" + t), %q(location.href=(s?"https://":"http://")+t), %q(location.href="http"+(s?"s":"")+"://"+t),
+        %q(window.location.href = window.location.origin + t), %q(location.href="https://www.example.com"+t), "location.href=`${location.origin}${t}`",
+        %q(location.href=go("login",t)), %q(location.href=await resolve(t)), %q(location.href="".concat(location.origin).concat(t)), %q(location.href=(c,t)),
+        %q(location.href=cfg.base+t), %q(s.set("u",t),location.href=s.get("u")), %q(l.splice(0,0,t),location.href=l[0]),
+      }.each { |code| dom(store, body: html_script(value + code)).size.should eq(1), code }
+      {
+        %q(window.location.href = location.origin + "/x" + t), %q(location.href=c?"https://www.example.com/"+t:"/"), "location.href=c?`${base}/x?u=${t}`:c",
+        %q(location.href=base+"/x/"+(a?t:b)), %q(location.href=f("/list","page",t)), %q(location.href=f(location.href,"page",t)),
+        %q(location.href=c?"/x?u=%s".replace("%s",t):"/"), %q(location.href=c?"".concat(base,"/x?u=").concat(t):"/"), %q(location.href=c?"page-"+t:"/"),
+        %q(location.href=c?["/x",t].join("/"):"/"), %q(n=base+"?u="+t,location.href=n),
+        %q(s.set("u",t),location.href="/x?"+s), %q(u.searchParams.set("u",t),location.href=u.href),
+      }.each { |code| dom(store, body: html_script(value + code)).should be_empty, code }
+    end
+  end
+
+  it "takes a choice in front of a name for settled only when each half of it is" do
+    with_store do |store|
+      value = %q(t=new URLSearchParams(location.search).get("next"),)
+      {
+        %q(location.href=(t.startsWith("http")?"":"/app/")+t), %q(location.href=(0===t.indexOf("http")?"":"https://www.example.com/")+t),
+        %q(window.location.href = (/^https?:/.test(t) ? "" : "/app/") + t), "location.href=`${t.includes(\"://\")?\"\":\"/app/\"}${t}`",
+        %q(location.href="".concat(c?"":"/app/").concat(t)), %q(location.href="".concat(c?"":"/app/",t)), %q(n=(c?"":"/app/")+t,location.href=n),
+        %q(location.href=(s?"https://":"/x/")+t), %q(location.replace((c?"//":"/app/")+t)), %q(window.open((a?b:"/app/")+t)), %q(location.href=(a||"/app/")+t),
+        %q(location.href=(a&&"/app/")+t), %q(location.href=(a?"/app/":"")+t), %q(location.href=(c?"":"https://")+"example.com"+t),
+        %q(location.href=(a?"":b?"/x/":"/y/")+t), %q(location.href="{next}?ok=1".replace("{next}",t)), %q(location.href=["/home",t][i]), %q(location.href=["/home",t].pop()),
+      }.each { |code| dom(store, body: html_script(value + code)).size.should eq(1), code }
+      {
+        %q(location.href=(c?"/a/":"/b/")+t), %q(location.href="/x/"+(c?"a":"b")+t), "location.href=`/x/${c?\"a\":\"b\"}${t}`", %q(location.href="/x?u=".concat(c?"a":"b").concat(t)),
+        %q(location.href=u+(u.includes("?")?"&":"?")+"u="+t), %q(location.href=(s?"https://":"http://")+"example.com/"+t), %q(location.href="/r?u=%s".replace("%s",t)),
+      }.each { |code| dom(store, body: html_script(value + code)).should be_empty, code }
+      # A piece of the query is no query, which has its `?` in front of it.
+      [%q(.slice(5)), %q(.replace("?url=","")), %q(.substring(location.search.indexOf("url=")+4)), %q(.substr(1).split("&")[0])]
+        .each { |cut| dom(store, body: html_script("t=location.search#{cut},location.href=pre+t")).size.should eq(1), cut }
+      {"", ".slice(1)", %q(.replace("?",""))}.each { |cut| dom(store, body: html_script("t=location.search#{cut},location.href=pre+t")).should be_empty, cut }
+    end
+  end
+
+  it "follows a name into what makes markup of it and what keeps it" do
+    with_store do |store|
+      value = %q(q=location.hash.slice(1),)
+      {
+        %q(el.innerHTML = interpolate("No results for %s", [q])), %q(el.innerHTML=Mustache.render("<b>{{{q}}}</b>",q)), %q(el.innerHTML=await marked.parse(q)),
+        %q(el.innerHTML=(0,r.t)("title",q)), %q(m.set("x",q),el.innerHTML=m.get("x")), %q(m.add(q),m.forEach(x=>el.innerHTML+=x)),
+        %q(a.splice(0,0,q),el.innerHTML=a.join("")), %q(Object.assign(s,q),el.innerHTML=s.html), %q(Promise.resolve(q).then(t=>el.innerHTML=t)),
+      }.each { |code| dom(store, body: html_script(value + code)).size.should eq(1), code }
+      {
+        %q(el.innerHTML=await api.find(q)), %q(el.innerHTML=await api.search(q)), %q(client.users.list(q).then(t=>el.innerHTML=t)), %q(m.set("x",q),el.innerHTML=n.get("x")),
+      }.each { |code| dom(store, body: html_script(value + code)).should be_empty, code }
+    end
+  end
+
+  it "walks a long run of assignments in one statement" do
+    with_store do |store|
+      dom(store, body: html_script("e=location.hash.slice(1),#{"a=" * 60}e,el.innerHTML=a")).size.should eq(1)
+      dom(store, body: html_script("e=location.hash.slice(1),#{"a=" * 60}b,el.innerHTML=a")).should be_empty
+      dom(store, body: html_script("e=location.hash.slice(1),e=\"\",#{"a=" * 60}e,el.innerHTML=a")).should be_empty
+    end
+  end
+
+  it "compares the whole path of a member that keeps a source" do
+    with_store do |store|
+      {
+        %q(e.url=location.hash.slice(1),location.href=cfg.url),
+        %q(e.title = location.hash.slice(1), el.innerHTML = t.title),
+        %q(this.state.tab=location.hash.slice(1),el.innerHTML=tpl.tab),
+      }.each { |code| dom(store, body: html_script(code)).should be_empty, code }
+      {
+        %q(e.url=location.hash.slice(1),location.href=e.url),
+        %q(this.state.tab = location.hash.slice(1), el.innerHTML = this.state.tab),
+        %q(window.next=location.hash.slice(1),location.href=next),
+        %q(e.url=location.hash.slice(1),location.href=e?.url),
+        %q(d["html"]=location.hash.slice(1),el.innerHTML=d["html"]),
+      }.each { |code| dom(store, body: html_script(code)).size.should eq(1), code }
+    end
+  end
 end

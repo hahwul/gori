@@ -381,4 +381,32 @@ describe Gori::Probe::Passive::SharedCache do
         .each { |cookie| {cookie, severity.call(cookie)}.should eq({cookie, Gori::Store::Severity::High}) }
     end
   end
+
+  it "weighs what the cookie is: a login, what comes before one, a machine, a visitor" do
+    with_store do |store|
+      severity = ->(cookies : String, type : String) do
+        dets(store, "cacheable_set_cookie", content_type: type, resp_headers: "Cache-Control: public, max-age=600\r\n#{cookies}\r\n").first?.try(&.severity.to_s)
+      end
+      page, hash = "text/html", "0123456789abcdef0123456789abcdef"
+      # Auth.js gives each visitor these, and the session after the sign-in.
+      visitor = "Set-Cookie: __Host-authjs.csrf-token=#{hash}\r\nSet-Cookie: __Secure-authjs.callback-url=https%3A%2F%2Facme.test"
+      severity.call(visitor, page).should eq("Medium")
+      severity.call("#{visitor}\r\nSet-Cookie: __Secure-authjs.session-token=k7Qx2Rv9", page).should eq("High")
+      severity.call("Set-Cookie: XSRF-TOKEN=k7Qx2Rv9", page).should eq("Medium")
+      {"SERVERID=#{hash}|1700000004|1700000000", "gw-prod-affinityCORS=#{hash}", "route=1700000000.123.45.6789|#{hash}", "heroku-session-affinity=k7Qx2Rv9"}
+        .each { |cookie| {cookie, severity.call("Set-Cookie: #{cookie}", page)}.should eq({cookie, nil}) }
+      {"route=k7Qx2Rv9" => "Medium", "session=1700000000.123.45.6789|abc" => "High", "affinity_group=17abc" => "Medium",
+       "geoinfo=CC:US, CT:SPRINGFIELD" => "Low", "timezoneName=Asia%2FSeoul" => "Low", "theme_owner=k7Qx2Rv9" => "Medium"}
+        .each { |cookie, found| {cookie, severity.call("Set-Cookie: #{cookie}", page)}.should eq({cookie, found}) }
+      severity.call("Set-Cookie: s\xE9ssion_token=k7Qx2Rv9", page).should eq("High")
+      # A number that came along with a style sheet.
+      {"v=k7Qx2Rv9" => "Low", "customer_id=4821" => "Medium", "sessionid=k7Qx2Rv9" => "High",
+      # PHP's session under the name of a framework, or an id as PHP makes them.
+       "CAKEPHP=k7Qx2Rv9" => "Medium", "frontend=k7Qx2Rv9" => "Medium", "symfony=k7Qx2Rv9" => "Medium", "advanced-backend=k7Qx2Rv9" => "Medium",
+       "acme=k3j9x7q2m5v8b1n4k3j9x7q2m5" => "Medium", "acme=7c9e6679-7425-40de-944b-e07fc1f90ae7" => "Low"}
+        .each { |cookie, found| {cookie, severity.call("Set-Cookie: #{cookie}", "text/css")}.should eq({cookie, found}) }
+      # Against what its headers ask, a cache handed this one out.
+      dets(store, "cacheable_set_cookie", resp_headers: "Set-Cookie: XSRF-TOKEN=k7Qx2Rv9\r\nX-Cache: Hit from cloudfront\r\nAge: 812\r\n").map(&.severity.to_s).should eq(["Medium"])
+    end
+  end
 end

@@ -40,10 +40,10 @@ module Gori
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless resp = ctx.response
           sent = session_cookies(ctx.req.headers.get_all("Cookie"))
-          given = session_cookies(issued(ctx, resp)).reject { |cookie| sent.any?(&.[0].== cookie[0]) }
+          given = session_cookies(issued(ctx, resp)).reject { |(name, _)| sent.any?(&.[0].== name) || (embedded?(ctx) && SessionCookieInBody.visitor_id.matches?(name)) }
           return if sent.empty? && given.empty?
           return unless text = ctx.client_body_text || ctx.body_text
-          sent.select! { |(_, value)| printed?(text, value) }
+          sent.select! { |(name, value)| printed?(text, value) && !form_token?(text, name, value) }
           given.select! { |(_, value)| printed?(text, value) && !handed_on?(text, value) }
           (sent + given).each do |(name, value)|
             next if script_has?(ctx, resp, name, value)
@@ -70,6 +70,46 @@ module Gori
           SessionCookieInBody.link_parameter.matches?(before) || SessionCookieInBody.field.matches?(before)
         end
 
+        # What a frame or a script of another site sets on its first answer numbers a visitor, and the script
+        # gets the number to send along: a chat window, a log of visits. It has the maker's name in front
+        # (`acme_session_id`). Under a name that a framework gives, it may as well be a login page's.
+        class_getter visitor_id : Regex { /\A(?!(?:__(?:host|secure)-)?(?:phpsessid|jsessionid|asp\.net_|aspsession|_?session|.*(?:login|admin|user|member|auth|sso)))[\w.\-]+session[_\-.]?id\z/i }
+
+        private def embedded?(ctx : Context) : Bool
+          ctx.req.headers.get?("Sec-Fetch-Site").try(&.strip) == "cross-site" && !ctx.req.headers.get?("Sec-Fetch-Dest").try(&.strip).in?(nil, "document")
+        end
+
+        # A token that a form sends beside its cookie is compared with it, and proves a form and no login.
+        # Only the name tells it from a login's (`admin_token`), so it has to say so, or to be the
+        # `github_token` of a form that goes to GitHub, which is none that GitHub gave out. Steam's
+        # `sessionid` is such a one too. Each place where the page has the value counts: a script that
+        # holds it as well is no form.
+        private def form_token?(text : String, name : String, value : String) : Bool
+          page, wanted = text.to_slice, value.to_slice
+          own = SessionCookieInBody.form_name.matches?(name) && !SessionCookieInBody.issued_token.matches?(value)
+          steam, from = false, 0
+          MAX_PLACES.times do
+            unless at = AsciiBytes.index(page, wanted, from)
+              return from > 0 && (own || steam)
+            end
+            before = Utf8.subject(String.new(page[{at - FIELD_WINDOW, 0}.max...at]))
+            if SessionCookieInBody.steam.matches?(before)
+              steam = true
+            elsif !SessionCookieInBody.field.matches?(before)
+              return false
+            end
+            from = at + wanted.size
+          end
+          false
+        end
+
+        MAX_PLACES = 8
+
+        class_getter steam : Regex { /\bg_sessionID\s*+=\s*+["']\z/ }
+        class_getter form_name : Regex { /(?:\A|[_\-.])(?:form|page|request|submit|action|github)[_\-.]token\z/i }
+        # A JWT, and what GitHub gives out.
+        class_getter issued_token : Regex { /\A(?:eyJ|EAA[A-Z]|gh[a-z]_|github_pat_|[0-9a-f]{40}\z)/ }
+
         FIELD_WINDOW = 400
 
         class_getter link_parameter : Regex { /(?:[;?&]|\\u0026|\\x26|%3[Bb]|%3[Ff]|%26)[\w.\-]{1,30}(?:=|%3[Dd])\z/ }
@@ -93,10 +133,11 @@ module Gori
           found
         end
 
+        # LinkedIn's `JSESSIONID` (`ajax:4821…`) is its anti-forgery token.
         # Letters and digits both: a number alone may be an order's, letters alone a word's. Classic
         # ASP's id is capitals only. A date, an address of either kind and a name with a number behind
         # it are no id.
-        class_getter random : Regex { /\A(?!\d{4}-\d\d-\d\d|[a-z]++(?:[._\-][a-z]++)++\d{0,4}\z)(?!.*(?:@|%40|:\/\/|%3A%2F%2F))(?:(?=[^A-Za-z]*[A-Za-z])(?=[^\d]*\d)|[A-Z]{20,}\z)/ }
+        class_getter random : Regex { /\A(?!\d{4}-\d\d-\d\d|[a-z]++(?:[._\-][a-z]++)++\d{0,4}\z)(?!ajax:|.*(?:@|%40|:\/\/|%3A%2F%2F))(?:(?=[^A-Za-z]*[A-Za-z])(?=[^\d]*\d)|[A-Z]{20,}\z)/ }
 
         private def mixed?(value : String) : Bool
           SessionCookieInBody.random.matches?(value)

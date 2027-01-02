@@ -33,27 +33,29 @@ module Gori
       #
       # Engines, not re-derived crypto: `Jwt.crack` (HS256/384/512, gated first on the token's
       # own shape so it never raises) and `Cookie` (Flask, Django under both of its salts and the
-      # algorithm its signature length names, Rack). The empty key stays in the list: an empty
-      # HMAC key is a real misconfiguration, and neither engine matches an unsigned value with
-      # it (a JWT with no signature segment or `alg:none` is refused before any HMAC; a cookie
-      # signature is compared at its full width).
+      # algorithm its signature length names, Rack). The `s:` cookie of Express is one HMAC-SHA256,
+      # made here, and `keyboard cat` comes from the README of express-session.
+      # The empty key stays in the list: an empty HMAC key is a real misconfiguration, and neither
+      # engine matches an unsigned value with it (a JWT with no signature segment or `alg:none` is
+      # refused before any HMAC; a cookie signature is compared at its full width).
       #
       # Cost: tens of HMACs per DISTINCT token. A session token recurs on every request, so
       # verdicts are memoised per token hash in a bounded table; a repeat costs one hash and a
       # lookup. A token over MAX_TOKEN bytes is not signed at all, at most MAX_CANDIDATES values
-      # are read per flow, and at most MAX_NEW_TOKENS unseen ones are verified; one left over is
+      # are read per flow, and at most MAX_NEW_TOKENS unseen ones are verified, and as many more of
+      # Express, whose cookies are often several and must not keep a JWT from its turn; one left over is
       # verified on a later flow, since the ones before it are remembered by then. Measured
       # worst case, two unseen 2 KiB Django cookies (both salts, every secret): about 330 µs.
       # A Flask app that refreshes its session on every response mints a new token each time,
       # so the memo does not help there: about 45 µs a flow.
       #
-      # Known misses: Express `s:` signed cookies and keygrip (no engine yet), a token issued
+      # Known misses: keygrip (`koa.sess.sig`, no engine yet), a token issued
       # only in a JSON body, a token over MAX_TOKEN bytes, a JWT whose `alg` is spelled in lower
       # case, and a key that is not in SECRETS.
       class WeakSigningSecret < Rule
         def info : RuleInfo
           RuleInfo.new("weak_signing_secret", "Weak token signing secret",
-            "Verifies HMAC-signed JWTs and Flask, Django and Rack session cookies against a short " \
+            "Verifies HMAC-signed JWTs and Flask, Django, Rack and Express session cookies against a short " \
             "list of well-known default secrets.",
             Category::HEADERS)
         end
@@ -118,7 +120,7 @@ module Gori
 
         MAX_TOKEN      = 2048
         MAX_CANDIDATES =    8
-        MAX_NEW_TOKENS =    2
+        MAX_NEW_TOKENS =    2 # of each kind, so that the cookies of Express leave room for a JWT
         MEMO_CAP       =  256
 
         # A verified weak token: the finding code and the format/alg named in evidence.
@@ -133,7 +135,15 @@ module Gori
 
         # A token to verify: where it was read, the value, whether the request carried it, and
         # the name of the request cookie it came from.
-        record Candidate, location : String, token : String, from_request : Bool, cookie : String? = nil
+        record Candidate, location : String, token : String, from_request : Bool, cookie : String? = nil do
+          def express? : Bool
+            WeakSigningSecret.express?(token)
+          end
+        end
+
+        def self.express?(token : String) : Bool
+          token.starts_with?("s%3A")
+        end
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
           return unless signed_in_head?(ctx)
@@ -142,21 +152,36 @@ module Gori
           proven = request_proven?(ctx)
           found = request_tokens(ctx) if proven
           if !row.intercept_edited_response? && (resp = ctx.response)
-            resp.headers.each do |h|
-              break if found && found.size >= MAX_CANDIDATES
-              next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0 && candidate?(h.value)
-              each_pair(h.value.split(';', 2)[0]) do |name, val|
-                found = add(found, Candidate.new("Set-Cookie #{evidence_text(name, 40)}", val, false, name))
-              end
-            end
+            found = answer_tokens(ctx, resp, found)
           end
           report(ctx, acc, found, proven) if found
         end
 
-        # `found` with `c` appended, unless it repeats one or MAX_CANDIDATES are already held.
+        # `found` and a candidate for every Set-Cookie.
+        private def answer_tokens(ctx : Context, resp : Proxy::Codec::RawResponse, found : Array(Candidate)?) : Array(Candidate)?
+          enough = ctx.in_head?(EXPRESS) ? 2 * MAX_CANDIDATES : MAX_CANDIDATES
+          resp.headers.each do |h|
+            break if found && found.size >= enough
+            next unless h.name.compare("Set-Cookie", case_insensitive: true) == 0 && candidate?(h.value)
+            each_pair(h.value.split(';', 2)[0]) do |name, val|
+              next if full?(found, val)
+              found = add(found, Candidate.new("Set-Cookie #{evidence_text(name, 40)}", val, false, name))
+            end
+          end
+          found
+        end
+
+        # MAX_CANDIDATES of the kind of `token` are held already.
+        private def full?(found : Array(Candidate)?, token : String) : Bool
+          return false unless found && found.size >= MAX_CANDIDATES
+          express = WeakSigningSecret.express?(token)
+          found.count(&.express?.==(express)) >= MAX_CANDIDATES
+        end
+
+        # `found` with `c` appended, unless it repeats one or enough are held.
         private def add(found : Array(Candidate)?, c : Candidate) : Array(Candidate)
           list = found || [] of Candidate
-          list << c unless list.size >= MAX_CANDIDATES || list.includes?(c)
+          list << c unless full?(list, c.token) || list.includes?(c)
           list
         end
 
@@ -169,6 +194,7 @@ module Gori
               found = add(found, Candidate.new("Authorization", tok, true)) if jwt_shaped?(tok)
             elsif h.name.compare("Cookie", case_insensitive: true) == 0 && candidate?(h.value)
               each_pair(h.value) do |name, val|
+                next if full?(found, val)
                 found = add(found, Candidate.new("Cookie #{evidence_text(name, 40)}", val, true, name))
               end
             elsif h.value.includes?("eyJ") && (name = JwtWeaknesses.carrier(h.name))
@@ -237,17 +263,17 @@ module Gori
         end
 
         private def report(ctx : Context, acc : Array(Detection), found : Array(Candidate), proven : Bool) : Nil
-          budget = MAX_NEW_TOKENS
+          budget = StaticArray(Int32, 2).new(MAX_NEW_TOKENS)
           sent = nil
           found.each do |c|
             next if c.token.bytesize > MAX_TOKEN
-            key = c.token.hash
+            key, kind = c.token.hash, c.express? ? 1 : 0
             verdict = if @memo.has_key?(key)
                         @memo[key]
                       else
-                        ctx.once! if budget <= 0 # the next flow with it tries the rest
-                        next if budget <= 0
-                        budget -= 1
+                        ctx.once! if budget[kind] <= 0 # the next flow with it tries the rest
+                        next if budget[kind] <= 0
+                        budget[kind] -= 1
                         remember(key, verify(c.token))
                       end
             next unless v = verdict
@@ -263,14 +289,16 @@ module Gori
         end
 
         # Allocation-free admission for a header value: every token this rule can read holds a
-        # JSON segment (`eyJ` / `.eJ`) or Rack's `--` separator.
+        # JSON segment (`eyJ` / `.eJ`), Rack's `--` separator or the `s:` of Express.
         private def candidate?(value : String) : Bool
-          value.includes?("eyJ") || value.includes?(".eJ") || value.includes?("--")
+          value.includes?("eyJ") || value.includes?(".eJ") || value.includes?("--") || value.includes?(EXPRESS)
         end
+
+        EXPRESS = "=s%3A"
 
         # `candidate?` for both heads at once.
         private def signed_in_head?(ctx : Context) : Bool
-          ctx.jwt_in_head? || ctx.in_head?(".eJ") || ctx.in_head?("--")
+          ctx.jwt_in_head? || ctx.in_head?(".eJ") || ctx.in_head?("--") || ctx.in_head?(EXPRESS)
         end
 
         # The request reached the server from a real client and the server accepted it.
@@ -290,10 +318,11 @@ module Gori
           value.split(';') do |part|
             name, sep, val = part.partition('=')
             next if sep.empty?
+            next if val.bytesize > MAX_TOKEN + 16 # room for the quotes and the scheme
             val = val.strip
             val = val[1...-1] if val.size >= 2 && val.starts_with?('"') && val.ends_with?('"')
             val = bearer(val)
-            next unless val.bytesize <= MAX_TOKEN && (json_payload?(val) || val.includes?("--"))
+            next unless val.bytesize <= MAX_TOKEN && (json_payload?(val) || val.includes?("--") || WeakSigningSecret.express?(val))
             yield name.strip, val
           end
         end
@@ -304,7 +333,21 @@ module Gori
           if jwt_shaped?(token) && (alg = Gori::Jwt.token_alg(token))
             return jwt(token, alg)
           end
-          cookie(token)
+          WeakSigningSecret.express?(token) ? express(token) : cookie(token)
+        end
+
+        # `s:<id>.<signature>`, percent-encoded: HMAC-SHA256 of the id, in Base64 without its `=`.
+        private def express(token : String) : Verdict?
+          id, _, signature = URI.decode(token.byte_slice(4)).rpartition('.')
+          return nil if id.empty? || signature.bytesize != 43
+          signed = Base64.decode(signature)
+          return nil unless signed.size == 32
+          key = SecretCrack::Hmac.open(OpenSSL::Algorithm::SHA256) do |hmac|
+            Gori::Cookie.first_signing(SECRETS, signed, nil) { |secret| hmac.digest(secret.to_slice, id.to_slice) }
+          end
+          Verdict.new("cookie_weak_secret", "Express") if key
+        rescue Base64::Error
+          nil
         end
 
         # Three segments under a base64url JSON header. A Flask session has the same shape, so

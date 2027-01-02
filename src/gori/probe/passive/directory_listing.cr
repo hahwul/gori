@@ -73,24 +73,25 @@ module Gori
           # Only a served listing counts; a 403/404 error page can carry the same words.
           return unless (200..299).includes?(resp.status)
           text = ctx.body_text
-          return if text.nil? || !DirectoryListing.index?(text)
+          return if text.nil? || !DirectoryListing.index?(text, ctx.sieve)
           acc << Detection.new("directory_listing", Category::INFOLEAK, ctx.host, ctx.url,
             "Directory listing enabled (auto-generated index)", Store::Severity::Low,
             "autoindex page", ctx.fid)
         end
 
-        # Whether an HTML page is a server's own index of a directory. Shared with `directory_listing_active`.
-        def self.index?(text : String) : Bool
-          autoindex?(text) || other_index?(text) || go_index.matches?(text)
+        # Whether an HTML page is a server's own index of a directory. Shared with `directory_listing_active`,
+        # which has no `sieve` of the text.
+        def self.index?(text : String, sieve : TextSieve::Sieve? = nil) : Bool
+          autoindex?(text, sieve) || other_index?(text, sieve) || go_index.matches?(text)
         end
 
-        private def self.autoindex?(text : String) : Bool
-          needle.matches?(text) && title.matches?(text) && structure.any?(&.matches?(text))
+        private def self.autoindex?(text : String, sieve : TextSieve::Sieve?) : Bool
+          !JsScan.absent?(sieve, needle) && needle.matches?(text) && title.matches?(text) && structure.any?(&.matches?(text))
         end
 
-        private def self.other_index?(text : String) : Bool
+        private def self.other_index?(text : String, sieve : TextSieve::Sieve?) : Bool
           others.any? do |(needle, title, beside)|
-            needle.matches?(text) && title.matches?(text) && beside.matches?(text)
+            !JsScan.absent?(sieve, needle) && needle.matches?(text) && title.matches?(text) && beside.matches?(text)
           end
         end
       end

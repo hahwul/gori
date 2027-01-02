@@ -9,6 +9,19 @@ private def rate(store, target : String, host = "shop.test") : Severity?
     probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target, host: host)).first?.try(&.severity)
 end
 
+# The same for a request that a browser sent, by what it says of it: {site, mode, destination}, and the type of the answer.
+private def asked(store, target : String, from : {String, String, String, String}, *, host = "shop.test", headers = "", body = %({"name":"kim"}),
+                  method = "GET", status = 200) : Severity?
+  fetch = "Sec-Fetch-Site: #{from[0]}\r\nSec-Fetch-Mode: #{from[1]}\r\nSec-Fetch-Dest: #{from[2]}\r\n"
+  probe_check(Gori::Probe::Passive::SecretInUrl.new,
+    probe_capture_flow(store, "HTTP/1.1 #{status} OK\r\nContent-Type: #{from[3]}\r\n\r\n", target: target, host: host, method: method, status: status,
+      req_headers: fetch + headers, content_type: from[3], body: body)).first?.try(&.severity)
+end
+
+private def unsigned(claims : Hash(String, String)) : String
+  "#{Base64.urlsafe_encode(%({"alg":"HS256"}), padding: false)}.#{Base64.urlsafe_encode(claims.to_json, padding: false)}.#{"c2ln" * 8}"
+end
+
 describe Gori::Probe::Passive::SecretInUrl do
   it "passes over a parameter that only shares its name with a credential" do
     with_store do |store|
@@ -496,6 +509,215 @@ describe Gori::Probe::Passive::SecretInUrl do
       # A login that the browser holds in a cookie as well.
       held = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/v/a.webp?refresh_token=#{key}&x-expires=1799884800", req_headers: "Cookie: refresh_token=#{key}\r\n")
       probe_check(Gori::Probe::Passive::SecretInUrl.new, held).map(&.severity).should eq([Severity::High])
+    end
+  end
+
+  describe "a request that one host of the page's makes" do
+    uuid = "a4c56248-f8e0-45c1-a212-f22fe23d6fd5"
+    key = "Zk8Qv2Lr0PqWs7YtB4nXc1JdMf6Hg3Ks"
+
+    it "numbers a visit in a report to another site whose answer nobody reads" do
+      with_store do |store|
+        asked(store, "/tracker.tsp?u=1&sid=#{key}", {"cross-site", "no-cors", "image", "text/html"}, body: "ok").should eq(Severity::Info)
+        asked(store, "/event?session_id=#{key}", {"cross-site", "no-cors", "empty", "text/html"}, method: "POST", body: "").should eq(Severity::Info)
+        # It was sent on, or told something.
+        asked(store, "/tracker.tsp?u=1&sid=#{key}", {"cross-site", "no-cors", "image", "text/html"}).should eq(Severity::Medium)
+        asked(store, "/event?session_id=#{key}", {"cross-site", "no-cors", "empty", "text/html"}, method: "POST", status: 302).should eq(Severity::Medium)
+        # A page that is fetched ahead, and a script's request.
+        asked(store, "/account?sid=#{key}", {"cross-site", "no-cors", "empty", "text/html"}).should eq(Severity::Medium)
+        asked(store, "/account?sid=#{key}", {"same-site", "cors", "empty", "application/json"}).should eq(Severity::Medium)
+      end
+    end
+
+    it "takes the id in a picture or a beacon of the site's own for a login's" do
+      with_store do |store|
+        {"/qr.png?sessionid=#{key}"        => {"same-origin", "no-cors", "image", "image/png"},
+         "/keepalive.gif?sessionid=#{key}" => {"same-origin", "no-cors", "image", "image/gif"},
+         "/account?sid=#{key}"             => {"same-origin", "no-cors", "empty", "text/html"},
+         "/keepalive?sid=#{key}"           => {"same-site", "no-cors", "image", "text/html"},
+        }.each { |target, from| {target, asked(store, target, from, body: "x" * 600)}.should eq({target, Severity::Medium}) }
+        asked(store, "/session/end?session_id=#{key}", {"same-origin", "no-cors", "empty", "text/plain"}, method: "POST", status: 204, body: "").should eq(Severity::Medium)
+        asked(store, "/account?sid=#{key}", {"same-origin", "no-cors", "empty", "text/html"}, status: 302, body: "").should eq(Severity::Medium)
+      end
+    end
+
+    it "reads what another site answered a beacon that carries a session's id" do
+      with_store do |store|
+        beacon = {"cross-site", "no-cors", "empty", "application/json"}
+        rated = ->(status : Int32, body : String) { asked(store, "/session/touch?session_id=#{key}", beacon, host: "api.hub.test", method: "POST", status: status, body: body) }
+        rated.call(204, "").should eq(Severity::Info)
+        rated.call(200, %({"ok":true})).should eq(Severity::Info)
+        {200 => %({"id":42,"email":"kim@shop.test"}), 302 => "", 401 => %({"error":"expired"})}
+          .each { |status, body| {status, rated.call(status, body)}.should eq({status, Severity::Medium}) }
+      end
+    end
+
+    it "tells a tracker's cookie from a login's when the browser holds the number too" do
+      with_store do |store|
+        dot = ->(cookie : String, site : String) { asked(store, "/log.gif?sid=#{key}", {site, "no-cors", "image", "image/gif"}, headers: "Cookie: #{cookie}=#{key}\r\n") }
+        {"__jdb", "_INSIGHT_CK_1"}.each { |name| dot.call(name, "same-site").should eq(Severity::Info) }
+        {"CORPSESS", "SSOSESSION", "sid", "auth", "CAKEPHP", "_acme_key", "__Host-app", "__Secure-id", "_t"}.each { |name| {name, dot.call(name, "same-site")}.should eq({name, Severity::Medium}) }
+        dot.call("APPID", "same-origin").should eq(Severity::Medium)
+      end
+    end
+
+    it "numbers a visit for a host that counts or is told the time it began, when it has nothing to say" do
+      with_store do |store|
+        small = {"same-site", "cors", "empty", "application/json"}
+        login = "Cookie: session=#{key.reverse}\r\n"
+        stamp = "sess_1798889850713_639zn6jmf"
+        {"/ads/format?sid=#{key}"       => "edge.ads.shop.test",
+         "/pending?session_id=#{stamp}" => "push.shop.test",
+        }.each do |target, host|
+          {"", %({"success":true})}.each { |body| {target, asked(store, target, small, host: host, headers: login, body: body)}.should eq({target, Severity::Info}) }
+          # An id that opened something got it back.
+          [%({"id":42,"name":"Kim","email":"kim@shop.test"}), %({"dashboards":[]}), "[]"].each do |body|
+            {target, body, asked(store, target, small, host: host, headers: login, body: body)}.should eq({target, body, Severity::Medium})
+          end
+        end
+        # In a path the same words say what an application does.
+        {"/tracking/orders/88", "/ads/list", "/metrics/mine", "/v1/track", "/user/collect/add"}.each do |path|
+          {path, asked(store, "#{path}?sessionid=#{key}", small, headers: login, body: %({"success":true}))}.should eq({path, Severity::Medium})
+        end
+        # A server signs the time into an id too.
+        {"42.1798889850.#{key}", "42-1798889850713-#{key}", "#{key}_1798889850713"}.each do |id|
+          {id, asked(store, "/me?session=#{id}", small, headers: login, body: "")}.should eq({id, Severity::Medium})
+        end
+        asked(store, "/api/chat?session_id=#{stamp}", {"same-origin", "cors", "empty", "application/json"}, body: "").should eq(Severity::Medium)
+      end
+    end
+
+    it "knows the session of a puzzle by its host or its path, not by the answer sent with a form" do
+      with_store do |store|
+        from = {"same-site", "cors", "empty", "application/json"}
+        asked(store, "/api/v1/captcha/js?captchaId=1a2b&sessionId=#{key}", from).should eq(Severity::Info)
+        asked(store, "/api/v1/js?sessionId=#{key}", from, host: "captcha.shop.test").should eq(Severity::Info)
+        asked(store, "/withdraw?sessionid=#{key}&captchaId=8f21&code=4821", from).should eq(Severity::Medium)
+        asked(store, "/user/changePhone?token=#{key}&captcha_id=8f21&captcha=4821", from).should eq(Severity::High)
+        asked(store, "/api/v1/captcha/check?token=#{key}", from, host: "captcha.shop.test").should eq(Severity::High)
+      end
+    end
+
+    it "takes a number of nine digits for a record's unless a login's cookie holds it" do
+      with_store do |store|
+        from = {"same-origin", "navigate", "document", "text/html"}
+        asked(store, "/main?sid=483920174", from).should eq(Severity::Info)
+        asked(store, "/main?sid=483920174", from, headers: "Cookie: n=483920174\r\n").should eq(Severity::Info)
+        asked(store, "/main?sid=483920174", from, headers: "Cookie: sessionid=483920174\r\n").should eq(Severity::Medium)
+      end
+    end
+
+    it "leaves the number of a visit alone where its service is known, and the request a browser asks leave for" do
+      with_store do |store|
+        {"/rest/v1/delivery?client=acme&sessionId=#{key}", "/mdt.js?session_id=#{uuid}&instanceId=#{uuid}", "/fc/a/?category=loaded&session_token=#{key}"}
+          .each { |target| {target, asked(store, target, {"same-site", "no-cors", "script", "text/javascript"})}.should eq({target, nil}) }
+        detail = probe_capture_flow(store, "HTTP/1.1 204 No Content\r\n\r\n", target: "/v1/poll?session_id=#{key}", method: "OPTIONS",
+          req_headers: "Access-Control-Request-Method: GET\r\n")
+        probe_check(Gori::Probe::Passive::SecretInUrl.new, detail).should be_empty
+      end
+    end
+
+    it "rates the token that a page reports to a host that counts Low" do
+      with_store do |store|
+        quiet = {"same-site", "no-cors", "empty", "text/plain"}
+        told = ->(target : String, from : {String, String, String, String}, host : String, method : String, headers : String) {
+          asked(store, target, from, host: host, method: method, headers: headers, body: "")
+        }
+        shop = unsigned({"iss" => "a.shop.test", "mall_id" => "a", "shop_no" => "1"})
+        {"/v1/event?token=#{key}", "/batch?token=#{shop}", "/home?uid=#{shop}"}
+          .each { |target| {target, told.call(target, quiet, "error-tracer.shop.test", "POST", "")}.should eq({target, Severity::Low}) }
+        # A beacon sets no header, so an application's own token is in its address.
+        told.call("/presence/leave?token=#{key}", quiet, "api.shop.test", "POST", "").should eq(Severity::High)
+        # A script's request is an application's, whatever its path or its host is called.
+        cors = {"same-site", "cors", "empty", "text/plain"}
+        { {"/ads/42", "DELETE"}, {"/collect/42", "DELETE"}, {"/ads", "POST"}, {"/track/42", "OPTIONS"} }.each do |(path, method)|
+          {"api.shop.test", "ads.shop.test"}.each do |host|
+            {path, host, told.call("#{path}?token=#{key}", cors, host, method, "")}.should eq({path, host, Severity::High})
+          end
+        end
+        told.call("/ads/close?token=#{key}", quiet, "api.shop.test", "POST", "").should eq(Severity::High)
+        # A header holds the same one.
+        {"Authorization: Bearer #{key}", "Cookie: t=#{key}"}.each do |header|
+          {header, told.call("/v1/event?token=#{key}", quiet, "track.shop.test", "POST", "#{header}\r\n")}.should eq({header, Severity::High})
+        end
+      end
+    end
+
+    it "takes a JWT for a visit's only when it counts something and names nobody" do
+      with_store do |store|
+        quiet = {"same-site", "no-cors", "empty", "text/plain"}
+        rated = ->(claims : String) {
+          token = "#{Base64.urlsafe_encode(%({"alg":"HS256"}), padding: false)}.#{Base64.urlsafe_encode(claims, padding: false)}.#{"c2ln" * 8}"
+          asked(store, "/leave?t=#{token}", quiet, host: "track.shop.test", method: "POST", body: "")
+        }
+        rated.call(%({"glb_uid":"1798","visits":1})).should eq(Severity::Low)
+        rated.call(%({"iss":"a","aud":"b","mall_id":"acme","shop_no":1,"path_role":"PRODUCT","is_container":false})).should eq(Severity::Low)
+        # A seller signs in to a shop as well.
+        [%("isOwner":true), %("manager_id":3), %("staff_no":3), %("grade":"admin"), %("admin":true)].each do |more|
+          {more, rated.call(%({"shopId":81,#{more},"iat":1798889850}))}.should eq({more, Severity::High})
+        end
+        {"sub", "user_id", "uuid", "custNo", "exp", "role", "phone", "mobile", "no", "data"}.each do |name|
+          {name, rated.call(%({"#{name}":"1799884800","shop_no":"1"}))}.should eq({name, Severity::High})
+        end
+        [%({"shop":{"no":4821},"visits":1}), %({"data":"U2FsdGVkX19","iat":1798889850}), %({"p":"4821","iat":1798889850})]
+          .each { |claims| {claims, rated.call(claims)}.should eq({claims, Severity::High}) }
+        # A URL inside a parameter was not sent with the headers of this request.
+        page = URI.encode_www_form("https://ads.shop.test/manage?t=#{unsigned({"shop_no" => "1"})}")
+        asked(store, "/collect?v=1&dl=#{page}", {"cross-site", "no-cors", "image", "image/gif"}, host: "www.google-analytics.com").should eq(Severity::Medium)
+      end
+    end
+
+    it "reads a bounded number of the JWTs and the ids of one URL" do
+      with_store do |store|
+        quiet = {"cross-site", "no-cors", "image", "image/gif"}
+        token = unsigned({"shop_no" => "1"})
+        crumbs = "Cookie: #{(0...4000).join("; ") { |i| "c#{i}=#{i}" }}\r\n"
+        few, many = {4, 1500}.map { |count| "/t?#{(0...count).join('&') { |i| "a#{i}=#{token}" }}" }
+        asked(store, few, quiet, host: "track.shop.test", headers: crumbs).should eq(Severity::Low)
+        # What was not looked at keeps the severity of its kind.
+        asked(store, many, quiet, host: "track.shop.test", headers: crumbs).should eq(Severity::High)
+      end
+    end
+
+    it "rates the key a page asks for its own settings with Low" do
+      with_store do |store|
+        from = {"same-origin", "cors", "empty", "application/json"}
+        {"/api/ff/?holdout=1&apiKey=#{key}", "/v1/live-sdk-version/fast?apikey=#{key}", "/feature-flags?api_key=#{key}"}
+          .each { |target| {target, asked(store, target, from)}.should eq({target, Severity::Low}) }
+        asked(store, "/v3/wx/observations?apiKey=#{key}", from).should eq(Severity::Medium)
+        asked(store, "/admin/feature_flags/42?api_key=#{key}", from).should eq(Severity::Medium) # an application's
+        asked(store, "/api/feature-flags?api_key=#{key}", from, host: "console.shop.test").should eq(Severity::Medium)
+        # An empty list is an answer.
+        asked(store, "/v1/contacts?api_key=#{key}&q=zz", {"cross-site", "cors", "empty", "application/json"}, body: "[]").should eq(Severity::Medium)
+        # An empty answer to another site is a report's, unless something was written.
+        {"GET" => Severity::Low, "DELETE" => Severity::Medium}.each do |method, severity|
+          detail = probe_capture_flow(store, "HTTP/1.1 204 No Content\r\n\r\n", status: 204, content_type: nil, target: "/f/5?apiKey=#{key}", method: method,
+            req_headers: "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\n")
+          probe_check(Gori::Probe::Passive::SecretInUrl.new, detail).map(&.severity).should eq([severity]), method
+        end
+        asked(store, "/api/ff/?apiKey=#{key}", from, headers: "Cookie: session=#{key}1\r\n").should eq(Severity::High)
+      end
+    end
+  end
+
+  it "rates a piece of a stream and what CloudFront signed without a policy Low" do
+    with_store do |store|
+      sum = "42ed5e16ecbb7cb0" + "9c5831ebf4de3f55"
+      {"/a/00_1.ts?index=0&token=#{sum}"                                     => Severity::Low,
+       "/hls/low.m3u8?session=#{sum}&Expires=1&Signature=Qx7&Key-Pair-Id=K2" => Severity::Low,
+       # The list of a camera and the recording of a call stand for themselves.
+       "/live/front.m3u8?token=#{sum}" => Severity::High,
+       "/rec/call-1.mp3?token=#{sum}"  => Severity::High,
+       "/a/00_1.ts?token=admin-#{sum}" => Severity::High,
+       # Of a stream is what has a number, and TypeScript what has a name.
+       "/live/seg12.ts?token=#{sum}" => Severity::Low,
+       "/live/a.m4s?token=#{sum}"    => Severity::Low,
+       "/src/main.ts?token=#{sum}"   => Severity::High,
+       "/src/base64.ts?token=#{sum}" => Severity::High,
+      }.each { |target, severity| {target, rate(store, target)}.should eq({target, severity}) }
+      held = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/a/00_1.ts?token=#{sum}", req_headers: "Cookie: t=#{sum}\r\n")
+      probe_check(Gori::Probe::Passive::SecretInUrl.new, held).map(&.severity).should eq([Severity::High])
+      rate(store, "/en-us?afd_azwaf_tok=#{PROBE_JWT}").should be_nil
     end
   end
 end

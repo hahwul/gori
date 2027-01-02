@@ -194,6 +194,10 @@ describe Gori::Probe::Passive::SecurityHeaders do
         found.call(%(<meta name="referrer" content="no-referrer">)).should be_empty
         found.call(%(<META content='never' name=referrer>)).should be_empty
         found.call(%(<meta name="referrer" content="always">)).should eq(["weak_referrer_policy"])
+        # As a minifier leaves it.
+        ["<meta name=referrer content=origin>", "<meta content=no-referrer name=referrer />"].each { |meta| found.call(meta).should be_empty, meta }
+        found.call("<meta content=always name=referrer>").should eq(["weak_referrer_policy"])
+        found.call("<meta name=referrer data-content=origin>").should eq(["missing_referrer_policy"])
         ["", %(<meta name="referrer" content="whatever">), %(<!-- <meta name="referrer" content="no-referrer"> -->),
          %(<meta name="twitter:referrer" content="no-referrer">)].each do |meta|
           found.call(meta).should eq(["missing_referrer_policy"]), meta

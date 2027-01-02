@@ -79,7 +79,7 @@ describe Gori::Probe::Passive::Cors do
     with_store do |store|
       severity = ->(headers : String) do
         probe_analyze(store, host: "api.hub.test", content_type: "application/json", body: %({"id":7}),
-          req_headers: "Origin: https://app.site.test\r\n#{headers}",
+          req_headers: "Origin: https://app.site.test\r\nCookie: uid=4821\r\n#{headers}",
           resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://app.site.test\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
           .find!(&.code.==("cors_reflected_origin")).severity
       end
@@ -205,14 +205,14 @@ describe Gori::Probe::Passive::Cors do
       severity.call(partner, %({"success":true}), "POST", page + cookie + "Content-Type: application/json\r\n", "", 200).should eq(medium)
       severity.call(partner, %({"success":true}), "DELETE", page + cookie, "", 200).should eq(medium)
       # Any site has the origin `null` in a sandboxed frame.
-      severity.call("null", %({"success":true}), "GET", "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\n", "", 200).should eq(high)
+      severity.call("null", %({"success":true}), "GET", cookie + "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\n", "", 200).should eq(high)
       # Both edited by hand, beside what the browser said of another request.
       severity.call("https://evil.test", %({"id":7}), "GET", "Referer: https://evil.test/\r\nSec-Fetch-Site: same-site\r\n", "", 200).should eq(high)
       # A preflight says what it asks for, and a redirect where to.
       severity.call(partner, %({"id":7}), "OPTIONS", page + "Access-Control-Request-Method: PUT\r\n", "", 200).should be_nil
       severity.call(partner, %({"id":7}), "OPTIONS", page, "", 200).should eq(medium)
       severity.call(partner, %({"id":7}), "GET", page, "Location: /next\r\n", 302).should be_nil
-      severity.call(partner, %({"id":7}), "GET", page, "", 300).should eq(medium)
+      severity.call(partner, %({"id":7}), "GET", page + cookie, "", 300).should eq(medium)
     end
   end
 
@@ -229,6 +229,72 @@ describe Gori::Probe::Passive::Cors do
       severity.call(partner, partner, "GET", asked + login, "ok").should be_nil # of a beacon
       severity.call(partner, partner, "GET", asked, "[]").should be_nil
       severity.call("https://app.acme.test", "null", "GET", "Sec-Fetch-Site: same-site\r\nCookie: session=k3j9x7q2m5v8b1n4\r\n", "[]").should eq(Gori::Store::Severity::High)
+    end
+  end
+
+  # Ad exchanges, widgets and measuring services answer every site this way.
+  it "is a step lower where neither side named a user" do
+    with_store do |store|
+      severity = ->(origin : String, request : String, response : String) do
+        probe_analyze(store, host: "api.hub.test", content_type: "application/json", body: %({"id":7}),
+          req_headers: "Origin: #{origin}\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\n#{request}",
+          resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{origin}\r\n#{response}\r\n")
+          .find(&.category.==(Gori::Probe::Category::CORS)).try(&.severity.to_s)
+      end
+      site, trusted = "https://app.site.test", "Access-Control-Allow-Credentials: true\r\n"
+      {"", "Cookie: _ga=GA1.1.1.1; __cf_bm=abc\r\n"}.each do |request|
+        severity.call(site, request, trusted).should eq("Low")
+        severity.call("null", request, trusted).should eq("Medium")
+      end
+      {"Cookie: uid=4821\r\n", "Authorization: Bearer k7Qx2Rv9TzLm4Wp8\r\n"}.each do |request|
+        severity.call(site, request, trusted).should eq("Medium")
+        severity.call("null", request, trusted).should eq("High")
+      end
+      severity.call(site, "", trusted + "Set-Cookie: session=k7Qx2Rv9TzLm4Wp8; Secure; HttpOnly; SameSite=None\r\n").should eq("Medium")
+      severity.call("null", "Cookie: uid=4821\r\n", "").should eq("Low")
+    end
+  end
+
+  it "keeps its severity wherever a token may say who asks, and whatever speaks of a person" do
+    with_store do |store|
+      token = "k7Qx2Rv9TzLm4Wp8Yb3N"
+      severity = ->(origin : String, request : String, target : String, sent : String?, body : String, host : String) do
+        probe_analyze(store, host: host, content_type: "application/json", body: body, target: target, method: sent ? "POST" : "GET", req_body: sent,
+          req_headers: "Origin: #{origin}\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\n#{request}",
+          resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: #{origin}\r\nAccess-Control-Allow-Credentials: true\r\n\r\n")
+          .find(&.category.==(Gori::Probe::Category::CORS)).try(&.severity.to_s)
+      end
+      both = ->(request : String, target : String, sent : String?, body : String, host : String) do
+        {severity.call("https://app.site.test", request, target, sent, body, host), severity.call("null", request, target, sent, body, host)}
+      end
+      data, api = %({"items":[1,2]}), "api.hub.test"
+      {"Token", "X-Token", "satoken", "X-User-Token", "X-Session-Id", "X-Auth", "X-Api-Key"}
+        .each { |name| {name, both.call("#{name}: #{token}\r\n", "/v1/a", nil, data, api)}.should eq({name, {"Medium", "High"}}) }
+      both.call("", "/v1/a?access_token=#{token}", nil, data, api).should eq({"Medium", "High"})
+      head = "eyJhbGciOiJIUzI1NiJ9"
+      {"/v1/a?user_token=#{token}", "/v1/a?t=#{head}.#{head}.#{token}", "/s/#{head}.#{head}.#{token}/plan"}
+        .each { |target| {target, both.call("", target, nil, data, api)}.should eq({target, {"Medium", "High"}}) }
+      [%({"token":"#{token}"}), "page=1&user_token=#{token}", %({"id":"kim","password":"hunter22"}), %("{\\"accessToken\\":\\"#{token}\\"}"),
+       "--b\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\n#{token}\r\n--b--"]
+        .each { |sent| {sent, both.call("", "/v1/a", sent, data, api)}.should eq({sent, {"Medium", "High"}}) }
+      [%({"data":{"token":"#{token}"}}), %({"refresh_token":"#{token}"}), %({"name":"Kim","email":"kim@acme.test"})]
+        .each { |body| {body, both.call("", "/v1/a", nil, body, api)}.should eq({body, {"Medium", "High"}}) }
+      {"192.168.0.1", "intranet", "wiki.corp"}.each { |host| {host, both.call("", "/v1/a", nil, data, host)}.should eq({host, {"Medium", "High"}}) }
+      # What an ad exchange and a counter are sent and answer.
+      {"/v1/a?sid=#{token}&token=", "/v1/a?token=null"}.each { |target| {target, both.call("X-Token: null\r\n", target, nil, data, api)}.should eq({target, {"Low", "Medium"}}) }
+      both.call("", "/prebid", %({"imp":[{"id":"1"}],"eventToken":"#{token}"}), %({"seatbid":[],"cur":"USD"}), api).should eq({"Low", "Medium"})
+    end
+  end
+
+  it "rates `null` without credentials by what a stranger could not fetch" do
+    with_store do |store|
+      severity = ->(host : String, body : String) do
+        probe_analyze(store, host: host, content_type: "application/json", body: body, req_headers: "Origin: null\r\n",
+          resp_head: "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: null\r\n\r\n").find!(&.code.==("cors_null_origin")).severity.to_s
+      end
+      severity.call("api.hub.test", %({"items":[]})).should eq("Low")
+      severity.call("api.hub.test", %({"email":"kim@acme.test"})).should eq("Medium")
+      {"10.0.0.7", "[fd00::7]", "127.0.0.1", "nas.local"}.each { |host| {host, severity.call(host, %({"items":[]}))}.should eq({host, "Medium"}) }
     end
   end
 end

@@ -35,6 +35,8 @@ module Gori
         class_getter wish : Regex { /security|2fa|mfa|two-?_?factor|alarm|notif|marketing|config|setting|preference|vote|poll|survey|search|inquiry|sms|otp/i }
         # Beside a bare `status`: whose result it is.
         class_getter transaction : Regex { /\A(?:impuid|merchantuid|reference|trxref|txref|paymentkey|paymentintent(?:id)?|(?:transaction|payment|txn|trx|tx|capture)(?:id|ref|reference))\z/ }
+        # Where a page goes with what its payment window told it: `/pay/complete`, `/payResult`.
+        class_getter pay_step : Regex { /(?<![a-z])pay[\/_\-]?(?:complete|confirm|result|success|done|finish|verify|return|callback)/i }
         class_getter paying : Regex { /\/(?:pay|paid|capture)\/?\z/i }
         class_getter price : Regex { /\A(?:(?:(?:unit|item|product|total|final|sale|net|gross|sub|order|cart|plan|discounted|original|paid)?price|(?:unit)?amount|total)(?:incents|cents)|(?:unit|item|product|total|final|sale|net|gross|sub|order|cart|plan|discounted|original|paid)price|price|unitamount|totalcost|(?:ord(?:er)?|pay|goods|tot(?:al)?|sale|prod(?:uct)?|settle)amt|(?:sell|tot|goods)price|(?:sale|sell|tot|goods|ord|unit|item|prd)prc|(?:order|cart|grand|sub|item)?total(?:amount|price)?|discount(?:amount|percent(?:age)?|rate|value)?|(?:shipping|delivery)(?:fee|cost|price)|taxamount|(?:order|pay|paid|payment|payable|final)?amount|cost|goodsprice)\z/ }
         # Something is bought: an amount alone is what the client decides in a transfer or a donation.
@@ -108,16 +110,21 @@ module Gori
 
         private def outcomes(ctx : Context, acc : Array(Detection), inputs : Array(Context::Input), path : String, bought : Bool) : Nil
           return if ClientDecides.settings.matches?(path)
-          status = bought && transaction?(path, inputs)
+          status = (bought || ClientDecides.pay_step.matches?(path)) && transaction?(path, inputs)
           bill = bought || bill?(path, inputs)
           priced = bill || inputs.any? { |input| ClientDecides.price.matches?(Sent.bare(input.name)) }
           pays = status || (bought && pays?(path, inputs))
           wish = ClientDecides.wish.matches?(path)
           found = inputs.select do |input|
-            next if ClientDecides.settings.matches?(input.path) || ClientDecides.traits.matches?(input.path)
+            next if described?(input)
             verified?(input, wish) || (settled?(input, status, bill, priced) && (pays || !underway?(input)))
           end
           report(ctx, acc, "Client sends the result of a check or a payment", Store::Severity::Low, found, value: true)
+        end
+
+        # A choice among the settings, or a trait of the thing itself.
+        private def described?(input : Context::Input) : Bool
+          ClientDecides.settings.matches?(input.path) || ClientDecides.traits.matches?(input.path)
         end
 
         private def bill?(path : String, inputs : Array(Context::Input)) : Bool

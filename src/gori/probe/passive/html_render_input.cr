@@ -87,7 +87,7 @@ module Gori
           return picture(ctx, type) if type.starts_with?("image/")
           return pdf(ctx) if (start = ctx.body_start(PDF.size)) && start == PDF
           return "PDF" if ctx.body_start(PACKED.bytesize) == PACKED.to_slice
-          "PDF" if MediaType.json?(type) && ctx.body_text.try { |text| HtmlRenderInput.packed_pdf.matches?(text) }
+          "PDF" if MediaType.json?(type) && ctx.sieve.may?(HtmlRenderInput.packed_pdf) && ctx.body_text.try { |text| HtmlRenderInput.packed_pdf.matches?(text) }
         end
 
         private def picture(ctx : Context, type : String) : String?

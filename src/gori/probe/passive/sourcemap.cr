@@ -145,7 +145,7 @@ module Gori
           return nil unless ctx.js?
           text = ctx.client_body_text
           return nil if text.nil? || text.empty?
-          comment(text) || tail_text(ctx).try { |tail| comment(tail) }
+          (comment(text) if ctx.sieve.may?(needle)) || tail_text(ctx).try { |tail| comment(tail) }
         end
 
         private def emit(ctx : Context, acc : Array(Detection), reference : String) : Nil

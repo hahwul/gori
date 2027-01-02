@@ -1146,6 +1146,8 @@ describe "Gori::Probe::Passive (new patterns)" do
         code.call("/locales/de.json", "#{dated}Server: AmazonS3\r\nCache-Control: max-age=60\r\n", authed).should be_false
         code.call("/_next/data/b1/en.json", "Cache-Control: s-maxage=600, stale-while-revalidate\r\n", authed).should be_false
         code.call("/_next/data/b1/me.json", "Cache-Control: public, max-age=60\r\n", authed).should be_true
+        code.call("/blog/_next/data/b1/en.json", "Cache-Control: s-maxage=600\r\n", authed).should be_false
+        code.call("/api/v1/users/7/export/_next/data/b1/en.json", "Cache-Control: s-maxage=600\r\n", authed).should be_true
         code.call("/api/me", file, authed).should be_true
         code.call("/export.json", file, "Authorization: Bearer x\r\n").should be_true
         code.call("/manifest.json", "Cache-Control: public, max-age=60\r\n", authed).should be_false

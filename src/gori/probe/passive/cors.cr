@@ -2,6 +2,7 @@ require "socket"
 require "./rule"
 require "./cache_control"
 require "./cacheable_api"
+require "./secret_in_url"
 require "../active/look_alike"
 require "../../media_type"
 
@@ -43,7 +44,7 @@ module Gori
             # The server echoes a CROSS-ORIGIN request Origin AND allows credentials — the classic
             # exploitable reflected-origin CORS misconfiguration. A same-origin echo (the page's
             # own scheme+host+port) is legitimate and suppressed to avoid the common false positive.
-            acc << (public_file?(ctx, resp) ? on_a_file(ctx, origin) : reflected(ctx, origin))
+            acc << (public_file?(ctx, resp) ? on_a_file(ctx, origin) : reflected(ctx, resp, origin))
           end
         end
 
@@ -52,8 +53,60 @@ module Gori
           if public_file?(ctx, resp)
             return cors(ctx, "cors_null_origin", "CORS allows the null origin on a static file", Store::Severity::Info, note)
           end
-          cors(ctx, "cors_null_origin", "CORS allows the null origin", creds ? Store::Severity::High : Store::Severity::Medium, note)
+          cors(ctx, "cors_null_origin", "CORS allows the null origin", null_severity(ctx, resp, creds), note)
         end
+
+        # Any site can ask from the origin `null`, and gets what the user gets. Without credentials that is
+        # what the site could have fetched on its own, unless the host is one that only the user reaches.
+        private def null_severity(ctx : Context, resp : Proxy::Codec::RawResponse, creds : Bool) : Store::Severity
+          return inside?(ctx.host) || tells_of_user?(ctx) ? Store::Severity::Medium : Store::Severity::Low unless creds
+          for_somebody?(ctx, resp) ? Store::Severity::High : Store::Severity::Medium
+        end
+
+        # Is there any sign of a user? Most answers that share with every origin are an ad exchange's, a
+        # widget's or a pixel's, and those carry none: no cookie of an application and no header that names
+        # a caller, no token in the address or the body, and nothing of a person in the answer. One sign is
+        # enough, since an application may pass its token in any of these ways.
+        private def for_somebody?(ctx : Context, resp : Proxy::Codec::RawResponse) : Bool
+          !ctx.anonymous? || CacheableApi.authenticated?(ctx, resp) || !ctx.req.method.in?("GET", "HEAD", "POST") ||
+            inside?(ctx.host) || token_in_url?(ctx) ||
+            ctx.request_body_text.try { |text| Cors.token_field.matches?(text) } || tells_of_user?(ctx)
+        end
+
+        private def tells_of_user?(ctx : Context) : Bool
+          ctx.body_text.try { |text| CacheableApi.own_field.matches?(text) || Cors.token_field.matches?(text) } || false
+        end
+
+        # Not `sid`: every measuring service numbers its visits so.
+        private def token_in_url?(ctx : Context) : Bool
+          target = Utf8.subject(ctx.req.target)
+          return true if Cors.jwt.matches?(target) || Cors.token_field.matches?(target.partition('?')[2])
+          ctx.req.target.partition('?')[2].split('&') do |pair|
+            name, _, value = pair.partition('=')
+            return true if value.bytesize >= TOKEN_SIZE && SecretInUrl::HIGH_PARAMS.includes?(SecretInUrl.normalize(name))
+          end
+          false
+        end
+
+        TOKEN_SIZE = 16
+
+        class_getter jwt : Regex { Utf8.tolerant(/eyJ[\w\-]{10,2000}+\.eyJ[\w\-]{10,}/) }
+        # In JSON or in a form: `"access_token":"…"`, `userToken=…`, and the password of a login.
+        class_getter token_field : Regex do
+          value = %q((?:\\?"(?:\s*+:\s*+\\?"|\r?\n\r?\n)|=))
+          Utf8.tolerant(/(?:"|\A|&)(?:(?:(?:access|refresh|auth|id|session|user|member|login|api|x)[_\-]?){0,4}+token|jwt)#{value}[^"&\\]{16}|(?:"|\A|&)(?:password|passwd|pwd)#{value}[^"&\\]/i)
+        end
+
+        private def inside?(host : String) : Bool
+          host = host.lchop('[').rchop(']')
+          if Socket::IPAddress.valid?(host)
+            address = Socket::IPAddress.new(host, 0)
+            return address.private? || address.loopback?
+          end
+          !host.includes?('.') || Cors.inner_zone.matches?(Utf8.subject(host))
+        end
+
+        class_getter inner_zone : Regex { /\.(?:local|localdomain|internal|intranet|lan|corp|home|home\.arpa)\z/i }
 
         # A font, a stylesheet or a script that everyone is given holds nothing to read. That the server
         # says so to any origin is still worth knowing: its API may be set up the same way.
@@ -100,15 +153,17 @@ module Gori
         # A site's own front end calling its API (`app.acme.com` → `api.acme.com`) gets the same
         # answer from a sound allowlist, so that one is Low. So does a front end on another domain
         # (`app.hubspot.com` → `api.hubapi.com`): a page the browser really loaded asked, and nothing
-        # says whether a page of someone else's would be told the same, so that one is Medium. The
+        # says whether a page of someone else's would be told the same, so that one is Medium, and Low
+        # where nothing speaks of a user (see `for_somebody?`). The
         # active `cors_reflection` asks with a foreign Origin and reports a server that trusts any as
         # High.
-        private def reflected(ctx : Context, origin : String) : Detection
+        private def reflected(ctx : Context, resp : Proxy::Codec::RawResponse, origin : String) : Detection
           title, severity =
             if sibling_origin?(origin, ctx)
               {"CORS allows a same-site Origin with credentials", Store::Severity::Low}
             elsif page_asked?(origin, ctx)
-              {"CORS allows another site's Origin with credentials", Store::Severity::Medium}
+              {"CORS allows another site's Origin with credentials",
+               for_somebody?(ctx, resp) ? Store::Severity::Medium : Store::Severity::Low}
             else
               {"CORS reflects a cross-origin request Origin with credentials", Store::Severity::High}
             end

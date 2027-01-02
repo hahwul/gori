@@ -566,4 +566,28 @@ describe Gori::Probe::Passive::JsonObjects do
       secrets_in(store, %({"smsCode":"1003"})).size.should eq(1)
     end
   end
+
+  it "knows a code by what Korean and Chinese services call it, where one is sent" do
+    with_store do |store|
+      { {"/api/member/auth/send-code", "authNo"}, {"/member/sendSms.do", "smsAuthNo"}, {"/member/sendSms.do", "smsCertNo"}, {"/auth/email/send", "emailAuthNum"},
+       {"/api/cert/request-phone", "verifyNumber"}, {"/api/sms/send", "vcode"}, {"/api/sms/send", "validateCode"} }.each do |(path, name)|
+        {name, secrets_in(store, %({"result":"ok","#{name}":"482913"}), target: path)}.should eq({name, [%(one-time code in "#{name}")]})
+      end
+      # Nothing is sent there, a card was charged, or it is no code.
+      { {"/api/company/check", "verifyNo"}, {"/api/pay/sms", "smsAuthNo"}, {"/api/cert/list", "certNo"}, {"/api/coupon/send-code", "couponCode"}, {"/api/author/send-code", "authNo"} }.each do |(path, name)|
+        {name, secrets_in(store, %({"result":"ok","#{name}":"482913"}), target: path)}.should eq({name, [] of String?})
+      end
+      # The digits of a product, unless a telephone was named.
+      {"checkCode", "verifyNo"}.each do |name|
+        row = %({"goodsNo":"A1","#{name}":"48291377"})
+        {name, secrets_in(store, row, target: "/goods/verify", req_body: %({"goodsNo":"A1"}))}.should eq({name, [] of String?})
+        {name, secrets_in(store, row, target: "/goods/verify", req_body: %({"mobile":"01023456789"}))}.should eq({name, [%(one-time code in "#{name}")]})
+      end
+      # The version of an Android app, and the number of a case that somebody looks into.
+      secrets_in(store, %({"verCode":"1023","verName":"3.2.1"}), target: "/api/app/verifyVersion").should be_empty
+      secrets_in(store, %({"verificationNumber":"483920","status":"PENDING"}), target: "/api/identity/verifications").should be_empty
+      secrets_in(store, %({"verifyNumberLength":6,"authNoExpire":1800,"smsAuthNo":""}), target: "/api/sms/send").should be_empty
+      secrets_in(store, %({"smsAuthNo":"482913"}), target: "/api/sms/verify", req_body: %({"smsAuthNo":"482913"})).should be_empty
+    end
+  end
 end

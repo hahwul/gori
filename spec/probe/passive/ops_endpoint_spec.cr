@@ -339,4 +339,13 @@ describe Ops do
       seen.call("/metrics", "text/plain", "requests: 12").should be_empty
     end
   end
+
+  it "reads the names of an actuator's metrics, under its own media type only" do
+    with_store do |store|
+      names = %({"names":["application.ready.time","disk.free"]})
+      found = ops(store, "application/vnd.spring-boot.actuator.v3+json", names)
+      found.map { |d| {d.severity, d.evidence} }.should eq([{Gori::Store::Severity::Low, "Spring Boot Actuator metrics"}])
+      ops(store, "application/json", names).should be_empty
+    end
+  end
 end

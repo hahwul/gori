@@ -186,6 +186,11 @@ describe Gori::Probe::Passive::PasswordHashExposed do
       row = %({"user":{"id":1,"password":"#{PWHASH_BCRYPT}"}})
       found.call(%(<div id="app" data-page="#{row.gsub("\"", "&quot;")}"></div>)).should eq([%(bcrypt in "password")])
       found.call("<script>window.__STATE__ = #{row}</script>").should eq([%(bcrypt in "password")])
+      # Nuxt and SvelteKit write it as a script.
+      found.call(%(<script>window.__NUXT__=(function(a){return {data:[{user:{id:1,password:"#{PWHASH_BCRYPT}"}}]}}(1))</script>)).should eq([%(bcrypt in "password")])
+      found.call(%(<script>a={code:"#{PWHASH_BCRYPT}"}</script>)).should be_empty
+      # The same script within a string is one that the page shows.
+      found.call(%(<script>window.__STATE__={"md":"db.users.insert({name:\\"ann\\",password:\\"#{PWHASH_BCRYPT}\\"})"}</script>)).should be_empty
       quoted = %(<script type="application/ld+json">{"articleBody":"it answers #{row.gsub("\"", "\\\"")}"}</script>)
       {quoted, "<pre>#{row.gsub("\"", "&quot;")}</pre>", "<pre>#{row}</pre><script>a()</script>", "<script>const example = '#{PWHASH_BCRYPT}'</script>",
        "<script>var a = #{row.sub("password", "example")}</script>"}.each { |body| found.call(body).should be_empty, body }

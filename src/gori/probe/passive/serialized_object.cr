@@ -1,5 +1,6 @@
 require "uri"
 require "base64"
+require "compress/gzip"
 require "./rule"
 require "../../decoder/serialized"
 require "../../media_type"
@@ -133,7 +134,13 @@ module Gori
           end
 
           if urlencoded_request?(ctx) && (body = ctx.request_body_text)
+            zipped = nil.as(String?)
             each_pair(body, '&') do |name, value|
+              # Only the first is opened, however many there are.
+              if zipped.nil? && JSF_FIELDS.includes?(name)
+                zipped = value
+                mark(hits, "Java serialized object", "parameter '#{name}'", Store::Severity::Medium) if zipped_java?(percent_decode(value))
+              end
               if fmt = classify(value)
                 mark(hits, fmt, "parameter '#{display(name)}'", request_severity(name, value))
               end
@@ -156,12 +163,13 @@ module Gori
           body.scan(SerializedObject.json_member) do |m|
             value = m[2].includes?('\\') ? m[2].gsub(/\\(["\\\/])/, "\\1") : m[2]
             next unless fmt = classify(value)
-            mark(hits, fmt, "JSON member '#{evidence_text(m[1])}'", Store::Severity::Medium)
+            mark(hits, fmt, "JSON member '#{evidence_text(m[1])}'", signed?(value) ? Store::Severity::Low : Store::Severity::Medium)
             break if (read += 1) > MAX_MEMBERS
           end
         end
 
-        # A Rack session behind its signature: the server checks that before it reads the object.
+        # A Rack session, or what Zendesk's pages report back, behind its signature: the server checks that before
+        # it reads the object.
         private def signed?(value : String) : Bool
           value.includes?("--") && SerializedObject.ruby_signature.matches?(Utf8.subject(value))
         end
@@ -169,8 +177,11 @@ module Gori
         # A postback of an ASP.NET page carries its state back signed, unless MAC was switched off:
         # without the machine key nobody but the server can change it, so it is worth what the
         # hidden field it came from is. A state the parser cannot judge keeps the request's tier.
+        SIGNED_FIELDS = {"__VIEWSTATE", "__EVENTVALIDATION"}
+
         private def request_severity(name : String, value : String) : Store::Severity
-          return Store::Severity::Medium unless name == "__VIEWSTATE"
+          return Store::Severity::Low if signed?(value)
+          return Store::Severity::Medium unless SIGNED_FIELDS.includes?(name)
           value = percent_decode(value).strip
           return Store::Severity::Medium if value.bytesize > MAX_VIEWSTATE_B64
           mac = Decoder::Serialized::DotnetViewState.mac(Base64.decode(value))
@@ -184,8 +195,6 @@ module Gori
         # deserializer without proving the operator can drive it yet. Scored Low.
         private def scan_response(ctx : Context, hits : Hash(String, Store::Severity), acc : Array(Detection)) : Nil
           return unless resp = ctx.response
-          parsed = false
-
           resp.headers.get_all("Set-Cookie").each do |raw|
             nv = raw.split(';', 2)[0]
             eq = nv.index('=') || next
@@ -196,18 +205,25 @@ module Gori
           end
 
           if (body = ctx.body_text) && ctx.sieve.may?(SerializedObject.viewstate_marker) && SerializedObject.viewstate_marker.matches?(body)
-            body.scan(SerializedObject.viewstate_input) do |m|
-              if fmt = classify(m[2])
-                label = field_label(m[1])
-                mark(hits, fmt, "#{label} field", Store::Severity::Low)
-                if label == "__VIEWSTATE" && !parsed
-                  parsed = true
-                  next unless mac_absent?(body, m[2])
-                  acc << Detection.new("viewstate_mac_disabled", Category::INFOLEAK, ctx.host, ctx.url,
-                    "ASP.NET ViewState without a MAC", Store::Severity::High, "__VIEWSTATE field", ctx.fid)
-                end
-              end
+            scan_fields(ctx, body, hits, acc)
+          end
+        end
+
+        private def scan_fields(ctx : Context, body : String, hits : Hash(String, Store::Severity), acc : Array(Detection)) : Nil
+          zipped = parsed = false
+          body.scan(SerializedObject.viewstate_input) do |m|
+            label = field_label(m[1])
+            if !zipped && m[2].starts_with?(JAVA_GZIP)
+              zipped = true
+              mark(hits, "Java serialized object", "#{label} field", Store::Severity::Low) if zipped_java?(m[2])
             end
+            next unless fmt = classify(m[2])
+            mark(hits, fmt, "#{label} field", Store::Severity::Low)
+            next if parsed || label != "__VIEWSTATE"
+            parsed = true
+            next unless mac_absent?(body, m[2])
+            acc << Detection.new("viewstate_mac_disabled", Category::INFOLEAK, ctx.host, ctx.url,
+              "ASP.NET ViewState without a MAC", Store::Severity::High, "__VIEWSTATE field", ctx.fid)
           end
         end
 
@@ -239,7 +255,7 @@ module Gori
         # evidence string stays stable across flows — evidence for this code ACCUMULATES per
         # (code, host), so a casing variant would otherwise split into a second entry.
         private def field_label(name : String) : String
-          {"javax.faces.ViewState", "jakarta.faces.ViewState"}.find { |jsf| name.compare(jsf, case_insensitive: true) == 0 } || "__VIEWSTATE"
+          JSF_FIELDS.find { |jsf| name.compare(jsf, case_insensitive: true) == 0 } || "__VIEWSTATE"
         end
 
         # Classify one VALUE by its serialized magic, trying the raw form and — for the query /
@@ -272,6 +288,22 @@ module Gori
           when 'B'           then "Ruby Marshal object" if SerializedObject.ruby_marshal.matches?(v)
           when 'g'           then "Python pickle" if pickle?(v)
           end
+        end
+
+        JSF_FIELDS = {"javax.faces.ViewState", "jakarta.faces.ViewState"}
+
+        # base64( 1F 8B 08 00 00 00 00 00 00 ), a gzip that bears no time: how Java writes one. Mojarra, the JSF of
+        # most servers, keeps the state of a page in it.
+        JAVA_GZIP   = "H4sIAAAAAAAA"
+        GZIP_PREFIX = 400 # characters, enough for the first bytes to come out
+
+        private def zipped_java?(v : String) : Bool
+          return false unless v.starts_with?(JAVA_GZIP)
+          head = v.byte_slice(0, {v.bytesize, GZIP_PREFIX}.min // 4 * 4)
+          opened = Bytes.new(JAVA_STREAM.size)
+          Compress::Gzip::Reader.open(IO::Memory.new(Base64.decode(head)), &.read_fully?(opened)) != nil && opened == JAVA_STREAM
+        rescue Base64::Error | IO::Error | Compress::Gzip::Error | Compress::Deflate::Error
+          false
         end
 
         private def php_object(v : String) : String?

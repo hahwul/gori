@@ -174,7 +174,7 @@ module Gori
             end
           end
           return unless ctx.response && Gori::MediaType.json_document?(ctx.content_type) && ctx.sieve.may?(JwtWeaknesses.unsigned)
-          return if (text = ctx.body_text).nil? || JsonObjects.described.matches?(text)
+          return if (text = ctx.body_text).nil? || (ctx.sieve.may?(JsonObjects.described) && JsonObjects.described.matches?(text))
           text.scan(JwtWeaknesses.unsigned_member) { |m| yield "response body", m[1] }
         end
 
@@ -318,10 +318,13 @@ module Gori
           url.includes?("://") || url.starts_with?('/')
         end
 
+        # The role of a visitor who has not signed in.
+        NOBODYS_ROLES = {"guest", "anon", "anonymous", "visitor", "role_guest", "role_anonymous"}
+
         # Top-level claim names that are in SENSITIVE_CLAIMS, in SENSITIVE_CLAIMS order (so the
         # evidence string is stable across flows and merges cleanly into one issue group).
         private def sensitive_names(claims : Hash(String, JSON::Any)) : Array(String)
-          keys = claims.keys
+          keys = claims.reject { |_, value| value.as_s?.try { |text| NOBODYS_ROLES.includes?(text.downcase) } }.keys
           # And those of the person it is about, a level down.
           {"user", "profile", "account"}.each { |name| claims[name]?.try(&.as_h?).try { |inner| keys.concat(inner.keys) } }
           keys = keys.first(MAX_CLAIMS_READ).map { |key| key.includes?("hasura.io") ? "hasura" : (key.starts_with?("http") ? key.rpartition('/')[2] : key).downcase }

@@ -108,4 +108,32 @@ describe Gori::Probe::Passive::BaasAnonymousRead do
       reads(store, "acme-prod.firebaseio.com", "/u.json", %({"phone":15550100}))[0][0].should eq(Gori::Store::Severity::Medium)
     end
   end
+
+  it "rates the telephone of a shop Low, and that of its owner as anybody's" do
+    with_store do |store|
+      low, medium, high = Gori::Store::Severity::Low, Gori::Store::Severity::Medium, Gori::Store::Severity::High
+      key = "apikey: #{supabase_key("anon")}\r\n"
+      rate = ->(table : String, row : String) { reads(store, "abcdefghijklmnopqrst.supabase.co", "/rest/v1/#{table}?select=*", "[{#{row}}]", req_headers: key).map(&.[0]) }
+      contact = %("id":1,"email":"info@acme.test","phone":"02-555-1234")
+      {"stores", "site_settings", "branches", "company_info"}.each { |table| {table, rate.call(table, contact)}.should eq({table, [low]}) }
+      {"profiles", "store_owners", "store_orders", "user_settings", "customer_locations"}.each { |table| {table, rate.call(table, contact)}.should eq({table, [medium]}) }
+      [%("id":1,"owner_email":"ann@acme.test"), %("id":1,"phone":"02-555-1234","ceo_phone":"010-2345-6789"), %("id":1,"phone":"02-555-1234","birth_date":"1980-02-03"),
+       %("id":1,"email":"info@acme.test","shop_owner_phone":1023456789), %("id":1,"phone":"02-555-1234","shopOwnerPhone":"010-2345-6789"),
+       %("id":1,"store_name":"A","owner":{"name":"Ann","phone":"010-2345-6789"}), %("id":1,"phone":"010-2345-6789","doctor_phone":"010-2345-6789"),
+       %("id":1,"first_name":"Ann","phone":"010-2345-6789")].each { |row| {row, rate.call("stores", row)}.should eq({row, [medium]}) }
+      # Who wrote to the site stands there.
+      person = %("id":1,"name":"Ann","email":"ann@acme.test","phone":"010-2345-6789")
+      {"contact_info", "contact_details", "contactinfo"}.each { |table| {table, rate.call(table, person)}.should eq({table, [medium]}) }
+      typed = ->(fields : String) {
+        body = %({"documents":[{"name":"projects/acme/databases/(default)/documents/stores/a1","fields":{#{fields}},"createTime":"2026-01-01T00:00:00Z"}]})
+        reads(store, "firestore.googleapis.com", "/v1/projects/acme/databases/(default)/documents/stores", body).map(&.[0])
+      }
+      typed.call(%("phone":{"stringValue":"02-555-1234"})).should eq([low])
+      typed.call(%("phone":{"stringValue":"02-555-1234"},"profile_image":{"stringValue":"/1.png"})).should eq([low])
+      typed.call(%("owner":{"mapValue":{"fields":{"phone":{"stringValue":"010-2345-6789"}}}})).should eq([medium])
+      typed.call(%("phone":{"stringValue":"02-555-1234"},"owner_phone":{"stringValue":"010-2345-6789"})).should eq([medium])
+      rate.call("stores", %("id":1,"phone":"02-555-1234","api_key":"a1b2c3d4")).should eq([high])
+      reads(store, "acme-prod.firebaseio.com", "/stores.json", "{\"s1\":{#{contact}}}").map(&.[0]).should eq([low])
+    end
+  end
 end

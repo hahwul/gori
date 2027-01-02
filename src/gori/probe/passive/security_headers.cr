@@ -340,7 +340,13 @@ module Gori
         # Asked only when no CSP header exists or the one that does is weak, so a page with a sound
         # header pays nothing extra; any other pays one literal-anchored scan of its body text.
         class_getter meta_csp_tag : Regex { Utf8.tolerant(/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["'\s\/>][^>]*>?/i) }
-        class_getter meta_content : Regex { /(?<![-\w])content\s*=\s*(?:"([^"]*)"|'([^']*)')/i }
+        # Minifiers take the quotes off a value of one word (`<meta content=always name=referrer>`).
+        class_getter meta_content : Regex { /(?<![-\w])content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]++))/i }
+
+        private def meta_content(tag : String) : String?
+          SecurityHeaders.meta_content.match(tag).try { |m| m[1]? || m[2]? || m[3]? }
+        end
+
         # A tag, whose quoted values may hold others (`content="one<br>two"`).
         class_getter tag : Regex { Utf8.tolerant(/<(\/?)([a-z][\w:\-]*+)(?:[^>=]|=\s*+(?:"[^"]*+"|'[^']*+')?+)*+>?/i) }
         # The elements a head may hold. A browser starts the body at the first other one. What stands in one
@@ -351,13 +357,14 @@ module Gori
 
         private def meta_csps(ctx : Context) : Array(String)
           policies = [] of String
+          return policies unless ctx.sieve.may?(SecurityHeaders.meta_csp_tag)
           text = ctx.body_text || return policies
           return policies unless SecurityHeaders.meta_csp_tag.matches?(text)
           # Read only once a tag matched, so a page without a meta policy pays one scan. A policy that is
           # commented out is none.
           each_head_meta(Passive.without_comments(text)) do |meta|
             tag = SecurityHeaders.meta_csp_tag.match(meta) || next
-            content = SecurityHeaders.meta_content.match(tag[0]).try { |c| c[1]? || c[2]? } || next
+            content = meta_content(tag[0]) || next
             kept = HTML.unescape(content).split(';').reject do |directive|
               META_IGNORED.includes?(directive.strip.split(/[ \t]/, 2).first.downcase)
             end
@@ -412,11 +419,12 @@ module Gori
         class_getter meta_referrer_tag : Regex { Utf8.tolerant(/<meta\b[^<>]*(?<![-\w])name\s*=\s*["']?referrer["'\s\/>][^<>]*>?/i) }
 
         private def meta_referrer(ctx : Context) : String?
+          return nil unless ctx.sieve.may?(SecurityHeaders.meta_referrer_tag)
           text = ctx.body_text || return nil
           return nil unless SecurityHeaders.meta_referrer_tag.matches?(text)
           policy = nil
           Passive.without_comments(text).scan(SecurityHeaders.meta_referrer_tag) do |tag|
-            value = SecurityHeaders.meta_content.match(tag[0]).try { |c| c[1]? || c[2]? }.try(&.strip.downcase) || next
+            value = meta_content(tag[0]).try(&.strip.downcase) || next
             policy = LEGACY_REFERRER[value]? || (value if REFERRER_POLICIES.includes?(value)) || policy
           end
           policy

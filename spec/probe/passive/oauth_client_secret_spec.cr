@@ -174,4 +174,12 @@ describe Gori::Probe::Passive::OAuthClientSecret do
       served(store, %(e(n.code,{className:"language-bash",children:"#{secret.gsub('"', "'")}"}))).should be_empty
     end
   end
+
+  it "leaves the key of Unleash's front-end proxy" do
+    with_store do |store|
+      secret = %("clientSecret":"1b2c3d4e-5f60-4718-92a3-b4c5d6e7f809")
+      served(store, %(window.env={"unleash":{"proxy":"https://flag.acme.test/proxy",#{secret}}})).should be_empty
+      served(store, %(window.env={"unleash":{"proxy":"https://flag.acme.test/proxy"},"oauth":{#{secret}}})).size.should eq(1)
+    end
+  end
 end

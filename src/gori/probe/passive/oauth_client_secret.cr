@@ -90,8 +90,17 @@ module Gori
         end
 
         private def holds?(text : String, form : Regex) : Bool
-          text.scan(form) { |m| return true if OAuthClientSecret.random_secret?(m[1]) && !OAuthClientSecret.command?(text, m.byte_begin) }
+          text.scan(form) { |m| return true if OAuthClientSecret.random_secret?(m[1]) && !OAuthClientSecret.command?(text, m.byte_begin) && !front_end_key?(text, m.byte_begin) }
           false
+        end
+
+        # Unleash, a service of feature flags, calls the key of its front-end proxy a client secret. It is
+        # made for the page, and stands beside the proxy's address.
+        class_getter unleash : Regex { Utf8.tolerant(/unleash[^{}]{0,8}\{[^{}]*\z/i) }
+
+        private def front_end_key?(text : String, at : Int32) : Bool
+          from = Math.max(0, at - 200)
+          OAuthClientSecret.unleash.matches?(text.byte_slice(from, at - from).scrub)
         end
 
         # The page of a guide is a script too when Docusaurus or MDX built it, and prints a command line or a
@@ -120,11 +129,13 @@ module Gori
         # A token request from a page that the server answered, and what the secret came in.
         private def sent(ctx : Context) : {String, Store::Severity}?
           return unless ctx.req.method == "POST" && ctx.sent_by_page? && (resp = ctx.response) && resp.status < 400
-          return unless (body = ctx.request_body_text) && body.includes?("grant_type") && !explorer?(ctx)
+          return unless (body = ctx.request_body_text) && OAuthClientSecret.grant.matches?(body) && !explorer?(ctx)
           return unless (grant = field(body, "grant_type")) && (place = secret_place(ctx, body))
           {"grant_type=#{evidence_text(grant)} with the client secret in #{place}",
            grant == "client_credentials" ? Store::Severity::High : Store::Severity::Medium}
         end
+
+        class_getter grant : Regex { Utf8.tolerant(/grant_type/) }
 
         # The page of an API explorer sends the secret its user typed into it.
         class_getter explorer : Regex { /\/(?:swagger|api-?docs?|redoc|docs|graphiql|playground|scalar)(?:[\/\-_.?#]|\z)/i }

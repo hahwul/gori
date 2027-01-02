@@ -460,4 +460,37 @@ describe Gori::Probe::Passive::Secrets do
       {sign, leaked.call("key#{sign}#{PROBE_AWS_KEY_ID}")}.should eq({sign, true}) unless sign == "%253D"
     end
   end
+
+  it "knows the keys of Toss Payments, Paddle and the services that speak OpenAI's protocol" do
+    label = ->(text : String) { Gori::Probe::Passive::Secrets.patterns.select { |pattern, _, gate| Gori::Probe::Passive::Secrets.leaked?(pattern, gate, text) }.map(&.[1]) }
+    tail, hex = PROBE_KEY_TAIL, "3f9c0e7b52d84a16" * 2
+    {
+      %(k="live_sk_#{tail[0, 28]}")                                          => "Toss Payments secret key",
+      %(btoa("live_gsk_#{tail[0, 28]}:"))                                    => "Toss Payments secret key",
+      "pdl_live_apikey_#{tail.downcase[0, 26]}_#{tail[0, 22]}_#{tail[0, 3]}" => "Paddle API key",
+      %({apiKey:"sk-#{hex}",baseURL:"https://api.deepseek.com"})             => "AI service API key",
+      %({"Authorization":"Bearer sk-#{hex}"})                                => "AI service API key",
+      "DASHSCOPE_API_KEY=sk-#{hex}\n"                                        => "AI service API key",
+      %(const API_KEY = 'sk-#{tail}#{tail[0, 12]}';)                         => "AI service API key",
+      %("{\\"api_key\\":\\"sk-#{hex}\\"}")                                   => "AI service API key",
+    }.each { |text, name| {text, label.call(text)}.should eq({text, [name]}) }
+    # The keys made for a page, those for tests, a file in Slovak, and a guide's command.
+    ["live_ck_#{tail[0, 28]}", "live_gck_#{tail[0, 28]}", "test_sk_#{tail[0, 28]}", "pdl_sdbx_apikey_#{tail.downcase[0, 26]}_#{tail[0, 22]}_#{tail[0, 3]}",
+    # A key of a list or a cache, and OpenAI's own, which has a pattern.
+     %({"cacheKey":"sk-#{hex}"}), %(jsx(Row,{key:"sk-#{hex}"})), %({storageKey:"sk-#{"abcdefgh" * 6}"}),
+     %(p+"data/sk-#{hex}.json"), %({sk:"sk-#{hex}"}), %(localeKey:"sk-#{hex}.js"), %(curl -H "Authorization: Bearer sk-#{hex}")]
+      .each { |text| {text, label.call(text)}.should eq({text, [] of String}) }
+  end
+
+  it "passes over a key that somebody typed for a guide" do
+    matched = ->(text : String) { Gori::Probe::Passive::Secrets.patterns.any? { |pattern, _, gate| Gori::Probe::Passive::Secrets.leaked?(pattern, gate, text) } }
+    ["ghp" + "_abc123def456ghi789jkl012mno345pqr678", "sk-proj-" + "abc123def456ghi789jkl012mno345pqr678stu901vwx", "sk_live" + "_a1b2c3d4e5f6g7h8i9j0k1l2"]
+      .each { |text| {text, matched.call(text)}.should eq({text, false}) }
+    matched.call("postgres://app:abc123Lq9z@db.acme.io/x").should be_true
+    # A password may well be typed like that, and a host be named so.
+    matched.call("jdbc:mysql://db1.corp.test:3306/app?user=app&password=Abcd1234!").should be_true
+    matched.call("jdbc:mysql://app.abc123xyz.rds.acme.test:3306/app?user=app&password=#{PROBE_KEY_TAIL[0, 14]}").should be_true
+    openai = "sk-#{PROBE_KEY_TAIL[0, 20]}" + "T3BlbkFJ" + PROBE_KEY_TAIL[0, 20]
+    Gori::Probe::Passive::Secrets.patterns.count { |pattern, _, gate| Gori::Probe::Passive::Secrets.leaked?(pattern, gate, %(apiKey:"#{openai}")) }.should eq(1)
+  end
 end

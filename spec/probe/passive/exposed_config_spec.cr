@@ -279,4 +279,16 @@ describe Gori::Probe::Passive::ExposedConfig do
       end
     end
   end
+
+  it "reads the settings of a Spring or a Rails application when they hold a password" do
+    with_store do |store|
+      spring = ->(password : String) { "# prod\nserver:\n  port: 8080\nspring:\n  datasource:\n    username: shop\n    password: #{password}\n" }
+      rails = "production:\n  adapter: postgresql\n  username: shop\n  password: \"#{PROBE_KEY_TAIL[0, 10]}\"\n"
+      {spring.call(PROBE_KEY_TAIL[0, 10]), rails}.each { |body| config_files(store, body, "application/x-yaml").should eq(["Spring or Rails settings with a password"]), body }
+      {"${DB_PASSWORD}", "password", "ENC(#{PROBE_KEY_TAIL})", "changeme1", "password1", "changeit123", "'{cipher}682bc5a9f0e1'", "vault:v1:8SDd3WHDOjf7",
+       "vault:secret/data/db#pass1", "arn:aws:secretsmanager:eu-west-1:1:secret:db1", "*db_pass1", "'@db.password1@'", "'%DB_PASS1%'", "__DB_PASS1__"}.each { |value| config_files(store, spring.call(value)).should be_empty, value }
+      config_files(store, "title: Rails\nbody: |\n  #{rails.gsub("\n", "\n  ")}\n").should be_empty # an article
+      config_files(store, "ko:\n  adapter: 어댑터\n  password: 비밀번호8자이상\n").should be_empty
+    end
+  end
 end

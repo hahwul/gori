@@ -284,4 +284,21 @@ describe Gori::Probe::Passive::JwtWeaknesses do
       end
     end
   end
+
+  it "takes the role of a guest for nobody's" do
+    with_store do |store|
+      found = ->(claims : String) do
+        token = "eyJhbGciOiJIUzI1NiJ9.#{Base64.urlsafe_encode(claims, padding: false)}.kJ8s9dKq2lPzXc4vBn7mQw1eRt6yUi3o"
+        probe_analyze(store, resp_head: "HTTP/1.1 200 OK\r\n\r\n", req_headers: "Cookie: app=#{token}\r\n", body: "x").find(&.code.==("jwt_sensitive_claims")).try(&.evidence)
+      end
+      # Each claim set, and what the evidence names of it.
+      [
+        { %({"role":"guest","exp":4000000000}), nil },
+        { %({"role":"Anonymous","exp":4000000000}), nil },
+        { %({"role":"guest","email":"a@b.test"}), "email" },
+        { %({"role":"guest_manager"}), "role" },
+        { %({"role":"admin"}), "role" },
+      ].each { |(claims, evidence)| {claims, found.call(claims)}.should eq({claims, evidence}) }
+    end
+  end
 end

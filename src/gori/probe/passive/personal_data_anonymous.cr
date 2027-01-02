@@ -65,7 +65,8 @@ module Gori
         class_getter desk : Regex { /\A(?:info|support|sales|contact|help(?:desk)?|admin(?:istrator)?|office|hello|no-?_?reply|service|team|marketing|press|media|jobs|careers|hr|billing|webmaster|postmaster|customer-?_?(?:service|care)|enquir(?:y|ies)|inquir(?:y|ies)|reception|abuse|noc|hostmaster|peering|security|domains?|dns|rights|booking|reservations?|orders?|shop|store)\d*\z|\A(?:mail|email|user|name|your-?_?(?:name|email)|john\.?doe|jane\.?doe)\z/i }
         class_getter sample : Regex { /\A(?:(?:[a-z0-9\-]+\.)*example\.(?:com|org|net|edu)|(?:email|domain|yourdomain|company|yourcompany|test|sample|mail)\.com|.+\.(?:example|invalid))\z/i }
 
-        class_getter gate : Regex { Utf8.tolerant(/"(?:[^"\\]{0,24}?[Mm]ail[^"\\]{0,12}|EMAIL)\\?"\s{0,4}:\s{0,4}"[^"\s@]{1,64}@/) }
+        # Without the quote that opens the name, which would be a place to start at on every line of a page.
+        class_getter gate : Regex { Utf8.tolerant(/(?:[Mm]ail[^"\\]{0,12}+|EMAIL)\\?"\s{0,4}:\s{0,4}"[^"\s@]{1,64}@/) }
         class_getter state : Regex { Utf8.tolerant(/<script\b[^<>]{0,512}?\btype\s{0,4}=\s{0,4}["']?application\/json\b[^<>]{0,512}>|<script\b[^<>]{0,512}>\s{0,64}window\.(?:__\w{1,40}__|\w{0,24}state)\s{0,4}=\s{0,4}(?=[{\[])/i) }
         class_getter state_end : Regex { Utf8.tolerant(/<\/script/i) }
 

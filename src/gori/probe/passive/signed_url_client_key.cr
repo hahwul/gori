@@ -23,7 +23,8 @@ module Gori
         end
 
         MARKS = "X-Amz-Signature|X-Goog-Signature|AWSAccessKeyId|GoogleAccessId|OSSAccessKeyId|x-oss-signature|q-signature|Key-Pair-Id"
-        class_getter gate : Regex { Utf8.tolerant(/(?:#{MARKS}|[?&;]sig|\\u0026sig)=/) }
+        # On the `=`, which few stylesheets and JSON answers have, with the names looked back for.
+        class_getter gate : Regex { Utf8.tolerant(/=(?<=#{MARKS.gsub("|", "=|")}=|[?&;]sig=|\\u0026sig=)/) }
         # Group 1 is the host, 2 the path. JSON may write a `/` as `\/` and an `&` as `\u0026`.
         class_getter address : Regex { Utf8.tolerant(/https?:(?:\\?\/){2}([\w.\-]{4,253}(?::\d{1,5})?)((?:\\?\/(?:[^\s"'<>?\\\/])*+)++)\?(?=[^\s"'<>?]{0,4096}?(?:#{MARKS}|sig)=)/) }
         # The fields of an upload form that the server signed.
@@ -47,10 +48,10 @@ module Gori
         LONGEST_KEY   = 1024
 
         def check(ctx : Context, acc : Array(Detection)) : Nil
-          return unless (resp = ctx.response) && (200..399).includes?(resp.status)
+          return unless (resp = ctx.response) && (200..399).includes?(resp.status) && (app = ctx.app) && app.input_text
           text = answer(ctx, resp)
           form = text.nil? && form?(ctx)
-          return unless (text || form) && (app = ctx.app) && app.input_text
+          return unless text || form
           found = form ? signed_forms(ctx, app) : signed_urls(text || "", app)
           return if found.empty?
           acc << Detection.new("signed_url_client_key", Category::INFOLEAK, ctx.host, ctx.url,

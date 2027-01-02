@@ -129,4 +129,14 @@ describe Gori::Probe::Passive::AccountRoleParam do
       end
     end
   end
+
+  it "reads Spring's own word for a role in the field of an authority" do
+    with_store do |store|
+      {"authorCode", "authCd", "authority_id"}.each do |name|
+        roles(store, "/api/auth/register", account(%("#{name}":"ROLE_USER"))).map(&.evidence).should eq(["#{name}=ROLE_USER (JSON)"]), name
+      end
+      [%("authCd":"KAKAO"), %("nickname":"ROLE_ADMIN"), %("memo":"ROLE_MODEL"), %("author":"ROLE_USER")]
+        .each { |more| roles(store, "/api/auth/register", account(more)).should be_empty, more }
+    end
+  end
 end

@@ -13,24 +13,36 @@ module Gori
       # (359 MB of captured bodies: 0.14 s against 0.58 s for the secrets alone).
       #
       # It only ever says "not in there" of a text that a pattern cannot match, so what a table reports
-      # is the same with it and without.
+      # is the same with it and without. Letters count in either case, which is what a pattern with `/i`
+      # asks for and lets few others past. (`/i` also takes `ſ` for an `s` and the Kelvin sign for a `k`.
+      # No rule means those, and the sieve does not know them.)
       module TextSieve
         extend self
+
+        # The bit that tells the cases of a letter apart, in each byte of a run. Of other characters it makes
+        # a few alike (`[` and `{`), which only lets a pattern through.
+        FOLD = 0x20202020_u32
+
+        FOLD_WORD = 0x2020202020202020_u64
 
         # 2^19 bits in 64 KB. Over the scripts and pages of 60 sites a pattern got past a filter of this
         # size 26 times in 100, against 32 for runs of three bytes in half of it; 18 hold its literal.
         BITS  = 19
         BYTES = 1 << (BITS - 3)
         RUN   = 4
+        # A script of a megabyte would fill half of that, so a text past `LONG` gets more room.
+        LONG       = 256 * 1024
+        LONG_BITS  = 21
+        LONG_BYTES = 1 << (LONG_BITS - 3)
 
-        # What a pattern needs of a text: of each entry one literal, given as the bits of all its runs.
+        # What a pattern needs of a text: of each entry one literal, given as the hashes of all its runs.
         # Empty when nothing can be told.
         alias Needs = Array(Array(Array(UInt32)))
 
         # One text's runs. The buffer is shared, so a sieve is good until the next `read`; from then on it
         # admits everything.
         struct Sieve
-          def initialize(@bits : Bytes, @read : UInt64)
+          def initialize(@bits : Bytes, @size : Int32, @read : UInt64)
           end
 
           # Is it still the last text that was read?
@@ -41,7 +53,8 @@ module Gori
           # Can a pattern with these needs match? One without any always may.
           def admits?(needs : Needs) : Bool
             return true unless fresh?
-            needs.all?(&.any?(&.all? { |bit| @bits.unsafe_fetch(bit >> 3).bit(bit & 7) == 1 }))
+            shift = 32 - @size
+            needs.all?(&.any?(&.all? { |hash| @bits.unsafe_fetch(hash >> (shift + 3)).bit((hash >> shift) & 7) == 1 }))
           end
 
           # `admits?` of one pattern, whose needs are read off it once. Also good for a view of the text
@@ -52,39 +65,54 @@ module Gori
         end
 
         @@bits : Bytes = Bytes.new(BYTES)
+        @@long_bits : Bytes? = nil
         class_getter reads : UInt64 = 0_u64
         @@needs = Hash(Regex, Needs).new.compare_by_identity
 
-        # The needs of a pattern that is kept for good, as a `class_getter` keeps it. A literal with a space
-        # in it is not asked for: a blank may have become one.
+        # The needs of a pattern that is kept for good, as a `class_getter` keeps it. Of a literal with a
+        # space in it only the words are asked for: a blank may have become one.
         def needs_of(pattern : Regex) : Needs
           @@needs[pattern] ||= literals(pattern).compact_map do |need|
-            need.map { |literal| runs(literal) } unless need.any?(&.includes?(0x20_u8))
+            words = need.map { |literal| words(literal) }
+            words.map(&.flat_map { |word| runs(word) }.uniq!) unless words.any?(&.empty?)
           end
         end
 
+        private def words(literal : Bytes) : Array(Bytes)
+          String.new(literal).split(' ').map(&.to_slice).select(&.size.>=(RUN))
+        end
+
         def read(text : String) : Sieve
-          bits = @@bits
           @@reads &+= 1
+          if text.bytesize > LONG
+            bits = @@long_bits ||= Bytes.new(LONG_BYTES)
+            mark(text, bits, 32 - LONG_BITS)
+            Sieve.new(bits, LONG_BITS, @@reads)
+          else
+            mark(text, @@bits, 32 - BITS)
+            Sieve.new(@@bits, BITS, @@reads)
+          end
+        end
+
+        private def mark(text : String, bits : Bytes, shift : Int32) : Nil
           bits.fill(0_u8)
           marks, bytes, size = bits.to_unsafe, text.to_unsafe, text.bytesize
           i = 0
           # Eight bytes are loaded for the seven that four runs span: behind the last stands the String's
           # own NUL.
           while i < size - 6
-            word = (bytes + i).as(UInt64*).value
-            {% for shift in [0, 8, 16, 24] %}
-              bit = bit_of((word >> {{ shift }}).to_u32!)
+            word = (bytes + i).as(UInt64*).value | FOLD_WORD
+            {% for at in [0, 8, 16, 24] %}
+              bit = hash_of((word >> {{ at }}).to_u32!) >> shift
               marks[bit >> 3] |= 1_u8 << (bit & 7)
             {% end %}
             i += 4
           end
           while i <= size - RUN
-            bit = bit_of((bytes + i).as(UInt32*).value)
+            bit = hash_of((bytes + i).as(UInt32*).value | FOLD) >> shift
             marks[bit >> 3] |= 1_u8 << (bit & 7)
             i += 1
           end
-          Sieve.new(bits, @@reads)
         end
 
         def needs(pattern : Regex) : Needs
@@ -97,11 +125,11 @@ module Gori
         end
 
         private def runs(literal : Bytes) : Array(UInt32)
-          (0..literal.size - RUN).map { |i| bit_of(IO::ByteFormat::LittleEndian.decode(UInt32, literal[i, RUN])) }.uniq!
+          (0..literal.size - RUN).map { |i| hash_of(IO::ByteFormat::LittleEndian.decode(UInt32, literal[i, RUN]) | FOLD) }.uniq!
         end
 
-        private def bit_of(word : UInt32) : UInt32
-          (word &* 0x9E3779B1_u32) >> (32 - BITS)
+        private def hash_of(word : UInt32) : UInt32
+          word &* 0x9E3779B1_u32
         end
 
         # Reads the literals off a pattern's source: of a sequence every piece that is always there, of an
@@ -151,9 +179,9 @@ module Gori
                 skip_space
                 next
               end
-              if byte = literal
+              if char = literal
                 least = repeat
-                run.write_byte(byte) unless least == 0
+                run.write(char) unless least == 0
                 next if least.nil?
                 take(run, needs)
               else
@@ -168,7 +196,7 @@ module Gori
 
           # A repeat or a piece ends a run: `ab+c` holds "ab", and "abc" only sometimes.
           private def take(run : IO::Memory, needs : Array(Need)) : Nil
-            needs << [run.to_slice.dup] unless @folded || run.size < MIN
+            needs << [run.to_slice.dup] unless run.size < MIN
             run.clear
           end
 
@@ -176,24 +204,27 @@ module Gori
             @src[@i]?.try(&.unsafe_chr)
           end
 
-          # The byte here when it stands for itself, read past; nil for anything else, left where it is.
-          private def literal : UInt8?
-            byte = @src[@i]
-            case byte.unsafe_chr
+          # The character here when it stands for itself, read past; nil for anything else, left where it is.
+          private def literal : Bytes?
+            case @src[@i].unsafe_chr
             when '\\'
               escaped = @src[@i + 1]? || raise Unknown.new
               return if escaped.unsafe_chr.ascii_alphanumeric?
               raise Unknown.new unless escaped < 0x80
-              @i += 2
-              return escaped
+              @i += 1
             when '(', '[', '.', '^', '$', '*', '+', '?' then return
             when '#'                                    then raise Unknown.new if @spaced
-            else
-              # A repeat behind it is for the whole character, not for its last byte.
-              raise Unknown.new unless byte < 0x80
             end
-            @i += 1
-            byte
+            char = @src[@i, width(@src[@i])]
+            # Its cases are not told apart by one bit.
+            raise Unknown.new if @folded && char.size > 1
+            @i += char.size
+            char
+          end
+
+          # How many bytes the character takes that opens with this one.
+          private def width(lead : UInt8) : Int32
+            lead < 0x80 ? 1 : (lead < 0xE0 ? 2 : (lead < 0xF0 ? 3 : 4))
           end
 
           # Read past the repeat behind what was just read, if there is one: the least it asks for.
@@ -282,8 +313,16 @@ module Gori
             return true unless peek == '?'
             {"?!", "?<!", "?("}.each { |sign| return false if sign?(sign) }
             {"?:", "?|", "?>", "?=", "?<="}.each { |sign| return true if sign?(sign) }
-            flags
+            sign?("?<") ? name : flags
             true
+          end
+
+          private def name : Nil
+            while peek.try { |ch| ch.ascii_alphanumeric? || ch == '_' }
+              @i += 1
+            end
+            raise Unknown.new unless peek == '>'
+            @i += 1
           end
 
           # Up to the `)` of a group that says nothing.
@@ -313,7 +352,7 @@ module Gori
             true
           end
 
-          # `?i:` or `?-imsx:`. A group with a name and options for the rest of a pattern are not known.
+          # `?i:` or `?-imsx:`. Options for the rest of a pattern are not known.
           private def flags : Nil
             on = true
             while flag = @src[@i += 1]?.try(&.unsafe_chr)

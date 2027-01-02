@@ -307,6 +307,48 @@ describe Gori::Probe::Passive::PostMessage do
     end
   end
 
+  it "tells a pattern or a part of the origin that a look-alike passes from one that holds" do
+    with_store do |store|
+      {
+        # Real ones: a shop's test tag, a forum's login and a payment script.
+        %q(e.origin.match(/.*www\.acme\.com/)) => true, %q(/(\.)?(acme|acmeb)\.(com|dev)/.test(e.origin)) => true, %q(/acme\.com$/.test(e.origin)) => true,
+        %q(new RegExp("^https://.*acme\\.com$").test(e.origin)) => true, %q(/acme\.com$/.test(new URL(e.origin).hostname)) => true,
+        %q(/^https:\/\/([a-z0-9-]+\.)*acme\.com$/.test(e.origin)) => false, %q(/^https:\/\/www\.acme\.com$/.test(e.origin)) => false,
+        %q(new RegExp("^https://(.+\\.)?acme\\.com$").test(e.origin)) => false, %q(/(^|\.)acme\.com$/.test(new URL(e.origin).hostname)) => false,
+      }.each do |check, weak|
+        codes = messages(store, %(window.addEventListener("message",e=>{if(#{check}){run(e.data)}});))
+        {check, codes}.should eq({check, weak ? ["postmessage_weak_origin"] : [] of String})
+      end
+    end
+  end
+
+  it "follows the origin under another name" do
+    with_store do |store|
+      {
+        "var o=e.origin;if(o.indexOf('acme.com')>-1)" => true, "var o=e.origin;if(o==='https://acme.com')" => false,
+        "var h=new URL(e.origin).hostname;if(h.endsWith('acme.com'))" => true, "var h=new URL(e.origin).hostname;if(h.endsWith('.acme.com'))" => false,
+        "var u=new URL(e.origin);if(u.hostname.endsWith('acme.com'))" => true, "var u=new URL(e.origin);if(u.hostname==='acme.com')" => false,
+        "const{hostname:h}=new URL(e.origin);if(h.endsWith('acme.com'))" => true, "const{hostname:h}=new URL(e.origin);if(h==='acme.com')" => false,
+        "var o=e.origin;if(HOSTS.some(h=>o.includes(h)))" => true, "var o=e.origin;if(o.endsWith(location.hostname))" => true,
+        # Another one in the same condition lets it in.
+        "var o=e.origin;if(o===HOST||o.includes('acme.com'))" => true, "var o=e.origin;if(o!==HOST&&!o.includes('acme.com'))return;" => true,
+        # No check of it, or one behind a check that holds.
+        "var o=e.origin,p=o.indexOf('//'),h=o.substring(p+2);if(ALLOWED.indexOf(h)<0)return;" => false,
+        "var h = new URL(e.origin).hostname, i = h.indexOf('.'); if (h.slice(i + 1) === 'acme.com')" => false,
+        "var o=e.origin;if(!ALLOWED.includes(o))return;var s=o.includes('staging')?1:0;" => false,
+        "var o = e.origin; if (o !== HOST) return; var s = o.includes('dev.acme.com') ? 1 : 0;" => false,
+        "var o=e.origin;if(!trusted(o))return;if(/acme\\.com/.test(o))" => false,
+        "if(e.source!==f.contentWindow)return;var o=e.origin;if(!o.includes('acme.com'))return;" => false,
+        "if(e.origin!==location.origin)return;var {origin:o}=e.data;if(o.includes('acme.com'))" => false,
+        "if(window.origin.match(/acme\\.com$/))x();if(e.origin!==location.origin)return;" => false,
+        "if(/.*acme\\.com$/.test(cfg.origin))x();if(e.origin!==location.origin)return;" => false,
+      }.each do |check, weak|
+        codes = messages(store, %(window.addEventListener("message",function(e){#{check}{run(e.data)}});))
+        {check, codes}.should eq({check, weak ? ["postmessage_weak_origin"] : [] of String})
+      end
+    end
+  end
+
   it "knows a service worker by its code, its name or how the browser asked for it" do
     with_store do |store|
       code = %q(self.addEventListener("message",e=>{cache(e.data)});)

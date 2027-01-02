@@ -103,6 +103,8 @@ module Gori
             {/\\tat [\w.$\/@\-]+\([\w$]+(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/, "Java stack frame", Shown::OnError},
             # One of the objects Jackson writes a `Throwable` as.
             {/"fileName"\s*:\s*"[\w$]+\.(?:java|kt|scala|groovy)"\s*,\s*"lineNumber"\s*:\s*-?\d/, "Java stack frame", Shown::OnError},
+            # Two in a row with no `at`: a list of them in JSON (Play), or what `Arrays.toString` made of one.
+            {/\([\w$]{1,100}(?:\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d{1,6}\)(?:\\?"\s{0,40},\s{0,40}\\?"|, )[\w.$\/@\-<>]{3,300}\((?:[\w$]{1,100}\.(?:java|kt|scala|groovy|clj):\d|Native Method|Unknown Source)/, "Java stack frame", Shown::OnError, /:(?<=\.java:|\.kt:|\.scala:|\.groovy:|\.clj:)\d+\)/},
             {/^\s+at [\w.$<>]+ \([^)]*:\d+:\d+\)/m, "Node.js stack frame", Shown::OnError, /at [\w.$<>]+ \(/},
             # An awaited call, a constructor and a frame with no function in it, which a trace may hold alone.
             {/^ {0,4}    at (?:(?:async |new )[^()\r\n]{1,200} \(|(?:async )?(?=(?:file:\/\/)?(?:[A-Z]:)?[\/\\]))[^()\r\n]{1,300}:\d+:\d+\)?\r?$/m, "Node.js stack frame", Shown::OnError, /^ {0,4}    at /m},
@@ -143,6 +145,7 @@ module Gori
             # Python's psycopg through SQLAlchemy, and classic ASP's OLE DB.
             {/\bPG::[A-Z]\w{0,60}: ERROR:|\(psycopg2?\.(?:errors\.)?\w{1,60}\) /, "PostgreSQL error", Shown::OnError},
             {/Microsoft OLE DB Provider for [\s\S]{1,90}?error '/, "OLE DB error", Shown::OnError},
+            {/Microsoft (?:VBScript (?:runtime|compilation)|JET Database Engine)[\s\S]{1,90}?error '80/, "Classic ASP error", Shown::OnError},
             # A Java/.NET exception only counts as a disclosure when error-shaped: followed by a
             # `: message` or a newline-`at` frame — not when merely named in prose.
             {/\bjava\.lang\.(?:[A-Z]\w+)?(?:Error|Exception)(?::|\r?\n\s*at )/, "Java exception", Shown::OnError},
@@ -182,7 +185,10 @@ module Gori
             # The file and the line alone, adjacent: Symfony, Slim, Whoops and any handler that
             # sends `getFile()` and `getLine()`.
             {/"file"\s*:\s*"[^"]+\.php"\s*,\s*"line"\s*:\s*\d+/, "PHP exception", Shown::OnError},
-            {/PHP (?:Fatal error|Parse error|Warning|Notice):/, "PHP error", Shown::Inline},
+            # PHP puts two spaces there, and whatever wraps its log may leave one. Then it has to name the file, or it
+            # may be the words of an article.
+            {/PHP (?:Fatal error|Parse error|Warning|Notice): (?:[ ]|[^\n<]{1,400}?[\/\\][\w.\-]{1,80}\.(?:php|inc|module|install|phtml)(?::\d| on line \d))/, "PHP error", Shown::Inline},
+            {/PHP (?:Fatal error|Parse error|Warning|Notice):/, "PHP error", Shown::ErrorOnly},
             # The same errors as rendered TO A BROWSER, which the `PHP ` prefix above never sees.
             # That prefix is the LOG spelling (error_log, or display_errors with html_errors=Off);
             # a page served by the web SAPI with display_errors on emits
@@ -228,6 +234,9 @@ module Gori
             {/near (?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);).{1,80}?(?:\\?["']|\\u002[27]|&(?:quot|#0?3[49]);): syntax error/, "SQLite error", Shown::ErrorOnly, /: syntax error/},
             {/\bConversion failed when converting /, "SQL Server error", Shown::ErrorOnly},
             {/\bThe multi-part identifier /, "SQL Server error", Shown::ErrorOnly},
+            # "Incorrect syntax near" and "Unclosed quotation mark" of a server in Korean, Japanese, Chinese,
+            # Spanish, French and German.
+            {/근처의 구문이 잘못되었습니다|뒤에 닫히지 않은 인용 부호가 있습니다|付近に不適切な構文があります|附近有语法错误|后的引号不完整|Sintaxis incorrecta cerca de |Syntaxe incorrecte vers |Falsche Syntax in der N(?:ä|&auml;)he von /, "SQL Server error", Shown::ErrorOnly},
             # Told by an ordinary statement with a value too much, too long or of another type.
             {/\boperator does not exist: /, "PostgreSQL error", Shown::ErrorOnly},
             {/\bcolumn \w{1,63}\.\w{1,63} does not exist/, "PostgreSQL error", Shown::ErrorOnly, %r{ does not exist}},
@@ -426,11 +435,15 @@ module Gori
           # The larger prefix, as `check_html_sinks` reads: a bundle's configuration is as often in
           # its second 64 KiB as in its first, and past the client cap in a long one.
           client = (ctx.client_body_text || ctx.body_text).presence || return
-          check_private_ip(ctx, acc, ctx.html? ? client : ctx.body_text || client) unless scripty?(content_type)
           whole = ctx.long_script_text || client
           # `body_text` is the front of `whole`, so what is not in there is not in `body_text` either. The
           # checks that read it ask the sieve first: of a long script it is one more copy.
           sieve = ctx.sieve
+          if !scripty?(content_type)
+            check_private_ip(ctx, acc, ctx.html? ? client : ctx.body_text || client)
+          elsif sieve.may?(BodyLeaks.script_ip_needle)
+            check_private_ip(ctx, acc, whole, BodyLeaks.script_ip)
+          end
           check_errors(ctx, acc, sieve, error_status(ctx, resp.status))
           check_values(ctx, acc, whole, whole.same?(client) ? nil : client, sieve)
           check_html_sinks(ctx, acc, client) if ctx.html?
@@ -463,7 +476,7 @@ module Gori
             next unless sieve.admits?(needs)
             next if !shows?(shown, status, scripty) || seen.try(&.includes?(label))
             text = ctx.body_text || return
-            next unless disclosed?(pat, gate, text)
+            next unless disclosed?(pat, gate, text, sieve)
             next if shown.message? ? only_said?(ctx, pat, text, label, status) : shown.on_error? && only_named?(ctx, pat, text, label, status)
             (seen ||= [] of String) << label
             acc << error_leak(ctx, status < 300 && (shown.on_error? || quoted?(ctx, pat, text)), label)
@@ -651,29 +664,101 @@ module Gori
           end
         end
 
-        private def disclosed?(pattern : Regex, prefilter : Regex?, text : String) : Bool
-          (prefilter.nil? || prefilter.matches?(text)) && pattern.matches?(text)
+        private def disclosed?(pattern : Regex, prefilter : Regex?, text : String, sieve : TextSieve::Sieve) : Bool
+          (prefilter.nil? || (sieve.may?(prefilter) && prefilter.matches?(text))) && pattern.matches?(text)
         end
 
-        # What the ranges themselves are called (`10.0.0.0/8`) and where they end, which no host has for an address.
-        NETWORK_NAMES = Set{"10.0.0.0", "172.16.0.0", "192.168.0.0", "10.255.255.255", "172.31.255.255", "192.168.255.255"}
+        # What the ranges themselves are called (`10.0.0.0/8`) and where they end, which no host has for an address. Also
+        # the network of a home and that of Docker, which a guide to either shows.
+        NETWORK_NAMES = Set{"10.0.0.0", "172.16.0.0", "192.168.0.0", "10.255.255.255", "172.31.255.255", "192.168.255.255",
+                            "192.168.1.0", "172.17.0.0"}
         # Of a field that shows how to fill it in: `placeholder="e.g. 192.168.1.10"`, `such as 10.0.0.5`.
-        class_getter example_before : Regex { Utf8.tolerant(/\bplaceholder\\?["']?\s{0,4}[:=]\s{0,4}\\?["'][^"'<>]{0,60}\z|(?:\be\.\s?g\.|\bex\.|\bexample:|\bsuch as|예\s?[):])[\s,:]{0,4}(?:<\w{1,8}>)?["'(]?\z/i) }
+        class_getter example_before : Regex { Utf8.tolerant(/\bplaceholder\\?["']?\s{0,4}[:=]\s{0,4}\\?["'][^"'<>]{0,60}\z|(?:\be\.\s?g\.|\bex\.|\bexample:|\bsuch as|예\s?[):])[\s,:]{0,4}(?:<\w{1,8}>)?["'(]?(?:https?:\\?\/\\?\/)?\z/i) }
 
-        private def check_private_ip(ctx : Context, acc : Array(Detection), text : String) : Nil
-          # Private-IP scan skips script/style payloads, where dotted version strings dominate
-          # and produce the bulk of the false positives. A 4-part software/assembly version
-          # (e.g. "File version 10.0.1.2", {"version":"10.0.0.0"}) also collides with 10.0.0.0/8,
-          # so skip a candidate immediately preceded by a version-context word and report the
-          # first genuine (non-version) private IP instead.
-          # The flow's own address is not a disclosure: an intranet app served from
-          # `https://10.20.0.15` links its own pages by that address.
-          own = ctx.host.downcase
+        # In a script most dotted numbers are versions and drawings. One counts as the host of a URL that a string
+        # opens with (`"http://10.47.58.98/search"`), or behind a key that says so (`TS_HOST = '10.1.4.2'`).
+        # Each also needs one of these, which the sieve can look for.
+        class_getter script_ip_needle : Regex { Utf8.tolerant(/:\/\/10\.|:\/\/172\.|:\\\/\\\/10\.|:\\\/\\\/172\.|192\.168\.|"10\.|'10\.|`10\.|"172\.|'172\.|`172\./) }
+        class_getter script_ip : Regex { Utf8.tolerant(/(?<=["'`\/])(?:10(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2})(?=[:"'`\/?#\\])/) }
+        class_getter script_host : Regex { Utf8.tolerant(/(?:["'`](?:https?|wss?):(?:\/\/|\\\/\\\/)|(?:(?<!local)host(?:_?name|_?ip|_?addr(?:ess)?)?|server(?:_?ip|_?addr(?:ess)?|_?name|_?url)?)\\?["']?\s{0,40}[:=]\s{0,40}\\?["'`])\z/i) }
+        # Of a field's or a schema's sample (`example: "http://10.1.2.80"`).
+        class_getter script_sample : Regex { Utf8.tolerant(/(?:placeholder|examples?|sample|hint|helper_?text|tooltip|description)\\?["']?\s{0,4}[:=,(\[]{1,2}\s{0,4}["'`][^"'`]{0,12}\z/i) }
+        # What routers, emulators and manuals call themselves, on any network.
+        class_getter usual_address : Regex { /\A(?:192\.168\.[01]\.(?:1|2|10|100|101|254)|10\.0\.0\.(?:1|2|5|10|100|138)|10\.0\.[23]\.2|172\.1[67]\.0\.[12]|192\.168\.(?:33\.10|49\.2|56\.1|56\.10|56\.101|99\.100))\z/ }
+
+        # Has it nothing but the look of an address, there in a script? A `.0` at its end is a network's, or a version's.
+        private def no_host?(before : String, address : String) : Bool
+          !BodyLeaks.script_host.matches?(before) || address.ends_with?(".0") || BodyLeaks.script_sample.matches?(before) ||
+            BodyLeaks.usual_address.matches?(address)
+        end
+
+        private def check_private_ip(ctx : Context, acc : Array(Detection), text : String, pattern : Regex = BodyLeaks.private_ip) : Nil
+          page = ctx.html? && (ctx.response.try(&.status) || 0) < 400
+          # A manual's code shows somebody's network, not this one.
+          plain = page && pattern.matches?(text) ? Passive.without_samples(text) : text
+          known = KnownAddresses.new(ctx)
+          found = nil.as(String?)
+          each_address(plain, pattern, page) do |address|
+            break if known.full?
+            break found = address unless known.includes?(address)
+          end
+          found ||= code_address(text, known) unless plain.same?(text)
+          acc << leak(ctx, "private_ip_leak", "Private IP address disclosed", Store::Severity::Low, found) if found
+        end
+
+        # The flow's own address is not a disclosure: an intranet app served from `https://10.20.0.15` links its own
+        # pages by that address. Nor is one that the request had.
+        private class KnownAddresses
+          def initialize(@ctx : Context)
+            @own = @ctx.host.downcase
+            @asked = Set(String).new
+          end
+
+          def full? : Bool
+            @asked.size >= MAX_ASKED
+          end
+
+          def includes?(address : String) : Bool
+            return true if address == @own || @asked.includes?(address)
+            sent = @sent ||= BodyLeaks.sent(@ctx)
+            return false unless BodyLeaks.names?(sent, address)
+            @asked << address
+            true
+          end
+
+          @sent : String?
+        end
+
+        # A `<code>` with an address and no more in it: a page that shows the state of something writes its values so
+        # (`Pod IP: <code>10.244.1.17</code>`), where a manual has the whole command.
+        class_getter code_cell : Regex { Utf8.tolerant(/<code(?:\s[^<>]{0,200})?>\s*(?:[a-z][a-z\d+.:\-]{1,30}:\/\/)?(?:[\w.\-]{1,32}@)?(?=1)((?:10|172|192)(?:\.\d{1,3}){3})(?::\d{1,5})?(?:\/[^\s<>]{0,200})?\s*<\/code/i) }
+
+        private def code_address(text : String, known : KnownAddresses) : String?
+          bytes = text.to_slice
+          left = MAX_ADDRESSES
+          text.scan(BodyLeaks.code_cell) do |m|
+            return if (left -= 1) < 0 || known.full?
+            address = m[1]
+            next if address.ends_with?(".0") || !BodyLeaks.private_ip.matches?(address) || NETWORK_NAMES.includes?(address) || BodyLeaks.usual_address.matches?(address)
+            from = {m.byte_begin(0) - VERSION_WINDOW, 0}.max
+            return address unless version_context?(Utf8.text(bytes[from, m.byte_begin(0) - from])) || known.includes?(address)
+          end
+          nil
+        end
+
+        # The addresses of `text` that are one. A 4-part software/assembly version
+        # (e.g. "File version 10.0.1.2", {"version":"10.0.0.0"}) also collides with 10.0.0.0/8,
+        # so a candidate immediately preceded by a version-context word is passed over.
+        private def each_address(text : String, pattern : Regex, page : Bool, & : String ->) : Nil
+          bytes = text.to_slice
+          script = !pattern.same?(BodyLeaks.private_ip)
           drawn = nil.as(Bool?)
-          sent = nil.as(String?)
-          asked = Set(String).new
-          text.scan(BodyLeaks.private_ip) do |m|
-            next if m[0] == own || NETWORK_NAMES.includes?(m[0]) || asked.includes?(m[0])
+          # What the text has once called a version is one wherever it stands, but for the host of a URL or of a port.
+          told = Set(String).new
+          left = MAX_ADDRESSES
+          text.scan(pattern) do |m|
+            break if (left -= 1) < 0
+            next if NETWORK_NAMES.includes?(m[0])
             # Only the few bytes BEFORE the match decide version-context; slice a bounded window
             # off the match's BYTE index rather than m.pre_match (which allocates the whole
             # prefix — over a body full of version-shaped candidates that is O(n²) transient
@@ -681,20 +766,59 @@ module Gori
             # `Utf8.text` repairs a window cut mid-character.
             start = m.byte_begin(0)
             from = {start - VERSION_WINDOW, 0}.max
-            before = Utf8.text(text.to_slice[from, start - from])
-            next if version_context?(before) || BodyLeaks.example_before.matches?(before) || file_version?(before, text.to_slice, m.byte_end(0))
-            if path_data?(before, text.to_slice, m.byte_end(0))
-              drawn = BodyLeaks.drawing.matches?(text) if drawn.nil?
-              next if drawn
-            end
-            sent ||= BodyLeaks.sent(ctx)
-            if BodyLeaks.names?(sent, m[0])
-              asked << m[0]
-              asked.size < MAX_ASKED ? next : break
-            end
-            acc << leak(ctx, "private_ip_leak", "Private IP address disclosed", Store::Severity::Low, m[0])
-            break
+            before = Utf8.text(bytes[from, start - from])
+            next if script && no_host?(before, m[0])
+            stop = m.byte_end(0)
+            next if version?(m[0], before, bytes, stop, page, told) || explained?(m[0], before, bytes, stop, page)
+            path = path_data?(before, bytes, stop)
+            drawn = BodyLeaks.drawing.matches?(text) if path && drawn.nil?
+            yield m[0] unless path && drawn
           end
+        end
+
+        # Is it a version, by the word in front of it or because it was `told` before?
+        private def version?(address : String, before : String, bytes : Bytes, stop : Int32, page : Bool, told : Set(String)) : Bool
+          return true if told.includes?(address) && !before.ends_with?('/') && !port?(bytes, stop)
+          return false unless version_context?(before) || (page && released?(address, before, bytes, stop))
+          told << address
+          true
+        end
+
+        # A version has none: `10.20.30.40:22`.
+        private def port?(bytes : Bytes, stop : Int32) : Bool
+          bytes[stop]? == ':'.ord && !!bytes[stop + 1]?.try { |byte| '0'.ord <= byte <= '9'.ord }
+        end
+
+        # Do the bytes around it say that it is a file's version, a sample or, on a `page`, what a manual writes?
+        private def explained?(address : String, before : String, bytes : Bytes, stop : Int32, page : Bool) : Bool
+          BodyLeaks.example_before.matches?(before) || file_version?(before, bytes, stop) ||
+            (page && told?(address, before, bytes, stop))
+        end
+
+        # How many are looked at: a body of nothing else would hold the scan up.
+        MAX_ADDRESSES = 2000
+
+        # A page that tells how to set something up writes a whole network (`192.168.10.0/24`), or the address a router
+        # has out of the box. The file of a release has its version in its name (`jdk-10.0.2.1-linux.tar.gz`).
+        class_getter network_behind : Regex { Utf8.tolerant(/\A\/(?:[12]?\d|3[0-2])(?!\.?\w|\/)/) }
+        class_getter place_behind : Regex { Utf8.tolerant(/\A(?::\d|\/\w)/) }
+        class_getter field_before : Regex { Utf8.tolerant(/\bvalue\s?=\s?["']?\z/i) }
+        # Where a script or a form sends something (`api:'http://192.168.0.1'`). A manual has it in a link.
+        class_getter origin_before : Regex { Utf8.tolerant(/(?<!\bhref=)["'`]\s?(?:https?|wss?):(?:\/\/|\\\/\\\/)\z/i) }
+        class_getter release_before : Regex { Utf8.tolerant(/[A-Za-z]\d{0,2}[\-_]v?\z/) }
+        class_getter release_behind : Regex { Utf8.tolerant(/\A(?:[\-_+.][\w.\-+]{0,60})?\.(?:zip|exe|msi|dmg|pkg|deb|rpm|jar|war|tar|tgz|t?gz|bz2|xz|7z|apk|ipa|iso|img|run|whl|gem|nupkg)\b/) }
+        ROUTERS = Set{"192.168.0.1", "192.168.1.1"}
+
+        private def told?(address : String, before : String, bytes : Bytes, stop : Int32) : Bool
+          behind = Utf8.text(bytes[stop, {FILE_WINDOW, bytes.size - stop}.min])
+          return true if address.ends_with?(".0") && BodyLeaks.network_behind.matches?(behind)
+          ROUTERS.includes?(address) && !BodyLeaks.place_behind.matches?(behind) && !BodyLeaks.field_before.matches?(before) &&
+            !BodyLeaks.origin_before.matches?(before)
+        end
+
+        private def released?(address : String, before : String, bytes : Bytes, stop : Int32) : Bool
+          address.starts_with?("10.") && BodyLeaks.release_before.matches?(before) &&
+            BodyLeaks.release_behind.matches?(Utf8.text(bytes[stop, {FILE_WINDOW, bytes.size - stop}.min]))
         end
 
         # What the request itself says, in its target, its body and the `headers`: an answer discloses no host and
@@ -719,14 +843,13 @@ module Gori
         # either side, as it may in a table of measurements, so the text has to have a path at all.
         class_getter drawing : Regex { Utf8.tolerant(/<(?:path|svg)\b|u003[cC](?:path|svg)\b|\bd\\?["']?\s*[:=]\s*\\?["'`][Mm]|["'`]\s*[Mm]\s?-?\.?\d/) }
         class_getter fraction_before : Regex { Utf8.tolerant(/\.\d+[, \-]\z/) }
-        # Two may be run together there as well (`10.78.46.22 1.24.59`), four numbers are an address.
-        class_getter fraction_behind : Regex { Utf8.tolerant(/\A(?:[, ]-?|-)\d*\.\d++(?:\.\d++)?(?![.\d])/) }
+        # Two may be run together there as well (`10.78.46.22 1.24.59`), four numbers are an address. Or a whole number
+        # comes first, in the short way that only a path is written (`10.7.5.4-1,.8`): a log has `10.7.5.4 200 0.8`.
+        class_getter fraction_behind : Regex { Utf8.tolerant(/\A(?:(?:[, ]-?|-)\d*\.\d++(?:\.\d++)?|(?:-\d{1,4}(?:[, ]-?|-)\d*|[, ]-?\d{1,4}(?:-\d*|[, ]-?))\.\d++(?:\.\d++)?)(?![.\d])/) }
 
-        # The rest of an arc, whose two radii stand in front run together: its angle, its two flags and where it
-        # goes (`a.75.75 0 01-1.496.106`, `a68 68 0 0 1-1.54`).
-        # In front of them the path goes on: a letter or a number.
-        class_getter arc_before : Regex { Utf8.tolerant(/(?:[A-Za-z]|\d[ ,]?-?)\z/) }
-        class_getter arc_behind : Regex { Utf8.tolerant(/\A[ ,]-?\d{1,3}(?:\.\d{1,3})?[ ,][01][ ,]?[01][ ,]?-?\.?\d/) }
+        # Otherwise the path has to stand in front of it (`path_before`), and go on behind: with a number, as the angle
+        # of an arc whose two radii are run together (`a.75.75 0 01-1.496.106`), or with its next command.
+        class_getter path_behind : Regex { Utf8.tolerant(/\A[, ]?(?:-?\.?\d|[MmLlHhVvCcSsQqTtAaZz][ ]?[\d.\-Mm"'])/) }
 
         # `/libs/player/10.2.4.1/player.min.js`: the directory of a release, `10.13.0.5-release_5314` too.
         class_getter dir_before : Regex { Utf8.tolerant(/(?<![\/:\\])\\?\/\z/) }
@@ -748,7 +871,7 @@ module Gori
         private def path_data?(before : String, bytes : Bytes, stop : Int32) : Bool
           behind = Utf8.text(bytes[stop, {PATH_NUMBER_WINDOW, bytes.size - stop}.min])
           (BodyLeaks.fraction_before.matches?(before) && BodyLeaks.fraction_behind.matches?(behind)) ||
-            (BodyLeaks.arc_before.matches?(before) && BodyLeaks.arc_behind.matches?(behind) && BodyLeaks.path_before.matches?(before))
+            (BodyLeaks.path_behind.matches?(behind) && BodyLeaks.path_before.matches?(before))
         end
 
         # What an arc stands behind: the path from its start, or nothing but its commands and numbers.
@@ -773,17 +896,21 @@ module Gori
         # that is the shared BODY_CAP every non-client rule works from, and widening a content
         # scan is a different, measurable trade from widening a tag scan.
         private def check_html_sinks(ctx : Context, acc : Array(Detection), text : String) : Nil
-          check_mixed_content(ctx, acc, text) if ctx.scheme == "https" && BodyLeaks.http_gate.matches?(text)
+          check_mixed_content(ctx, acc, text) if ctx.scheme == "https" && found?(ctx, BodyLeaks.http_gate, text)
           # Read again without scripts and code that is only shown, once there is a hit: a loader's
           # `frame.src="javascript:…"` is no attribute.
           markup = nil.as(String?)
-          if BodyLeaks.js_uri_gate.matches?(text) && BodyLeaks.inline_js_uri.matches?(text)
+          if found?(ctx, BodyLeaks.js_uri_gate, text) && BodyLeaks.inline_js_uri.matches?(text)
             markup = Passive.markup(text)
             flag_inline_js_uri(ctx, acc) if in_tag?(markup)
           end
-          if BodyLeaks.blank_gate.matches?(text) && opens_other_site?(ctx, text) && opens_other_site?(ctx, markup || Passive.markup(text))
+          if found?(ctx, BodyLeaks.blank_gate, text) && opens_other_site?(ctx, text) && opens_other_site?(ctx, markup || Passive.markup(text))
             flag_reverse_tabnabbing(ctx, acc)
           end
+        end
+
+        private def found?(ctx : Context, pattern : Regex, text : String) : Bool
+          ctx.sieve.may?(pattern) && pattern.matches?(text)
         end
 
         # Does an address of the kind stand in a tag, and not in a text about one (`&lt;a href="javascript:…"&gt;`)?
@@ -842,11 +969,10 @@ module Gori
 
         # {active sub-resource, image or media, form} that name an `http://` URL.
         private def cleartext_targets(ctx : Context, text : String) : {Bool, Bool, Bool}
-          src = BodyLeaks.src_gate.matches?(text)
-          active = (src && BodyLeaks.mixed_active.matches?(text)) || BodyLeaks.mixed_active_link.matches?(text) ||
-                   BodyLeaks.mixed_active_object.matches?(text)
-          form = BodyLeaks.insecure_form.matches?(text) ||
-                 (ctx.sieve.may?(BodyLeaks.insecure_formaction) && BodyLeaks.insecure_formaction.matches?(text))
+          src = found?(ctx, BodyLeaks.src_gate, text)
+          active = (src && BodyLeaks.mixed_active.matches?(text)) || found?(ctx, BodyLeaks.mixed_active_link, text) ||
+                   found?(ctx, BodyLeaks.mixed_active_object, text)
+          form = found?(ctx, BodyLeaks.insecure_form, text) || found?(ctx, BodyLeaks.insecure_formaction, text)
           {active, src && BodyLeaks.mixed_passive.matches?(text), form}
         end
 

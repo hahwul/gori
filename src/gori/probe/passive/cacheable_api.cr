@@ -181,28 +181,44 @@ module Gori
 
         # The edge's cookies are `Cookies.edge?`; the last lines are display settings a page keeps for
         # visitors nobody signed in.
-        TRACKING_COOKIES = {"_ga", "_gid", "_gat", "_gcl_au", "_fbp", "_fbc", "_clck", "_clsk",
-                            "_uetsid", "_uetvid", "_ttp", "_tt_enable_cookie", "ajs_anonymous_id", "ajs_user_id",
-                            "optanonconsent", "optanonalertboxclosed", "cookieconsent_status",
-                            "__gads", "__gpi", "__eoi", "hubspotutk", "__hstc", "__hssc", "__hssrc", "_dd_s",
-                            "cookieconsent", "cookieyes-consent", "euconsent-v2", "__stripe_mid", "__stripe_sid",
-                            "s_cc", "s_sq", "s_vi", "s_fid", "_scid", "_scid_r", "_sctr", "_pin_unauth",
-                            "_rdt_uuid", "li_fat_id", "_mkto_trk", "_vwo_uuid", "_vwo_uuid_v2",
-                            "_shopify_y", "_shopify_s", "__qca", "cto_bundle", "optimizelyenduserid", "tealeafakasid",
-                            "lang", "language", "locale", "next_locale", "i18next", "i18n_redirected", "theme", "tz", "timezone",
-                            # Named after a session or a token, and there before anyone signs in: Application
-                            # Insights, consent dialogs, pixels, session replay and monitoring scripts.
-                            "ai_session", "ai_user", "didomi_token", "ttcsid", "tasessionid", "tltsid", "analytics_session_id",
-                            "quantummetricsessionid", "quantummetricuserid", "rl_session", "rl_anonymous_id", "rl_user_id",
-                            "_gd_session", "_gd_visitor", "_gd_svisitor", "_parsely_session", "_parsely_visitor", "s_sess",
-                            "s_pers", "s_ecid", "mbox", "_twsid", "gpp_sid", "fpgsid", "fpau", "fplc", "optimizelysession",
-                            "aatsession", "_cq_session", "signals-sdk-session-id", "trwsa.sid", "sessiontimer", "utag_main", "__kla_id", "_cb", "fccdcf", "_pubcid", "_sp_su",
-                            "lotame_domain_check", "wcs_bt", "_fwb", "_shopify_analytics", "_shopify_marketing",
-                            "dtcookie", "dtsa", "dtpc", "dtlatc", "rxvisitor", "rxvt", ".aspnet.consent", ".aspnetcore.culture"}.map(&.to_slice)
-        TRACKING_PREFIXES = {"_ga_", "_gat_", "_gac_", "_gcl_", "_dc_gtm_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm",
-                             "_pk_id", "_pk_ses", "_ym_", "amp_", "ph_phc_", "sbjs_", "ttcsid_",
-                             "analytics_session_id.", "crisp-client", "kndctr_", "_evga_", "_sfid_", "_sp_id.", "_sp_ses.",
-                             "_cs_", "hm_lvt_", "hm_lpvt_", "adrum_", "ab.storage."}.map(&.to_slice)
+        TRACKING = CookieNames.new(
+          {"_ga", "_gid", "_gat", "_gcl_au", "_fbp", "_fbc", "_clck", "_clsk",
+           "_uetsid", "_uetvid", "_ttp", "_tt_enable_cookie", "ajs_anonymous_id", "ajs_user_id",
+           "optanonconsent", "optanonalertboxclosed", "cookieconsent_status",
+           "__gads", "__gpi", "__eoi", "hubspotutk", "__hstc", "__hssc", "__hssrc", "_dd_s", "_dd_s_v2",
+           "cookieconsent", "cookieyes-consent", "euconsent-v2", "__stripe_mid", "__stripe_sid",
+           "s_cc", "s_sq", "s_vi", "s_fid", "_scid", "_scid_r", "_sctr", "_pin_unauth",
+           "_rdt_uuid", "li_fat_id", "_mkto_trk", "_vwo_uuid", "_vwo_uuid_v2",
+           "_shopify_y", "_shopify_s", "__qca", "cto_bundle", "cto_bidid", "optimizelyenduserid", "tealeafakasid",
+           "lang", "language", "locale", "next_locale", "i18next", "i18n_redirected", "theme", "tz", "timezone",
+           # Named after a session or a token, and there before anyone signs in: Application
+           # Insights, consent dialogs, pixels, session replay, chat windows and monitoring scripts.
+           "ai_session", "ai_user", "didomi_token", "ttcsid", "tasessionid", "tltsid", "analytics_session_id",
+           "quantummetricsessionid", "quantummetricuserid", "rl_session", "rl_anonymous_id", "rl_user_id", "rl_trait",
+           "_gd_session", "_gd_visitor", "_gd_svisitor", "_parsely_session", "_parsely_visitor", "s_sess",
+           "s_pers", "s_ecid", "mbox", "_twsid", "_twpid", "gpp_sid", "fpid", "fpgsid", "fpau", "fplc", "optimizelysession",
+           "aatsession", "signals-sdk-session-id", "signals-sdk-user-id", "trwsa.sid", "sessiontimer", "utag_main", "__kla_id", "_cb",
+           "fccdcf", "fcnec", "_pubcid", "_pubcid_cst", "_sharedid", "_sharedid_cst", "_sp_su",
+           "lpsessionid", "lpvid", "bcsessionid", "da_sid", "da_lid", "xtsid", "xtvid", "dc_sid", "dc_session_id", "uuid_tt_dd", "yabs-sid",
+           "lotame_domain_check", "wcs_bt", "_fwb", "_shopify_analytics", "_shopify_marketing",
+           "dtcookie", "dtsa", "dtpc", "dtlatc", "rxvisitor", "rxvt", ".aspnet.consent", ".aspnetcore.culture",
+           # Visitor numbers of ad exchanges and of measuring services, and what a script keeps beside them.
+           "g_state", "_gtmeec", "_grecaptcha", "test_cookie", "receive-cookie-deprecation", "_cc_id", "__obref", "_scor_uid", "_zitok",
+           "_yjsu_yjad", "_ly_su", "_kmpid", "dable_uid", "pcid", "nnb", "uids", "oaid", "oax", "apache", "af_id", "afuserid", "af_sync",
+           "personalization_id", "guest_id_ads", "guest_id_marketing", "bcookie", "bscookie", "lidc", "li_sugr", "li_gc",
+           "usermatchhistory", "analyticssynchistory", "yandexuid", "yuidss", "bidupsid", "cna", "isg", "tfstk", "xlly_s",
+           "cb_user_id", "cb_group_id", "cb_anonymous_id", "drift_aid", "driftt_aid", "6suuid", "pardot", "at_check", "ir_pi", "ir_gbd",
+           "_pcid", "_pctx", "_pcus", "__pvi", "__tbc", "__pat", "compass_uid", "cx_p", "cx_g", "__pdst",
+           "usprivacy", "consentuuid", "otgppconsent", "_otpreferencessynced", "notice_behavior", "notice_preferences", "notice_gdpr_prefs", "cookiehub",
+           # What WordPress and Magento keep for their own scripts.
+           "wordpress_test_cookie", "private_content_version", "section_data_ids", "mage-messages"},
+          {"_ga_", "_gat_", "_gac_", "_gcl_", "_dc_gtm_", "gtm_", "_hj", "amcv_", "amcvs_", "intercom-", "__utm",
+           "_pk_id", "_pk_ses", "_ym_", "amp_", "ph_phc_", "sbjs_", "ttcsid_",
+           "analytics_session_id.", "crisp-client", "kndctr_", "_evga_", "_sfid_", "_sp_id.", "_sp_ses.",
+           "_cs_", "hm_lvt_", "hm_lpvt_", "hmaccount", "adrum_", "ab.storage.",
+           "_trk_", "_harry_", "kampyle", "qsi_", "everest_", "sa-user-id", "panoramaid", "permutive-id", "sailthru_", "_lr_", "_lc2_fpi",
+           "_cq_", "_biz_", "_iiq_", "_chartbeat", "_cb_", "___nrbi", "__rtbh.", "pbjs_", "rl_page_init_", "osano_consentmanager", "lpsid-",
+           "baiduid", "wp-settings-", "mage-cache-", "mage-translation-"})
         MIXPANEL_PREFIX = "mp_".to_slice
         MIXPANEL_SUFFIX = "_mixpanel".to_slice
 
@@ -228,8 +244,7 @@ module Gori
         def self.tracking?(name : Bytes) : Bool
           # Akamai's mPulse, in capitals: `rt` is a refresh token.
           return true if Cookies.edge?(name) || name == "RT".to_slice
-          return true if TRACKING_COOKIES.any? { |t| t.size == name.size && AsciiBytes.starts_with_ci?(name, t) }
-          return true if TRACKING_PREFIXES.any? { |pre| AsciiBytes.starts_with_ci?(name, pre) }
+          return true if TRACKING.includes?(name)
           AsciiBytes.starts_with_ci?(name, MIXPANEL_PREFIX) && name.size >= MIXPANEL_SUFFIX.size &&
             AsciiBytes.starts_with_ci?(name[name.size - MIXPANEL_SUFFIX.size, MIXPANEL_SUFFIX.size], MIXPANEL_SUFFIX)
         end
@@ -250,11 +265,14 @@ module Gori
           said = {ctx.cache_control, document_control(ctx)}
           return true if said.any? { |parts| named_by_content?(ctx, parts, path) }
           return false unless STATIC_JSON.any? { |ext| path.ends_with?(ext) }
-          return true if path.starts_with?("/_next/data/") && said.any? { |parts| CacheControl.int(parts, "s-maxage").try(&.>(0)) }
+          return true if CacheableApi.next_data.matches?(path) && said.any? { |parts| CacheControl.int(parts, "s-maxage").try(&.>(0)) }
           return false unless modified = resp.headers.get?("Last-Modified")
           resp.headers.get?("Accept-Ranges").try(&.strip) == "bytes" || resp.headers.get?("Server").try(&.strip) == "AmazonS3" ||
             nginx_file_tag?(resp.headers.get?("ETag"), modified)
         end
+
+        # An application of Next.js may stand under a path of its own (`/blog/_next/data/…`).
+        class_getter next_data : Regex { Utf8.tolerant(/\A(?:\/[\w.\-]{1,40}){0,3}\/_next\/data\//) }
 
         # What the CDN is told to keep of an answer that the server itself calls private is no document.
         private def document_control(ctx : Context) : Array(String)

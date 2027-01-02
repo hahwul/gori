@@ -21,6 +21,7 @@ module Gori
         IMPORT      = "import()"
         JQUERY_CALL = "jQuery()"
         JQUERY_ADD  = "jQuery insertion of a variable"
+        JQUERY_HTML = "jQuery.html()"
 
         # Those that only a link's own value counts for. What a renderer walks through is called `e.data` as well
         # (`h("a",{href:e.data.uri})`), and the way back to a list is kept in the storage.
@@ -31,14 +32,31 @@ module Gori
         private def self.named_sink(live : LiveSources, bytes : Bytes, twin : Twin?, label : String, from : Int32, to : Int32, text : String) : String?
           case label
           when JQUERY_INSERT then twin.try { |both| jquery_insert(bytes, both, label, from, to, text) }
-          when NAV_ASSIGN    then label unless own_location?(bytes, from, text)
           when ATTRIBUTE     then twin.try { |both| attribute_sink(bytes, both, from, to) }
           when PROPERTY      then twin.try { |both| property_sink(bytes, both, from, to, text) }
-          when INSERT_HTML   then twin.try { |both| label if both.text_at(from, to - from).includes?("insertHTML") }
-          when JQUERY_CALL   then label if jquery_call?(live, text)
-          when LINK          then twin.try { |both| label if rendered?(both, from) }
-          else                    label
+          else                    label if real_sink?(live, bytes, twin, label, from, to, text)
           end
+        end
+
+        # Is the sink matched at [from, to) what its pattern takes it for?
+        private def self.real_sink?(live : LiveSources, bytes : Bytes, twin : Twin?, label : String, from : Int32, to : Int32, text : String) : Bool
+          case label
+          when NAV_ASSIGN  then !own_location?(bytes, from, text)
+          when INSERT_HTML then twin.try(&.text_at(from, to - from).includes?("insertHTML")) || false
+          when JQUERY_CALL then jquery_call?(live, text)
+          when JQUERY_HTML then sole_argument?(bytes, from, to)
+          when LINK        then twin.try { |both| rendered?(both, from) } || false
+          else                  true
+          end
+        end
+
+        # jQuery's `.html(x)` takes one argument: `editor.clean.html(x,tags,attributes)` is a cleaner. A `,` behind the
+        # last one is a formatter's, and `$("#a")` takes no notice of more.
+        private def self.sole_argument?(bytes : Bytes, from : Int32, to : Int32) : Bool
+          stop = statement_bounds(bytes, from, to)[1]
+          hi = value_end(bytes, to, stop, false)
+          return true if hi == stop || bytes[hi] != ','.ord
+          bytes[skip_space(bytes, hi + 1, bytes.size)]? === ')' || jquery?(bytes, from)
         end
 
         private def self.jquery_call?(live : LiveSources, text : String) : Bool

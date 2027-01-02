@@ -102,12 +102,13 @@ module Gori
           text = ctx.body_text
           return if text.nil? || text.empty?
 
-          ctx.html? ? check_page(ctx, acc, text) : check_json(ctx, acc, text)
+          return check_page(ctx, acc, text) if ctx.html?
+          check_json(ctx, acc, text) if ctx.body_capped? || ctx.sieve.may?(ApiDocsExposed.spec_version)
         end
 
         private def check_page(ctx : Context, acc : Array(Detection), text : String) : Nil
           ApiDocsExposed.html_signatures.each do |(prefilter, markup, call, label, severity)|
-            next unless prefilter.matches?(text)
+            next unless ctx.sieve.may?(prefilter) && prefilter.matches?(text)
             next unless markup.try(&.matches?(text)) || (call && ctx.client_code.any? { |code| call.matches?(code) })
             return emit(acc, ctx, label, severity)
           end
