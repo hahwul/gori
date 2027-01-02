@@ -443,6 +443,26 @@ turns that off. It governs the TUI only. `gori run repeater send` still needs
 default). WebSocket sends, marked sub-tabs sent on one connection or at once, and
 timing runs are not recorded, and the status line says so once.
 
+## Privacy Mode for screen sharing {#privacy-mode}
+
+Before sharing your screen, press `Ctrl-P`, choose **Privacy Mode: Toggle**, and check for **PRIVACY ON**. Press `H` to open **History** and use `↑` and `↓` to move through the read-only list. Stop sharing before you toggle Privacy Mode off and confirm.
+
+Privacy Mode covers the current gori screen and any window title gori controls. Check your terminal scrollback, shell-managed titles, and other windows separately. Stored data and exports stay unchanged.
+
+### What others can see {#privacy-visible-fields}
+
+History keeps its layout and colors. By default it shows timestamps, standard HTTP methods, protocols, host aliases, status codes, source labels, media types, response sizes, and durations. Dots mask hidden values. The filter, custom columns, preview, and other views stay hidden.
+
+- Each host keeps the same alias for the session. After 5,000 distinct hosts, new hosts appear as a dash.
+- **TYPE** shows a short label for known media types and `other` for everything else. It omits header parameters.
+- The optional **Headers**, **Body**, and **Notifications** fields show only a known MIME type, the stored body size, and the unread count, respectively.
+
+### Choose visible fields {#privacy-configure}
+
+Press `Ctrl-P` and choose **Privacy Mode: Configure**. Toggle fields with `Space` and press `Enter` to apply. If you decline to show additional fields, the ones you removed stay hidden.
+
+gori saves your choices in `settings.json` and asks again each session before showing real hostnames, paths, query strings, or the project name. Choose **Privacy Mode: Reset** to restore the defaults.
+
 ## Filtering History
 
 History is searchable with gori's [query language](/reference/query-language/). A few examples:

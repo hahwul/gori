@@ -333,6 +333,10 @@ cp bin/gori /usr/local/bin/
 
 디버그 빌드는 클론한 뒤 `ruto build`를 실행하면 됩니다. `pkg-config`가 HTTP/3 라이브러리 세 개 중 하나라도 찾지 못하면 고정 버전의 소스를 내려받아 SHA256 해시를 검증하고 `.quic-deps`에 빌드합니다. 그 단계 전에 CMake를 설치하세요. 패키지 이름은 [HTTP/3 라이브러리](#http3-libraries-ngtcp2-nghttp3) 절에 있습니다. 이후 `ruto build`와 `ruto test`는 별도 `export` 없이 이 디렉터리를 사용합니다. 라이브러리만 미리 준비하려면 `ruto quic-deps`를 실행하세요.
 
+### 노트 내보내기용 UTF-8 검증 옵션 {#simdutf}
+
+노트를 JSON으로 내보낼 때 gori는 기본적으로 Crystal로 노트 본문의 UTF-8을 검증합니다. 대량으로 내보낼 때는 `shards build -Dwith_simdutf`로 [simdutf](https://github.com/simdutf/simdutf)의 실험적 C API를 사용할 수 있습니다. 링커와 런타임 로더가 `simdutf_validate_utf8`을 찾을 수 있도록 전체 공유 라이브러리를 설치하세요(simdutf 9.6.0에서 테스트). 두 빌드 모두 잘못된 바이트는 Crystal로 대체합니다.
+
 ### Brotli / Zstd 없이 빌드 {#building-without-brotli-zstd}
 
 해당 라이브러리를 사용할 수 없다면 이를 빼고 빌드하세요. Gzip과 deflate 디코딩(Crystal 표준 라이브러리 제공)은 계속 동작합니다. Brotli와 Zstd 본문에는 "decoder not built in" 안내가 표시됩니다:
