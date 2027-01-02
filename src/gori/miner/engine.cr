@@ -254,6 +254,7 @@ module Gori::Miner
       @valid = Hash({Location, Int32}, Array(String)).new
       @containers = @config.locations.to_h { |loc| {loc, Inject.containers(@base, loc)} }
       @asking = Location.values.to_h { |loc| {loc, Mutex.new} }
+      @backend.resend_slot = -> { pace(pace_interval) }
       # The macro's steps are this run's traffic: charged to its budget (the same
       # `CappedBackend` every probe goes through), held to its rate, and stopped with it.
       @limiter.gate.stopped = -> { @stopped }

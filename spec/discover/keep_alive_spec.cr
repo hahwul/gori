@@ -12,6 +12,7 @@ private class KeepAliveOrigin
   getter connections : Int32 = 0
   getter requests : Int32 = 0
   getter first_head : String = ""
+  getter times = [] of Time::Instant
 
   # `drop_every` N: every Nth request is read in full and the connection closed unanswered, so
   # a reused socket's request goes stale and the pool re-sends it.
@@ -40,6 +41,7 @@ private class KeepAliveOrigin
       break unless head
       @first_head = String.new(head) if @first_head.empty?
       @requests += 1
+      @times << Time.instant
       break if (n = @drop_every) && @requests % n == 0
       body = "pong"
       conn << "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n" << body
@@ -51,6 +53,48 @@ private class KeepAliveOrigin
   ensure
     conn.close rescue nil
   end
+end
+
+# Every fetch finds its parked connection closed, so each is sent twice when the gate lets it.
+private class StaleBackend < D::Backend
+  getter sent = 0
+  getter refusals = [] of String
+  @gate : Proc(String?)? = nil
+
+  def resend_gate=(gate : Proc(String?)) : Nil
+    @gate = gate
+  end
+
+  def fetch(scheme : String, host : String, port : Int32, target : String) : Gori::Repeater::Result
+    @sent += 1
+    if err = @gate.try(&.call)
+      @refusals << err # the fetch keeps the failure its first copy got
+      return Gori::Repeater::Result.new(Bytes.empty, nil, nil, 1_i64, "connection closed before a response")
+    end
+    @sent += 1
+    head = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, Bytes.empty, Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64)
+  end
+end
+
+# The project budget's slots that are out: taken and not handed back.
+private class BudgetScope < D::OpenScope
+  getter taken = 0
+
+  def admit : String?
+    @taken += 1
+    nil
+  end
+
+  def refund(n : Int32) : Nil
+    @taken -= n
+  end
+end
+
+private def sweep(rps : Float64, retries : Int32 = 0, max_requests : Int64? = nil) : D::Config
+  D::Config.new(concurrency: 1, spider: false, bruteforce: true, max_depth: 0, retries: retries,
+    containment: D::Containment::SameOrigin, keep_alive: true, max_requests: max_requests,
+    rps: rps, retry_pause: 5.seconds)
 end
 
 private def sender(keep_alive : Bool, idle : Int32 = 4) : D::Sender
@@ -156,6 +200,48 @@ describe "Discover keep-alive" do
     s.pool_stats.not_nil!.stale_retries.should be > 0
     origin.requests.should eq(6)
     done.should_not(be_nil).progress.sent.should eq(6)
+  end
+
+  # It went out at once, so a run held to 20 a second sent more than that.
+  it "takes a rate slot for a stale re-send, and one slot of the project budget" do
+    origin = KeepAliveOrigin.new(drop_every: 2)
+    s = sender(true, idle: 1)
+    scope = BudgetScope.new
+    D::Engine.new("http://127.0.0.1:#{origin.port}/", %w[a b c d e f g h], s,
+      sweep(rps: 20.0, max_requests: 6_i64), scope).run { }
+    s.close
+    origin.close
+    s.pool_stats.not_nil!.stale_retries.should be > 0
+    origin.times.size.should eq(6)
+    (origin.times.last - origin.times.first).should be >= 220.milliseconds # five gaps of 50 ms
+    scope.taken.should eq(6)
+  end
+
+  it "neither sends nor charges a re-send once the run is stopped in its wait" do
+    stale = StaleBackend.new
+    scope = BudgetScope.new
+    engine = D::Engine.new("http://h/", %w[a b c], stale, sweep(rps: 0.1, retries: 1), scope)
+    spawn { sleep 50.milliseconds; engine.stop }
+    done = nil.as(D::DoneEvent?)
+    began = Time.instant
+    engine.run { |ev| done = ev if ev.is_a?(D::DoneEvent) }
+    (Time.instant - began).should be < 3.seconds # neither the slot nor the retry pause after it
+    stale.sent.should eq(1)
+    stale.refusals.size.should eq(1)
+    scope.taken.should eq(1)
+    done.should_not(be_nil).progress.sent.should eq(1)
+  end
+
+  it "does not wait for a slot when the run's cap refuses the re-send anyway" do
+    stale = StaleBackend.new
+    scope = BudgetScope.new
+    done = nil.as(D::DoneEvent?)
+    began = Time.instant
+    D::Engine.new("http://h/", %w[a b c], stale, sweep(rps: 0.1, max_requests: 1_i64), scope)
+      .run { |ev| done = ev if ev.is_a?(D::DoneEvent) }
+    (Time.instant - began).should be < 3.seconds
+    stale.refusals.should eq([D::CappedBackend::CAP_ERROR])
+    scope.taken.should eq(1)
   end
 
   # `Plan.build` is the ONE place a Discover::Sender is constructed on every surface, so a

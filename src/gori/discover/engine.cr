@@ -2605,7 +2605,7 @@ module Gori::Discover
         elsif raw.error && !benign_error?(raw.error) && attempts < @config.retries
           failed = raw
           attempts += 1
-          sleep @config.retry_pause
+          nap(@config.retry_pause)
           next
         end
         # Book the outcome HERE — the one line every send passes — rather than in the two
@@ -2651,10 +2651,13 @@ module Gori::Discover
       Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "rate limited (HTTP #{raw.response.try(&.status)})")
     end
 
-    # A keep-alive pool's stale re-send, asked as `paced_fetch` asks a fetch: the project
-    # budget's slot, then the run's cap (handing the slot back when the cap says no). Refused,
-    # the fetch ends with the failure its first copy got.
+    # A keep-alive pool's stale re-send, asked as `paced_fetch` asks a fetch: the rate slot, the
+    # project budget's slot, then the run's cap (handing the budget's back when the cap says no).
+    # Refused, the fetch ends with the failure its first copy got.
     private def resend_refusal : String?
+      # Past the cap the answer is no already: `charge_resend` books it, before any wait.
+      return CappedBackend::CAP_ERROR if @capped.cap_reached? && !@capped.charge_resend
+      return STOPPED unless wait_backoff && pace(pace_interval)
       if err = @scope.admit
         # Latched as `paced_fetch` does, so the run ends `budget_exhausted` and not on the
         # transport failure the refused re-send's first copy got.
