@@ -3759,16 +3759,16 @@ module Gori
       end
 
       private def arrprop(desc : String) : JSON::Any
-        JSON.parse(%({"type":"array","description":#{desc.to_json},"items":{"type":"object"}}))
+        arrayprop(desc, "object")
       end
 
       private def strarrprop(desc : String) : JSON::Any
-        JSON.parse(%({"type":"array","description":#{desc.to_json},"items":{"type":"string"}}))
+        arrayprop(desc, "string")
       end
 
       # Accepts a JSON array directly or a JSON-encoded string, or a string.
       private def arr_or_str_prop(desc : String) : JSON::Any
-        JSON.parse(%({"description":#{desc.to_json},"oneOf":[{"type":"array","items":{"type":"string"}},{"type":"string"}]}))
+        unionprop(desc, [array_schema(type_schema("string")), type_schema("string")])
       end
 
       # `ws_out_messages` / `send_websocket`'s `messages`. A plain string stays a plain TEXT
@@ -3807,7 +3807,29 @@ module Gori
 
       # Accepts a JSON object directly or a JSON-encoded string (LLM clients vary).
       private def jsonprop(desc : String) : JSON::Any
-        JSON.parse(%({"description":#{desc.to_json},"oneOf":[{"type":"object"},{"type":"string"}]}))
+        unionprop(desc, [type_schema("object"), type_schema("string")])
+      end
+
+      # Build composite properties without encoding and parsing their descriptions.
+      # Each call owns its fields so profile filtering and aliases cannot share mutations.
+      private def type_schema(type : String) : JSON::Any
+        JSON::Any.new({"type" => JSON::Any.new(type)})
+      end
+
+      private def array_schema(items : JSON::Any) : JSON::Any
+        schema = type_schema("array")
+        schema.as_h["items"] = items
+        schema
+      end
+
+      private def arrayprop(desc : String, item_type : String) : JSON::Any
+        schema = prop("array", desc)
+        schema.as_h["items"] = type_schema(item_type)
+        schema
+      end
+
+      private def unionprop(desc : String, alternatives : Array(JSON::Any)) : JSON::Any
+        JSON::Any.new({"description" => JSON::Any.new(desc), "oneOf" => JSON::Any.new(alternatives)})
       end
 
       # Hundreds of properties share this shape. Keep their original strings
