@@ -24,7 +24,7 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..1
+          1..2
         end
 
         # The name of the parameter in the evidence; the one sent is made up.
@@ -37,12 +37,19 @@ module Gori
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           path = gate(detail) || return nil
           canary = Miner::Canary.fresh
-          value = URI.encode_www_form(ReflectedParam.probe_value(canary), space_to_plus: false)
-          request = rebuild_query(detail.request_head, detail.request_body, path, "#{Miner::Canary.fresh}=#{value}")
-          Plan.new(request, [Param.new("query", ANY_NAME, canary, minted: true)], endpoint_key(detail, "GET", route(path)))
+          request = asking(detail, path, ReflectedParam.probe_value(canary))
+          Plan.new(request, [Param.new("query", ANY_NAME, canary, minted: true)], endpoint_key(detail, "GET", route(path)), [request])
         end
 
-        def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
+        def followup(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail, index : Int32) : Bytes?
+          gate(detail).try { |path| asking(detail, path, "#{ReflectedParam.probe_value(plan.params[0].canary)}#{END_TAG}") }
+        end
+
+        private def asking(detail : Store::FlowDetail, path : String, value : String) : Bytes
+          rebuild_query(detail.request_head, detail.request_body, path, "#{Miner::Canary.fresh}=#{URI.encode_www_form(value, space_to_plus: false)}")
+        end
+
+        protected def graded(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail, closed : Set(String)) : Array(Detection)
           super.select { |found| found.severity >= Store::Severity::Medium }
         end
 

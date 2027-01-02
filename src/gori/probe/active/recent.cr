@@ -22,6 +22,12 @@ module Gori
           @entries << {key, value}
           value
         end
+
+        # The latest result that the block takes, whatever its key.
+        def find(& : V -> Bool) : V?
+          @entries.reverse_each { |(_, value)| return value if yield value }
+          nil
+        end
       end
 
       # What origins have said no to, for a while: a rule that every resource of an origin would lead to

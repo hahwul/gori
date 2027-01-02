@@ -357,8 +357,11 @@ module Gori
         # Every breakout's echo is taken out, not only the pair's own: the longer ones hold none of
         # the others, so this cannot touch the page.
         private def page(plan : Plan, result : Repeater::Result) : Differential::Page
-          Differential.answer(probe_status(result), result.head, without_echo(decoded_text(result)))
+          text = decoded_text(result)
+          Differential.answer(probe_status(result), result.head, SILENT.fetch(text) { without_echo(text) })
         end
+
+        private SILENT = Recent(String, String).new(8)
 
         private def without_echo(text : String) : String
           text = BooleanBlindSqli.without_quotes(text)
@@ -380,8 +383,10 @@ module Gori
 
         # `text` without them, for each rule that has those gates.
         def self.without_quotes(text : String) : String
-          GATE_ECHO.matches?(text) ? text.gsub(GATE_ECHO, "") : text
+          UNQUOTED.fetch(text) { GATE_ECHO.matches?(text) ? text.gsub(GATE_ECHO, "") : text }
         end
+
+        private UNQUOTED = Recent(String, String).new(8)
 
         # Whether these are the fields of a login, which counts its failures and compares with `=`.
         def self.login?(names : Array(String)) : Bool
@@ -391,7 +396,7 @@ module Gori
         PASSWORD = /(?:pass(?:word|wd|phrase|code)?|pwd|(?:\A|[^a-z])(?:pin|otp))\]?\z/i
 
         private def search?(name : String) : Bool
-          LfiParamTraversal::SEARCH_PARAMS.includes?(field(name))
+          LfiParamTraversal.search?(field(name), name)
         end
 
         # The last part of a name that is a path (a JSON value's, `filter[name]`).
@@ -426,7 +431,8 @@ module Gori
 
         # A filter by a part of a name goes by the name of its column (`?title=lamp`).
         private def words(raw_value : String, login : Bool) : Array(Breakout)
-          return [STRING_CTX] if login || raw_value.empty?
+          return [STRING_CTX] if login
+          return [STRING_CTX, LIKE_CTX] if raw_value.empty?
           TYPED_VALUE.matches?(raw_value.scrub) ? [STRING_CTX, PAREN_CTX, DOUBLE_CTX] : [STRING_CTX, LIKE_CTX, PAREN_CTX, DOUBLE_CTX]
         end
 

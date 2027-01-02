@@ -40,7 +40,7 @@ module Gori
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
-          gate(detail).try { |(path, _)| endpoint_key(detail, "GET", fold_ids(path)) }
+          gate(detail).try { |(path, query)| key_string(detail, path, query) }
         end
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
@@ -53,7 +53,11 @@ module Gori
           nobody = rebuild(asked, nil) do |lines|
             lines.map! { |line| header_name(line) == "cookie" ? CrossSite.without_session(line) : line }.reject!(&.empty?)
           end
-          Plan.new(asked, params, endpoint_key(detail, "GET", fold_ids(path)), [nobody])
+          Plan.new(asked, params, key_string(detail, path, query), [nobody])
+        end
+
+        private def key_string(detail : Store::FlowDetail, path : String, query : String) : String
+          endpoint_key(detail, "GET", "#{fold_ids(path)}#{Route.handler(detail, URI::Params.parse(query).to_a)}")
         end
 
         # What a browser sends for a `<script src>` of another site.

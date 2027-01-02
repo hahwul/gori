@@ -166,10 +166,23 @@ module Gori
                                 "document", "download", "include", "dir", "folder"}
         # Names of a search term. A value that opens with `/` is a path under any name.
         SEARCH_PARAMS = Set{"q", "query", "s", "search", "keyword", "keywords", "term", "terms", "kw"}
+        # What DataTables sends as such.
+        private SEARCH_VALUE = /\Asearch(?:\[|%5B|[.\/])value(?:\]|%5D)?\z/i
+
+        # Whether the field `name`, with `key` as the last part of that, is what a search looks for.
+        def self.search?(key : String, name : String) : Bool
+          SEARCH_PARAMS.includes?(key.downcase) || SEARCH_VALUE.matches?(name.scrub)
+        end
+
         # File-extension tells. The extension must not be followed by another word character, so
         # `.js` no longer matches inside `.json` and `.md` no longer matches inside `.mdx` — the
         # old plain `includes?` treated both as file-like.
-        FILE_EXT = /\.(?:pdf|js|css|png|jpe?g|gif|svg|txt|json|xml|html?|php|log|csv|md|ya?ml|ini|conf)(?![0-9a-z])/i
+        FILE_EXT = begin
+          office = "docx?|docm|xlsx?|xlsm|pptx?|od[tsp]|rtf|hwpx?|epub"
+          packed = "zip|rar|7z|t?gz|tar|bz2|bak|sql"
+          media = "webp|bmp|ico|tiff?|mp[34]|m4[av]|webm|mov|avi|wav|ogg"
+          /\.(?:pdf|js|css|png|jpe?g|gif|svg|txt|json|xml|html?|php|log|csv|md|ya?ml|ini|conf|#{office}|#{packed}|#{media})(?![0-9a-z])/i
+        end
         # A value that is only digits is an identifier, never a traversal-useful filename. Guards
         # the NAME-based branch, where the value is otherwise unconstrained (`?doc=1234`).
         NUMERIC_VALUE = /\A\d+\z/

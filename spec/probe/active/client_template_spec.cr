@@ -105,6 +105,19 @@ describe Gori::Probe::Active::ClientTemplate do
     flagged? { |value| %(<div v-else-if="a"><h1>#{value}</h1></div>) }.should be_true
   end
 
+  # AngularJS compiles the text of its own directives, in an attribute that no other application has.
+  it "flags a value in a directive of AngularJS" do
+    {"ng-bind-template", "ng-href", "data-ng-src", "ng-srcset", "ng-attr-title", "ng-include"}.each do |name|
+      flagged? { |value| %(<body ng-app><a #{name}="/p/#{value}">x</a></body>) }.should be_true, name
+    end
+  end
+
+  it "leaves Livewire, and the short form in prose or a script" do
+    flagged? { |value| %(<div id="app"><h1>#{value}</h1><button wire:click="save" @click="a = 1">x</button></div>) }.should be_false
+    flagged? { |value| %(<div id="app"><h1>#{value}</h1></div><p>write &lt;a @click="go"&gt; here, or @click="go"</p>) }.should be_false
+    flagged? { |value| %(<div id="app"><h1>#{value}</h1></div><script>var t = '<a @click="go">';</script>) }.should be_false
+  end
+
   it "leaves scripts, comments and Angular 2 and later" do
     flagged? { |value| %(<body ng-app><script>var q = "#{value}"</script></body>) }.should be_false
     flagged? { |value| %(<body ng-app><!-- #{value} --></body>) }.should be_false
@@ -119,5 +132,15 @@ describe Gori::Probe::Active::ClientTemplate do
   it "says what the server evaluates before what the browser does" do
     hits = run { |value| "<p ng-app>#{HTML.unescape(value).gsub(/\{\{(\d)\*(\d)\}\}/) { ($~[1].to_i * $~[2].to_i).to_s }}</p>" }
     hits.map(&.[0]).should eq(["ssti"])
+  end
+
+  it "knows the short directives of Vue, and Alpine, which has them too" do
+    flagged? { |value| %(<div id="app"><h1>#{value}</h1><product-list :items="items" @select="open"></product-list></div>) }.should be_true
+    flagged? { |value| %(<div id="app" x-data="{}"><h1>#{value}</h1><button @click="open = true" :class="a">x</button></div>) }.should be_false
+    flagged? { |value| %(<div id="app"><h1>#{value}</h1><p>mail me @home :a=b</p></div>) }.should be_false
+    # The word, and not the framework. And behind a long list of classes and a `>`.
+    flagged? { |value| %(<div id="app"><h1>#{value}</h1><p>Alpine skiing <a href="/c/alpine-ski">boots</a></p><product-list :items="items"></product-list></div>) }.should be_true
+    flagged? { |value| %(<div id="app"><h1>#{value}</h1><product-list class="#{"mt-4 [&>a]:flex " * 50}" :items="items"></product-list></div>) }.should be_true
+    flagged? { |value| %(<div id="app"><h1>#{value}</h1><script src="/js/alpine.min.js"></script><product-list :items="items"></product-list></div>) }.should be_false
   end
 end

@@ -78,11 +78,63 @@ module Gori
         # The path in the key of a rule that tests what the handler does with a parameter. Two paths
         # share it when they differ only in ids AND were answered by the same kind of page: a number
         # also picks the handler (`/lab/1`, `/step/2`), and then the pages are not built alike.
+        #
+        # A page with a title for a name (`/products/red-desk-lamp`) is one of many that one template draws: below a
+        # CONTENT directory or a date any of them, elsewhere and with a query the ones that are built alike, and up to
+        # HANDLERS of them. Elsewhere a short one is as likely the name of a handler (`/reports/sales-by-region`), and
+        # to a request that writes any is (`/products/add-to-cart`).
         def self.key(detail : Store::FlowDetail, path : String) : String
           folded = fold(path)
-          return path if folded == path || detail.row.status.in?(REDIRECTS)
-          "#{folded}~#{skeleton(detail).to_s(16)}~#{sample(path)}"
+          return path if detail.row.status.in?(REDIRECTS)
+          titled(detail, path, folded) || (folded == path ? path : "#{folded}~#{skeleton(detail).to_s(16)}~#{sample(path)}")
         end
+
+        private def self.titled(detail : Store::FlowDetail, path : String, folded : String) : String?
+          return nil unless detail.row.method.in?("GET", "HEAD") && Gori::MediaType.html_document?(detail.row.content_type)
+          dir, slash, name = folded.rpartition('/')
+          dashes = name.count('-')
+          content = CONTENT.includes?(dir.rpartition('/')[2].downcase) ? dashes >= 2 || WIKI.matches?(name) : dashes >= 2 && DATED.matches?(path)
+          return "#{dir}#{slash}*~#{sample(path)}" if content && !detail.row.target.includes?('?')
+          "#{dir}#{slash}*~#{skeleton(detail).to_s(16)}~#{Digest::CRC32.checksum(name) % HANDLERS}" if content || dashes >= LONG
+        end
+
+        # As many dashes as few handlers have in their names.
+        LONG = 4
+
+        private DATED = Utf8.tolerant(/\/(?:19|20)\d\d\/\d{1,2}\/(?:\d{1,2}\/)?[^\/]*\z/)
+
+        # `/wiki/Red_Lamp`, and not `Special:Search`.
+        private WIKI = Utf8.tolerant(/\A[A-Z0-9%(][^.:]*_/)
+
+        # As many names as are kept apart where one may be a record's or a handler's.
+        HANDLERS = 8
+
+        # Directories of things that are written or sold, one page each.
+        CONTENT = Set{"article", "articles", "blog", "blogs", "categories", "category", "collection", "collections", "docs",
+                      "events", "guides", "item", "items", "jobs", "news", "p", "post", "posts", "product", "products",
+                      "recipes", "stories", "story", "tag", "tags", "topics", "wiki"}
+
+        # Parameters whose value picks the handler, as the path does elsewhere (`index.php?page=search`).
+        ROUTING = Set{"action", "act", "do", "op", "task", "option", "view", "module", "mod", "controller", "route", "page"}
+
+        # What sets two requests of one path apart by handler, for a key, out of their {name, value}: nothing for
+        # most, and for an answer that says nothing, as that of a beacon. Not what the page is made of: 24 articles
+        # of `?view=article` are 24 pages of one handler.
+        def self.handler(detail : Store::FlowDetail, params : Enumerable({String, String})) : String?
+          return nil if (detail.response_body.try(&.size) || 0) < 16
+          names = params.select { |(name, value)| ROUTING.includes?(name.downcase) && handler?(value) }.map { |(_, value)| value.partition('/')[0] }.to_a
+          "|#{Digest::CRC32.checksum(names.sort!.join('\n')) % HANDLERS}" unless names.empty?
+        end
+
+        # A name, and no number (`?page=2` is the same list), cursor, title or way to show a list. Of `product/search`
+        # the first part is, as an address has many (`?page=products/lamp`).
+        private def self.handler?(value : String) : Bool
+          HANDLER.matches?(value) && value.count('-') < 2 && !DISPLAYS.includes?(value.downcase) && (!record?(value) || NUMBERED.matches?(value))
+        end
+
+        private HANDLER  = Utf8.tolerant(/\A[a-z][\w.\/-]{1,63}\z/i)
+        private DISPLAYS = Set{"grid", "list", "table", "map", "compact", "card", "cards", "tile", "tiles", "gallery", "day", "week", "month",
+                               "year", "all", "desktop", "mobile", "print"}
 
         # Which of the SAMPLES records of its route `path` stands for.
         def self.sample(path : String) : UInt32

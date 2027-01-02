@@ -1080,4 +1080,57 @@ describe "Gori::Probe::Active::BooleanBlindSqli" do
       rule.plan(only).should be_nil
     end
   end
+
+  # The mark goes by the value as it was sent, so every probe loses it, and on a page of some KB the lost
+  # rows move the SimHash no more than that does.
+  it "finds an injection in a long page that marks the value it was asked for" do
+    with_store do |store|
+      page = ->(value : String, rows : Array(String)) {
+        long_page(rows).sub("<table>", %(<select>#{%w[lighting decor].map { |c| "<option#{" selected" if c == value}>#{c}</option>" }.join}</select><table>))
+      }
+      lamps = ["desk lamp, steel", "floor lamp, oak", "table lamp, glass", "wall lamp, brass"]
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?category=lighting")
+      run = ->(rows : String -> Array(String)) {
+        origin = ProbeSimOrigin.new(->(req : String) {
+          value = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["category"]
+          {"200 OK", "Content-Type: text/html\r\n", page.call(value, rows.call(value))}
+        })
+        {probe_run_only("sqli_boolean_based", detail, origin).map(&.evidence), origin.wire.size}
+      }
+      none = [] of String
+      found, _ = run.call(->(value : String) {
+        m = value.match(/\Alighting(?:' and '(\d)'='(\d))?\z/)
+        m && m[1]? == m[2]? ? lamps : none
+      })
+      found.should eq(["param `category`"])
+      # Bound, and a list that falls back to all of its rows.
+      run.call(->(value : String) { value == "lighting" ? lamps : none })[0].should be_empty
+      run.call(->(value : String) { value == "lighting" ? lamps : lamps + ["red desk"] })[0].should be_empty
+    end
+  end
+
+  it "does not take the first page of a list, which any value gets that is no number, for a mark" do
+    with_store do |store|
+      rows = {1 => ["desk lamp", "red lamp", "oak door"], 2 => ["oak desk", "red door", "wall lamp"]}
+      origin = ProbeSimOrigin.new(->(req : String) {
+        value = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])["page"].gsub(/--|\/\*|\*\/|'/, "")
+        {"200 OK", "Content-Type: text/html\r\n", long_page(value.to_i? ? (rows[value.to_i]? || [] of String) : rows[1] + ["page 1"])}
+      })
+      probe_run_only("sqli_boolean_based", probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?page=2"), origin).should be_empty
+    end
+  end
+
+  # What a page with a table or a filter asks for when it is opened.
+  it "finds a LIKE in an empty filter, and in the search field of DataTables" do
+    with_store do |store|
+      {"/s?name=&page=1" => "name", "/s?draw=1&columns%5B0%5D%5Bdata%5D=id&columns%5B0%5D%5Bsearch%5D%5Bvalue%5D=&order%5B0%5D%5Bcolumn%5D=0&start=0&length=10&search%5Bvalue%5D=" => "search[value]"}.each do |target, name|
+        origin = ProbeSimOrigin.new(->(req : String) {
+          value = URI::Params.parse(req.split(' ', 3)[1].partition('?')[2])[name]
+          m = value.match(/\A(?:%' and '(\d)%'='(\d))?\z/)
+          {"200 OK", "Content-Type: text/html\r\n", m && m[1]? == m[2]? ? BASELINE_BODY : EMPTY_BODY}
+        })
+        probe_run_only("sqli_boolean_based", probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: target), origin).map(&.evidence).should eq(["param `#{name}`"]), target
+      end
+    end
+  end
 end

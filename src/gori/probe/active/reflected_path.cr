@@ -13,7 +13,7 @@ module Gori
       # came is no finding. One that prints it raw has decoded it.
       #
       # One request for each of the last two ids, once per route, and in an aggressive scan one for a name at
-      # the end. Only a raw `<` in a page and a quote that ends the attribute it stands in are reported, under
+      # the end, and for each that a script prints with a raw `<` one more (`END_TAG`). Only a raw `<` in a page and a quote that ends the attribute it stands in are reported, under
       # `reflected_param`'s own code, as in `ReflectedQuery`.
       class ReflectedPath < ReflectedParam
         def info : RuleInfo
@@ -24,7 +24,11 @@ module Gori
         end
 
         def requests_per_flow : Range(Int32, Int32)
-          1..InsertionPoints::MAX_SEGMENTS
+          1..InsertionPoints::MAX_SEGMENTS * 2
+        end
+
+        protected def end_tags(plan : Plan) : Int32
+          plan.params.size
         end
 
         def dedup_key(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : String?
@@ -37,10 +41,11 @@ module Gori
           requests = slots.map_with_index do |slot, i|
             InsertionPoints.build(detail, [{slot, InsertionPoints::Change.new(replace: ReflectedParam.probe_value(params[i].canary))}])
           end
-          Plan.new(requests[0], params, key_string(detail, path, slots), requests[1..])
+          Plan.new(requests[0], params, key_string(detail, path, slots), requests[1..] + requests,
+            changes: slots.map_with_index { |slot, i| {slot, params[i].canary} })
         end
 
-        def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
+        protected def graded(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail, closed : Set(String)) : Array(Detection)
           super.select { |found| found.severity >= Store::Severity::Medium }
         end
 

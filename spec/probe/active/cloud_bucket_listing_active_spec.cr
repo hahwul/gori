@@ -44,6 +44,7 @@ describe A::CloudBucketListingActive do
   end
 
   it "asks as the provider spells it, and only where object storage answered" do
+    A.forget_origins
     with_store do |store|
       s3 = "?list-type=2&max-keys=3"
       asked_path(rule, object_flow(store, "x-amz-id-2: abc\r\n")).should eq("/#{s3}")
@@ -88,6 +89,10 @@ describe A::CloudBucketListingActive do
       dets.map(&.url).first.should contain("/static/?list-type=2")
       origin.wire.size.should eq(2)
       rule.plan(object_flow(store, "Server: AmazonS3\r\n", "/static/a.png", "acme.s3.amazonaws.com")).not_nil!.followups.should be_empty
+      # The root has refused, so another directory does not ask it again.
+      probe_run_only(ID, object_flow(store, "Server: AmazonS3\r\n", "/static/app/a.png"), origin, remember: true)
+      probe_run_only(ID, object_flow(store, "Server: AmazonS3\r\n", "/fonts/app/a.png"), origin, remember: true).should be_empty
+      origin.wire[2..].map(&.split(' ')[1]).should eq(["/static/?list-type=2&max-keys=3", "/fonts/?list-type=2&max-keys=3"])
     end
   end
 end

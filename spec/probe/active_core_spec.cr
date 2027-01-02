@@ -710,23 +710,23 @@ describe "Gori::Probe::Active (manual run estimate)" do
     # floor, and an h1 aggressive flow where everything hangs is the ceiling (2 baselines + 5 variants ×
     # 2 timing probes + 3 controls + the differential's 2 controls and 4 members = 21).
     by_id["request_smuggling"].should eq(2..21)
-    by_id["reflected_param"].should eq(1..7)
-    by_id["crlf_injection"].should eq(1..7)
+    by_id["reflected_param"].should eq(1..8)
+    by_id["crlf_injection"].should eq(1..8)
     # cors_reflection: a foreign origin, then a look-alike only when the first was refused;
     # `null` once per host, in cors_null_active.
     by_id["cors_reflection"].should eq(1..2)
     by_id["cors_null_active"].should eq(1..1)
     # One request where nothing is wrong; the controls follow what looks like a hit.
     by_id["reflected_context"].should eq(1..6)
-    by_id["reflected_query"].should eq(1..1)
+    by_id["reflected_query"].should eq(1..2)
     by_id["ssrf_error"].should eq(1..2)
-    by_id["identity_header_bypass"].should eq(1..7)
+    by_id["identity_header_bypass"].should eq(1..8)
     by_id["api_version_bypass"].should eq(1..8)
     by_id["signed_url_unchecked"].should eq(1..4)
     by_id["directory_listing_active"].should eq(1..1)
     by_id["cloud_bucket_listing_active"].should eq(1..2)
-    by_id["reflected_path"].should eq(1..2)
-    by_id["reflected_navigation"].should eq(1..7)
+    by_id["reflected_path"].should eq(1..4)
+    by_id["reflected_navigation"].should eq(1..8)
     by_id["path_segment_traversal"].should eq(3..12)
     by_id["jsonp_active"].should eq(1..2)
     by_id["csrf_unprotected"].should eq(1..2)
@@ -753,8 +753,8 @@ describe "Gori::Probe::Active (manual run estimate)" do
       # to any GET (their own OPTIONS/TRACE and file fetches, deduped per host / per origin).
       # sqli_time_based also gates on the query param but is off-by-default, so the estimate omits it.
       est.map(&.info.id).sort!.should eq(["api_docs_active", "backend_request_injection", "backslash_powered", "cmd_injection", "cors_null_active", "cors_reflection", "crlf_injection", "exposed_files_active", "insecure_http_methods", "nosql_operator_injection", "ops_endpoints_active", "reflected_param", "sqli_boolean_based", "sqli_error_based", "ssti", "verbose_error"])
-      # reflected_param (7) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤54) + crlf_injection (7) + ssti (12) + sqli_error_based (≤84) + sqli_boolean_based (≤210) + insecure_http_methods (2) + nosql_operator_injection (≤54) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (12) + backend_request_injection (≤88) = 555
-      est.sum(&.requests.end).should eq(555)
+      # reflected_param (8) + cors_reflection (≤2) + cors_null_active (1) + backslash_powered (≤54) + crlf_injection (8) + ssti (12) + sqli_error_based (≤84) + sqli_boolean_based (≤210) + insecure_http_methods (2) + nosql_operator_injection (≤54) + exposed_files_active (8) + ops_endpoints_active (4) + api_docs_active (9) + verbose_error (1) + cmd_injection (12) + backend_request_injection (≤88) = 557
+      est.sum(&.requests.end).should eq(557)
     end
   end
 

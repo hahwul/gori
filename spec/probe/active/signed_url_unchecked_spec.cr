@@ -67,6 +67,28 @@ describe A::SignedUrlUnchecked do
     end
   end
 
+  it "does not flag JSON that the session opens, whatever the query is" do
+    with_store do |store|
+      body = %({"invoice":7,"lines":["#{"desk lamp " * 30}"]})
+      origin = ProbeSimOrigin.new(->(req : String) { req.includes?("Cookie:") ? file(body, "application/json") : NO })
+      probe_run_only(ID, file_flow(store, "/api/invoices/7.json?expires=1893456000&sig=#{SIG}", "application/json", body), origin).should be_empty
+      probe_run_only(ID, file_flow(store, "/api/inv\xFF/7.json?expires=1893456000&sig=#{SIG}", "application/json", body), origin).should be_empty
+    end
+  end
+
+  it "flags the JSON of a record in the path that comes without the signature too" do
+    with_store do |store|
+      body = %({"invoice":7,"lines":["#{"desk lamp " * 30}"]})
+      target = "/api/invoices/7.json?expires=1893456000&sig=#{SIG}"
+      origin = ProbeSimOrigin.new(->(req : String) { req.includes?("/api/invoices/7.json") ? file(body, "application/json") : NO })
+      probe_run_only(ID, file_flow(store, target, "application/json", body), origin).map(&.code).should eq([ID])
+      # A name that may mean anything, and a path that names no record.
+      { {target.sub("sig=", "token="), origin}, {target.sub("/invoices/7.json", "/invoices"), ProbeSimOrigin.new(->(_req : String) { file(body, "application/json") })} }.each do |other, server|
+        probe_run_only(ID, file_flow(store, other, "application/json", body), server).should be_empty, other
+      end
+    end
+  end
+
   it "does not flag a link that expired since, whatever its notice looks like" do
     with_store do |store|
       notice = "<h1>This link has expired</h1>" + "<p>Ask the owner for a new one.</p>" * 12

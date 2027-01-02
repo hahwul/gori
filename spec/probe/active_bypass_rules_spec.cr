@@ -1236,7 +1236,7 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       home = "<h1>Home</h1><p>Welcome to the shop.</p>"
       sent = ->(target : String, host : String, body : String -> String) {
         origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "", body.call(req)} })
-        {probe_run_only("url_rewrite_bypass", flow.call(target, host), origin).size, origin.wire.size}
+        {probe_run_only("url_rewrite_bypass", flow.call(target, host), origin, remember: true).size, origin.wire.size}
       }
       ignored = ->(_req : String) { home }
       sent.call("/admin", "acme.test", ignored).should eq({0, 2})
@@ -1264,9 +1264,9 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
         {"200 OK", "", req.includes?("sid=admin") || req.includes?("X-Original-URL: /dashboard\r") ? dashboard : landing}
       })
       admin = probe_capture_flow(store, "HTTP/1.1 404 N\r\n\r\n", target: "/old", status: 404, req_headers: "Cookie: sid=admin\r\n")
-      probe_run_only("url_rewrite_bypass", admin, origin).should be_empty
+      probe_run_only("url_rewrite_bypass", admin, origin, remember: true).should be_empty
       anonymous = probe_capture_flow(store, "HTTP/1.1 401 U\r\n\r\n", target: "/dashboard", status: 401)
-      probe_run_only("url_rewrite_bypass", anonymous, origin).size.should eq(1)
+      probe_run_only("url_rewrite_bypass", anonymous, origin, remember: true).size.should eq(1)
     end
   end
 
@@ -1280,9 +1280,9 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       {"X-Forwarded-User", "X-User", "Remote-User", "X-Account-Id", "X-Tenant", "X-Forwarded-Email"}.each do |name|
         Gori::Probe::Active::UrlRewriteBypass::ROOTS.clear
         admin = probe_capture_flow(store, "HTTP/1.1 404 N\r\n\r\n", target: "/old", status: 404, req_headers: "#{name}: admin\r\n")
-        probe_run_only("url_rewrite_bypass", admin, origin).should be_empty, name
+        probe_run_only("url_rewrite_bypass", admin, origin, remember: true).should be_empty, name
         bob = probe_capture_flow(store, "HTTP/1.1 403 F\r\n\r\n", target: "/dashboard", status: 403, req_headers: "#{name}: bob\r\n")
-        probe_run_only("url_rewrite_bypass", bob, origin).size.should eq(1), name
+        probe_run_only("url_rewrite_bypass", bob, origin, remember: true).size.should eq(1), name
       end
       # The browser's own headers change from page to page.
       Gori::Probe::Active::UrlRewriteBypass::ROOTS.clear
@@ -1290,7 +1290,7 @@ describe "Gori::Probe::Active::UrlRewriteBypass" do
       {"/a", "/b"}.each do |path|
         flow = probe_capture_flow(store, "HTTP/1.1 403 F\r\n\r\n", target: path, status: 403,
           req_headers: "Referer: https://acme.test#{path}\r\nSec-Fetch-Dest: #{path.lchop}\r\nAccept: text#{path}\r\n")
-        probe_run_only("url_rewrite_bypass", flow, plain).should be_empty
+        probe_run_only("url_rewrite_bypass", flow, plain, remember: true).should be_empty
       end
       plain.wire.size.should eq(3)
     end

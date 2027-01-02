@@ -92,6 +92,28 @@ describe Gori::Probe::Active::PairedRule do
     end
   end
 
+  # `new RegExp(q)`, and a query that escapes the quotes and not the backslash, in a page long enough for
+  # "nothing found" to be near the captured one. To both of them `\\` is as much of the value as the quotes are.
+  it "asks with a lone backslash where a pair of them gets the page of the quotes" do
+    frame = (1..80).map { |i| "<li class=nav>Section #{%w[alpine birch cedar dogwood elm fir][i % 6]} guide and price list</li>" }.join
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      hits = evidence("backslash_powered", store, "/s?q=lamp") do |req|
+        q = query(req, "q")
+        next {"500 Internal Server Error", "", "error"} if odd_backslash?(q)
+        {"200 OK", "", "<ul>#{frame}</ul>#{q == "lamp" ? "<p>Brass lamp with cotton shade</p>" : "<p>Nothing found</p>"}"}
+      end
+      hits.should eq(["q (200→500)"])
+      # An operator that gets that page is part of the value as well.
+      origin = ProbeSimOrigin.new(->(req : String) {
+        found = req.includes?("?q=lamp ") || req.includes?("?q=lamp&")
+        {"200 OK", "", "<ul>#{frame}</ul>#{found ? "<p>Brass lamp with cotton shade</p>" : "<p>Nothing found</p>"}"}
+      })
+      probe_run_only("nosql_operator_injection", flow, origin).should be_empty
+      origin.wire.size.should eq(4)
+    end
+  end
+
   # The pattern that removes the echo is built from the values, and PCRE refuses one too large.
   it "asks about a value of any size, on a page with a backslash in it" do
     with_store do |store|

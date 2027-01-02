@@ -258,8 +258,10 @@ module Gori
       # is reached by another address since may answer otherwise, so a scan that was asked for starts anew.
       def self.forget_origins : Nil
         NginxAliasTraversal::REFUSED.clear
+        CrlfInjection::ASKED.clear
         JwtKeyConfusion::KEYLESS.clear
         UrlRewriteBypass::ROOTS.clear
+        CloudBucketListingActive::REFUSED.clear
       end
 
       # The followups, in order, until the rule says the results so far settle it
@@ -271,7 +273,7 @@ module Gori
         plan.followups.each_index do |i|
           break if rule.stop_after?(plan, results)
           waits_for = plan.standby[i]?
-          if (waits_for && !Evidence.refused?(results[waits_for], detail.row.status)) || rule.needless?(plan, results, detail)
+          if (waits_for && !rule.turned_down?(plan, results[waits_for], detail)) || rule.needless?(plan, results, detail)
             results << Evidence::UNSENT
           elsif made = rule.followup(plan, results, detail, i)
             plan.followups[i] = made # what `with_proof` reads

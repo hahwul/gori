@@ -25,7 +25,7 @@ end
 describe A::IdentityHeaderBypass do
   rule = A::IdentityHeaderBypass.new
 
-  {/^X-Forwarded-User: admin\r$/m, /^X-WEBAUTH-USER: admin\r$/m, /^X_Remote_User: admin\r$/m,
+  {/^X-Forwarded-User: admin\r$/m, /^X-WEBAUTH-USER: admin\r$/m,
    /^Cf-Access-Authenticated-User-Email: admin@acme\.test\r$/m}.each do |header|
     it "flags an application that believes #{header.source[1..].partition(':')[0]}" do
       with_store do |store|
@@ -36,6 +36,21 @@ describe A::IdentityHeaderBypass do
         dets.first.evidence.not_nil!.should start_with("403 → 200 with X-Forwarded-User")
         origin.wire.size.should eq(6)
       end
+    end
+  end
+
+  # nginx drops the names with an underscore, and a WSGI server joins the values of both spellings with a comma.
+  it "flags an application that believes X_Remote_User, asked for by itself" do
+    with_store do |store|
+      origin = ProbeSimOrigin.new(->(req : String) {
+        known = req.includes?(" /console/users ")
+        {known ? (req.scan(/^X[-_]Remote[-_]User: ([^\r]+)\r$/m).map(&.[1]).join(',') == "admin" && req.includes?("X_Remote") ? "200 OK" : "403 Forbidden") : "404 Not Found", "", known ? CONSOLE : "nothing here"}
+      })
+      dets = probe_run_only(ID, denied_flow(store), origin)
+      dets.map(&.leg).should eq([1])
+      dets.first.evidence.not_nil!.should start_with("403 → 200 with X_Forwarded_User")
+      origin.wire.size.should eq(7)
+      origin.wire[0].should_not match(/^\w*_/m)
     end
   end
 
@@ -89,18 +104,19 @@ describe A::IdentityHeaderBypass do
     with_store do |store|
       sent = ->(head : String) {
         flow = probe_capture_flow(store, "HTTP/1.1 403 X\r\n#{head}\r\n", target: "/console/users", status: 403, body: "denied")
-        String.new(rule.plan(flow).not_nil!.request)
+        plan = rule.plan(flow).not_nil!
+        [plan.request, *plan.followups].map { |request| String.new(request) }.join
       }
       sent.call("Server: nginx\r\n").should contain("X_Forwarded_User: admin")
       ["Server: istio-envoy\r\n", "x-envoy-upstream-service-time: 3\r\n"].each { |head| sent.call(head).should_not match(/^\w*_/m) }
     end
   end
 
-  it "costs one request where the headers change nothing" do
+  it "costs one request for each spelling where the headers change nothing" do
     with_store do |store|
       origin = ProbeSimOrigin.new(->(_req : String) { {"403 Forbidden", "", "denied"} })
       probe_run_only(ID, denied_flow(store), origin).should be_empty
-      origin.wire.size.should eq(1)
+      origin.wire.size.should eq(2)
     end
   end
 

@@ -21,12 +21,15 @@ module Gori
         MAX_PLACES = 16
 
         # A page without any of these has no such framework.
-        HINT = Utf8.tolerant(/\bng[-:_][a-z]|angular|\sv-[a-z]|\bVue\b|createApp/)
+        HINT = Utf8.tolerant(/\bng[-:_][a-z]|angular|\sv-[a-z]|\bVue\b|createApp|\s[:@][a-z][\w.:-]{0,64}=["']/)
 
         # The attributes of a tag. Not `ng-version` or `ng-reflect-…`, which Angular 2 and later leave.
         ANGULAR     = Utf8.tolerant(/\s(?:data-|x-)?ng[-:_](?:app|controller|strict-di|cloak|init|repeat|if|show|hide|class|view|include|switch|form|model|bind|click|submit|style|href|src|disabled)\b/i)
         VUE         = Utf8.tolerant(/\sv-(?:cloak|if|else|for|model|on|bind|show|html|text|scope|slot|once)\b/i)
         ANGULAR_OFF = Utf8.tolerant(/\s(?:data-|x-)?ng-non-bindable\b/i)
+        # `:items="…"` and `@select="…"`, which Alpine has as well, with an `x-data` or from Livewire.
+        VUE_SHORT = Utf8.tolerant(/\s[:@][a-z][\w.:-]{0,64}=/)
+        ALPINE    = Utf8.tolerant(/\s(?:x-data|wire:[a-z])|\balpine(?:js|[@.-]\d|\.(?:min\.)?js|\.(?:start|data|store)\b)|\blivewire(?:\.(?:min\.)?js|\.(?:start|on)\b|[@\/-]\d)/i)
         # What a server rendered has its template in the bundle.
         VUE_OFF = Utf8.tolerant(/\s(?:v-pre|data-server-rendered)\b/i)
 
@@ -35,6 +38,8 @@ module Gori
 
         # A directive anywhere in a page, where prose may name one and a class be called `v-text-field`.
         VUE_IN_PAGE = Utf8.tolerant(/\sv-(?:(?:if|else-if|for|model|on|bind|show|html|text|slot)(?:[:.][\w.:\[\]-]{1,64})?(?:\s?=\s?["']|=[^\s>=])|(?:cloak|else|once)(?:\s?[>=\/]|\s[\w:@.-]{1,64}=))/i)
+
+        VUE_SHORT_IN_PAGE = Utf8.tolerant(/<[a-z](?:[^<>"'\s]++|\s(?![:@][a-z])|"[^"]*+"|'[^']*+'){0,400}+\s[:@][a-z][\w.:-]{0,64}=["']/i)
 
         # Another pair of delimiters, as an application has whose server uses `{{` itself.
         OTHER_DELIMITERS = Utf8.tolerant(/\b(?:delimiters\s*[:=]\s*\[|startSymbol\s*\()\s*(["'])(?!\{\{\1)[^\w\s"']{2,4}\1/)
@@ -71,7 +76,7 @@ module Gori
           end
 
           def framework(place : MarkupContext::Place, around : Array(String)) : String?
-            return nil unless place.kind.text? || place.kind.attribute? || place.kind.link?
+            return nil unless place.kind.text? || place.kind.attribute? || place.kind.link? || place.ng
             tags = around.map { |tag| @tags[tag] ||= read(tag) }
             return "AngularJS" if tags.none?(&.angular_off) && (tags.any?(&.angular) || angular_on_all?)
             "Vue" if place.kind.text? && tags.none?(&.vue_off) && tags.any? { |tag| tag.vue || tag.id.try { |id| vue_ids.includes?(id) } }
@@ -79,8 +84,10 @@ module Gori
 
           private getter? angular_on_all : Bool { ANGULAR_ON_ALL.matches?(@page) }
 
+          private getter? alpine : Bool { ALPINE.matches?(@page) }
+
           private getter vue_ids : Set(String) do
-            directive = VUE_IN_PAGE.matches?(@page)
+            directive = VUE_IN_PAGE.matches?(@page) || (!alpine? && VUE_SHORT_IN_PAGE.matches?(ClientTemplate.without_scripts(@page)))
             ids = directive || VUE_ITSELF.matches?(@page) ? @page.scan(VUE_ON_ID).map(&.[2]).to_set : Set(String).new
             ids << "app" if directive # what every guide mounts it on, from a bundle too
             ids
@@ -89,7 +96,7 @@ module Gori
           # A value may look like an attribute: `class="v-text-field"`.
           private def read(tag : String) : Tag
             names = tag.gsub(QUOTED, "= ")
-            Tag.new(ANGULAR.matches?(names) || ANGULAR_CLASS.matches?(tag), ANGULAR_OFF.matches?(names), VUE.matches?(names), VUE_OFF.matches?(names), ID.match(tag).try(&.[1]))
+            Tag.new(ANGULAR.matches?(names) || ANGULAR_CLASS.matches?(tag), ANGULAR_OFF.matches?(names), VUE.matches?(names) || (!alpine? && VUE_SHORT.matches?(names)), VUE_OFF.matches?(names), ID.match(tag).try(&.[1]))
           end
 
           private QUOTED = Utf8.tolerant(/=\s*(?:"[^"]*"?|'[^']*'?)/)
@@ -97,7 +104,7 @@ module Gori
         end
 
         # The page without what its scripts hold, where `[[a]]` is a list.
-        private def self.without_scripts(page : String) : String
+        protected def self.without_scripts(page : String) : String
           pieces = page.split(SCRIPT)
           String.build do |io|
             pieces.each_with_index { |piece, i| io << (i == 0 ? piece : piece.partition(SCRIPT_END)[2]) }

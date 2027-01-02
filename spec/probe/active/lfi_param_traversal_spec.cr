@@ -100,6 +100,15 @@ describe Lfi do
     end
   end
 
+  it "takes the name of an office document, an archive or a picture for a file under any name" do
+    with_store do |store|
+      %w[q3.xlsx plan.docx site.zip lamp.webp intro.mp4].each do |file|
+        Lfi.new.plan(flow(store, "/get?item=#{file}")).should_not be_nil, file
+      end
+      Lfi.new.plan(flow(store, "/get?item=lamp.zipper")).should be_nil
+    end
+  end
+
   it "does not let a bare file name stand for a value with a directory" do
     with_store do |store|
       bare, dir = flow(store, "/f?file=a.pdf"), flow(store, "/f?file=docs/a.pdf")

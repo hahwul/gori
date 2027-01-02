@@ -162,6 +162,13 @@ describe Gori::Probe::Active::SsrfOast do
     end
   end
 
+  it "reads a long value in linear time" do
+    with_store do |store|
+      detail = probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/p?url=#{"a" * 30_000}")
+      Time.measure { rule.dedup_key(detail, Gori::Probe::Active::Options.new(oob: BodyMinter.new)).should be_nil }.should be < 1.second
+    end
+  end
+
   it "separates same-named query and body slots in the dedup key" do
     with_store do |store|
       opts = Gori::Probe::Active::Options.new(allow_unsafe: true, oob: BodyMinter.new)
@@ -182,6 +189,12 @@ describe Gori::Probe::Active::SsrfOast do
       name.call("/p?return_to=https://a.test/&x=https://b.test/").should eq(["x"])
       name.call("/p?next=https://a.test/").should eq(["next"])
       name.call("/p?a=https://a.test/&url=https://b.test/").should eq(["url"])
+      # A whole URL before a host, and a host before what may as well be a file.
+      name.call("/p?site=a.test&url=https://b.test/").should eq(["url"])
+      name.call("/p?site=a.test&x=https://b.test/").should eq(["site"])
+      name.call("/p?source=a.test/foo&x=https://b.test/").should eq(["x"])
+      name.call("/p?src=app.js?v=3&image_url=https://b.test/a.png").should eq(["image_url"])
+      name.call("/p?next=https://a.test/&source=b.test/foo").should eq(["source"])
     end
   end
 end

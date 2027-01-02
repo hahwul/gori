@@ -45,6 +45,71 @@ describe A::Route do
     end
   end
 
+  it "is a few keys for the pages that one template draws, which have a title for a name" do
+    with_store do |store|
+      keys = ->(names : Array(String), dir : String, body : String -> String, type : String) { names.map { |name| key(store, "#{dir}#{name}", body.call(name), type) }.to_set.size }
+      titles = %w[red desk lamp oak table wall clock door].each_cons(3).flat_map { |words| [words.join('-'), words.reverse.join('-')] }.to_a
+      page = ->(name : String) { %(<article class="#{name}"><h1>#{name}</h1>) }
+      keys.call(titles, "/blog/", page, "text/html").should eq(A::Route::SAMPLES)
+      keys.call(%w[Red_Lamp Oak_Table Wall_Clock Door_Mat %22Lamp%22_(film)], "/wiki/", page, "text/html").should be <= A::Route::SAMPLES
+      keys.call(titles, "/2026/05/17/", page, "text/html").should eq(A::Route::SAMPLES)
+      # Elsewhere a short one may be a handler, and so may a special page of a wiki, and an API has no titles.
+      alike = ->(_name : String) { %(<article class="post">) }
+      keys.call(%w[sales-by-region sales-by-rep stock-on-hand orders-by-status tax-by-region], "/reports/", alike, "text/html").should eq(5)
+      long = (1..40).map { |i| "how-we-made-the-desk-lamp-#{i}" }
+      keys.call(long, "/", alike, "text/html").should be <= A::Route::HANDLERS
+      keys.call(long, "/", page, "text/html").should eq(A::Route::HANDLERS)
+      keys.call(titles, "/blog/", page, "application/json").should eq(titles.size)
+      keys.call(%w[Special:Search_all Special:Log_in index.php_x about], "/wiki/", page, "text/html").should eq(4)
+    end
+  end
+
+  it "takes one with a title and a query for a handler" do
+    with_store do |store|
+      report = ->(path : String, query : String) { A::Route.key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", target: "#{path}#{query}", content_type: "text/html", body: "<p>"), path) }
+      paths = %w[sales-by-team cost-by-team sales-by-region].map { |name| "/reports/2026/05/#{name}" }
+      paths.map { |path| report.call(path, "?q=a") }.to_set.size.should eq(3)
+      paths.map { |path| report.call(path, "") }.to_set.size.should be <= A::Route::SAMPLES
+      # A date further in front says nothing about the name.
+      report.call("/reports/2026/05/team/sales-by-region", "").should contain("/sales-by-region~")
+    end
+  end
+
+  # `POST /products/add-to-cart` and `POST /products/buy-it-now` do two things.
+  it "keeps the path of a request that writes" do
+    with_store do |store|
+      names = %w[add-to-cart buy-it-now add-to-wishlist remove-from-cart notify-when-available]
+      names.map do |name|
+        A::Route.key(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", method: "POST", target: "/products/#{name}",
+          content_type: "text/html", body: "<p>Done</p>"), "/products/#{name}")
+      end.to_set.size.should eq(names.size)
+    end
+  end
+
+  it "takes a path that is no UTF-8" do
+    with_store do |store|
+      {"/wiki/A\xFF_b", "/docs/a\xE9-b-c", "/blog/\xC0\xCC-a-b-c-d"}.each { |path| key(store, path, "<p>a</p>", "text/html").should_not be_empty }
+    end
+  end
+
+  # `index.php?page=search` and `index.php?page=cart` are two handlers.
+  it "tells handlers that a parameter picks apart" do
+    with_store do |store|
+      handler = ->(query : String, body : String) {
+        A::Route.handler(probe_capture_flow(store, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", target: "/?#{query}", content_type: "text/html", body: body), URI::Params.parse(query).to_a)
+      }
+      page = "<html><p>Shop</p></html>"
+      handler.call("page=search&q=lamp", page).should eq(handler.call("q=desk&page=search", page))
+      handler.call("page=search&q=lamp", "ok").should be_nil
+      %w[search cart profile admin/users faq terms].map { |name| handler.call("page=#{name}", page) }.to_set.size.should be > 3
+      (1..50).map { |i| handler.call("page=name#{"x" * i}", page) }.to_set.size.should be <= A::Route::HANDLERS
+      # Addresses, as a beacon has them, are not each a handler.
+      %w[lamp desk door oak wall].map { |name| handler.call("page=products/#{name}", page) }.to_set.size.should eq(1)
+      # No handler: a page of a list, its cursor, a title, a way to show it.
+      {"page=2", "q=lamp", "page=", "view=red desk", "page=CAUQ0a91bc77de", "page=my-first-post", "view=grid"}.each { |query| handler.call(query, page).should be_nil, query }
+    end
+  end
+
   # Nothing in a redirect says which handler sent it.
   it "keeps the path of a redirect" do
     with_store do |store|

@@ -37,7 +37,8 @@ module Gori
         end
 
         private def settle(sent : Array(Int32), refused : Bool) : Nil
-          sent.each { |i| @asked[i] += 1 }
+          # One that has to be a number takes none of the other payloads either.
+          sent.each { |i| @asked[i] = refused && @entries[i].typed ? @entries[i].payloads : @asked[i] + 1 }
           (refused ? @alone : @taken).concat(sent)
         end
 

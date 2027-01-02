@@ -477,6 +477,9 @@ describe "Gori::Probe::Active::GraphqlIntrospection" do
       plan = probe.plan(detail).not_nil!
       body = %({"data":{"__schema":{"queryType":{"name":"Query"}}}})
       probe.detections(plan, resp.call(200, "application/pdf; profile=application/json", body), detail).should be_empty
+      # What a server guesses for a handler that sets no type, and a page that shows the result of somebody else.
+      {"text/html; charset=UTF-8", "text/plain"}.each { |type| probe.detections(plan, resp.call(200, type, body), detail).size.should eq(1), type }
+      probe.detections(plan, resp.call(200, "text/html", "<pre>#{body}</pre>"), detail).should be_empty
     end
   end
 

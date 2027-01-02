@@ -318,6 +318,18 @@ describe "Gori::Probe::Active::ErrorBasedSqli (further engines)" do
     end
   end
 
+  it "reads the parsers of Snowflake, Hibernate and Doctrine" do
+    with_store do |store|
+      plan = rule.plan(probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=42")).not_nil!
+      codes = ->(text : String) { rule.detections_all(plan, asked(resp("ok"), resp("ok"), resp(text, status: 500)), probe_capture_flow(store, "HTTP/1.1 200 OK\r\n\r\n", target: "/s?q=42")).map(&.code) }
+      ["001003 (42000): SQL compilation error:\nsyntax error line 1 at position 34 unexpected ''\"'.", %({"error":"SQL compilation error:\\nparse error line 1 at position 9 near '<EOF>'."}),
+       "org.hibernate.QueryException: expecting &#39;&#39;&#39;&#39;, found &#39;&lt;EOF&gt;&#39; [from Product]", "org.hibernate.QueryException: unexpected char: '#'",
+       "[Syntax Error] line 0, col 41: Error: Expected end of string, got '\"'"].each { |text| codes.call(text).should eq(["sqli_error_based"]), text }
+      ["SQL compilation error:\nObject 'ORDERS' does not exist", "org.hibernate.QueryException: could not resolve property: lamp of: Product", "[Semantical Error] line 0, col 7"]
+        .each { |text| codes.call(text).should be_empty, text }
+    end
+  end
+
   # Each wrong password counts, and the captured one was right.
   it "does not count quotes on a login that let the captured request in" do
     with_store do |store|

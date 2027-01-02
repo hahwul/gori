@@ -1,6 +1,8 @@
 require "digest/crc32"
 require "./types"
+require "./breaker"
 require "./evidence"
+require "./recent"
 require "./route"
 require "../passive/cloud_bucket_listing"
 require "../../proxy/codec/http1"
@@ -15,7 +17,8 @@ module Gori
       # Storage, Azure Blob, Alibaba OSS, Firebase Storage), one anonymous GET asks for the first few names. The
       # bucket is the host or the first directory, as the provider spells it; on a host of the site's own it may
       # be either, and then a second one goes out. The passive rule's reading of the document confirms it, and
-      # findings fold into its issue. Once per bucket.
+      # findings fold into its issue. Once per bucket; the root of a host that refused is not asked again for
+      # each of its directories.
       #
       # Known miss: a CDN in front that removes the storage's headers.
       class CloudBucketListingActive < Rule
@@ -41,15 +44,23 @@ module Gori
 
         def plan(detail : Store::FlowDetail, opts : Options = Options::DEFAULT) : Plan?
           to = targets(detail) || return nil
+          key = key_string(detail, to)
+          to = to[1..] if to.size > 1 && REFUSED.includes?({Breaker.origin(detail.row), to[0]})
           requests = to.map { |target| anonymous_get(detail.request_head, target) }
-          Plan.new(requests[0], to.map { |target| Param.new("path", target, "") }, key_string(detail, to), requests[1..])
+          Plan.new(requests[0], to.map { |target| Param.new("path", target, "") }, key, requests[1..])
         end
+
+        # Origin and what it was asked for.
+        REFUSED = Remembered({String, String}).new
 
         def stop_after?(plan : Plan, results : Array(Repeater::Result)) : Bool
           !listed(plan, results.size - 1, results.last).nil?
         end
 
         def detections_all(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail) : Array(Detection)
+          if (root = results.first?) && plan.params.size > 1 && Evidence.answered?(root) && listed(plan, 0, root).nil?
+            REFUSED << {Breaker.origin(detail.row), plan.params[0].name}
+          end
           results.each_with_index do |result, leg|
             label = listed(plan, leg, result) || next
             return [Detection.new("cloud_bucket_listing", Category::INFOLEAK, detail.row.host, origin_url(detail.row.url) + plan.params[leg].name,

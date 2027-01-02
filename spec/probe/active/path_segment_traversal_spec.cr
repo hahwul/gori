@@ -92,6 +92,18 @@ describe Gori::Probe::Active::PathSegmentTraversal do
     end
   end
 
+  # Whatever the service refuses is a 502 in front of it, an id that it does not know as well.
+  it "flags one behind an application that answers any failure of its service with a 5xx" do
+    {"502 Bad Gateway", "503 Service Unavailable", "504 Gateway Timeout"}.each do |status|
+      failed = {status, JSON_TYPE, %({"error":"upstream"})}
+      served = ->(path : String) { path == "/internal/orders/17" ? ORDER : failed }
+      hits, sent = run { |target| id(target).try { |value| served.call(Path.posix("/internal/orders/#{value}").normalize.to_s) } || MISSING }
+      hits.size.should eq(1), status
+      sent.size.should be <= 13
+      run { |target| id(target).try { |value| served.call("/internal/orders/#{value}") } || MISSING }[0].should be_empty, status
+    end
+  end
+
   it "finds the id in the middle of a path the page prints decoded, or alone" do
     {"17", "1234"}.each do |order|
       {->(target : String) { URI.decode(target) }, ->(target : String) { target }, ->(target : String) { URI.decode(target.split('/')[3]) }}.each do |printed|

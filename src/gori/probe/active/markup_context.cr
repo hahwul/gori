@@ -24,8 +24,10 @@ module Gori
         end
 
         # `handler`: the script is an attribute's, so what a browser runs is its value with the character
-        # references decoded. `url`: it is a `javascript:` address, and percent-decoded as well.
-        record Place, kind : Kind, quote : Char? = nil, handler : Bool = false, url : Bool = false do
+        # references decoded, with `around` as the quote of the attribute. `url`: it is a `javascript:` address,
+        # and percent-decoded as well. `ng`: the attribute is a directive of AngularJS, which fills in a `{{…}}`
+        # there too.
+        record Place, kind : Kind, quote : Char? = nil, handler : Bool = false, url : Bool = false, around : Char? = nil, ng : Bool = false do
           # In an attribute without quotes, which a space ends.
           def bare? : Bool
             quote.nil? && (kind.attribute? || kind.link?)
@@ -48,8 +50,9 @@ module Gori
         # (`filters.location`). The first two groups are names that a script may have for itself.
         GOES_TO = Utf8.tolerant(/(?:(?<![\w$.])(?:(?:window|document|globalThis)\.)+location\s*=|(?<![\w$.])(?:(?:window|document|globalThis|self|top|parent|opener)\.)*location(?:\.href\s*=|\.(?:assign|replace)\s*\()|(?<![\w$.])(self|top|parent|opener)\.location\s*=|(?:^|[;{}):?\n]|&&|\|\||[&|?:]\s*\(|=>|\b(?:else|return|void)\b\s*\(?)\s*(location)\s*=|(?<![\w$.])window\.open\s*\()\s*["'`]\z/)
 
-        # An attribute that is a script, and not one that starts alike (`only`, `online`).
-        HANDLER = Utf8.tolerant(/\Aon(?!line\z|going\z|board)[a-z]{3,}\z/)
+        # An attribute that is a script, and not one that starts alike (`only`, `online`), or an expression of
+        # Alpine, of a Vue template in the page or of AngularJS, which run it.
+        HANDLER = Utf8.tolerant(/\A(?:on(?!line\z|going\z|board)[a-z]{3,}|[@:][a-z][\w.:-]*|x-(?:data|init|show|bind|on|text|html|model|effect|for|if)(?:[:.][\w.:-]+)?|v-(?:bind|on|if|else-if|show|html|text|model|for)(?:[:.][\w.:\[\]-]+)?|(?:data-|x-)?ng-(?:init|click|change|submit|if|show|hide|repeat|model|class|style|bind|value|options|disabled))\z/)
 
         # How much code in front of a place `GOES_TO` reads.
         BEFORE = 96
@@ -101,6 +104,8 @@ module Gori
           def initialize(page : String, @offsets : Array(Int32))
             @page = page.to_slice
             @found = Array(Place).new(@offsets.size)
+            # How many `<svg>` and `<math>` are open, where a `<title>` holds markup and a `<title/>` is a whole element.
+            @foreign = 0
           end
 
           def run : Array(Place)
@@ -126,6 +131,7 @@ module Gori
             following = @page[open + 1]?.try(&.unsafe_chr)
             case following
             when '!', '?', '/'
+              @foreign -= 1 if @foreign > 0 && following == '/' && foreign?(name_at(open + 2))
               comment = @page.size - open >= 4 && AsciiBytes.at?(@page, open, "<!--".to_slice)
               close = comment ? "-->" : ">"
               # `<!-->` is a whole one.
@@ -145,10 +151,20 @@ module Gori
             name = String.new(@page[from, stop - from]).downcase
             fill(stop, NOWHERE)
             pos, type = attributes(name, stop)
-            return pos unless RAW_TEXT.includes?(name)
+            whole = @page[pos - 1]? == '>'.ord && @page[pos - 2] == '/'.ord
+            @foreign += 1 if foreign?(name) && !whole
+            return pos if !RAW_TEXT.includes?(name) || (@foreign > 0 && (whole || name == "title"))
             close = AsciiBytes.index_ci(@page, "</#{name}".to_slice, pos) || @page.size
             name == "script" && type ? script(pos, close) : fill(close, Place.new(Kind::RawText))
             close
+          end
+
+          private def foreign?(name : String) : Bool
+            name.in?("svg", "math")
+          end
+
+          private def name_at(from : Int32) : String
+            String.new(@page[from, name_end(from) - from]).downcase
           end
 
           # Past the tag's `>`, and whether a script element with these attributes is code.
@@ -195,7 +211,7 @@ module Gori
             inside = waiting(stop, from)
             return if inside.empty?
             text, at = decoded(@page[from, stop - from], inside) { |piece| HTML.unescape(piece) }
-            return running(text, at, url: false) if handler
+            return running(text, at, quote, url: false, ng: name.includes?("ng-")) if handler
             link(text, at, quote, plain)
           end
 
@@ -205,11 +221,12 @@ module Gori
             code = at.select(&.>=(scheme))
             (at.size - code.size).times { |i| @found << (at[i] <= blank ? Place.new(Kind::Link, quote) : plain) }
             return if code.empty?
-            running(*decoded(text.to_slice[scheme..], code.map(&.-(scheme))) { |piece| URI.decode(piece).scrub }, url: true)
+            js, inside = decoded(text.to_slice[scheme..], code.map(&.-(scheme))) { |piece| URI.decode(piece).scrub }
+            running(js, inside, quote, url: true)
           end
 
-          private def running(js : String, at : Array(Int32), url : Bool) : Nil
-            MarkupContext.script_places(js, at).each { |place| @found << place.copy_with(handler: true, url: url) }
+          private def running(js : String, at : Array(Int32), quote : Char?, url : Bool, ng : Bool = false) : Nil
+            MarkupContext.script_places(js, at).each { |place| @found << place.copy_with(handler: true, url: url, around: quote, ng: ng) }
           end
 
           # `text` put through the block in pieces that end at `cuts`, and where those are in what that gives.
@@ -300,7 +317,7 @@ module Gori
           end
 
           private def own_tag(first : Int32, open : Int32) : Nil
-            inside = (first...@found.size).select { |i| @found[i].kind.attribute? || @found[i].kind.link? }
+            inside = (first...@found.size).select { |i| @found[i].kind.attribute? || @found[i].kind.link? || @found[i].ng }
             return if inside.empty?
             tag = String.new(@page[open, @tag_end - open])
             inside.each { |i| @around[i] << tag }
@@ -313,10 +330,6 @@ module Gori
               @named[last] -= 1
               break if last == name
             end
-          end
-
-          private def name_at(from : Int32) : String
-            String.new(@page[from, name_end(from) - from]).downcase
           end
         end
       end

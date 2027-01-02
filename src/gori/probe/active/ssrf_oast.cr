@@ -45,6 +45,9 @@ module Gori
         # `internal.example`, rejects `12` (an id) and `a value` (free text). The value has
         # already been percent-decoded when this runs.
         BARE_HOST = /\A[a-z0-9](?:[a-z0-9\-.]*[a-z0-9])?\.[a-z]{2,}\z/i
+        # A host with what may stand behind it: a port checker takes `db.internal:5432`, a link preview
+        # `example.com/page`.
+        HOST_FIRST = /\A([a-z0-9][a-z0-9\-.]*+)(?::\d{1,5})?+(?:[\/?#]\S*+)?+\z/i
         # A bare IPv4 literal. The CANONICAL blind-SSRF targets are addresses, not names —
         # cloud metadata `169.254.169.254`, `127.0.0.1`, an internal `10.x` — and every one of
         # them ends in a digit, so `BARE_HOST` (which requires a trailing `.<tld-letters>`)
@@ -115,7 +118,7 @@ module Gori
           locations = InsertionPoints.body_eligible?(detail, multipart: true) ? InsertionPoints::DEFAULT_LOCATIONS : [Miner::Location::Query]
           surface = InsertionPoints.enumerate(detail, opts, locations) || return nil
           slot = surface.slots.first(opts.max_params).select { |s| ssrf_shaped?(s.key.scrub, s.value.scrub) }
-            .min_by? { |s| fetch_rank(s.key.scrub) }
+            .min_by? { |s| fetch_rank(s.key.scrub, s.value.scrub) }
           slot ? {surface, slot} : nil
         end
 
@@ -125,9 +128,17 @@ module Gori
                          "redirectto", "continue", "goto", "back", "backurl", "referer", "referrer", "ref", "successurl",
                          "cancelurl", "postlogoutredirecturi"}
 
-        private def fetch_rank(name : String) : Int32
-          return 2 if NAVIGATION.includes?(name.downcase.delete("-_"))
-          SSRF_PARAMS.includes?(name.downcase) ? 0 : 1
+        # A whole URL is more of one than a host: `?site=acme.test&url=https://…`. Last but for those comes a
+        # host with a path, which may as well be a file (`?src=app.js?v=3&image_url=https://…`).
+        private def fetch_rank(name : String, value : String) : Int32
+          return 4 if navigation?(name)
+          known = SSRF_PARAMS.includes?(name.downcase)
+          return known ? 0 : 2 if Active.url_authority(value)
+          value.matches?(/[\/?#]/) ? 3 : 1
+        end
+
+        private def navigation?(name : String) : Bool
+          NAVIGATION.includes?(name.downcase.delete("-_"))
         end
 
         # URL-shaped: the value is itself an absolute/scheme-relative URL (strongest signal, any
@@ -140,7 +151,8 @@ module Gori
         end
 
         private def host_like?(value : String) : Bool
-          BARE_HOST.matches?(value) || BARE_IPV4.matches?(value) || INTERNAL_HOSTS.includes?(value.downcase)
+          host = HOST_FIRST.match(value).try(&.[1]) || return false
+          BARE_HOST.matches?(host) || BARE_IPV4.matches?(host) || INTERNAL_HOSTS.includes?(host.downcase)
         end
 
         private def key_string(detail : Store::FlowDetail, surface : InsertionPoints::Surface,

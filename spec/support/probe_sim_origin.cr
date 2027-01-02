@@ -28,10 +28,7 @@ end
 def probe_run_only(id : String, detail : Gori::Store::FlowDetail, backend : Gori::Fuzz::Backend,
                    opts = Gori::Probe::Active::Options::DEFAULT, seen : Set(String)? = nil,
                    remember : Bool = false) : Array(Gori::Probe::Detection)
-  unless remember
-    Gori::Probe::Active::JwtKeyConfusion::KEYLESS.clear
-    Gori::Probe::Active::NginxAliasTraversal::REFUSED.clear
-  end
+  Gori::Probe::Active.forget_origins unless remember
   ids = Gori::Probe::Active::RULES.map(&.info.id).to_set
   defaults_off = Gori::Probe::DEFAULT_DISABLED_RULES
   disabled = ids.reject { |i| i == id || defaults_off.includes?(i) }.to_set

@@ -150,14 +150,24 @@ module Gori
           at = 1 + LEGS * slash + leg.value
           result = results[at]? || return false
           # An application may answer both with 502 for an error of its service.
-          return true if leg.root? && probe_status(result) == 502 && probe_status(results[at - 1]) == 502
-          Evidence.answered?(result) && known(plan, results, slash).unlike?(page(plan, results, at))
+          return true if leg.root? && probe_status(result).in?(GATEWAY) && probe_status(results[at - 1]) == probe_status(result)
+          (Evidence.answered?(result) || passed_on?(results, slash, result)) && known(plan, results, slash).unlike?(page(plan, results, at))
+        end
+
+        # An application in front of a service may have one of these for whatever that refuses, a 404 as well.
+        GATEWAY = 502..504
+
+        # Whether `result` is that: the name in place of `..` got the same. One request in a few that fails by
+        # itself would have to spare the detours each time.
+        private def passed_on?(results : Array(Repeater::Result), slash : Int32, result : Repeater::Result) : Bool
+          name = results[1 + LEGS * slash + Leg::Name.value]? || return false
+          Evidence.complete?(result) && probe_status(result).in?(GATEWAY) && probe_status(name) == probe_status(result)
         end
 
         # Whether something on the way takes a path that leaves the root for an error.
         private def refused?(results : Array(Repeater::Result), slash : Int32) : Bool
           result = results[1 + LEGS * slash + Leg::PastRoot.value]? || return false
-          Evidence.complete?(result) && probe_status(result).in?(400, 500, 502)
+          (Evidence.complete?(result) && probe_status(result).in?(400, 500, 502)) || passed_on?(results, slash, result)
         end
 
         # The captured page, with what the detour's shows of how much it changes by itself.

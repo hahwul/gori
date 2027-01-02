@@ -51,7 +51,11 @@ module Gori
           !page?(results[0])
         end
 
-        def detections(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail) : Array(Detection)
+        def followup(plan : Plan, results : Array(Repeater::Result), detail : Store::FlowDetail, index : Int32) : Bytes?
+          super.try { |request| index == plan.followups.size - 1 ? navigation(request) : request }
+        end
+
+        protected def graded(plan : Plan, result : Repeater::Result, detail : Store::FlowDetail, closed : Set(String)) : Array(Detection)
           return [] of Detection unless page?(result)
           super.select { |found| found.severity >= Store::Severity::Medium }.map do |found|
             found.copy_with(code: info.id, title: "Reflected parameter in an API answer that a browser gets as a page")

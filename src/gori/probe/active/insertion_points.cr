@@ -323,7 +323,7 @@ module Gori
             "#{name.bytesize}:#{name}@#{s.loc.label}"
           end.uniq!.sort!.join(",")
           route = slots.all?(&.segment) ? "#{Route.titles(detail, path)}~#{Route.sample(path)}" : Route.key(detail, path)
-          "#{rule_id}|#{detail.row.host}:#{detail.row.port}|#{method_upcase}|#{route}|#{sig}"
+          "#{rule_id}|#{detail.row.host}:#{detail.row.port}|#{method_upcase}|#{route}|#{sig}#{Route.handler(detail, slots.map { |slot| {slot.name, slot.value} })}"
         end
 
         private LIST_INDEX = /\[\d+\]/

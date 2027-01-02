@@ -40,6 +40,11 @@ module Gori
       class NosqlOperatorInjection < PairedRule
         include QuotedFirst
 
+        # An operator that gets what the quotes got was taken for a part of the value, as they were.
+        private def quoted?(plan : Plan, index : Int32) : Bool
+          true
+        end
+
         MAX_PROBE_PARAMS            =  6
         MAX_PROBE_PARAMS_AGGRESSIVE = 10
 
@@ -131,8 +136,12 @@ module Gori
         end
 
         private def page(plan : Plan, result : Repeater::Result) : Differential::Page
-          Differential.answer(probe_status(result), result.head, BooleanBlindSqli.without_quotes(decoded_text(result)).gsub(ECHO, ""))
+          text = decoded_text(result)
+          shown = SILENT.fetch(text) { BooleanBlindSqli.without_quotes(text).gsub(ECHO, "") }
+          Differential.answer(probe_status(result), result.head, shown)
         end
+
+        private SILENT = Recent(String, String).new(8)
 
         # The operator in a link that repeats the query string (`?user[$ne]=x&page=2`).
         ECHO = Utf8.tolerant(/(?:\[|%5B|&#91;)(?:\$|%24|&#36;)(?:ne|eq)(?:\]|%5D|&#93;)/i)

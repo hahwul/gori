@@ -396,7 +396,7 @@ describe "insertion-point coverage (body params)" do
     with_store do |store|
       detail = json_flow(store, %({"q":"x","id":3,"f":{"sort":"asc"}}))
       flat = json_flow(store, %({"q":"x","id":3}))
-      {Gori::Probe::Active::ReflectedParam.new => 2, Gori::Probe::Active::CrlfInjection.new => 2,
+      {Gori::Probe::Active::ReflectedParam.new => 3, Gori::Probe::Active::CrlfInjection.new => 2,
        Gori::Probe::Active::Ssti.new => 8, Gori::Probe::Active::CmdInjection.new => 4}.each do |rule, sent|
         plan = rule.plan(detail, unsafe).not_nil!
         plan.dedup_key.should eq(rule.dedup_key(detail, unsafe))
@@ -407,7 +407,8 @@ describe "insertion-point coverage (body params)" do
         first.should contain(%("f":{"sort":"asc"}))
         second.should start_with(%({"q":"x",))
         second.should_not contain(%("sort":"asc"))
-        rule.plan(flat, unsafe).not_nil!.followups.size.should eq(sent // 2 - 1)
+        # The last one of `reflected_param` is made up from the answers.
+        rule.plan(flat, unsafe).not_nil!.followups.size.should eq(sent == 3 ? 1 : sent // 2 - 1)
       end
     end
   end

@@ -39,6 +39,9 @@ describe D do
        "Order-Confirmation-2026-12", "all lower case words"].each do |words|
         D.without_tokens(%(<i a="#{words}">)).should eq(%(<i a="#{words}">)), words
       end
+      # A minified page has no quotes around its nonce.
+      D.without_tokens("<script nonce=aB3x9kQpLm2ZtR4v>a</script>").should eq(D.without_tokens("<script nonce=Zq8Rt2Lm5Xv9Kp3W>a</script>"))
+      {"<a title=aB3x9kQpLm2ZtR4v>", "<script nonce=abc>"}.each { |text| D.without_tokens(text).should eq(text) }
       # A page of quotes and near misses stays cheap.
       hostile = %("Aa#{"bC" * 60_000}" ) + "\"AB_" * 40_000
       Time.measure { D.without_tokens(hostile) }.should be < 1.second
@@ -84,6 +87,23 @@ describe D do
       base.oracle?(full, empty).should be_true
       base.oracle?(full, full).should be_false
       base.oracle?(empty, full).should be_false
+    end
+
+    it "knows a page that lost its mark from one that lost its rows" do
+      filler = (1..60).map { |i| "<li class=nav>Section #{%w[alpine birch cedar dogwood elm fir][i % 6]} guide" }.join
+      long = ->(mark : String, rows : Int32) { page.call("<ul>#{filler}</ul><b#{mark}>lighting</b><ul>#{"<li>a desk lamp in steel" * rows}</ul>", 200) }
+      captured, like, unlike = long.call(" class=on", 9), long.call("", 9), long.call("", 0)
+      base = D.baseline(captured, long.call(" class=on", 9)).not_nil!
+      base.oracle?(like, unlike).should be_true
+      {base.apart?(like, unlike), base.marked?(like, unlike)}.should eq({false, true})
+      base.marked?(unlike, like).should be_false
+      base.marked?(like, like).should be_false
+      base.marked?(like, long.call("", 8)).should be_false # a row is not much more than the mark
+      base.marked?(captured, unlike).should be_false       # nothing is lost
+      # Nor are a few bytes of it, however small the mark: two other pages of about this size.
+      base.marked?(long.call(" class=of", 9), long.call(" class=on title=tip", 9)).should be_false
+      base.apart?(captured, unlike).should be_true
+      D::Baseline.new(captured, exact: false).marked?(like, unlike).should be_false
     end
 
     it "is none for one that gets another status the second time" do

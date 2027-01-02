@@ -75,7 +75,7 @@ describe A::ReflectedParam do
       end
       # All of them empty: any may take text.
       flow = probe_capture_flow(store, HTML_OK, target: "/s?q=&min=", body: "x")
-      A::ReflectedParam.new.plan(flow).not_nil!.followups.map { |r| query(String.new(r)).count { |(_, v)| !v.empty? } }.should eq([1, 1])
+      A::ReflectedParam.new.plan(flow).not_nil!.followups.first(2).map { |r| query(String.new(r)).count { |(_, v)| !v.empty? } }.should eq([1, 1])
     end
   end
 
@@ -278,6 +278,186 @@ describe A::ReflectedParam do
       plain = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "", "ok"} })
       probe_run_only("reflected_param", flow, plain).should be_empty
       plain.wire.size.should eq(1)
+    end
+  end
+
+  # `json_encode` writes `<\/`, so no `</script>` comes through, and with JSON_UNESCAPED_SLASHES one does. Rails'
+  # `j` escapes no other slash than that.
+  it "asks for an end tag where a script printed the value, which tells whether one would come through" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp&page=1", body: "x")
+      {
+        "json_encode"    => ->(json : String) { json.gsub("/", "\\/") },
+        "j"              => ->(json : String) { json.gsub("</", "<\\/") },
+        "JSON.stringify" => ->(json : String) { json },
+      }.each do |name, encoder|
+        origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", "<script>var q = #{encoder.call(query(req)["q"].to_json)};</script>"} })
+        found = probe_run_only("reflected_param", flow, origin)
+        found.map(&.severity).should eq([name == "JSON.stringify" ? Gori::Store::Severity::Medium : Gori::Store::Severity::Low]), name
+        origin.wire.size.should eq(2)
+        query(origin.wire[0])["q"].should end_with(%("'<>))
+        query(origin.wire[1])["q"].should end_with(%("'<></x))
+        query(origin.wire[1])["page"].should eq(query(origin.wire[0])["page"])
+      end
+    end
+  end
+
+  it "keeps the finding where the end tag is refused, and looks at the other places of a value without one" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      guarded = ProbeSimOrigin.new(->(req : String) {
+        q = query(req)["q"]
+        q.includes?('/') ? {"400 Bad Request", "", "no"} : {"200 OK", "Content-Type: text/html\r\n", "<script>var q = #{q.to_json};</script>"}
+      })
+      probe_run_only("reflected_param", flow, guarded).map(&.severity).should eq([Gori::Store::Severity::Medium])
+      both = ProbeSimOrigin.new(->(req : String) {
+        q = query(req)["q"]
+        {"200 OK", "Content-Type: text/html\r\n", "<script>var q = #{q.to_json.gsub("/", "\\/")};</script><a title='#{q.gsub('<', "&lt;").gsub('>', "&gt;")}'>x</a>"}
+      })
+      probe_run_only("reflected_param", flow, both).map(&.title).should eq(["Reflected parameter (a quote ends the attribute or script string it stands in)"])
+    end
+  end
+
+  # The page of an id that is not there, a redirect that names the address and a limiter say nothing of the script.
+  it "believes only the script about the end tag" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?id=7&q=lamp", body: "x")
+      html = "Content-Type: text/html\r\n"
+      script = ->(q : String) { {"200 OK", html, "<script>dl.push(#{q.to_json})</script>"} }
+      run = ->(answer : URI::Params -> {String, String, String}) {
+        origin = ProbeSimOrigin.new(->(req : String) { answer.call(query(req)) })
+        {probe_run_only("reflected_param", flow, origin).map(&.severity), origin.wire.size}
+      }
+      medium, low = [Gori::Store::Severity::Medium], [Gori::Store::Severity::Low]
+      run.call(->(q : URI::Params) { q["id"] == "7" ? {"200 OK", html, "<p>#{HTML.escape(q["q"])}</p>"} : script.call(q["q"]) }).should eq({medium, 2})
+      { {"302 Found", "Location: /\r\n#{html}"}, {"429 Too Many Requests", html}, {"403 Forbidden", html} }.each do |status, head|
+        run.call(->(q : URI::Params) { q["q"].includes?("</") ? {status, head, "<p>#{HTML.escape(q["q"])}</p>"} : script.call(q["q"]) }).should eq({medium, 2}), status
+      end
+      # Nor does the end tag in a place where it does nothing.
+      quoted = ->(text : String) { text.gsub('&', "&amp;").gsub('"', "&quot;") }
+      run.call(->(q : URI::Params) { {"200 OK", html, %(<div data-q="#{quoted.call(q["q"])}"></div><script>S=#{q["q"].to_json.gsub("/", "\\/")}</script>)} }).should eq({low, 2})
+    end
+  end
+
+  # State that is written as JSON in a string of JSON, and servers that shorten a path.
+  it "needs to see the slash escaped to believe that no end tag comes through" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      php = ->(text : String) { text.to_json.gsub("/", "\\/") }
+      {
+        ->(q : String) { "JSON.parse(#{{q: q}.to_json.to_json})" } => Gori::Store::Severity::Medium,
+        ->(q : String) { "JSON.parse('#{{q: q}.to_json.gsub("\\", "\\\\").gsub("'", "\\'")}')" } => Gori::Store::Severity::Medium,
+        ->(q : String) { q.rchop('/').to_json } => Gori::Store::Severity::Medium,
+        ->(q : String) { Path.posix(q).normalize.to_s.to_json } => Gori::Store::Severity::Medium,
+        ->(q : String) { q.gsub('"', "%22").gsub('\'', "%27").to_json } => Gori::Store::Severity::Medium,
+        ->(q : String) { "JSON.parse(#{php.call(php.call(q))})" } => Gori::Store::Severity::Low,
+        ->(q : String) { php.call(q) } => Gori::Store::Severity::Low,
+        ->(q : String) { q.to_json.gsub("/", "\\u002F") } => Gori::Store::Severity::Low,
+      }.each_with_index do |(script, severity), i|
+        origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", "<script>var s = #{script.call(query(req)["q"])};</script>"} })
+        {i, probe_run_only("reflected_param", flow, origin).map(&.severity)}.should eq({i, [severity]})
+      end
+    end
+  end
+
+  it "takes the title of a drawing for markup" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      {"<svg><title>V</title></svg>" => Gori::Store::Severity::Medium, "<title>V</title>" => Gori::Store::Severity::Low}.each do |page, severity|
+        origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", page.sub("V") { query(req)["q"].to_json.gsub("/", "\\/") }} })
+        probe_run_only("reflected_param", flow, origin).map(&.severity).should eq([severity]), page
+      end
+    end
+  end
+
+  # `strip_tags` in front of JSON that stands in a string or an attribute of the other quote.
+  it "keeps the second quote where the page goes on with the first" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      run = ->(page : String) {
+        origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", page.sub("V", query(req)["q"].delete("<>"))} })
+        probe_run_only("reflected_param", flow, origin).map(&.severity)
+      }
+      run.call(%(<script>var s=JSON.parse('{"q":"V","n":1}')</script>)).should eq([Gori::Store::Severity::Medium])
+      run.call(%(<script>el.innerHTML='<b class="V">'</script>)).should eq([Gori::Store::Severity::Medium])
+      run.call(%(<div data-props='{"q":"V"}'></div>)).should eq([Gori::Store::Severity::Medium])
+    end
+  end
+
+  # `os.path.basename`, and a server that takes no `/` in a file name.
+  it "sends no slash to begin with" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/d?file=report.pdf&q=lamp", body: "x")
+      origin = ProbeSimOrigin.new(->(req : String) {
+        q = query(req)
+        q["file"].includes?('/') ? {"400 Bad Request", "", "no"} : {"200 OK", "Content-Type: text/html\r\n", "<p>#{q["q"]}</p>"}
+      })
+      probe_run_only("reflected_param", flow, origin).map(&.evidence).should eq([%(q (query, "'<> survived))])
+      origin.wire.size.should eq(1)
+    end
+  end
+
+  it "counts a raw echo behind as many as it looks at, and no quote that the page has itself" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      run = ->(page : String -> String) {
+        probe_run_only("reflected_param", flow, ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", page.call(query(req)["q"])} })).map(&.severity)
+      }
+      encoded = ->(v : String) { v.gsub('<', "%3C").gsub('>', "%3E").gsub('"', "%22") }
+      run.call(->(q : String) { %(<a href="/s?q=#{encoded.call(q)}">x</a>) * 80 + "<script>var q = #{q.to_json}</script>" }).should eq([Gori::Store::Severity::Medium])
+      word = ->(v : String) { v.gsub(/\W/, "") }
+      [%(<script>var a=x=="V" ? "1":"2";</script>), %(<img alt="V"/>"Best lamps"), %(<input value="V"/> "Results"), %(<a title="V">- "Lamps"</a>)].each do |page|
+        run.call(->(q : String) { page.sub("V", word.call(q)) }).should eq([Gori::Store::Severity::Info]), page
+      end
+    end
+  end
+
+  # An icon as a drawing program exports it.
+  it "reads the page behind an empty title of an SVG" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      {"<svg><title/><path/></svg>", "<svg><defs><style/></defs></svg>", "<svg><title>a</title></svg>"}.each do |icon|
+        origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", %(#{icon}<input value="#{query(req)["q"].gsub('<', "&lt;").gsub('>', "&gt;")}">)} })
+        probe_run_only("reflected_param", flow, origin).map(&.severity).should eq([Gori::Store::Severity::Medium]), icon
+      end
+    end
+  end
+
+  # `index.php?page=search&q=…` sends a page it does not know to the home page.
+  it "asks again where a page that says 200 shows none of the values" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/index.php?page=search&q=red+lamp", body: "<h1>Results for red lamp</h1>")
+      router = ProbeSimOrigin.new(->(req : String) {
+        q = query(req)
+        {"200 OK", "Content-Type: text/html\r\n", q["page"] == "search" ? "<h1>Results for #{q["q"]}</h1>" : "<h1>Welcome</h1>"}
+      })
+      probe_run_only("reflected_param", flow, router).map(&.evidence).should eq([%(q (query, "'<> survived))])
+      router.wire.size.should be <= 4
+      # A page that never showed them says nothing by not showing them.
+      flow = probe_capture_flow(store, HTML_OK, target: "/index.php?page=search&q=red+lamp", body: "<h1>Results</h1>")
+      plain = ProbeSimOrigin.new(->(_req : String) { {"200 OK", "Content-Type: text/html\r\n", "<h1>Welcome</h1>"} })
+      probe_run_only("reflected_param", flow, plain).should be_empty
+      plain.wire.size.should eq(1)
+      # Nor is a split header looked for again when it was the page alone that showed them.
+      flow = probe_capture_flow(store, HTML_OK, target: "/index.php?page=search&q=red+lamp", body: "<h1>Results for red lamp</h1>")
+      router.wire.clear
+      probe_run_only("crlf_injection", flow, router).should be_empty
+      router.wire.size.should eq(1)
+    end
+  end
+
+  it "reads the place of a value that comes many times, and of one in an expression" do
+    with_store do |store|
+      flow = probe_capture_flow(store, HTML_OK, target: "/s?q=lamp", body: "x")
+      encoded = ->(v : String) { v.gsub('<', "&lt;").gsub('>', "&gt;").gsub('"', "&quot;") }
+      {
+        %(#{"<!-- V --><p>V</p>" * 20}<a href='V'>x</a>) => Gori::Store::Severity::Medium,
+        %(#{"<!-- V --><p>V</p>" * 20}<a href="V">x</a>) => Gori::Store::Severity::Low,
+        %(<div id="app"><b @click="go('V')">x</b></div>) => Gori::Store::Severity::Medium,
+      }.each do |page, severity|
+        origin = ProbeSimOrigin.new(->(req : String) { {"200 OK", "Content-Type: text/html\r\n", page.gsub("V") { encoded.call(query(req)["q"]) }} })
+        probe_run_only("reflected_param", flow, origin).map(&.severity).should eq([severity]), page[-60..]? || page
+      end
     end
   end
 end

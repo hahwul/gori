@@ -99,7 +99,10 @@ module Gori
           return [] of Detection unless Evidence.complete?(result)
           return [] of Detection if plan.params.empty?
           error = probe_status(result) >= 400
-          label = signature(views(decoded_text(result)), error) do
+          text = decoded_text(result)
+          # The captured page shows none (`clean_baseline?`), and neither does one that is the same.
+          return [] of Detection if detail.response_head.try { |head| text == decoded_text(head, detail.response_body) }
+          label = signature(views(text), error) do
             sent = String.new(plan.request).scrub
             views(url_decoded(sent)) << sent
           end || return [] of Detection
