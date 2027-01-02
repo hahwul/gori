@@ -236,8 +236,8 @@ describe Gori::Fuzz::Shape do
   it "keeps a long body's id when the unit cap is left at its default" do
     body = ("<h1>Welcome</h1>" + "<p>row 7</p>\n" * 10_000).to_slice
     head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_slice
-    F::Shape.hex(F::Shape.compute(200, nil, nil, false, false, head, body)).should eq("3ad0be876d34f933")
-    F::Shape.hex(F::Shape.compute(200, nil, nil, false, false, head, body, ["row 7".to_slice])).should eq("8f455debb09e3b80")
+    F::Shape.hex(F::Shape.compute(200, nil, nil, false, false, head, body)).should eq("52f9d53a29b051b5")
+    F::Shape.hex(F::Shape.compute(200, nil, nil, false, false, head, body, ["row 7".to_slice])).should eq("a57db6872c3c57a5")
   end
 
   it "keeps a long page that echoes the payload near its top in one shape" do
@@ -296,6 +296,18 @@ describe Gori::Fuzz::Shape do
     end
   end
 
+  # Longer than a token, and made of names: two exceptions read as one answer.
+  it "tells long names made of words apart" do
+    [{"org.springframework.security.BadCredentialsException", "org.springframework.security.AccountExpiredException"},
+     {"UsernameNotFoundForThisTenantException", "PasswordDoesNotMatchForThisTenantException"},
+     {"NoSuchAlgorithmOrKeyForThisIdException", "InvalidUserOrPasswordForThisApp"}].each do |(one, other)|
+      shape("<p>#{one}</p>").should_not eq(shape("<p>#{other}</p>")), one
+    end
+    r = Random.new(7)
+    ids = Array.new(400) { shape("<p>#{Array.new(32) { (r.next_bool ? 'a' : 'A') + r.rand(26) }.join}</p>") }
+    ids.tally.values.max.should be >= 385 # letters alone, and no name
+  end
+
   it "folds a long token whatever label it has" do
     r = Random.new(7)
     letters = [('a'..'z'), ('A'..'Z'), ('0'..'9')].flat_map(&.to_a)
@@ -311,7 +323,7 @@ describe Gori::Fuzz::Shape do
     # FNV-1a over a versioned normalization, never the per-process seeded `#hash`. A change
     # here is a change to every persisted id — bump `Shape::VERSION` with it.
     F::Shape.hex(shape("<p>hello</p>")).should eq(F::Shape.hex(shape("<p>hello</p>")))
-    F::Shape.hex(shape("<p>hello</p>")).should eq("33321ff17f3a336b")
+    F::Shape.hex(shape("<p>hello</p>")).should eq("3ac6ca8a5bbd5572")
   end
 
   it "round-trips its printed id" do

@@ -2543,10 +2543,14 @@ module Gori
       # Repeater tab. Older rows have no verdict, so leave them NULL.
       V66 = ["ALTER TABLE repeaters ADD COLUMN response_incomplete INTEGER"]
 
+      # V67 — what stopped a saved fuzz result's read when it was gori (`Fuzz::Result#bounded`),
+      # so a reopened run does not blame the origin for it. NULL in older rows.
+      V67 = ["ALTER TABLE fuzz_results ADD COLUMN stopped_by TEXT"]
+
       MIGRATIONS = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
                     V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33,
                     V34, V35, V36, V37, V38, V39, V40, V41, V42, V43, V44, V45, V46,
-                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63, V64, V65, V66]
+                    V47, V48, V49, V50, V51, V52, V53, V54, V55, V56, V57, V58, V59, V60, V61, V62, V63, V64, V65, V66, V67]
 
       def self.migrate!(db : DB::Database, read_only : Bool = false) : Nil
         db.using_connection do |conn|
@@ -2652,7 +2656,8 @@ module Gori
                                {V58, "probe_issues", "proof_flow_id"},
                                {V60, "fuzz_runs", "match_rules"},
                                {V62, "intercept_held", "client_gone"},
-                               {V66, "repeaters", "response_incomplete"} }
+                               {V66, "repeaters", "response_incomplete"},
+                               {V67, "fuzz_results", "stopped_by"} }
 
       private def self.column?(conn : DB::Connection, table : String, column : String) : Bool
         !conn.query_one?("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", table, column,

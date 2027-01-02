@@ -283,8 +283,8 @@ module Gori
 
       # What stopped this row's read when it was gori: an event-stream bound
       # (`Repeater::Result#bounded`, #1631), or `CAPPED`. `incomplete_reason` then names gori's
-      # stop instead of blaming the origin, also on a row whose body was not kept. Not persisted:
-      # a reopened run's rows read nil.
+      # stop instead of blaming the origin, also on a row whose body was not kept. Nil on a
+      # row saved before schema V67.
       getter bounded : String?
 
       # The body reached the capture ceiling (`Proxy::Codec::Body::CAPTURE_READ_MAX`).

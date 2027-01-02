@@ -106,6 +106,18 @@ describe Gori::Tui::FuzzSetOverlay do
     ov.build_spec.not_nil!.value.should eq("abc:1-3")
   end
 
+  # Opening a set and pressing esc applies it, so what the card cannot show it must still keep.
+  it "leaves a set it opened as it was: a charset with a space at its end, an unknown preset" do
+    {SetSpec.new(:brute, " ab :1-2"), SetSpec.new(:preset, "from-a-newer-gori")}.each do |spec|
+      again = FuzzSetOverlay.editing(spec, 0).build_spec.not_nil!
+      {again.kind, again.value}.should eq({spec.kind, spec.value})
+    end
+    ov = FuzzSetOverlay.editing(SetSpec.new(:preset, "from-a-newer-gori"), 0)
+    backend = MemoryBackend.new(120, 30)
+    ov.render(Screen.new(backend), Rect.new(0, 0, 120, 30))
+    backend.contains?("is not a preset this gori knows").should be_true
+  end
+
   it "cycling the Type row wraps back to List" do
     ov = FuzzSetOverlay.for_list
     FuzzSetOverlay::PTYPES.size.times { ov.handle_key(okey(Termisu::Input::Key::Right)) } # one full cycle

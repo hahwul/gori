@@ -82,16 +82,16 @@ module Gori::Fuzz
           j.field "http2", @http2
           write_http3(j)
           j.field "sni", @sni
-          j.field "concurrency", @config.concurrency
-          j.field "rps", @config.rps
+          j.field "concurrency", stored("concurrency", @config.concurrency)
+          j.field "rps", stored("rps", @config.rps)
           j.field "throttle_ms", @config.throttle_ms
-          j.field "timeout_s", @config.timeout.try(&.to_i)
-          j.field "retries", @config.retries
-          j.field "max_requests", @config.max_requests
+          j.field "timeout_s", stored("timeout_s", @config.timeout.try(&.to_i))
+          j.field "retries", stored("retries", @config.retries)
+          j.field "max_requests", stored("max_requests", @config.max_requests)
           j.field "race_count", @config.race_count
           # `stop_on` (issue #1240): the match count, the raw DIM:SPEC condition text (the same
           # "store what the operator typed" reasoning as `grpc_fields`), and the archive policy.
-          j.field "stop_after_matches", @config.stop_after_matches
+          j.field "stop_after_matches", stored("stop_after_matches", @config.stop_after_matches)
           j.field "stop_on", @stop_on
           j.field "keep", @config.keep.label
           j.field "follow", @config.follow_redirects?
@@ -141,6 +141,7 @@ module Gori::Fuzz
       return false if raw.strip.empty?
       obj = JSON.parse(raw).as_h? || return false
       @unread = {} of String => JSON::Any
+      NUMBER_KNOBS.each_key { |key| obj[key]?.try { |value| @unread[key] = value if value.as_s? } }
       apply_options_json(obj)
       @evidence = obj["evidence"]?.try(&.as_bool?)
       apply_mode_json(obj)
@@ -225,7 +226,8 @@ module Gori::Fuzz
             kind.to_json unless kind.try(&.as_s?).try { |k| SessionConfig.parse_set_kind(k) }
           end
           "payload set kind #{kinds.join(", ")} is not one this gori knows"
-        else "#{key} #{raw.to_json} does not compile"
+        when .in?(NUMBER_KNOBS.keys) then "#{key} #{raw.to_json} is not #{NUMBER_KNOBS[key]}"
+        else                              "#{key} #{raw.to_json} does not compile"
         end
       end
       "saved Fuzzer settings cannot be read: #{parts.join("; ")}. Set them again to run this tab"
@@ -350,6 +352,15 @@ module Gori::Fuzz
         @unread["sets"] = JSON::Any.new(sets) if unknown
       end
     end
+
+    # The number knobs and the form each takes. The Advanced card saves text that is not one as it
+    # was typed: saved as blank, a reopened tab ran without the limit this one refuses to start
+    # without.
+    NUMBER_KNOBS = {
+      "concurrency" => "a whole number", "rps" => "requests per second", "timeout_s" => "seconds",
+      "retries" => "a whole number", "max_requests" => "a whole number",
+      "stop_after_matches" => "a whole number",
+    }
 
     def self.parse_set_kind(k : String?) : Symbol?
       case k

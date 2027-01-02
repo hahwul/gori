@@ -67,34 +67,66 @@ module Gori
         # 25 per response. Metrics can page farther, but still use the scalar Store projection.
         pg = page_args(h, include_content ? FUZZ_RUN_CONTENT_ROWS_LIMIT : FUZZ_RUN_ROWS_LIMIT)
         matched_only = bool_arg(h, "matched_only", false)
-        total = store.fuzz_result_count(run_id, matched_only)
-        page = saved_fuzz_page(run_id, pg, matched_only, caps)
+        below = saved_fuzz_prefix(run)
+        total = store.fuzz_result_count(run_id, matched_only, below: below)
+        page = saved_fuzz_page(run_id, pg, matched_only, caps, below)
         Result.new(JSON.build do |j|
           j.object do
             j.field("run") { Serialize.saved_fuzz_run(j, run, store.fuzz_result_count(run_id)) }
             j.field("results") { raw_rows(j, page.parts) }
-            emit_page(j, pg, page.parts.size, total, "total_available", cut: page.cut?)
+            emit_saved_fuzz_paging(j, run, pg, page.parts.size, total, page.cut?)
             j.field "matched_only", matched_only
           end
         end)
       end
 
+      # Of a run this server is still writing, how far its stored rows are final: a row that lands
+      # below one already paged would shift every later offset. Nil for any other run.
+      private def saved_fuzz_prefix(run : Store::FuzzRunRecord) : Int64?
+        return unless fuzz_run_live?(run)
+        @jobs.each_value do |job|
+          next unless job.is_a?(FuzzJob) && job.status == :running
+          job.persistence.try { |saved| return saved.stored_prefix if saved.run_id == run.id }
+        end
+        nil
+      end
+
+      private def fuzz_run_live?(run : Store::FuzzRunRecord) : Bool
+        run.status.in?("running", "saving")
+      end
+
+      private def emit_saved_fuzz_paging(j : JSON::Builder, run : Store::FuzzRunRecord, pg : Page,
+                                         returned : Int32, total : Int, cut : Bool) : Nil
+        live = fuzz_run_live?(run)
+        emit_page(j, pg, returned, total, "total_available", cut: cut, live: live)
+        return unless live && saved_fuzz_prefix(run).nil?
+        j.field "paging_note", "another gori is writing this run (or stopped without ending it), and its rows land " \
+                               "out of order: a page read now can repeat or miss rows of the one before"
+      end
+
       # One page of a saved run's rows, streamed from the store and collected under
       # REPLY_ROWS_BUDGET (#1649): once a row does not fit, the rest of the page is read and
       # skipped.
-      private def saved_fuzz_page(run_id : Int64, pg : Page, matched_only : Bool, caps : SavedFuzzCaps) : RowBudget
+      private def saved_fuzz_page(run_id : Int64, pg : Page, matched_only : Bool, caps : SavedFuzzCaps,
+                                  below : Int64?) : RowBudget
         budget = RowBudget.new
         if caps.include_content
           store.each_fuzz_result_preview_page(run_id, pg.limit, pg.offset,
             caps.message_source_cap, caps.head_cap + 1, Serialize::SAVED_SOURCE_BYTES,
-            caps.message_source_cap, matched_only) do |preview|
+            caps.message_source_cap, matched_only, below: below) do |preview|
             next if budget.cut?
-            budget.add(JSON.build { |rj| Serialize.saved_fuzz_result(rj, preview, caps.include_sensitive, caps.body_cap, caps.head_cap, caps.extractors, caps.group_size) })
+            budget.add(JSON.build do |rj|
+              Serialize.saved_fuzz_result(rj, preview, caps.include_sensitive, caps.body_cap, caps.head_cap,
+                caps.extractors, caps.group_size, payload_cap: Serialize::ROW_PAYLOAD_BYTES)
+            end)
           end
         else
-          store.each_fuzz_result_summary_page(run_id, pg.limit, pg.offset, matched_only) do |row|
+          store.each_fuzz_result_summary_page(run_id, pg.limit, pg.offset, matched_only, below: below) do |row|
             next if budget.cut?
-            budget.add(JSON.build { |rj| Serialize.saved_fuzz_result(rj, row, caps.extractors, caps.include_sensitive, caps.group_size) })
+            budget.add(JSON.build do |rj|
+              Serialize.saved_fuzz_result(rj, row, caps.extractors, caps.include_sensitive, caps.group_size,
+                payload_cap: Serialize::ROW_PAYLOAD_BYTES)
+            end)
           end
         end
         budget

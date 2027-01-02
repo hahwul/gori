@@ -289,6 +289,7 @@ module Gori::Tui
       # about THIS template buffer, and an edit that adds a Content-Length must retract it.
       @unframed_body = false
       @unframed_body_rev = -1
+      @chunked_note = nil.as(String?)
       @unused_sets = 0
       @payload_reports = [] of Gori::PayloadFrom::Report
       @macro_info = nil.as(Gori::RequestMacro::Info?)
@@ -433,7 +434,7 @@ module Gori::Tui
       # Styled overlay for the detail lines (syntax highlighting), keyed by pane/row +
       # theme revision so a palette switch rebuilds it. Held in lockstep with the plain
       # @detail_lines_cache; the plain lines still back the gutter/cursor/selection math.
-      @detail_styled_cache = nil.as(Array(Highlight::Line)?)
+      @detail_styled_cache = nil.as({Array(Highlight::Line), Highlight::Windowed}?)
       @detail_styled_key = nil.as({Symbol, Int64, Bool}?)
       @detail_styled_rev = 0_u32
       @focus = :template
@@ -1518,12 +1519,16 @@ module Gori::Tui
     #
     # `clusters` is the reader's aggregate over EVERY stored row of the run, not just the
     # window's; without one (a caller that only has the window) the window is grouped.
+    #
+    # `focus: false` is for a restore nobody asked for that lands while the operator is in the
+    # pane: with the focus moved, the template text they type runs as RESULTS and Global keys.
     def load_saved_run(run : Store::FuzzRunRecord, window : FuzzerResultWindow,
-                       clusters : Fuzz::Clusters? = nil) : Nil
+                       clusters : Fuzz::Clusters? = nil, *, focus : Bool = true) : Nil
       @run_generation += 1
       @result_window.adopt(window)
       reset_clusters(clusters || Fuzz::Clusters.new.tap { |c| window.rows.each { |row| c.add(row) } })
       apply_saved_run(run)
+      @focus = :results if focus
     end
 
     def load_saved_run(run : Store::FuzzRunRecord, rows : Array(Fuzz::Result)) : Nil
@@ -1535,6 +1540,7 @@ module Gori::Tui
         @result_window.append(row)
       end
       apply_saved_run(run)
+      @focus = :results
     end
 
     private def apply_saved_run(run : Store::FuzzRunRecord) : Nil
@@ -1569,7 +1575,6 @@ module Gori::Tui
       @running = false
       @sel = 0
       @scroll = 0
-      @focus = :results
       drop_detail_caches
       clear_detail_decode
     end
@@ -2044,28 +2049,37 @@ module Gori::Tui
     # and that is the ONLY silent fallback it may keep: text that is not a number is a typo,
     # and the row kept displaying it while the run used something else.
     private def buffer_error : String?
-      {
-        {"Concurrency", @s_conc, "a whole number"}, {"Rate", @s_rate, "requests per second"},
-        {"Timeout", @s_timeout, "seconds"}, {"Retries", @s_retries, "a whole number"},
-        {"Max requests", @s_max_req, "a whole number"},
-        {"Stop after N hits", @s_stop_after, "a whole number"},
-      }.each do |(name, buf, form)|
+      number_buffers.each do |(key, name, buf)|
+        next if number_reads?(key, buf)
         v = buf.strip
-        next if v.empty?
-        ok = {"Rate", "Timeout"}.includes?(name) ? !!v.to_f?.try(&.finite?) : !v.to_i64?.nil?
-        return "invalid #{name}: #{v} (#{form})" unless ok
+        form = key == "stop_after_matches" && v.to_i64? ? "0 to #{Int32::MAX}; blank or 0 = off" : Fuzz::SessionConfig::NUMBER_KNOBS[key]
+        return "invalid #{name}: #{v} (#{form})"
       end
-      stop_after_range_error
+      nil
+    end
+
+    # The Advanced card's number rows: the saved row's key, the row's name, its text.
+    private def number_buffers
+      {
+        {"concurrency", "Concurrency", @s_conc}, {"rps", "Rate", @s_rate},
+        {"timeout_s", "Timeout", @s_timeout}, {"retries", "Retries", @s_retries},
+        {"max_requests", "Max requests", @s_max_req},
+        {"stop_after_matches", "Stop after N hits", @s_stop_after},
+      }
     end
 
     # "Stop after N hits" parses as a number but still ran as "never stop" when it was negative
     # or past Int32 (`commit_buffers` reads it with `to_i?`), a value the CLI's
     # `--stop-after-matches` and MCP's `stop_on.after_matches` both refuse. 0 stays "off", the
     # reading Max requests gives it.
-    private def stop_after_range_error : String?
-      n = @s_stop_after.strip.to_i64?
-      return nil if n.nil? || (0_i64..Int32::MAX.to_i64).includes?(n)
-      "invalid Stop after N hits: #{@s_stop_after.strip} (0 to #{Int32::MAX}; blank or 0 = off)"
+    private def number_reads?(key : String, buf : String) : Bool
+      v = buf.strip
+      return true if v.empty?
+      case key
+      when "rps", "timeout_s"   then !!v.to_f?.try(&.finite?)
+      when "stop_after_matches" then !!v.to_i64?.try { |n| 0_i64 <= n <= Int32::MAX }
+      else                           !v.to_i64?.nil?
+      end
     end
 
     # Why the restored row cannot run as stored: options it cannot read, or a top-level knob
@@ -2171,6 +2185,7 @@ module Gori::Tui
       # template has a body nothing frames, so the origin reads it as zero-length.
       @unframed_body = plan.unframed_body?
       @unframed_body_rev = @editor.edits
+      @chunked_note = plan.chunked_note
       # Payload sets this mode will never draw from (see `Fuzz::Plan#unused_payload_sets`).
       # NOT revision-scoped the way the two framing facts above are, and it cannot be: it turns
       # on the SET LIST and the MODE, and neither has an edit counter — `@editor.edits` tracks
@@ -2369,7 +2384,12 @@ module Gori::Tui
       @unframed_body && @editor.edits == @unframed_body_rev
     end
 
-    # `gori run fuzz`'s warning for the same fact, with this surface's remedy. The remedy points
+    # `Fuzz::Plan#chunked_note`, for the template buffer the last plan was built off.
+    def chunked_note : String?
+      @chunked_note if @editor.edits == @unframed_body_rev
+    end
+
+    # `gori run fuzz`'s warning for an unframed body, with this surface's remedy. The remedy points
     # the OPPOSITE way to `CL_REWRITE_NOTE`'s — turn the toggle ON — so the two never share a
     # sentence, and a run that somehow reported both would read as the contradiction it is.
     UNFRAMED_BODY_NOTE = "the template has a body but declares neither Content-Length nor " \
@@ -3366,16 +3386,37 @@ module Gori::Tui
         state.options = @session_options
         # Preserve malformed options so a save never turns an inert row into an armed default.
         state.apply_options_raw(@session_options_raw) if @session_options_error
-        state.unread = @session_unread.dup
+        state.unread = @session_unread.merge(unread_buffers)
       end
+    end
+
+    # What the Advanced card holds that does not read, as typed, by its key in the saved row.
+    private def unread_buffers : Hash(String, JSON::Any)
+      bad = {} of String => JSON::Any
+      number_buffers.each { |(key, _, buf)| bad[key] = JSON::Any.new(buf) unless number_reads?(key, buf) }
+      bad["match_regex"] = JSON::Any.new(@s_m_regex) if !@s_m_regex.empty? && @matcher.match_regex.nil?
+      bad["filter_regex"] = JSON::Any.new(@s_f_regex) if !@s_f_regex.empty? && @matcher.filter_regex.nil?
+      bad
     end
 
     # A stored pattern that does not compile is shown as stored, so the Advanced overlay edits
     # what the row holds: left as is it stays refused (`regex_error` and the unread entry both
     # say so), and clearing or correcting it is the "set it again" the refusal asks for.
-    private def show_unread_regexes : Nil
+    #
+    # A number's text moves to its row whole: the row refuses the run until it reads.
+    private def show_unread_buffers : Nil
       @session_unread["match_regex"]?.try(&.as_s?).try { |src| @s_m_regex = src }
       @session_unread["filter_regex"]?.try(&.as_s?).try { |src| @s_f_regex = src }
+      @s_conc = taken_unread("concurrency") || @s_conc
+      @s_rate = taken_unread("rps") || @s_rate
+      @s_timeout = taken_unread("timeout_s") || @s_timeout
+      @s_retries = taken_unread("retries") || @s_retries
+      @s_max_req = taken_unread("max_requests") || @s_max_req
+      @s_stop_after = taken_unread("stop_after_matches") || @s_stop_after
+    end
+
+    private def taken_unread(key : String) : String?
+      @session_unread.delete(key).try(&.as_s?)
     end
 
     def config_json : String
@@ -3406,7 +3447,7 @@ module Gori::Tui
       @s_macro_expect = state.macro_expect
       @s_macro_on_failure = state.macro_on_failure
       sync_buffers if applied
-      show_unread_regexes
+      show_unread_buffers
     end
 
     # --- rendering -----------------------------------------------------------
@@ -4462,14 +4503,22 @@ module Gori::Tui
       render_detail_chips(screen, rect, panes)
       inner = rect.inset(1, 1)
       lines = detail_lines(r)
-      styled = detail_styled(r, lines)
+      notes, message = detail_styled(r, lines)
       sync_detail_source
       # `styled_at` is COLOUR ONLY — its span texts concatenate back to the same `lines[li]` the
       # pane addresses, which is what lets the caret, the selection band and the wrap layout be
       # measured on the plain line while the draw paints the coloured one. A row the overlay has
       # no entry for falls back to the plain text in `Theme.text`, exactly as before.
       @detail_read.render(screen, inner, focused && detail_navigable?,
-        styled_at: ->(li : Int32) { styled[li]? || Highlight::Line{Highlight::Span.new(lines[li]? || "", Theme.text)} })
+        styled_at: ->(li : Int32) do
+          if li < notes.size
+            notes[li]
+          elsif li - notes.size < message.total
+            message.line_at(li - notes.size)
+          else
+            Highlight::Line{Highlight::Span.new(lines[li]? || "", Theme.text)}
+          end
+        end)
     end
 
     # The detail sub-panes in order: REQUEST → RESPONSE → decoded-protocol panes (each
@@ -4552,7 +4601,10 @@ module Gori::Tui
     # plain text and kept OUT of the message highlighter, which reads line 0 as the start line —
     # a note there used to take the start line's colour and push the real request/status line
     # down into header styling.
-    private def detail_styled(r : Fuzz::Result, lines : Array(String)) : Array(Highlight::Line)
+    #
+    # A body line is styled when it is drawn: a 90,000-line response held the tab for 100 ms and
+    # 100 MB when the whole of it was.
+    private def detail_styled(r : Fuzz::Result, lines : Array(String)) : {Array(Highlight::Line), Highlight::Windowed}
       key = {@detail_pane, r.index, stop_row?(r)}
       if (c = @detail_styled_cache) && @detail_styled_key == key && @detail_styled_rev == Theme.revision
         return c
@@ -4562,17 +4614,21 @@ module Gori::Tui
       message = lines[n..]
       styled =
         case @detail_pane
-        when :request  then notes + Highlight.from_lines(message, request: true)
-        when :response then notes + Highlight.from_lines(message, request: false)
-        when :graphql  then lines.map { |ln| Highlight.body_styled(ln, :graphql) }
-        when :jwt      then lines.map { |ln| Highlight.body_styled(ln, :json) }
-        when :saml     then lines.map { |ln| Highlight.body_styled(ln, :xml) }
-        else                lines.map { |ln| Highlight.body_styled(ln, :text) }
+        when :request  then Highlight.from_lines_windowed(message, request: true, env_tokens: true)
+        when :response then Highlight.from_lines_windowed(message, request: false)
+        when :graphql  then styled_body(lines, :graphql)
+        when :jwt      then styled_body(lines, :json)
+        when :saml     then styled_body(lines, :xml)
+        else                styled_body(lines, :text)
         end
-      @detail_styled_cache = styled
+      @detail_styled_cache = {notes, styled}
       @detail_styled_key = key
       @detail_styled_rev = Theme.revision
-      styled
+      {notes, styled}
+    end
+
+    private def styled_body(lines : Array(String), kind : Symbol) : Highlight::Windowed
+      Highlight::Windowed.new([] of Highlight::Line, Highlight::BodyLines.from_array(lines), kind)
     end
 
     # The wire request for a result, WITH its provenance — what the detail pane shows and

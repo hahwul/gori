@@ -83,6 +83,33 @@ describe Gori::Sitemap::Coverage do
     end
   end
 
+  # Every read went over every saved row again. An ended run is read once now, so what can still
+  # change must not be: a live run's rows, and an id handed out again.
+  it "follows a live run's rows, and drops a deleted run's" do
+    with_store do |store|
+      row = ->(i : Int64, path : String) {
+        Gori::Store::FuzzResultWrite.new(i, "p", nil, 200, 0_i64, 0, 0, 0_i64, nil, false, false, nil,
+          "GET #{path} HTTP/1.1\r\n\r\n".to_slice)
+      }
+      touched = ->(path : String) { Gori::Sitemap::Coverage.load(store).touched_by("https", "acme.test", 443, "GET", path) }
+      live = store.insert_fuzz_run(nil, "https://acme.test:443", "sniper", 2_i64, status: "running")
+      store.insert_fuzz_results(live, [row.call(0_i64, "/a")])
+      touched.call("/a").should eq({"fuzzer" => 1_i64})
+      store.insert_fuzz_results(live, [row.call(1_i64, "/a")])
+      touched.call("/a").should eq({"fuzzer" => 2_i64})
+      store.finish_fuzz_run(live, 2_i64, 2_i64, 0_i64, "done").should be_true
+      2.times { touched.call("/a").should eq({"fuzzer" => 2_i64}) }
+
+      other = store.insert_fuzz_run(nil, "https://acme.test:443", "sniper", 2_i64, status: "running")
+      store.insert_fuzz_results(other, [row.call(0_i64, "/a"), row.call(1_i64, "/b")])
+      store.finish_fuzz_run(other, 2_i64, 2_i64, 0_i64, "done").should be_true
+      touched.call("/a").should eq({"fuzzer" => 3_i64}) # one line, two runs
+      store.delete_fuzz_run_result(live)
+      touched.call("/a").should eq({"fuzzer" => 1_i64})
+      touched.call("/b").should eq({"fuzzer" => 1_i64})
+    end
+  end
+
   it "reads a saved run's origin and request line, and refuses what is neither" do
     # As the store hands it over: cut at the query, or whole with its version when none.
     Gori::Sitemap::Coverage.run_key("http://::1:8080", "POST /a/".to_slice)

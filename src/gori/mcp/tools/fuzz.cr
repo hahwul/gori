@@ -188,7 +188,8 @@ module Gori
             # play. Named on the START echo and on every `fuzz_status` so a result set read
             # later still says which side of a fingerprint A/B it is.
             j.field("tls_preset", fjob.tls_preset) if fjob.tls_preset
-            emit_request_macro_plan(j, fjob.engine.request_macro.try(&.info(fjob.engine.concurrency, fjob.engine.race_count, fjob.engine.grouped?)), macro_spec)
+            macro_info = fjob.engine.try { |e| e.request_macro.try(&.info(e.concurrency, e.race_count, e.grouped?)) }
+            emit_request_macro_plan(j, macro_info, macro_spec)
             if wf = ws_frames
               j.field "websocket", true
               j.field "ws_frames_out", wf
@@ -279,7 +280,7 @@ module Gori
         # A crashed run still keeps what it queued for History; contained, so it cannot skip
         # the release below.
         history.try { |h| flush_fuzz_history(fjob, h) } rescue nil
-        fjob.release_ordering # the engine has returned, and a raise below must not skip it
+        fjob.release_engine # it has returned, and a raise below must not skip this
         finish_fuzz_persistence(fjob, fjob.status == :running ? :error : fjob.status)
         finalize_job(fjob)
         trim_fuzz_rows
@@ -502,7 +503,7 @@ module Gori
         # names no PAYLOAD, so an agent could see `errors: 40` and have no way to ask which
         # forty. The CLI prints both (`emit_fuzz_result`) and the TUI renders every row; this
         # was the one surface where they vanished.
-        fjob.note_done(r.index) # every completed row, kept or not
+        fjob.done.note(r.index) # every completed row, kept or not
         return unless r.interesting?
         # TWO budgets, because one FIFO over `FUZZ_MAX_STORED` lets the exceptions EVICT the
         # findings. Rows arrive in send order and the cap is a hard stop, so a sweep against a
@@ -580,7 +581,7 @@ module Gori
             j.field "errors", fjob.errors
             emit_limited_note(j, fjob)
             emit_blocked(j, fjob)
-            emit_sent_as_text(j, fjob.engine.unresolved_bind)
+            emit_sent_as_text(j, fjob.facts.unresolved_bind)
             # The template was a cleanly-framed gRPC request and a payload of a different
             # length left its 5-byte length prefix declaring the OLD one — bytes a real gRPC
             # server rejects, sent under `errors: 0`. gori does NOT re-frame them (P7, the same
@@ -624,7 +625,7 @@ module Gori
             j.field "record_history", fjob.record_history.to_s
             emit_fuzz_save_state(j, fjob)
             j.field("tls_preset", fjob.tls_preset) if fjob.tls_preset
-            emit_request_macro_status(j, fjob.engine.request_macro)
+            emit_request_macro_status(j, fjob.facts.request_macro)
             j.field "recorded_flows", fjob.recorded_flows
             j.field "history_truncated", fjob.history_truncated?
             j.field "job_complete", fjob.status != :running
@@ -672,7 +673,10 @@ module Gori
         returned = last - pg.offset
         page = picked[pg.offset...last]? || [] of Int32
         page_flow_ids = validated_fuzz_flow_ids(fjob, page)
-        parts = fit_rows(page) { |rj, pos, k| Serialize.fuzz_result(rj, rows[pos], page_flow_ids[k], fjob.include_sensitive?) }
+        parts = fit_rows(page) do |rj, pos, k|
+          Serialize.fuzz_result(rj, rows[pos], page_flow_ids[k], fjob.include_sensitive?,
+            payload_cap: Serialize::ROW_PAYLOAD_BYTES)
+        end
         cut = parts.size < page.size
         if cut
           returned = parts.size
@@ -703,7 +707,7 @@ module Gori
             emit_fuzz_save_state(j, fjob)
             emit_match_note(j, fjob)
             emit_run_facts(j, fjob)
-            emit_sent_as_text(j, fjob.engine.unresolved_bind)
+            emit_sent_as_text(j, fjob.facts.unresolved_bind)
             # A match with no way to its body. The default `record_history: "none"` records no
             # History flow and `save_results` keeps no run, so every row on this page lacks the
             # `flow_id` a follow-up `get_flow` would take — said here, where the missing field
@@ -745,15 +749,15 @@ module Gori
       # With no predicate every response passes, so a reflection sweep reads as all hits. Not
       # said when nothing answered: there was no response to count as matched.
       private def emit_match_note(j : JSON::Builder, fjob : FuzzJob) : Nil
-        return if fjob.engine.selective?
+        return if fjob.facts.selective
         return if fjob.sent > 0 && fjob.failed >= fjob.sent
-        hint = fjob.engine.extracting? ? "pass match:{regex:…}" : "pass match:{regex:…} or extract"
+        hint = fjob.facts.extracting ? "pass match:{regex:…}" : "pass match:{regex:…} or extract"
         j.field "match_note", "no match/filter rule, so every response counts as matched; " \
                               "#{hint} to find a reflection, or fuzz_results{clusters:true} to see the rare response shapes"
       end
 
       # The positions in `fjob.results` that `fuzz_results` pages, and how many it holds back.
-      # A live run pages only the rows no later result can land below (`FuzzJob#done_prefix`),
+      # A live run pages only the rows no later result can land below (`FuzzJob#done`),
       # so an offset names the same rows on the next call; the rest are `rows_pending`.
       private def fuzz_result_positions(fjob : FuzzJob, matched_only : Bool) : {Array(Int32), Int32}
         rows = fjob.results
@@ -998,6 +1002,7 @@ module Gori
             notes << "#{tok.inspect} occurs #{occ} times (including any in the request line and headers)"
           end
         end
+        plan.chunked_note.try { |note| notes << note }
         notes.empty? ? nil : notes.join("; ")
       end
 

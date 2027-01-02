@@ -1036,14 +1036,20 @@ module Gori::Fuzz
       @inner.resend_veto = ->(budget : String?) { charge_resend(budget) }
     end
 
+    # Waits for the run's next rate slot, which a re-send takes like any other request: false when
+    # the run was stopped in the wait.
+    property resend_slot : Proc(Bool)? = nil
+
     private def charge_resend(budget : String?) : String?
       if budget
         @budget_refusal ||= budget unless budget == Gori::Outbound::BUDGET_STOPPED_ERROR
         return budget
       end
       return CAP_ERROR if cap_reached?
-      @resent += 1
-      nil
+      @resent += 1 # before the wait, in which another send could take the last of the cap
+      return nil if @resend_slot.try(&.call) != false
+      @resent -= 1
+      Gori::Outbound::BUDGET_STOPPED_ERROR
     end
 
     # The project request budget's refusal (#1601), once one came back: that budget is shared
@@ -1306,6 +1312,7 @@ module Gori::Fuzz
       @limits = LimitGate.new(@config.limit_pause, patience: @config.limit_pause * LIMIT_PATIENCE, waits: @config.limit_backoff?)
       @limits.stopped = -> { @stopped }
       @limits.slot = -> { pace(pace_interval) }
+      @backend.resend_slot = -> { pace(pace_interval) }
       # The macro's steps are this run's traffic: charged to its budget, held to its rate, and
       # stopped when it is. The slot re-reads the interval each time, so a rate the operator
       # changes is the rate the steps keep too.
@@ -1750,7 +1757,7 @@ module Gori::Fuzz
     private def group_limit(size : Int32) : Int32
       return size unless room = @backend.room
       room -= @request_macro.try(&.macro_requests(1_i64)) || 0_i64
-      room //= 2 if @config.race_warmup && !@backend.field_framed?
+      room //= 2 if warmed_up?
       return size if room >= size
       @blocked_reason = CappedBackend::CAP_ERROR if room <= 0
       room.clamp(0_i64, size.to_i64).to_i32
@@ -1792,10 +1799,17 @@ module Gori::Fuzz
     end
 
     # The gap before the group after this one: a delay is the pause between groups, and a rate
-    # is charged for every member.
+    # is charged for every member and its warm-up.
     private def group_interval(size : Int32) : Time::Span?
       return unless interval = pace_interval
-      (rps = @config.rps) && rps > 0 ? interval * size : interval
+      return interval unless (rps = @config.rps) && rps > 0
+      interval * (warmed_up? ? size * 2 : size)
+    end
+
+    # Whether each member of a race sends a warm-up of its own first. Over h2 and h3 the group
+    # shares one connection, which takes none.
+    private def warmed_up? : Bool
+      !@config.race_warmup.nil? && !@backend.field_framed?
     end
 
     # One result row's bookkeeping — shared by `worker_loop` (one job per call) and
@@ -1903,14 +1917,16 @@ module Gori::Fuzz
       end
       resent_count = 0
       turn = LimitGate::Turn.new
+      # The last attempt that went out and is to be sent again, and how many failed before it.
       failed = nil.as(Repeater::Result?)
+      failed_before = 0
       sent = nil.as(Int64?)
       loop do
         # nil: this attempt was never sent (`attempt`). A RETRY's earlier attempt was, so its
         # failure is still the row; a first attempt has no row at all, or `sent` and `errors`
         # counted a payload that never left.
         raw = attempt(job, turn)
-        return failed.try { |f| answered_row(job, f, {resent_count - 1, 0}.max, sent) } unless raw
+        return failed.try { |f| answered_row(job, f, failed_before, sent) } unless raw
         sent = sent_at(raw.duration_us)
         # The macro failed, so the candidate was never sent. Its row stands in for it, is never
         # retried (the macro would only fail again, against the endpoint that just failed), and
@@ -1940,13 +1956,13 @@ module Gori::Fuzz
         # were superseded" and not "pauses that were slept". Each was a failed send, which
         # `worker_loop` adds to `errors`.
         if retry?(raw, job, resent_count)
+          failed, failed_before = raw, resent_count
           resent_count += 1
-          failed = raw
           next
         end
         if resend_limited?(raw, turn)
           # Not a `resent_count`: that one is failed sends, and it is added to `errors`.
-          failed = raw
+          failed, failed_before = raw, resent_count
           next
         end
         hops = 0

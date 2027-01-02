@@ -510,6 +510,7 @@ module Gori
         warn_fuzz_marks(plan)
         warn_fuzz_content_length(plan)
         warn_fuzz_unframed_body(plan)
+        plan.chunked_note.try { |note| STDERR.puts "gori run fuzz: note: #{note}" }
         # A race of copies sends the request as written, so the encode, field and unused-set notes
         # describe a sweep this run is not; the race note names what it drops instead.
         copies = !race.nil? && !plan.engine.grouped?
@@ -1309,20 +1310,22 @@ module Gori
       # happened to land exactly on its budget with nothing remaining is complete.
       private def self.warn_fuzz_budget(p : Fuzz::Progress, max_requests : Int64?) : Nil
         return unless cap = max_requests
+        # A group goes out whole, its macro and warm-ups with it, or not at all: what the cap
+        # still held was too little for one more.
+        short = p.requests < cap && p.blocked_reason == Fuzz::CappedBackend::CAP_ERROR
+        ending = short ? "the #{cap - p.requests} left of --max-requests #{cap} cannot pay for one more group" : "stopped at --max-requests #{cap}"
         unless total = p.total
           # A set of unknown size (a wordlist past the count cap, stdin) cannot say what is left,
           # and a run cut short by its budget then read as a finished one.
-          STDERR.puts "budget exhausted · stopped at --max-requests #{cap}; the payload count is unknown, so some may be untried" if p.requests >= cap
+          STDERR.puts "budget exhausted · #{ending}; the payload count is unknown, so some may be untried" if p.requests >= cap || short
           return
         end
         return unless p.sent < total
-        if p.requests < cap
-          return unless Fuzz.refused_out?(p.blocked, cap)
+        if p.requests >= cap || short
+          STDERR.puts "budget exhausted · #{ending} with #{total - p.sent} of #{total} payloads untried"
+        elsif Fuzz.refused_out?(p.blocked, cap)
           STDERR.puts "stopped after #{p.blocked} refused payloads with #{total - p.sent} of #{total} payloads untried"
-          return
         end
-        STDERR.puts "budget exhausted · stopped at --max-requests #{cap} with " \
-                    "#{total - p.sent} of #{total} payloads untried"
       end
 
       # The template was a cleanly-framed gRPC request and a payload of a different length left

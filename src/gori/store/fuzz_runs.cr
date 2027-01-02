@@ -7,7 +7,7 @@ module Gori
     FUZZ_RESULT_COLS = "id, run_id, idx, payloads, status, length, words, lines, duration_us, error, matched, " \
                        "extracted, request, response_head, response_body, position, incomplete, retried, " \
                        "chain_error, grpc_status, grpc_message, timed_out, resent_count, wire, " \
-                       "ws_close_code, ws_frames_in, shape, extracts"
+                       "ws_close_code, ws_frames_in, shape, extracts, stopped_by"
     # Same positional projection as FUZZ_RESULT_COLS, but no captured bytes cross the SQLite
     # boundary. Returning FuzzResultRecord keeps metric-only callers compatible with the full
     # API while the nil byte fields truthfully say this projection did not fetch content.
@@ -15,7 +15,7 @@ module Gori
       "id, run_id, idx, payloads, status, length, words, lines, duration_us, error, matched, " \
       "extracted, NULL AS request, NULL AS response_head, NULL AS response_body, position, " \
       "incomplete, retried, chain_error, grpc_status, grpc_message, timed_out, resent_count, " \
-      "NULL AS wire, ws_close_code, ws_frames_in, shape, extracts"
+      "NULL AS wire, ws_close_code, ws_frames_in, shape, extracts, stopped_by"
     # Same positional record projection, but each BLOB is a SQL-capped prefix followed by its
     # full nullable size. The prefix limits are bound parameters in request/head/body/wire order.
     FUZZ_RESULT_PREVIEW_COLS =
@@ -25,7 +25,7 @@ module Gori
       "CASE WHEN response_body IS NULL THEN NULL WHEN LENGTH(response_body) = 0 THEN response_body ELSE substr(response_body, 1, ?) END, " \
       "position, incomplete, retried, chain_error, grpc_status, grpc_message, timed_out, " \
       "resent_count, CASE WHEN wire IS NULL THEN NULL WHEN LENGTH(wire) = 0 THEN wire ELSE substr(wire, 1, ?) END, " \
-      "ws_close_code, ws_frames_in, shape, extracts, LENGTH(request), LENGTH(response_head), " \
+      "ws_close_code, ws_frames_in, shape, extracts, stopped_by, LENGTH(request), LENGTH(response_head), " \
       "LENGTH(response_body), LENGTH(wire)"
 
     def insert_fuzz_run(session_id : Int64?, target : String, mode : String, total : Int64?, *,
@@ -184,14 +184,14 @@ module Gori
                               matched_only : Bool = false,
                               &block : FuzzResultRecord ->) : Nil
       each_fuzz_result_page_projection(FUZZ_RESULT_COLS, run_id, limit, offset,
-        matched_only, &block)
+        matched_only, nil, &block)
     end
 
     def each_fuzz_result_summary_page(run_id : Int64, limit : Int32, offset : Int64 = 0_i64,
-                                      matched_only : Bool = false,
+                                      matched_only : Bool = false, *, below : Int64? = nil,
                                       &block : FuzzResultRecord ->) : Nil
       each_fuzz_result_page_projection(FUZZ_RESULT_SCALAR_COLS, run_id, limit, offset,
-        matched_only, &block)
+        matched_only, below, &block)
     end
 
     # How many of the run's last rows, `rows` at most, hold `bytes` between them: what a window of
@@ -254,22 +254,29 @@ module Gori
     def each_fuzz_result_preview_page(run_id : Int64, limit : Int32, offset : Int64,
                                       request_max : Int32, response_head_max : Int32,
                                       response_body_max : Int32, wire_max : Int32,
-                                      matched_only : Bool = false,
+                                      matched_only : Bool = false, *, below : Int64? = nil,
                                       &block : FuzzResultPreview ->) : Nil
       raise ArgumentError.new("limit must be positive") if limit <= 0
       raise ArgumentError.new("offset must be non-negative") if offset < 0
       validate_fuzz_preview_limits(request_max, response_head_max, response_body_max, wire_max)
-      matched = matched_only ? " AND matched = 1" : ""
-      @db.query("SELECT #{FUZZ_RESULT_PREVIEW_COLS} FROM fuzz_results WHERE run_id = ?#{matched} " \
+      @db.query("SELECT #{FUZZ_RESULT_PREVIEW_COLS} FROM fuzz_results WHERE run_id = ?#{rows_where(matched_only, below)} " \
                 "ORDER BY idx, id LIMIT ? OFFSET ?",
         request_max, response_head_max, response_body_max, wire_max, run_id, limit, offset) do |rs|
         rs.each { block.call(read_fuzz_result_preview(rs)) }
       end
     end
 
-    def fuzz_result_count(run_id : Int64, matched_only : Bool = false) : Int64
-      matched = matched_only ? " AND matched = 1" : ""
-      @db.scalar("SELECT COUNT(*) FROM fuzz_results WHERE run_id = ?#{matched}", run_id).as(Int64)
+    def fuzz_result_count(run_id : Int64, matched_only : Bool = false, *, below : Int64? = nil) : Int64
+      @db.scalar("SELECT COUNT(*) FROM fuzz_results WHERE run_id = ?#{rows_where(matched_only, below)}", run_id).as(Int64)
+    end
+
+    # Which of a run's rows a page or a count takes. `below` leaves out the indices from there on:
+    # those of a live run, where a row may still land before them (`Fuzz::DonePrefix`).
+    private def rows_where(matched_only : Bool, below : Int64?) : String
+      String.build do |sql|
+        sql << " AND matched = 1" if matched_only
+        sql << " AND idx < " << below if below
+      end
     end
 
     # Counts for a run-list page in bounded bulk queries (CLI/MCP listings must not issue one
@@ -450,19 +457,19 @@ module Gori
         row.chain_error << row.grpc_status << row.grpc_message << (row.timed_out? ? 1 : 0) <<
         row.resent_count
       wire_slot = Store.optional_blob_slot(args, row.wire)
-      args << row.ws_close_code << row.ws_frames_in << row.shape << row.extracts
-      c.exec("INSERT INTO fuzz_results (run_id, idx, payloads, status, length, words, lines, duration_us, error, matched, extracted, request, response_head, response_body, position, incomplete, retried, chain_error, grpc_status, grpc_message, timed_out, resent_count, wire, ws_close_code, ws_frames_in, shape, extracts) " \
-             "VALUES (?,?,?,?,?,?,?,?,?,?,?,#{request_slot},#{response_head_slot},#{response_body_slot},?,?,?,?,?,?,?,?,#{wire_slot},?,?,?,?)",
+      args << row.ws_close_code << row.ws_frames_in << row.shape << row.extracts <<
+        row.stopped_by
+      c.exec("INSERT INTO fuzz_results (run_id, idx, payloads, status, length, words, lines, duration_us, error, matched, extracted, request, response_head, response_body, position, incomplete, retried, chain_error, grpc_status, grpc_message, timed_out, resent_count, wire, ws_close_code, ws_frames_in, shape, extracts, stopped_by) " \
+             "VALUES (?,?,?,?,?,?,?,?,?,?,?,#{request_slot},#{response_head_slot},#{response_body_slot},?,?,?,?,?,?,?,?,#{wire_slot},?,?,?,?,?)",
         args: args)
     end
 
     private def each_fuzz_result_page_projection(columns : String, run_id : Int64, limit : Int32,
-                                                 offset : Int64, matched_only : Bool,
+                                                 offset : Int64, matched_only : Bool, below : Int64?,
                                                  &block : FuzzResultRecord ->) : Nil
       raise ArgumentError.new("limit must be positive") if limit <= 0
       raise ArgumentError.new("offset must be non-negative") if offset < 0
-      matched = matched_only ? " AND matched = 1" : ""
-      @db.query("SELECT #{columns} FROM fuzz_results WHERE run_id = ?#{matched} " \
+      @db.query("SELECT #{columns} FROM fuzz_results WHERE run_id = ?#{rows_where(matched_only, below)} " \
                 "ORDER BY idx, id LIMIT ? OFFSET ?", run_id, limit, offset) do |rs|
         rs.each { block.call(read_fuzz_result(rs)) }
       end
@@ -533,7 +540,7 @@ module Gori
         rs.read(Int32) != 0, rs.read(String?), rs.read(Bytes?), rs.read(Bytes?), rs.read(Bytes?),
         rs.read(Int32?), rs.read(Int32) != 0, rs.read(Int32) != 0, rs.read(String?),
         rs.read(Int32?), rs.read(String?), rs.read(Int32) != 0, rs.read(Int32),
-        rs.read(Bytes?), rs.read(Int32?), rs.read(Int32?), rs.read(Int64?), rs.read(String?))
+        rs.read(Bytes?), rs.read(Int32?), rs.read(Int32?), rs.read(Int64?), rs.read(String?), rs.read(String?))
     end
 
     private def read_fuzz_result_preview(rs : DB::ResultSet) : FuzzResultPreview

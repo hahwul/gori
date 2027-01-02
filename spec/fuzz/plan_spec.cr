@@ -565,6 +565,28 @@ describe Gori::Fuzz::Plan do
   end
 end
 
+# The chunk sizes go out as written, and nothing said so: a sweep of a captured chunked POST read
+# as the target's verdict on each payload when it was its verdict on the framing.
+describe "Fuzz::Plan#chunked_note" do
+  note = ->(tpl : String, http2 : Bool) {
+    F::Plan.build(F::PlanOptions.new(tpl, target: "http://t.test", sources: [F::InlineList.new(["abc"])] of F::PayloadSource,
+      http2: http2), ungated_outbound).chunked_note
+  }
+  head = "POST /c HTTP/1.1\r\nHost: t.test\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+  it "speaks for a position inside a chunk" do
+    note.call("#{head}3\r\na=§S§\r\n0\r\n\r\n", false).not_nil!.should contain("chunk sizes are sent as written")
+  end
+
+  it "is nil for a position elsewhere, a body the operator bent, and HTTP/2" do
+    note.call(head.sub("/c", "/c?q=§S§") + "3\r\na=b\r\n0\r\n\r\n", false).should be_nil
+    note.call("#{head}§3§\r\na=b\r\n0\r\n\r\n", false).should be_nil
+    note.call("#{head}ff\r\na=§S§\r\n0\r\n\r\n", false).should be_nil
+    note.call("POST /c HTTP/1.1\r\nHost: t.test\r\nContent-Length: 3\r\n\r\na=§S§", false).should be_nil
+    note.call("#{head}3\r\na=§S§\r\n0\r\n\r\n", true).should be_nil
+  end
+end
+
 # PROVENANCE, on the `--mark` step of `Plan.build`.
 #
 # `--flow` / MCP `flow_id` seed the template with a capture's own bytes, and `--mark TOKEN`

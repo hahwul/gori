@@ -3,6 +3,7 @@ require "base64"
 require "../store"
 require "./types"
 require "./clusters"
+require "./done_prefix"
 
 module Gori
   module Fuzz
@@ -39,6 +40,9 @@ module Gori
       BATCH_SIZE         = 128
       BATCH_BYTES        = 8_i64 * 1024 * 1024
       MAX_QUEUED_BATCHES = 4
+      # A row waits this long for its batch to fill. By size alone a slow run stored nothing for
+      # minutes, and lost all of it when gori was killed.
+      BATCH_AGE = 1.second
 
       # How long `close` may wait for the worker to leave its queue. The caller is often the
       # TUI's render fiber, and the worker can be inside a commit against a database another
@@ -51,7 +55,7 @@ module Gori
       # the transaction bound deterministic without pretending to reproduce SQLite's varints.
       ROW_METADATA_BYTES = 128_i64
 
-      private record Batch, rows : Array(Store::FuzzResultWrite), bytes : Int64
+      private record Batch, rows : Array(Store::FuzzResultWrite), bytes : Int64, prefix : Int64
       private record Terminal,
         sent : Int64,
         matched : Int64,
@@ -85,6 +89,10 @@ module Gori
         @pending = [] of Store::FuzzResultWrite
         @pending_bytes = 0_i64
         @written = 0_i64
+        @flush_due = false
+        @done = DonePrefix.new
+        @queued = 0
+        @stored_prefix = 0_i64
         @error = nil.as(String?)
         @run_id = 0_i64
         @commands = Channel(Command).new(MAX_QUEUED_BATCHES)
@@ -152,7 +160,10 @@ module Gori
         # (true), not a failure: the caller's `spool_lost` signal is about the archive, and a
         # policy-skipped row never touched it. `written` stays the count of ROWS STORED,
         # which is what "N of M kept" reads off.
-        return true unless @keep.keeps?(result)
+        unless @keep.keeps?(result)
+          @done.note(result.index)
+          return true
+        end
         append(self.class.write_row(result))
       rescue ex
         fail_save(ex.message || "could not serialize a fuzz result")
@@ -167,6 +178,13 @@ module Gori
       rescue ex
         fail_save(ex.message || "could not queue a fuzz result")
         false
+      end
+
+      # How many results from the first on are settled: stored, or not ones this archive keeps.
+      # What `DonePrefix` says of a live run, for a reader of its stored rows.
+      def stored_prefix : Int64
+        @stored_prefix = @done.value if @pending.empty? && @queued == 0
+        @stored_prefix
       end
 
       # Exact Store-record copy: no JSON parse/rebuild and no BLOB/text normalization.
@@ -223,7 +241,7 @@ module Gori
           result.incomplete?, result.extracted, result.request, result.head, result.body,
           result.retried?, result.chain_error, result.grpc_status, result.grpc_message,
           result.timed_out?, result.resent_count, result.wire, result.ws_close_code,
-          result.ws_frames_in, result.shape, extracts_json(result.extracts))
+          result.ws_frames_in, result.shape, extracts_json(result.extracts), result.bounded)
       end
 
       # A row's extractor values as the JSON array `fuzz_results.extracts` holds (null = miss).
@@ -254,7 +272,7 @@ module Gori
           record.incomplete?, record.extracted, record.request, record.response_head,
           record.response_body, record.retried?, record.chain_error, record.grpc_status,
           record.grpc_message, record.timed_out?, record.resent_count, record.wire,
-          record.ws_close_code, record.ws_frames_in, record.shape, record.extracts)
+          record.ws_close_code, record.ws_frames_in, record.shape, record.extracts, record.stopped_by)
       end
 
       # Deterministic transaction budget: every variable-width field plus a fixed allowance for
@@ -271,6 +289,7 @@ module Gori
         bytes += row.grpc_message.try(&.bytesize) || 0
         bytes += row.wire.try(&.size) || 0
         bytes += row.extracts.try(&.bytesize) || 0
+        bytes += row.stopped_by.try(&.bytesize) || 0
         bytes.to_i64
       end
 
@@ -302,6 +321,7 @@ module Gori
           record.grpc_message, record.timed_out?, record.resent_count, record.wire,
           ws_close_code: record.ws_close_code, ws_frames_in: record.ws_frames_in,
           shape: record.shape, extracts: values, extractors: values ? extractors : nil,
+          bounded: record.stopped_by,
           group: group_size.try { |n| Fuzz.group_of(record.idx, n) })
       end
 
@@ -341,7 +361,7 @@ module Gori
       def self.cluster_members(store : Store, run_id : Int64, id : Int64, matched_only : Bool,
                                offset : Int32, limit : Int32,
                                extractors : Array(Extractor)? = nil,
-                               group_size : Int32? = nil) : {Clusters, Array(Store::FuzzResultRecord), Int32}
+                               group_size : Int32? = nil, *, below : Int64? = nil) : {Clusters, Array(Store::FuzzResultRecord), Int32}
         clusters = Clusters.new
         page = [] of Store::FuzzResultRecord
         seen = 0
@@ -350,6 +370,7 @@ module Gori
           clusters.add(row)
           next unless Clusters.key(row)[0] == id
           next if matched_only && !row.matched?
+          next if below && record.idx >= below
           page << record if seen >= offset && page.size < limit
           seen += 1
         end
@@ -365,11 +386,13 @@ module Gori
         return false if must_split_before?(bytes) && !enqueue_pending
         return false if terminal? # finished or aborted by another fiber during that wait
 
+        @done.note(row.idx)
         if bytes > @batch_bytes
-          send_command(Batch.new([row], bytes))
+          enqueue([row], bytes)
         else
           @pending << row
           @pending_bytes += bytes
+          flush_later
           if @pending.size >= @batch_size || @pending_bytes >= @batch_bytes
             enqueue_pending
           else
@@ -385,9 +408,25 @@ module Gori
 
       private def enqueue_pending : Bool
         return true if @pending.empty?
-        batch = Batch.new(@pending, @pending_bytes)
+        rows, bytes = @pending, @pending_bytes
         clear_pending # before the wait: an abort from another fiber would queue these rows again
-        send_command(batch)
+        enqueue(rows, bytes)
+      end
+
+      private def enqueue(rows : Array(Store::FuzzResultWrite), bytes : Int64) : Bool
+        @queued += 1
+        send_command(Batch.new(rows, bytes, @done.value))
+      end
+
+      # Queue what is pending once BATCH_AGE is over, whether or not another row comes.
+      private def flush_later : Nil
+        return if @flush_due
+        @flush_due = true
+        spawn(name: "fuzz-persist-age") do
+          sleep BATCH_AGE
+          @flush_due = false
+          enqueue_pending if accepting?
+        end
       end
 
       private def clear_pending : Nil
@@ -453,6 +492,8 @@ module Gori
           return false if @discard
           if @store.insert_fuzz_results(@run_id, command.rows)
             @written += command.rows.size
+            @queued -= 1
+            @stored_prefix = command.prefix
           else
             fail_save("a fuzz result batch did not commit (project busy, full, or read-only)")
           end

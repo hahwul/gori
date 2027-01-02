@@ -221,7 +221,7 @@ describe "Probe::Analyzer passive feed provenance" do
     # Fuzzer: FuzzerController#probe_scan_fuzz_result collects a drain's rows, and
     # #probe_scan_rows scans them together.
     src.should contain("@probe_rows << ")
-    src.should contain("probe.scan_details(@probe_rows)")
+    src.should contain("probe.scan_details(@probe_rows, within: PROBE_SLICE)")
     Gori::FlowSource::Kind.values.select(&.self_scanned?).map(&.to_s).sort!
       .should eq(["Fuzzer", "Repeater"])
   end

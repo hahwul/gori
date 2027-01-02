@@ -56,7 +56,7 @@ module Gori
                                          args : FuzzClusterArgs, matched_only : Bool,
                                          &row : JSON::Builder, Fuzz::Result ->) : Nil
         parts = fit_rows(page) do |rj, c, _|
-          Fuzz::Clusters.emit(rj, c, ->(t : String) { Serialize.text(t) }, matched_only) { |rep| row.call(rj, rep) }
+          Fuzz::Clusters.emit(rj, c, ->(t : String) { Serialize.payload_text(t, Serialize::ROW_PAYLOAD_BYTES) }, matched_only) { |rep| row.call(rj, rep) }
         end
         j.field("clusters") { raw_rows(j, parts) }
         j.field "cluster_order", args.order.label
@@ -77,19 +77,22 @@ module Gori
           pg = page_args(h, FUZZ_RESULTS_LIMIT)
           cluster = fjob.clusters[id]?
           return not_found("no cluster #{Fuzz::Shape.hex(id)} in fuzz job #{fjob.id}") unless cluster
-          # Only what a live run can no longer reorder (`FuzzJob#done_prefix`), as `fuzz_results`.
+          # Only what a live run can no longer reorder (`FuzzJob#done`), as `fuzz_results`.
           picked = (0...rows.size).select { |i| fjob.pageable?(rows[i]) && Fuzz::Clusters.key(rows[i])[0] == id }
           picked.select! { |i| rows[i].matched? } if matched_only
           picked.sort_by! { |i| {rows[i].index, i} } # index order, as `fuzz_results` pages (#1432)
           page = picked[pg.offset, pg.limit]? || [] of Int32
           flow_ids = validated_fuzz_flow_ids(fjob, page)
           # Under REPLY_ROWS_BUDGET (#1649), like the saved run's member page.
-          parts = fit_rows(page) { |rj, pos, k| Serialize.fuzz_result(rj, rows[pos], flow_ids[k], fjob.include_sensitive?) }
+          parts = fit_rows(page) do |rj, pos, k|
+            Serialize.fuzz_result(rj, rows[pos], flow_ids[k], fjob.include_sensitive?,
+              payload_cap: Serialize::ROW_PAYLOAD_BYTES)
+          end
           return Result.new(JSON.build do |j|
             j.object do
               j.field("cluster") do
-                Fuzz::Clusters.emit(j, cluster, ->(t : String) { Serialize.text(t) }, matched_only) do |rep|
-                  Serialize.fuzz_result(j, rep, nil, fjob.include_sensitive?)
+                Fuzz::Clusters.emit(j, cluster, ->(t : String) { Serialize.payload_text(t, Serialize::ROW_PAYLOAD_BYTES) }, matched_only) do |rep|
+                  Serialize.fuzz_result(j, rep, nil, fjob.include_sensitive?, payload_cap: Serialize::ROW_PAYLOAD_BYTES)
                 end
               end
               j.field("results") { raw_rows(j, parts) }
@@ -103,9 +106,9 @@ module Gori
                 j.field "members_note", fuzz_members_note(fjob)
               end
               j.field "job_complete", fjob.status != :running
-              j.field "incomplete_reason", incomplete_reason(fjob.status)
+              j.field "incomplete_reason", fuzz_incomplete_reason(fjob)
               emit_fuzz_save_state(j, fjob)
-              emit_sent_as_text(j, fjob.engine.unresolved_bind)
+              emit_sent_as_text(j, fjob.facts.unresolved_bind)
             end
           end)
         end
@@ -123,16 +126,17 @@ module Gori
           j.object do
             emit_fuzz_cluster_page(j, fjob.clusters, page, total, pg, args, matched_only) do |rj, rep|
               if pos = cached[rep.index]?
-                Serialize.fuzz_result(rj, rows[pos], flow_of[pos]?, fjob.include_sensitive?)
+                Serialize.fuzz_result(rj, rows[pos], flow_of[pos]?, fjob.include_sensitive?,
+                  payload_cap: Serialize::ROW_PAYLOAD_BYTES)
               else
-                Serialize.fuzz_result(rj, rep, nil, fjob.include_sensitive?)
+                Serialize.fuzz_result(rj, rep, nil, fjob.include_sensitive?, payload_cap: Serialize::ROW_PAYLOAD_BYTES)
               end
             end
             j.field "job_complete", fjob.status != :running
-            j.field "incomplete_reason", incomplete_reason(fjob.status)
+            j.field "incomplete_reason", fuzz_incomplete_reason(fjob)
             emit_rows_kept(j, fjob)
             emit_fuzz_save_state(j, fjob)
-            emit_sent_as_text(j, fjob.engine.unresolved_bind)
+            emit_sent_as_text(j, fjob.facts.unresolved_bind)
           end
         end)
       end
@@ -173,7 +177,7 @@ module Gori
             pg = page_args(h, FUZZ_CLUSTER_LIMIT)
             page, total = fuzz_cluster_page(clusters, args, matched_only, pg)
             emit_fuzz_cluster_page(j, clusters, page, total, pg, args, matched_only) do |rj, rep|
-              rj.object { Serialize.fuzz_result_fields(rj, rep, nil, caps.include_sensitive) }
+              Serialize.fuzz_result(rj, rep, nil, caps.include_sensitive, payload_cap: Serialize::ROW_PAYLOAD_BYTES)
             end
           end
         end)
@@ -186,7 +190,7 @@ module Gori
         matched_only = bool_arg(h, "matched_only", false)
         pg = page_args(h, caps.include_content ? FUZZ_RUN_CONTENT_ROWS_LIMIT : FUZZ_RUN_ROWS_LIMIT)
         clusters, page, seen = Fuzz::Persistence.cluster_members(store, run.id, id, matched_only,
-          pg.offset, pg.limit, caps.extractors, caps.group_size)
+          pg.offset, pg.limit, caps.extractors, caps.group_size, below: saved_fuzz_prefix(run))
         cluster = clusters[id]?
         return not_found("no cluster #{Fuzz::Shape.hex(id)} in saved fuzz run #{run.id}") unless cluster
         parts = fit_rows(page) { |rj, rec, _| emit_saved_fuzz_member(rj, run, rec, caps) }
@@ -194,12 +198,12 @@ module Gori
           j.object do
             j.field("run") { Serialize.saved_fuzz_run(j, run, store.fuzz_result_count(run.id)) }
             j.field("cluster") do
-              Fuzz::Clusters.emit(j, cluster, ->(t : String) { Serialize.text(t) }, matched_only) do |rep|
-                j.object { Serialize.fuzz_result_fields(j, rep, nil, caps.include_sensitive) }
+              Fuzz::Clusters.emit(j, cluster, ->(t : String) { Serialize.payload_text(t, Serialize::ROW_PAYLOAD_BYTES) }, matched_only) do |rep|
+                Serialize.fuzz_result(j, rep, nil, caps.include_sensitive, payload_cap: Serialize::ROW_PAYLOAD_BYTES)
               end
             end
             j.field("results") { raw_rows(j, parts) }
-            emit_page(j, pg, parts.size, seen, "total_available", cut: parts.size < page.size)
+            emit_saved_fuzz_paging(j, run, pg, parts.size, seen, parts.size < page.size)
             j.field "matched_only", matched_only
           end
         end)
@@ -214,9 +218,10 @@ module Gori
                   end
         if preview
           Serialize.saved_fuzz_result(j, preview, caps.include_sensitive, caps.body_cap, caps.head_cap,
-            caps.extractors, caps.group_size)
+            caps.extractors, caps.group_size, payload_cap: Serialize::ROW_PAYLOAD_BYTES)
         else
-          Serialize.saved_fuzz_result(j, rec, caps.extractors, caps.include_sensitive, caps.group_size)
+          Serialize.saved_fuzz_result(j, rec, caps.extractors, caps.include_sensitive, caps.group_size,
+            payload_cap: Serialize::ROW_PAYLOAD_BYTES)
         end
       end
     end

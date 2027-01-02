@@ -425,6 +425,10 @@ module Gori::Fuzz
     # while `update_content_length` stopped short of adding the header (see there). The remedy this one
     # names is the OPPOSITE of `rewrites_content_length?`'s: turn the knob ON, not off.
     getter? unframed_body : Bool
+    # A position inside a chunk of a chunked body, as a sentence every surface prints. The chunk
+    # sizes go out as written, so a payload of another length breaks the framing and its row
+    # tells how the target reads that, not what it makes of the payload. Nil for any other run.
+    getter chunked_note : String?
     # The marked WebSocket script, or nil for an ordinary HTTP sweep. `template` above stays the
     # HANDSHAKE template in either case — it is part 0 of the script's position space — so a
     # surface reading `plan.template` keeps its type and its meaning.
@@ -471,6 +475,7 @@ module Gori::Fuzz
                    @mark_matches : Array({String, Int32}), @pool : Pool? = nil,
                    @rewrites_content_length : Bool = false,
                    @unframed_body : Bool = false,
+                   @chunked_note : String? = nil,
                    @shadowed_marks : Array(String) = [] of String,
                    @unused_payload_sets : Int32 = 0,
                    @reused_set_note : String? = nil,
@@ -806,6 +811,7 @@ module Gori::Fuzz
         rewrites_content_length: config.update_content_length? &&
                                  ContentLength.sync(generator.baseline_raw, false) != generator.baseline_raw,
         unframed_body: unframed_body?(config, generator.baseline_raw),
+        chunked_note: chunked_note(options, template, ws_script),
         shadowed_marks: shadowed_marks, unused_payload_sets: unused_sets,
         reused_set_note: reused_set_note, auto_encode: auto_encode,
         ws_script: ws_script, ws_ignored_knobs: ws_ignored, grpc_fields: grpc_fields,
@@ -895,6 +901,17 @@ module Gori::Fuzz
     private def self.unframed_body?(config : Config, raw : Bytes) : Bool
       return false if config.update_content_length?
       ContentLength.sync(raw, true) != ContentLength.sync(raw, false)
+    end
+
+    CHUNKED_NOTE = "a payload position is inside a chunked body, whose chunk sizes are sent as written: " \
+                   "a payload of another length breaks the framing. Use a Content-Length body to test the value itself"
+
+    # See `Plan#chunked_note`. Over h2 and h3 a body has no chunks.
+    private def self.chunked_note(options : PlanOptions, template : Template, ws_script : WsScript?) : String?
+      return if options.http2? || options.http3? || ws_script || template.position_count == 0
+      bytes, spans = template.render_spans(template.default_payloads)
+      data = ContentLength.chunk_data(bytes) || return
+      CHUNKED_NOTE if spans.any? { |(from, to)| data.any? { |(a, b)| from >= a && to <= b } }
     end
 
     # A payload a field's DECLARATION cannot hold, refused before the first dial — the nil-guard

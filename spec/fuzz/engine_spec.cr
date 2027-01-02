@@ -521,6 +521,25 @@ describe "Fuzz::Engine — a rate-limited answer is waited out and re-sent" do
     done.backed_off.should be > 0
   end
 
+  # One failed send was `errors: 0` when the run ended in the wait after it.
+  it "keeps the failed attempts of a payload whose last answer was a refusal" do
+    cfg = F::Config.new(concurrency: 1, retries: 1, retry_pause: 0.seconds, max_requests: 2_i64)
+    cfg.limit_pause = 1.millisecond
+    gen = F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+      [F::PayloadSet.new(F::InlineList.new(["a"]))], cfg)
+    rows = [] of F::Result
+    done = nil.as(F::Progress?)
+    backend = RawBackend.new do |n|
+      n == 0 ? Gori::Repeater::Result.new(Bytes.new(0), nil, nil, 0_i64, "connection reset by peer") : raw_status(429, "Retry-After: 0\r\n")
+    end
+    F::Engine.new(gen, F::Matcher.new, backend, cfg).run do |ev|
+      rows << ev.result if ev.is_a?(F::ResultEvent)
+      done = ev.progress if ev.is_a?(F::DoneEvent)
+    end
+    rows.map { |r| {r.status, r.resent_count} }.should eq([{429, 1}])
+    done.not_nil!.errors.should eq(1)
+  end
+
   # A locked-out client is not let back in by waiting.
   it "stops waiting once a run of back-offs brought no answer" do
     calls = 0

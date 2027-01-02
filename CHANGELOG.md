@@ -19,6 +19,7 @@
 
 ### Changes
 
+- The Fuzzer uses about half the processor time on large pages that echo the payload or carry a new token, because it compares each response only where it differs from earlier ones. Cluster ids no longer match those of runs saved by older versions (#2546)
 - The proxy forwards buffered HTTP/1.1 data with fewer writes and allocates less memory for HTTP/1 and HTTP/2 headers. Checking chunk boundaries no longer copies the entire body (#2523, #2531)
 - A divider now separates the tab bar from horizontal sub-tabs and underlines the active tab without taking a row from the workspace (#2510)
 - The TUI skips unchanged cells, redraws only visible rows in long selections and reuses text widths and layouts across tabs, settings, project pickers and wallpaper previews. History batches visible column reads, opens details with fewer queries, sends less terminal output when scrolling and redraws filtered lists, marked rows and split details faster, while text selection, search, copying, previews and coloured statuslines allocate less memory. DOM reuses unchanged lists on tab entry and caches normalized search text while filtering. Decoder displays long lines faster and allocates less memory when scrolling or rendering tab characters. Activity scrolls long messages faster and reuses memory when new events arrive (#2502, #2504, #2513, #2515, #2517, #2524, #2526, #2540, #2541, #2545)
@@ -37,6 +38,9 @@
 
 - “Open browser” accepts extra spaces, shows launch progress and supports Home, End and page keys. The TUI and `gori run browser` report final browser errors and Firefox setup warnings, and the TUI checks capture status before announcing success (#2509, #2512, #2514, #2516)
 - Response previews keep the TUI responsive, use separate files across windows and preserve recent files when timestamps tie or the clock changes. History and Repeater flag partial responses, copied tabs retain errors, and viewer failures keep preview warnings and show only available files (#2509, #2512, #2514, #2516)
+- `--rate` in the Fuzzer now covers race warm-ups and requests sent again on a new connection. Clusters keep long error names apart, a range written backwards such as `299-200` is refused, and a note says when a payload sits inside a chunked body (#2546)
+- The Fuzzer tab answers keys while Probe scans a fast run, opens long responses faster, keeps an Advanced value it cannot read instead of saving a blank, and no longer takes the focus or changes a payload set by itself (#2546)
+- Saved fuzz runs store results within a second, and MCP pages a running one without repeating or missing rows. MCP shortens long payloads in lists and frees the memory of finished jobs (#2546)
 - Wide characters reappear correctly after the terminal accepts only part of an update (#2502)
 - `gori tutorial` shows menus during navigation practice, uses the session’s command search and keeps the active tab and typed text visible on narrow screens (#2491)
 - `gori mcp --install-*` preserves JSON numbers, refuses ambiguous JSON settings and accepts dotted TOML server keys. Hermes reinstalls clear stale options and keep configuration values out of refusal messages (#2470)

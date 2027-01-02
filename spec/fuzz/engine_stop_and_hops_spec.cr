@@ -379,3 +379,62 @@ describe "Fuzz::Engine — --retries" do
     (cut.times.last - cut.times.first).should be >= 70.milliseconds
   end
 end
+
+# Every connection it is handed has gone stale: each send goes out twice, as a pool does it.
+private class StaleBackend < F::Backend
+  getter times = [] of Time::Instant
+  getter refusals = [] of String
+  @veto : Proc(String?, String?)? = nil
+
+  def resend_veto=(veto : Proc(String?, String?)) : Nil
+    @veto = veto
+  end
+
+  def origin : F::Origin
+    F::Origin.new("http", "h", 80)
+  end
+
+  def send(bytes : Bytes) : Gori::Repeater::Result
+    @times << Time.instant
+    if err = @veto.try(&.call(nil))
+      @refusals << err # the row keeps the failure the first copy got
+      return Gori::Repeater::Result.new(Bytes.empty, nil, nil, 1_i64, "connection closed before a response")
+    end
+    @times << Time.instant
+    head = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_slice
+    Gori::Repeater::Result.new(head, Bytes.empty, Gori::Proxy::Codec::Http1.parse_response_head(head), 1_i64)
+  end
+end
+
+private def payloads_of(count : Int32, cfg : F::Config) : F::Generator
+  F::Generator.new(F::Template.parse("GET /?q=§a§ HTTP/1.1\r\nHost: h\r\n\r\n"),
+    [F::PayloadSet.new(F::InlineList.new((1..count).map(&.to_s)))], cfg)
+end
+
+describe "Fuzz::Engine — a request sent again on a fresh connection" do
+  # It went out at once, so a run held to 50 a second sent 100.
+  it "takes a rate slot of its own" do
+    cfg = F::Config.new(concurrency: 1, retries: 0, rps: 50.0)
+    stale = StaleBackend.new
+    F::Engine.new(payloads_of(3, cfg), F::Matcher.new, stale, cfg).run { }
+    stale.times.size.should eq(6)
+    (stale.times.last - stale.times.first).should be >= 80.milliseconds # five gaps of 20 ms
+  end
+
+  it "is not sent, nor counted, once the run is stopped in that wait" do
+    cfg = F::Config.new(concurrency: 1, retries: 0, rps: 1.0)
+    stale = StaleBackend.new
+    engine = F::Engine.new(payloads_of(3, cfg), F::Matcher.new, stale, cfg)
+    spawn do
+      sleep 50.milliseconds
+      engine.stop
+    end
+    done = nil.as(F::Progress?)
+    started = Time.instant
+    engine.run { |ev| done = ev.progress if ev.is_a?(F::DoneEvent) }
+    (Time.instant - started).should be < 800.milliseconds
+    stale.times.size.should eq(1)
+    stale.refusals.size.should eq(1)
+    done.not_nil!.requests.should eq(1)
+  end
+end

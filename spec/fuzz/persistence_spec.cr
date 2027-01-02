@@ -248,6 +248,46 @@ describe Gori::Fuzz::Persistence do
     end
   end
 
+  # By size alone a slow run stored nothing for minutes, and lost it all when gori was killed.
+  it "stores a row within BATCH_AGE whether or not the batch fills" do
+    with_persistence_store do |store|
+      saved = Gori::Fuzz::Persistence.new(store,
+        Gori::Fuzz::SavedRunMeta.new(nil, "http://slow.test", "sniper", 9_i64))
+      saved.append(persistence_result(0_i64)).should be_true
+      store.fuzz_result_count(saved.run_id).should eq(0)
+      sleep Gori::Fuzz::Persistence::BATCH_AGE + 200.milliseconds
+      store.fuzz_result_count(saved.run_id).should eq(1)
+      # And again for the batch after it; a finish in between leaves the timer nothing to do.
+      saved.append(persistence_result(1_i64)).should be_true
+      saved.finish(2_i64, 0_i64, 0_i64, "done").should be_true
+      store.fuzz_result_count(saved.run_id).should eq(2)
+    end
+  end
+
+  # Rows land out of index order, so a reader of a live run pages only what nothing lands below.
+  it "says how far the stored rows are final, dropped ones included" do
+    with_persistence_store do |store|
+      saved = Gori::Fuzz::Persistence.new(store,
+        Gori::Fuzz::SavedRunMeta.new(nil, "http://live.test", "sniper", 9_i64, keep: "interesting"), batch_size: 2)
+      hit = ->(i : Int64) { Gori::Fuzz::Result.new(i, ["p"], nil, 200, 1_i64, 1, 1, 1_i64, nil, true, false, nil) }
+      saved.append(hit.call(1_i64)).should be_true
+      saved.append(hit.call(3_i64)).should be_true
+      until saved.written == 2
+        Fiber.yield
+      end
+      saved.stored_prefix.should eq(0)                       # 0 is still out
+      saved.append(persistence_result(0_i64)).should be_true # not one it keeps
+      saved.stored_prefix.should eq(2)
+      saved.append(persistence_result(2_i64)).should be_true
+      saved.append(hit.call(4_i64)).should be_true
+      saved.stored_prefix.should eq(2) # 4 is accepted, and not stored yet
+      saved.finish(5_i64, 3_i64, 0_i64, "done").should be_true
+      saved.stored_prefix.should eq(5)
+      store.fuzz_result_count(saved.run_id, below: 3_i64).should eq(1)
+      store.fuzz_result_count(saved.run_id, true, below: 4_i64).should eq(2)
+    end
+  end
+
   it "makes finish a FIFO barrier and idempotent" do
     with_persistence_store do |store|
       saved = Gori::Fuzz::Persistence.new(store,
@@ -277,6 +317,27 @@ describe Gori::Fuzz::Persistence do
       run.status.should eq("save_failed")
       run.finished_at.should eq(321_i64)
       saved.abort.should be_true
+    end
+  end
+
+  # A reopened run said the origin had closed early on an answer gori itself had stopped reading.
+  it "keeps what stopped the read when it was gori, in every projection and through a copy" do
+    with_persistence_store do |store|
+      runs = Array.new(2) { |i| Gori::Fuzz::Persistence.new(store, Gori::Fuzz::SavedRunMeta.new(nil, "http://#{i}.test", "sniper", 1_i64)) }
+      capped = Gori::Fuzz::Result.new(0_i64, ["p"], nil, 200, 1_i64, 1, 1, 1_i64, nil, true, true, nil,
+        bounded: Gori::Fuzz::Result::CAPPED)
+      runs[0].append(capped).should be_true
+      runs[0].finish(1_i64, 1_i64, 0_i64, "done").should be_true
+      runs[1].append(store.get_fuzz_result(runs[0].run_id, 0_i64).not_nil!).should be_true
+      runs[1].finish(1_i64, 1_i64, 0_i64, "done").should be_true
+      runs.each do |run|
+        Gori::Fuzz::Persistence.result(store.get_fuzz_result(run.run_id, 0_i64).not_nil!).bounded.should eq(Gori::Fuzz::Result::CAPPED)
+        store.get_fuzz_result_summary(run.run_id, 0_i64).not_nil!.stopped_by.should eq(Gori::Fuzz::Result::CAPPED)
+        store.each_fuzz_result_preview_page(run.run_id, 1, 0_i64, 8, 8, 8, 8) do |preview|
+          preview.row.stopped_by.should eq(Gori::Fuzz::Result::CAPPED)
+          preview.request_size.should be_nil
+        end
+      end
     end
   end
 
